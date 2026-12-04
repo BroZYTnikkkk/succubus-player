@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Mornye Link comes from Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """Mornye on the computer as a remote for this phone: it is told what plays here, and its commands are carried out.

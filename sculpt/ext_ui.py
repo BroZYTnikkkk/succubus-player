@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Mornye extensions come from Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """The Mornye tab's extension screens: installed ones, the catalog, the repositories, one extension."""

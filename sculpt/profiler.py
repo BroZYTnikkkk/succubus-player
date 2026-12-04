@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Where the plugin's time goes, for a pass of optimisation: every hook and list row is timed, and the totals are
 written to the log every 10 seconds. Off unless asked for from a computer:

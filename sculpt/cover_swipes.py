@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Up and down on the big cover: the right half sets the volume; the left half sets how solid the cover stays over
 a Spotify Canvas video, or, without a video, the screen's brightness while the player is open.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # The layout follows Mornye's artist and album pages (Mornye by zarzet, https://github.com/mornyeapp/Mornye, LGPL-3.0-only).
 
 """An author, an album or a playlist from a service, laid out the way Mornye shows them: a large picture fading

@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 """The player's backdrop and the glass under its tab bar, drawn in PlayerLayout.onDraw over the player's own
 background and under its views (DrawHook). The pictures are made once per cover in sculpt.Backdrop."""
 

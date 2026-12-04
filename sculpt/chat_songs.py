@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Songs that are Telegram messages, kept across restarts as references: enough to show them at once and to ask
 Telegram for the messages again when they are needed. A deleted message simply does not come back."""

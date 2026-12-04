@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Listening statistics: how long music played, day by day and song by song, and every stretch of listening with
 its exact time. Kept in the plugin's own data folder (stats.json), which clearing Telegram's cache does not touch.

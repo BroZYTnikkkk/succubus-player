@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Speaks Mornye Link, the protocol of Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """Mornye Link, the phone's side, without any Android in it: a computer running Mornye is the server.

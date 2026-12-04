@@ -1,4 +1,4 @@
-// Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+// Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
 import android.content.Context;
@@ -33,7 +33,7 @@ public final class MusicPill extends BasePill {
     public static final int ID = 731001;
 
     private static Runnable click;
-    private static String text = "Sculpt Player";
+    private static String text = "Succubus Player";
     private static final Set<MusicPill> shown = Collections.newSetFromMap(new WeakHashMap<>());
 
     private final LinearLayout layout;
@@ -96,7 +96,7 @@ public final class MusicPill extends BasePill {
 
     /** From Python, on the UI thread: the words on every pill shown now. */
     public static void setText(String value) {
-        text = value == null || value.isEmpty() ? "Sculpt Player" : value;
+        text = value == null || value.isEmpty() ? "Succubus Player" : value;
         for (MusicPill pill : shown.toArray(new MusicPill[0])) {
             pill.onUpdateData(true);
         }

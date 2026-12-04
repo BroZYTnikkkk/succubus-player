@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """A pill in exteraGram's pill stack beside the chats' search (setting entry_pill, off by default): the song that
 plays, a tap opens the player. The pill is the plugin's own Java class (sculpt.MusicPill, a BasePill), made by
@@ -7,6 +7,7 @@ exteraGram's PillRegistry through a creator from here; its words and its tap are
 from java import dynamic_proxy, jarray, jclass, jint
 
 from .common import _ctx, _log, sculpt_class, sculpt_method
+from .i18n import tr
 
 REGISTRY = "com.exteragram.messenger.pillstack.core.PillRegistry"
 CONFIG = "com.exteragram.messenger.pillstack.core.PillStackConfig"
@@ -47,7 +48,7 @@ def register(plugin, on_click):
     _kept[:] = [on_click]
     icon = _ctx().getResources().getIdentifier("msg_played", "drawable", _ctx().getPackageName())
     Integer = jclass("java.lang.Integer")
-    register_method.invoke(None, "Sculpt Player", Integer(icon), Integer(ICON_TOP), Integer(ICON_BOTTOM))
+    register_method.invoke(None, tr("Суккуб плеер"), Integer(icon), Integer(ICON_TOP), Integer(ICON_BOTTOM))
     _show(True)
     return True
 

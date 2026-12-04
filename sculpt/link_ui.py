@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Mornye Link comes from Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """The Mornye Link screen: find the computer, enter its code, see that it answers."""
@@ -338,7 +338,7 @@ class LinkScreen(LinkBase):
         jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.pin_field)
         self.set_busy(tr("Подключаю…"))
         server, device = self.chosen, device_id(self.plugin)
-        name = "Sculpt Player (%s)" % jclass("android.os.Build").MODEL
+        name = "Succubus Player (%s)" % jclass("android.os.Build").MODEL
         self.background(lambda: link.pair(server, pin, device, name), self.paired, self.failed)
 
     def paired(self, saved):

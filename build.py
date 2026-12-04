@@ -1,11 +1,11 @@
-"""Packs this folder into sculpt_player.elyx, the layout ElyxBuilder produces without compilation."""
+"""Packs this folder into succubus_player.elyx, the layout ElyxBuilder produces without compilation."""
 import os
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = ["refmap.yml", "metainfo.yml", "main.py"]
 DIRS = ["sculpt", "assets"]
-OUT = os.path.join(HERE, "sculpt_player.elyx")
+OUT = os.path.join(HERE, "succubus_player.elyx")
 
 with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as archive:
     for name in FILES:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Based on Mornye Player's signed-session check; Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """A service's session check: its page in a full-screen WebView, the grant it hands back, the downloads retried."""

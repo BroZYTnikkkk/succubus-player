@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 """Designs of the player: where every view of the player's page goes, and how the shared controls look.
 
 A style owns the player's own page only (cover, text, icon row, progress, transport). The tab bar, the tabs'

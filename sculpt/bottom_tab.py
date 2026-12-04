@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """A tab of its own in the bottom bar of the chats screen (setting entry_main): a note and "Music", before the
 profile tab; a tap opens the player. The tab is exteraGram's own kind (GlassTabView.createMainNavigationTab), so it
@@ -64,7 +64,7 @@ def add(plugin, activity):
         field.setAccessible(True)
         field.set(tab, None)
     tab.setTag(TAG)
-    tab.setContentDescription("Sculpt Player")
+    tab.setContentDescription(tr("Суккуб плеер"))
     listener = OnClickListener(lambda view: run_on_ui_thread(plugin.open_from_menu))
     _state["listeners"].append(listener)
     tab.setOnClickListener(listener)

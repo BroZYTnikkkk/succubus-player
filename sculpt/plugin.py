@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 import time
 
@@ -10,7 +10,7 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider
 
 from .i18n import tr
-from .common import CHECKS, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error
+from .common import CHECKS, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
 from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
@@ -54,7 +54,38 @@ class SculptPlayerPlugin(BasePlugin):
         self.sheet_methods = {}
         self.extensions = None
 
+    def adopt_old_settings(self):
+        """Once, before anything reads a setting: the settings kept under the old id (sculpt_player) move to this one.
+        The data folder (sculpt_data) does not depend on the id and stays as it is."""
+        try:
+            import plugin_settings
+            mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
+            if "adopted_from" in mine:
+                return
+            old = plugin_settings.get_all_settings(OLD_PLUGIN_ID) or {}
+            merged = dict(old)
+            merged.update(mine)  # anything already set under the new id wins
+            merged["adopted_from"] = OLD_PLUGIN_ID if old else ""
+            plugin_settings.set_all_settings(PLUGIN_ID, merged)
+            _log("settings: %d taken over from %s" % (len(old), OLD_PLUGIN_ID))
+        except Exception as e:
+            _log("settings: not taken over (%s: %s)" % (type(e).__name__, e))
+
+    def warn_old_plugin(self):
+        """Two copies of the player hook the same sheet and fight over it: say so while the old one is still on."""
+        try:
+            controller = jclass("com.exteragram.messenger.plugins.PluginsController").getInstance()
+            old = controller.getPlugins().get(OLD_PLUGIN_ID)
+            if old is None or not old.isEnabled():
+                return
+            run_on_ui_thread(lambda: BulletinHelper.show_info(
+                tr("Включён старый Sculpt Player: выключите или удалите его в Плагинах, иначе два плеера мешают друг другу.")), 2500)
+        except Exception as e:
+            _log("old plugin check: %s" % type(e).__name__)
+
     def on_plugin_load(self):
+        self.adopt_old_settings()
+        self.warn_old_plugin()
         try:
             self.sheet_fields = Fields(SHEET)
             self.media_fields = Fields(MEDIA_CONTROLLER)
@@ -161,7 +192,7 @@ class SculptPlayerPlugin(BasePlugin):
             tags = music_module.mutagen
             _log("loaded %s, mutagen %s" % (VERSION, getattr(tags, "version_string", None) if tags else "missing"))
         except Exception as e:
-            _show_error(tr("Sculpt Player: не удалось загрузиться"), e)
+            _show_error(tr("Суккуб плеер: не удалось загрузиться"), e)
 
     # -- the ways into the player from the rest of Telegram, each with its switch in Settings > Player
 
@@ -177,7 +208,7 @@ class SculptPlayerPlugin(BasePlugin):
         get = self.get_setting
         wanted = []
         if get("entry_drawer", True):
-            wanted.append(dict(item_id="sculpt_drawer", menu_type="DRAWER_MENU", text="Sculpt Player", icon="msg_played",
+            wanted.append(dict(item_id="sculpt_drawer", menu_type="DRAWER_MENU", text=tr("Суккуб плеер"), icon="msg_played",
                                on_click=lambda context: run_on_ui_thread(self.open_from_menu)))
         # the bottom bar of the chats screen: a tab of its own, as KPM has (bottom_tab follows the switch)
         try:
@@ -297,7 +328,7 @@ class SculptPlayerPlugin(BasePlugin):
             if jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
                 run_on_ui_thread(self.open_library, 150)
         except Exception as e:
-            _show_error(tr("Sculpt Player: не удалось открыть плеер"), e)
+            _show_error(tr("Суккуб плеер: не удалось открыть плеер"), e)
 
     def open_library(self):
         from .common import PANEL_LIBRARY
@@ -357,7 +388,7 @@ class SculptPlayerPlugin(BasePlugin):
                                        " < ".join("%s:%d" % (f.filename.rsplit("/", 1)[-1], f.lineno) for f in reversed(where))))
         if name not in self.reported:
             self.reported.add(name)
-            _show_error(tr("Sculpt Player: ошибка в %s") % name, exc)
+            _show_error(tr("Суккуб плеер: ошибка в %s") % name, exc)
 
     def sheet_method(self, name, *types):
         method = self.sheet_methods.get(name)
@@ -665,8 +696,8 @@ class SculptPlayerPlugin(BasePlugin):
     def fill_settings(self, items):
         """exteraGram's player settings sheet: this plugin's settings moved to its own tab; a link leads there."""
         UItem = jclass("org.telegram.ui.Components.UItem")
-        items.add(UItem.asHeader("Sculpt Player"))
-        items.add(UItem.asButton(ID_OPEN_SETTINGS, tr("Настройки Sculpt Player")))
+        items.add(UItem.asHeader(tr("Суккуб плеер")))
+        items.add(UItem.asButton(ID_OPEN_SETTINGS, tr("Суккуб плеер: настройки")))
         items.add(UItem.asShadow(tr("Вид плеера, скачивание и расширения — во вкладке ⚙ в нижней панели плеера.")))
 
     def open_settings_tab(self):

@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The playing song's quality on a small pill: "FLAC 24/96", "MP3 320". Under the cover, in the middle, or in the
 cover's corner, or not at all (setting quality_pill). A tap tells the details.

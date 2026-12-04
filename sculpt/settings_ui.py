@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Settings of the player and of Mornye in one place: the gear in the bottom panel opens them, two parts switched on
 top. Sizes are sliders, like exteraGram's own settings."""
@@ -83,7 +83,7 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
         self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
         self.section_title(player, tr("Где открывать плеер"))
-        for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Sculpt Player» в боковом меню Telegram.")),
+        for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
                                   tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
                                  ("entry_pill", tr("Пилл у поиска чатов"),

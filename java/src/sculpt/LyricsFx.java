@@ -1,4 +1,4 @@
-// Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+// Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 // The blur by distance follows Mornye's lyrics (Mornye by zarzet, https://github.com/mornyeapp/Mornye, LGPL-3.0-only).
 package sculpt;
 

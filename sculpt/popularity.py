@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """How popular a found author or song is, the way Spotify shows it: an author's listeners or fans, a song's plays or
 a share of the top.
@@ -22,7 +22,7 @@ DEEZER = "https://api.deezer.com"
 LASTFM = "https://ws.audioscrobbler.com/2.0/"
 TIMEOUT = 6
 RANK_TOP = 1000000.0  # Deezer's rank runs up to about a million
-AGENT = "SculptPlayer/1.0"
+AGENT = "SuccubusPlayer/1.0"
 SPOTIFY = "com.exteragram.messenger.player.motion.SpotifyCanvasRepository"
 PATHFINDER = "https://api-partner.spotify.com/pathfinder/v2/query"
 BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"

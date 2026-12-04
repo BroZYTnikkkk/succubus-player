@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # The "About Mornye" screen credits Mornye by zarzet (GNU LGPL v3.0); code taken from Mornye keeps that license.
 
 from java import jclass
@@ -49,7 +49,7 @@ class AboutScreen(Screen):
         self.text_block(name, 0)
         about = self.label(15, "textSecondary")
         about.setSingleLine(False)
-        about.setText(tr("Музыкальный плеер для Android и компьютера. Sculpt Player берёт из него расширения для скачивания, "
+        about.setText(tr("Музыкальный плеер для Android и компьютера. Суккуб плеер берёт из него расширения для скачивания, "
                       "поиск метаданных и Mornye Link."))
         self.text_block(about, 8)
 
@@ -69,7 +69,7 @@ class AboutScreen(Screen):
         self.section(tr("Лицензия"))
         license_text = self.label(15, "text")
         license_text.setSingleLine(False)
-        license_text.setText(tr("GNU LGPL v3.0. Код из Mornye в Sculpt Player распространяется на тех же условиях и с указанием авторства."))
+        license_text.setText(tr("GNU LGPL v3.0. Код из Mornye в «Суккуб плеере» распространяется на тех же условиях и с указанием авторства."))
         self.text_block(license_text, 0)
 
     def text_block(self, view, top):

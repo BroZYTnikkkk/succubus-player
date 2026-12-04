@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Based on Mornye Player's tags.py; Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """A song's tags for the editor: read them, write them with a cover, ask Android when the file is not ours."""

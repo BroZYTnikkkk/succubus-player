@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """What a tap on the player does: the title opens the song's info, the author and the album open in the library
 (or in the Search tab when the library has none of them), the cover does the chosen action, a long press on the
@@ -21,7 +21,7 @@ from .music import find_group, local_path
 
 COVER_ACTIONS = (tr("Ничего"), tr("Посмотреть обложку"), tr("Открыть текст песни"), tr("Плей/пауза"))
 COVER_DEFAULT = 1
-GALLERY_FOLDER = "Pictures/Sculpt Player"
+GALLERY_FOLDER = "Pictures/Succubus Player"
 
 
 def cover_action(plugin):
@@ -549,7 +549,7 @@ def rounded(color, radius):
 
 
 def save_to_gallery(context, bitmap, name):
-    """Into Pictures/Sculpt Player through MediaStore: no permission is needed for a picture an app adds."""
+    """Into Pictures/Succubus Player through MediaStore: no permission is needed for a picture an app adds."""
     MediaStore = jclass("android.provider.MediaStore")
     values = jclass("android.content.ContentValues")()
     clean = re.sub(r'[\\/:*?"<>|]+', " ", name or "").strip() or tr("Обложка")

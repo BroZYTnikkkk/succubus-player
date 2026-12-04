@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Touches of the whole player: a sideways drag pages between the tabs the way Telegram's chat folders do, the
 tab following the finger with the next one coming in beside it; a tap on an empty place closes the lyrics.

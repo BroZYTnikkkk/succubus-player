@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Mornye Link comes from Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """The phone's songs in Mornye on the computer, while Telegram is open: the list and covers go ahead, and a song's
@@ -36,7 +36,7 @@ EMPTY = "0" * 64  # the version of a list with nothing in it
 
 
 def device_name():
-    return "Sculpt Player (%s)" % jclass("android.os.Build").MODEL
+    return "Succubus Player (%s)" % jclass("android.os.Build").MODEL
 
 
 def song_of(track):

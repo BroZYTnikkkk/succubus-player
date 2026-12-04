@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 """How the tabs' screens look in each design: headers, rows, chips, buttons, empty states, the queue.
 
 A style (styles.py) names its Look; Player hands it to the screens' builders (library_ui.set_look) whenever the design

@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The lyrics screen: lines blurred by their distance from the current one, their alignment, and the cover growing
 into a blurred backdrop behind them. The work done every frame is in the DEX (sculpt.LyricsFx); here it is only

@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """A song's page: the cover and the names, what matters on a plate, the file, the rest of the tags, the sound and
 the history folded under "Details"; authors, albums and genres open in the library."""

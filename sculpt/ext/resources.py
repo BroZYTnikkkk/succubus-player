@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-# Mornye extensions in Sculpt Player. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Mornye extensions in Succubus Player. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Based on Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """Texts shipped in assets/: the worker bridge page, Mornye's prelude.js and provider.js."""
@@ -15,7 +15,7 @@ def _asset_text(filename):
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as f:
                 return f.read()
-    raise RuntimeError("Sculpt Player: asset %s not found in %s" % (filename, candidates))
+    raise RuntimeError("Succubus Player: asset %s not found in %s" % (filename, candidates))
 
 
 BRIDGE_PAGE_HTML = _asset_text("bridge.html")

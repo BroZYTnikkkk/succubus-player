@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 import time
 import base64
@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.55.1 (redesign)"
+VERSION = "0.56.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -226,7 +226,8 @@ def _java_class(name):
     return jclass("java.lang.Class").forName(name, True, _ctx().getClassLoader())
 
 
-PLUGIN_ID = "sculpt_player"
+PLUGIN_ID = "succubus_player"
+OLD_PLUGIN_ID = "sculpt_player"  # the id before the rename to Succubus Player (0.56)
 DEX_ASSET = "sculpt.dex"
 _dex = {"loader": None, "failed": False, "methods": {}}
 

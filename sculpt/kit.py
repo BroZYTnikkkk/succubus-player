@@ -1,4 +1,4 @@
-# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Pieces the screens share so they look alike: a slider like exteraGram's own settings have, and a switch between
 two or three parts drawn like Mornye's bottom bar. Colors come from the player (the cover's), through the screen."""
