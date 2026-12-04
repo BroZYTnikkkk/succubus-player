@@ -1,0 +1,346 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Modules: parts of the player that are installed, updated and removed on their own.
+
+A module is a folder with module.json and its files, kept in the plugin's data folder (modules/<id>/). It comes
+from the catalog in the player's GitHub repository (modules/index.json there, file by file, each checked against
+its sha256) or from a .sbm file sent in a chat (a zip of the same folder). See MODULES.md in the repository.
+
+module.json:
+    id, name, version, description, authors, min_player (optional),
+    plugins: [.plugin files run through compat.py, in order]  (optional)
+    entry: a .py file with setup(api) and optionally teardown()  (optional)
+
+Modules run with the plugin's own rights: installing one from a chat asks first."""
+
+import hashlib
+import json
+import os
+import shutil
+import threading
+import zipfile
+
+from ..common import VERSION, _log
+from ..storage import data_dir
+from .compat import describe, run_plugin_file
+
+REPO = "BroZYTnikkkk/succubus-player"
+BRANCH = "main"
+RAW = "https://raw.githubusercontent.com/%s/%s/" % (REPO, BRANCH)
+INDEX_URL = RAW + "modules/index.json"
+MAX_FILE = 32 * 1024 * 1024
+ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _version_tuple(text):
+    parts = []
+    for piece in str(text or "0").split(" ")[0].split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def newer(a, b):
+    return _version_tuple(a) > _version_tuple(b)
+
+
+def _fetch(url, limit=MAX_FILE):
+    import urllib.request
+    request = urllib.request.Request(url, headers={"User-Agent": "SuccubusPlayer/%s" % VERSION.split(" ")[0]})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("too large: %s" % url)
+    return data
+
+
+def _check_manifest(manifest):
+    module_id = str(manifest.get("id") or "")
+    if not module_id or set(module_id) - ID_CHARS:
+        raise ValueError("manifest: bad id %r" % module_id)
+    if not manifest.get("plugins") and not manifest.get("entry"):
+        raise ValueError("manifest: neither plugins nor entry")
+    need = manifest.get("min_player")
+    if need and newer(need, VERSION):
+        raise ValueError("needs player %s" % need)
+    return module_id
+
+
+def _safe_name(name):
+    name = name.replace("\\", "/")
+    if name.startswith("/") or ".." in name.split("/"):
+        raise ValueError("bad path in module: %s" % name)
+    return name
+
+
+class Api:
+    """What a module's entry file gets in setup(api)."""
+
+    def __init__(self, host, module_id):
+        self.host = host
+        self.id = module_id
+        self.plugin = host.plugin
+        self._handles = []
+
+    def player(self):
+        return self.host.plugin.player
+
+    def log(self, text):
+        self.host.log("%s: %s" % (self.id, text))
+
+    def get(self, key, default=None):
+        import plugin_settings
+        return plugin_settings.get_setting("mod_" + self.id, key, default)
+
+    def set(self, key, value):
+        import plugin_settings
+        plugin_settings.set_setting("mod_" + self.id, key, value)
+
+    def provide(self, name, value):
+        """Offers something to the player under a known name, e.g. "lyrics_viewer": a function that opens lyrics."""
+        self.host.provided[name] = (self.id, value)
+
+    def hook_method(self, *args, **kwargs):
+        handle = self.host.plugin.hook_method(*args, **kwargs)
+        if handle:
+            self._handles.append(handle)
+        return handle
+
+    def release(self):
+        for handle in self._handles:
+            try:
+                self.host.plugin.unhook_method(handle)
+            except Exception:
+                pass
+        self._handles = []
+        for name, (owner, _) in list(self.host.provided.items()):
+            if owner == self.id:
+                del self.host.provided[name]
+
+
+class Loaded:
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.plugins = []  # (id, instance) of the .plugin files, in load order
+        self.api = None
+        self.entry = None
+        self.error = None
+
+
+class ModuleHost:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        self.root = os.path.join(data_dir(), "modules")
+        os.makedirs(self.root, exist_ok=True)
+        self.loaded = {}  # id -> Loaded
+        self.provided = {}  # name -> (module id, value)
+        self.lock = threading.RLock()
+        self.catalog = None  # the last index.json read, {"modules": [...]}
+        self.listeners = []
+
+    # -- what is installed
+
+    def log(self, text):
+        _log("modules: %s" % text)
+
+    def folder(self, module_id):
+        return os.path.join(self.root, module_id)
+
+    def manifest(self, module_id):
+        try:
+            with open(os.path.join(self.folder(module_id), "module.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def installed(self):
+        found = []
+        for name in sorted(os.listdir(self.root)):
+            manifest = self.manifest(name)
+            if manifest is not None and manifest.get("id") == name:
+                found.append(manifest)
+        return found
+
+    def enabled(self, module_id):
+        states = self.plugin.get_setting("modules_enabled", None) or {}
+        return bool(states.get(module_id, True))
+
+    def set_enabled(self, module_id, on):
+        states = dict(self.plugin.get_setting("modules_enabled", None) or {})
+        states[module_id] = bool(on)
+        self.plugin.set_setting("modules_enabled", states)
+        if on:
+            self.load(module_id)
+        else:
+            self.unload(module_id)
+        self.changed()
+
+    def changed(self):
+        for listener in list(self.listeners):
+            try:
+                listener()
+            except Exception as e:
+                self.log("listener: %s" % e)
+
+    # -- loading
+
+    def load_all(self):
+        for manifest in self.installed():
+            if self.enabled(manifest["id"]):
+                self.load(manifest["id"])
+
+    def load(self, module_id):
+        with self.lock:
+            if module_id in self.loaded:
+                return self.loaded[module_id]
+            manifest = self.manifest(module_id)
+            if manifest is None:
+                return None
+            record = Loaded(manifest)
+            self.loaded[module_id] = record
+            folder = self.folder(module_id)
+            try:
+                _check_manifest(manifest)
+                for index, name in enumerate(manifest.get("plugins") or []):
+                    path = os.path.join(folder, _safe_name(name))
+                    _, instance, plugin_id = run_plugin_file(self, path, "succubus_mod_%s_%d" % (module_id, index))
+                    instance.module_id = module_id
+                    instance.on_plugin_load()
+                    record.plugins.append((plugin_id, instance))
+                if manifest.get("entry"):
+                    path = os.path.join(folder, _safe_name(manifest["entry"]))
+                    namespace = {"__file__": path, "__name__": "succubus_mod_%s_entry" % module_id}
+                    with open(path, encoding="utf-8") as f:
+                        exec(compile(f.read(), path, "exec"), namespace)
+                    record.entry = namespace
+                    record.api = Api(self, module_id)
+                    setup = namespace.get("setup")
+                    if setup is not None:
+                        setup(record.api)
+                self.log("%s %s loaded (%d plugins)" % (module_id, manifest.get("version"), len(record.plugins)))
+            except Exception as e:
+                record.error = describe(e)
+                self.log("%s failed: %s" % (module_id, record.error))
+                self.plugin.report("module " + module_id, e)
+            return record
+
+    def unload(self, module_id):
+        with self.lock:
+            record = self.loaded.pop(module_id, None)
+            if record is None:
+                return
+            if record.entry is not None and record.entry.get("teardown") is not None:
+                try:
+                    record.entry["teardown"]()
+                except Exception as e:
+                    self.log("%s teardown: %s" % (module_id, e))
+            if record.api is not None:
+                record.api.release()
+            for plugin_id, instance in reversed(record.plugins):
+                try:
+                    instance.on_plugin_unload()
+                except Exception as e:
+                    self.log("%s unload: %s" % (plugin_id, e))
+                instance._release()
+            import sys
+            for name in [n for n in sys.modules if n.startswith("succubus_mod_%s_" % module_id)]:
+                sys.modules.pop(name, None)
+            self.log("%s unloaded" % module_id)
+
+    def unload_all(self):
+        for module_id in list(self.loaded):
+            self.unload(module_id)
+
+    def get(self, name):
+        """Something a loaded module provides under that name, or None."""
+        entry = self.provided.get(name)
+        return entry[1] if entry is not None else None
+
+    def plugin_instance(self, module_id, plugin_id):
+        record = self.loaded.get(module_id)
+        for pid, instance in (record.plugins if record is not None else ()):
+            if pid == plugin_id:
+                return instance
+        return None
+
+    # -- installing (call off the UI thread: these read the network and the disk)
+
+    def _put(self, module_id, files):
+        """files: {relative name: bytes}. Written beside the old folder, then swapped in."""
+        target = self.folder(module_id)
+        fresh = target + ".new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        for name, data in files.items():
+            path = os.path.join(fresh, _safe_name(name))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        was_loaded = module_id in self.loaded
+        if was_loaded:
+            self.unload(module_id)
+        shutil.rmtree(target, ignore_errors=True)
+        os.replace(fresh, target)
+        return was_loaded
+
+    def install_file(self, path):
+        """A .sbm from a chat. Returns the manifest."""
+        with zipfile.ZipFile(path) as archive:
+            names = [n for n in archive.namelist() if not n.endswith("/")]
+            prefix = ""
+            if "module.json" not in names:
+                tops = {n.split("/", 1)[0] for n in names}
+                if len(tops) == 1 and (next(iter(tops)) + "/module.json") in names:
+                    prefix = next(iter(tops)) + "/"  # zipped with its folder
+            manifest = json.loads(archive.read(prefix + "module.json").decode("utf-8"))
+            module_id = _check_manifest(manifest)
+            total = sum(archive.getinfo(n).file_size for n in names)
+            if total > 8 * MAX_FILE:
+                raise ValueError("too large")
+            files = {n[len(prefix):]: archive.read(n) for n in names if n.startswith(prefix)}
+        self._put(module_id, files)
+        self.after_install(module_id)
+        return manifest
+
+    def read_catalog(self):
+        self.catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
+        return self.catalog.get("modules") or []
+
+    def install_from_catalog(self, entry):
+        """entry: one item of index.json's modules. Every file is checked against its sha256."""
+        base = RAW + entry["path"].strip("/") + "/"
+        files = {}
+        for item in entry["files"]:
+            name = _safe_name(item["name"])
+            data = _fetch(base + "/".join(_quote(p) for p in name.split("/")))
+            if hashlib.sha256(data).hexdigest() != item["sha256"]:
+                raise ValueError("checksum mismatch: %s" % name)
+            files[name] = data
+        manifest = json.loads(files["module.json"].decode("utf-8"))
+        if _check_manifest(manifest) != entry["id"]:
+            raise ValueError("manifest: id differs from the catalog")
+        self._put(entry["id"], files)
+        self.after_install(entry["id"])
+        return manifest
+
+    def after_install(self, module_id):
+        if self.enabled(module_id):
+            from android_utils import run_on_ui_thread
+            run_on_ui_thread(lambda: (self.load(module_id), self.changed()))
+        else:
+            self.changed()
+
+    def remove(self, module_id):
+        self.unload(module_id)
+        shutil.rmtree(self.folder(module_id), ignore_errors=True)
+        self.changed()
+
+    def updates(self):
+        """Catalog entries newer than what is installed (read_catalog first)."""
+        have = {m["id"]: m.get("version") for m in self.installed()}
+        return [e for e in (self.catalog or {}).get("modules") or []
+                if e["id"] in have and newer(e.get("version"), have[e["id"]])]
+
+
+def _quote(part):
+    import urllib.parse
+    return urllib.parse.quote(part)

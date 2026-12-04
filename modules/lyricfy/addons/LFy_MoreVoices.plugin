@@ -1,0 +1,902 @@
+###################
+# LFy MoreVoices — владелец всех бэк/голосовых фишек LyricFy.
+#
+# ТРИ зоны ответственности (план: .zcode/plans/task-morevoices.md):
+# 1. СКОБКИ: текст в круглых () и квадратных [] скобках внутри строки
+#    выносится в отдельную бэк-вокальную строку (слот line_text_transform,
+#    бывший LFy BackVox, поведение байт-в-байт).
+# 2. ДУЭТЫ: выравнивание по голосам (слот line_align_provider, база 0.27.18+
+#    зовёт его в _lyric_align_for первым шагом; карта строится из
+#    controller._line_voice/_line_backing). На старых базах слот спит —
+#    дуэты ведёт сама база (чтение того же ключа duet_align_enabled).
+#    Ансамблевые партии («обе вместе»/хор, база 0.27.45+ помечает
+#    строки тегом ensemble) — НЕ вокалисты: в ранжировании не участвуют,
+#    сами строки сажаются в центр; края дуэта принадлежат только реальным
+#    солистам (поле Jin «Loser»: Harmony=21 перебивала YENA=12 и брала right).
+#    0.5.6: карта дуэта запоминается по спискам голосов экрана — слот
+#    зовётся на каждый пивот строки, пересчёт O(N) давал фриз «Мельницы» AF.
+#    0.5.7: тумблер duet_align_enabled на пивоте — из кэша (TTL 0.5 c,
+#    раньше JNI-рид хранилища на каждый пивот); воркер серверного скрипта
+#    запятой останавливается при выгрузке (Event вместо sleep(3600) —
+#    раньше поток переживал хот-апдейт).
+# 3. НАСТРОЙКИ БЭКА: страница аддона рендерит шесть base-ключей
+#    (remove_arc_brackets, duet_align_enabled, backing_vocal_enabled,
+#    backing_vocal_blend_pct, backing_scale_influence_enabled,
+#    backing_scale_blend_pct) — паттерн Predict: хранилище базы, UI здесь.
+#    Формулы-рендереры (альфа/масштаб/tie) остаются в базе.
+#
+# КАК РАБОТАЕТ ВЫНОС СКОБОК: аддон НЕ детектирует бэк сам — он присваивает
+# разрезанной строке ТОТ ЖЕ timestamp, что у главной, и помечает её
+# "backing": True; база уважает флаг (компактный отступ + приглушение),
+# идентичный таймстамп включает tie-механики цепочки.
+#
+# История версий 0.2.0–0.4.5 (эпоха LFy BackVocal/BackVox) —
+# CHANGELOG_MoreVoices.md. Полный план итерации — task-morevoices.md.
+###################
+
+__id__ = "lfy_morevoices"
+__name__ = "LFy MoreVoices"
+__description__ = ("Аддон LyricFy: владение всеми бэк/голосовыми фишками. Выносит текст в "
+                   "круглых () и квадратных [] скобках внутри строки в одну бэк-вокальную "
+                   "строку с тем же временем, что и у главной (karaoke по своим меткам, "
+                   "метаданные lfy_bx для LFy Predict 1.6.0+). Ведёт выравнивание дуэтов "
+                   "по голосам (первый вокалист слева, второй справа, бэк/хор по центру; "
+                   "база 0.27.18+). На своей странице хранит настройку скобок, дуэтов и "
+                   "бэк-вокала (приглушение/масштаб/авто-бэк по таймингу). Без LyricFy бесполезен.")
+__author__ = "@mrtwentis"
+__version__ = "0.5.7"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import re
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from base_plugin import BasePlugin
+
+
+# ---------- duplicated from LyricFy base (can't import across plugin files) ----------
+
+def safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def _base_bool_setting(key: str, default: bool) -> bool:
+    # Чтение булевого ключа из ХРАНИЛИЩА БАЗЫ через read-only accessor — cm:morevoices:0001
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is not None and hasattr(reg, 'get_base_setting'):
+            raw = reg.get_base_setting(key, default)
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                return raw
+            return safe_str(raw).strip().lower() in ("1", "true", "yes", "да", "on")
+    except Exception:
+        pass
+    return default
+
+
+# 0.5.7: тумблер duet_align_enabled читается слотом на КАЖДЫЙ пивот строки
+# (JNI-рид хранилища базы). Кэш с TTL 0.5 c: смена тумблера на странице
+# настроек подхватывается в пределах полсекунды, пивот-путь хранилище не
+# трогает (аудит small-addons 08.11; тот же образец — снимок _af_cfg в AF).
+_DUET_FLAG_TTL_SEC = 0.5
+_duet_flag_cache: Dict[str, Any] = {"ts": 0.0, "val": True}
+
+
+def _duet_align_enabled_cached() -> bool:
+    try:
+        now = time.time()
+    except Exception:
+        now = 0.0
+    if now - _duet_flag_cache["ts"] < _DUET_FLAG_TTL_SEC:
+        return _duet_flag_cache["val"]
+    val = _base_bool_setting("duet_align_enabled", True)
+    _duet_flag_cache["ts"] = now
+    _duet_flag_cache["val"] = val
+    return val
+
+
+# ---------- bracket splitting with character maps ----------
+
+_BRACKET_RE = re.compile(r"(\(([^()]*)\)|\[([^\[\]]*)\])")
+
+# Знаки, перед которыми пробел в главном тексте выбрасывается ("good ," -> — cm:morevoices:0002
+_NO_SPACE_BEFORE = set(",.!?;:\u3001\u3002\uFF0C\uFF0E\uFF1F\uFF01\uFF1B\uFF1A")
+
+# Латиница/кириллица: единственное письмо, для которого локальное правило — cm:morevoices:0003
+_LAT_CYR_RE = re.compile(r"[A-Za-z\u0400-\u04FF]")
+
+
+def _build_mapped_text(pieces: "List[Tuple[Optional[int], str]]",
+                       collapse: bool,
+                       no_space_before_punct: bool = False
+                       ) -> "Tuple[str, Dict[int, int]]":
+    # Собирает текст из выживших символов [(orig_idx, char)] (orig_idx None -- — cm:morevoices:0004
+    kept: List[Tuple[Optional[int], str]] = []
+    for pi, (idx, ch) in enumerate(pieces):
+        if collapse and ch.isspace():
+            nxt = pieces[pi + 1][1] if pi + 1 < len(pieces) else ""
+            if kept and kept[-1][1].isspace():
+                continue  # не первый символ в повторе -- выбрасываем
+            if nxt and nxt.isspace():
+                ch = " "  # первый символ повтора 2+ -- обычный пробел (как re.sub)
+        if (no_space_before_punct and ch in _NO_SPACE_BEFORE
+                and kept and kept[-1][1] == " "):
+            kept.pop()  # пробел перед знаком не нужен
+        kept.append((idx, ch))
+    while kept and kept[0][1].isspace():
+        kept.pop(0)
+    while kept and kept[-1][1].isspace():
+        kept.pop()
+    mapping: Dict[int, int] = {}
+    for pos, (idx, _ch) in enumerate(kept):
+        if idx is not None:
+            mapping[idx] = pos
+    return "".join(ch for _idx, ch in kept), mapping
+
+
+def _map_span(span: Dict[str, Any], mapping: Dict[int, int],
+              orig_len: int) -> "Optional[Dict[str, Any]]":
+    # Перемапливает спан [s, e) в координаты нового текста по карте: — cm:morevoices:0005
+    s = int(span.get("start_char", 0))
+    e = int(span.get("end_char", 0))
+    t = span.get("time")
+    if e <= s:
+        return None
+    hi = min(e, orig_len)
+    ns = None
+    for i in range(s, hi):
+        if i in mapping:
+            ns = mapping[i]
+            break
+    ne = None
+    for i in range(hi - 1, s - 1, -1):
+        if i in mapping:
+            ne = mapping[i] + 1
+            break
+    if ns is None or ne is None or ne <= ns:
+        return None
+    return {"start_char": ns, "end_char": ne, "time": t}
+
+
+# ---------- comma vs line break: local rule -> server script -> break ----------
+
+_REMOTE_COMMA: Dict[str, Any] = {"fn": None, "rev": None, "started": False,
+                                 "thread": None}
+
+
+def _boundary_word(text: str, from_end: bool) -> str:
+    # Последнее (from_end) или первое слово границы — максимальный сплошной — cm:morevoices:0006
+    runs = _LAT_CYR_RE.findall(safe_str(text))
+    if not runs:
+        return ""
+    return runs[-1] if from_end else runs[0]
+
+
+def _remote_comma_fn() -> "Optional[Any]":
+    # Функция decide_comma из серверного скрипта backvox (канал script_loader — cm:morevoices:0007
+    if not _REMOTE_COMMA["started"]:
+        _REMOTE_COMMA["started"] = True
+        try:
+            _REMOTE_COMMA["stop"] = threading.Event()
+            t = threading.Thread(target=_remote_comma_worker,
+                                 name="lfy-morevoices-comma", daemon=True)
+            _REMOTE_COMMA["thread"] = t  # сильная ссылка: поток не соберёт GC
+            t.start()
+        except Exception:
+            pass
+    return _REMOTE_COMMA["fn"]
+
+
+def _remote_comma_worker() -> None:
+    # Раз в час перечитывает скрипт с сервера. Все ошибки глотаются — — cm:morevoices:0008
+    # 0.5.7: выход по Event при выгрузке (Event.wait просыпается мгновенно;
+    # раньше while True + sleep(3600) — поток переживал хот-апдейт аддона).
+    stop = _REMOTE_COMMA.get("stop")
+    while stop is None or not stop.is_set():
+        try:
+            reg = sys.modules.get('_lyricfy_registry')
+            loader = getattr(reg, "script_loader", None) if reg is not None else None
+            if callable(loader):
+                code = loader("backvox")
+                if code:
+                    ns: Dict[str, Any] = {}
+                    exec(compile(code, "<backvox_comma>", "exec"), ns)
+                    fn = ns.get("decide_comma")
+                    if callable(fn):
+                        _REMOTE_COMMA["fn"] = fn
+                        rev_fn = getattr(reg, "script_rev", None)
+                        _REMOTE_COMMA["rev"] = rev_fn("backvox") if callable(rev_fn) else None
+        except Exception:
+            pass
+        if stop is not None:
+            stop.wait(3600.0)
+        else:
+            time.sleep(3600.0)
+
+
+def _decide_separator(left_text: str, right_text: str) -> str:
+    # Разделитель между двумя соседними группами бэка. Локально уверены — cm:morevoices:0009
+    lw = _boundary_word(left_text, from_end=True)
+    rw = _boundary_word(right_text, from_end=False)
+    if lw and rw:
+        return ", "
+    fn = _remote_comma_fn()
+    if fn is not None:
+        try:
+            d = fn(lw, rw, safe_str(left_text), safe_str(right_text))
+            if d is True:
+                return ", "
+            if d is False:
+                return "\n"
+        except Exception:
+            pass
+    return "\n"
+
+
+# ---------- line analysis: segments, maps, per-group spans ----------
+
+def _analyze_line(line_text: str,
+                  word_spans: "Optional[List[Dict[str, Any]]]" = None
+                  ) -> Dict[str, Any]:
+    """Разбирает строку со скобками на сегменты. Возвращает:
+    main_text       — главный текст без скобок (пробел перед пунктуацией убран)
+    main_spans      — реальные word_spans главной строки (координаты main_text)
+    main_segs       — сегменты main: [{"o","s","e","os","oe","idx"}] (s/e в
+                      исходном тексте, os/oe/idx в координатах main_text)
+    groups          — НЕпустые скобочные группы в порядке чтения:
+                      [{"s","e" (диапазон с скобками в исходном тексте),
+                        "text" (содержимое без скобок), "spans" (реальные
+                        метки группы в координатах text)}]
+    Сегменты (main-прогоны + группы) нумеруются "o" подряд в порядке чтения;
+    пустые группы ("()") сегментом не считаются и бэку не достаются."""
+    text = safe_str(line_text)
+    matches = list(_BRACKET_RE.finditer(text))
+    ranges = [(m.start(), m.end()) for m in matches]
+    spans = [sp for sp in (word_spans or []) if isinstance(sp, dict)]
+
+    # главный текст: символы вне скобок, схлопывание пробелов + пунктуация
+    main_pieces: List[Tuple[int, str]] = []
+    prev = 0
+    for rs, re_ in ranges:
+        main_pieces.extend((i, text[i]) for i in range(prev, rs))
+        prev = re_
+    main_pieces.extend((i, text[i]) for i in range(prev, len(text)))
+    main_text, main_map = _build_mapped_text(main_pieces, collapse=True,
+                                             no_space_before_punct=True)
+
+    # НЕпустые группы в порядке чтения (с картой выживших символов)
+    group_infos: List[Dict[str, Any]] = []
+    for rs, re_ in ranges:
+        g_pieces = [(i, text[i]) for i in range(rs + 1, re_ - 1)]
+        g_text, g_map = _build_mapped_text(g_pieces, collapse=False)
+        if not g_text:
+            continue  # пустая группа — ни бэк-текста, ни сегмента
+        rev = {pos: orig for orig, pos in g_map.items()}
+        g_spans = []
+        for sp in spans:
+            s0 = int(sp.get("start_char", 0))
+            if rs <= s0 < re_:  # спан относится к группе по НАЧАЛЬНОМУ символу
+                mapped = _map_span(sp, g_map, len(text))
+                if mapped:
+                    g_spans.append(mapped)
+        group_infos.append({"s": rs, "e": re_, "text": g_text,
+                            "idx": [rev[p] for p in range(len(g_text))],
+                            "spans": g_spans})
+
+    if not main_text:
+        # Строка ЦЕЛИКОМ из скобок: разреза нет (как в 0.2.0) — содержимое — cm:morevoices:0010
+        parts: List[str] = []
+        segs: List[Dict[str, Any]] = []
+        union_map: Dict[int, int] = {}
+        pos = 0
+        for order, g in enumerate(group_infos):
+            if order:
+                parts.append(" ")
+                pos += 1
+            segs.append({"o": order, "s": g["s"], "e": g["e"],
+                         "os": pos, "oe": pos + len(g["text"]),
+                         "idx": list(g["idx"])})
+            for local_pos, orig in enumerate(g["idx"]):
+                union_map[orig] = pos + local_pos
+            parts.append(g["text"])
+            pos += len(g["text"])
+        all_spans = [m for m in (_map_span(sp, union_map, len(text))
+                                 for sp in spans) if m]
+        return {"main_text": "".join(parts), "main_spans": all_spans,
+                "main_segs": segs, "groups": []}
+
+    # сегменты в порядке чтения: main-прогоны между скобками + группы — cm:morevoices:0011
+    main_segs: List[Dict[str, Any]] = []
+    order = 0
+
+    def _main_seg(s: int, e: int) -> None:
+        nonlocal order
+        idxs = [i for i in range(s, e) if i in main_map]
+        if not idxs:
+            return  # прогон целиком пробельный — сегмента нет
+        main_segs.append({"o": order, "s": s, "e": e,
+                          "os": main_map[idxs[0]],
+                          "oe": main_map[idxs[-1]] + 1,
+                          "idx": idxs})
+        order += 1
+
+    prev = 0
+    for rs, re_ in ranges:
+        if rs > prev:
+            _main_seg(prev, rs)
+        for g in group_infos:  # непустая группа — сегмент в порядке чтения
+            if g["s"] == rs and g["e"] == re_:
+                g["o"] = order
+                order += 1
+                break
+        prev = re_
+    if prev < len(text):
+        _main_seg(prev, len(text))
+
+    main_spans = [m for m in (_map_span(sp, main_map, len(text))
+                              for sp in spans) if m]
+
+    return {"main_text": main_text, "main_spans": main_spans,
+            "main_segs": main_segs, "groups": group_infos}
+
+
+def _light_bracket_spans(runs: "List[Dict[str, Any]]",
+                         segs: "List[Dict[str, Any]]") -> None:
+    # (0.4.4, репорт «скобки бэк-вокала не токенизируются»): спаны групп — cm:morevoices:0012
+    for run in runs:
+        gidx = run["gidx"]
+        sbg = run["spans_by_group"]
+        if not any(sbg.get(j) for j in gidx):
+            continue
+        # разделитель ", " между двумя ПОЛНОСТЬЮ размеченными соседями --
+        # пунктуация едет со своим словом (как в главном тексте)
+        for a_j, b_j in zip(gidx, gidx[1:]):
+            a_spans, b_spans = sbg.get(a_j), sbg.get(b_j)
+            if not a_spans or not b_spans:
+                continue
+            a_last = max(a_spans, key=lambda s: int(s["end_char"]))
+            b_first = min(b_spans, key=lambda s: int(s["start_char"]))
+            if (int(a_last["end_char"]) == int(segs[a_j]["oe"])
+                    and int(b_first["start_char"]) == int(segs[b_j]["os"])):
+                a_last["end_char"] = b_first["start_char"]
+        # открывающая скобка прогона
+        f_spans = sbg.get(gidx[0])
+        if f_spans:
+            f_first = min(f_spans, key=lambda s: int(s["start_char"]))
+            if int(f_first["start_char"]) == int(segs[gidx[0]]["os"]):
+                f_first["start_char"] = run["open"]
+        # закрывающая скобка прогона
+        l_spans = sbg.get(gidx[-1])
+        if l_spans:
+            l_last = max(l_spans, key=lambda s: int(s["end_char"]))
+            if int(l_last["end_char"]) == int(segs[gidx[-1]]["oe"]):
+                l_last["end_char"] = run["close"] + 1
+
+
+def _build_back_line(groups: List[Dict[str, Any]]
+                     ) -> "Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]":
+    """Склеивает группы в ОДИН бэк-текст. Разделители — по _decide_separator:
+    ", " внутри скобочного прогона, "\\n" рвёт прогон (каждая группа хранит
+    свои скобки). Возвращает (back_text, segs, spans): segs — метаданные
+    сегментов групп (os/oe в координатах back_text), spans — реальные метки
+    всех групп, сдвинутые в координаты back_text, в порядке групп. Скобки
+    прогонов и внутренние ", " догоняются к спанам (_light_bracket_spans)."""
+    seps = [_decide_separator(groups[i]["text"], groups[i + 1]["text"])
+            for i in range(len(groups) - 1)]
+    parts: List[str] = []
+    segs: List[Dict[str, Any]] = []
+    all_spans: List[Dict[str, Any]] = []
+    runs: List[Dict[str, Any]] = []
+    pos = 0
+    run_start = 0
+    while run_start < len(groups):
+        if pos:
+            parts.append("\n")
+            pos += 1
+        open_pos = pos
+        parts.append("(")
+        pos += 1
+        run_gidx: List[int] = []
+        spans_by_group: Dict[int, List[Dict[str, Any]]] = {}
+        j = run_start
+        while j < len(groups):
+            if j > run_start:
+                parts.append(", ")
+                pos += 2
+            g = groups[j]
+            run_gidx.append(j)
+            segs.append({"o": g["o"], "s": g["s"], "e": g["e"],
+                         "os": pos, "oe": pos + len(g["text"]),
+                         "idx": list(g["idx"])})
+            g_spans: List[Dict[str, Any]] = []
+            for sp in g["spans"]:
+                shifted = {"start_char": int(sp["start_char"]) + pos,
+                           "end_char": int(sp["end_char"]) + pos,
+                           "time": sp.get("time")}
+                g_spans.append(shifted)
+                all_spans.append(shifted)
+            spans_by_group[j] = g_spans
+            parts.append(g["text"])
+            pos += len(g["text"])
+            j += 1
+            if j < len(groups) and seps[j - 1] == "\n":
+                break
+        close_pos = pos
+        parts.append(")")
+        pos += 1
+        runs.append({"open": open_pos, "close": close_pos,
+                     "gidx": run_gidx, "spans_by_group": spans_by_group})
+        run_start = j
+    _light_bracket_spans(runs, segs)
+    return "".join(parts), segs, all_spans
+
+
+# ---------- duet alignment: голосовая карта (переехала из базы 0.26.14) -----
+
+# База маппит строковые ответы провайдера в LYRIC_ALIGN_LEFT/CENTER/RIGHT
+# (0/1/2). Здесь -- семантические имена, никаких констант базы в аддоне.
+_DUET_ALIGN_ORDER = ("left", "right", "center")
+
+
+def _duet_voice_align_map(voices: List[int],
+                          backing: List[bool]
+                          ) -> "Optional[Dict[int, str]]":
+    """Карта «voice id -> "left"/"right"/"center"». ОСНОВНОЙ вокал (БОЛЬШЕ
+    сольных строк) -- left, вторая партия -- right, при РАВЕНстве -- по
+    порядку первого появления; третий+ голос -- центр. Бэк/хор в раскладке
+    не участвуют. Партия с <2 сольных строк дуэт-режим не открывает (поле
+    0.5.0: TOP «Ride» -- YRC/LYS-партии-флаги у одного вокалиста ставили
+    основной вокал right на весь трек). None -- дуэта нет. Голос без ключа
+    voice в модели == 0. Перенос из базы 0.26.14 (там функция удалена в
+    0.27.19); кейсы-эталоны -- секция 1 _test_duet_align.py."""
+    counts: Dict[int, int] = {}
+    first_at: Dict[int, int] = {}
+    for i, (v, b) in enumerate(zip(voices, backing)):
+        if b:
+            continue
+        counts[v] = counts.get(v, 0) + 1
+        if v not in first_at:
+            first_at[v] = i
+    if len(counts) < 2:
+        return None
+    order = sorted(counts, key=lambda v: (-counts[v], first_at[v]))
+    if counts[order[1]] < 2:
+        return None
+    return {v: _DUET_ALIGN_ORDER[min(i, 2)] for i, v in enumerate(order)}
+
+
+def _mv_align_diag(controller: Any, voices: List[int],
+                   backing: Any, pause: Any, meta: Any, ensemble: Any,
+                   q_index: int, align_map: "Optional[Dict[int, str]]",
+                   would: "Optional[str]") -> None:
+    """0.5.4: одноразовый (на объект _line_voice -- т.е. на сборку экрана)
+    дамп партий при консультации слота для ♪/meta/ансамблевой строки. Поле
+    28.09 («Veronica Fusaro -- Alice (ESC Version)», глиф справа при
+    глобальном лево) нельзя было разобрать снаружи: /search голоса не отдаёт,
+    модель живёт только на телефоне. Дамп называет партийную структуру,
+    построенную карту и сторону, куда строка уехала бы по старому правилу --
+    следующий полевой репорт этого класса приезжает с данными. 0.5.5:
+    ансамблевые строки консультируют слот так же, как ♪/meta."""
+    try:
+        if getattr(controller, "_mv_align_diag_key", None) is voices:
+            return
+        controller._mv_align_diag_key = voices
+        counts: Dict[int, int] = {}
+        for i, v in enumerate(voices):
+            if isinstance(pause, list) and i < len(pause) and pause[i]:
+                continue
+            if isinstance(meta, list) and i < len(meta) and meta[i]:
+                continue
+            if isinstance(ensemble, list) and i < len(ensemble) and ensemble[i]:
+                continue
+            if isinstance(backing, list) and i < len(backing) and backing[i]:
+                continue
+            counts[v] = counts.get(v, 0) + 1
+        dbg = getattr(controller, "_dbg", None)
+        if dbg is None:
+            return
+        pause_idx = [i for i in range(len(voices))
+                     if isinstance(pause, list) and i < len(pause) and pause[i]]
+        meta_idx = [i for i in range(len(voices))
+                    if isinstance(meta, list) and i < len(meta) and meta[i]]
+        ens_idx = [i for i in range(len(voices))
+                   if isinstance(ensemble, list) and i < len(ensemble)
+                   and ensemble[i]]
+        dbg("mv-align",
+            "0.5.5: rows={} parties={} map={} pause={} meta={} ens={} "
+            "q={} v_q={} would={} -> global".format(
+                len(voices), counts, align_map, pause_idx[:4], meta_idx[:4],
+                ens_idx[:4],
+                q_index, voices[q_index] if 0 <= q_index < len(voices) else "?",
+                would),
+            source="LFy_MoreVoices")
+    except Exception:
+        pass
+
+
+def line_align_provider(controller: Any, line_index: int) -> "Optional[str]":
+    """Слот reg.line_align_provider (база 0.27.18+, зовётся в _lyric_align_for
+    первым шагом). Возвращает "left"/"right"/"center" или None (нет мнения --
+    база откатывается к глобальному выравниванию). Тумблер duet_align_enabled
+    читается из хранилища базы (тот же ключ, что рендерится ниже) -- на
+    старых базах слот никто не зовёт, дуэты ведёт сама база, ключ общий,
+    разрыва настроек нет. Данные -- контрактные controller._line_voice /
+    controller._line_backing (+ фильтр ♪/meta по _line_pause/_line_meta,
+    паритет 0.27.13; заполняются базой ДО цикла создания строк, 0.27.14).
+    ♪/meta -- НЕ вокалисты и края партии не занимают никогда (0.5.4: не
+    только из ранжирования, но и в резолве -- всегда глобальное; поле
+    «Alice (ESC Version)»: глиф уезжал на край партии при живой карте).
+    Бэк следует выравниванию СВОЕГО хоста (ближайшая вверх не-бэк/не-♪/
+    не-мета строка); без дуэта вся строка -- глобальное (0.5.2/0.5.3).
+    0.5.5 (поле, Jin «Loser» feat. YENA, источник Unison: Jin=28,
+    Harmony=21, YENA=12): ансамблевая партия («обе вместе»/хор -- база
+    0.27.45 помечает строки тегом `ensemble`, формат-осознанно: YRC-флаг 2,
+    TTML-имена group/Harmony/...; LYS-«duet» вторым певцом и остаётся) --
+    НЕ вокалист, край дуэта не занимает: из ранжирования исключается
+    (иначе Harmony перебивала YENA по числу строк и брала right, YENA
+    уезжала в центр), а сами строки сажаются в ЦЕНТР -- конвенция Apple
+    Music для линий «поют оба». Без живой карты -- глобальное. Бэк под
+    ансамблевым хостом -- тоже центр. Любая ошибка -- None (безопасная
+    деградация)."""
+    try:
+        if controller is None:
+            return None
+        if not _duet_align_enabled_cached():
+            return None
+        voices = getattr(controller, "_line_voice", None)
+        backing = getattr(controller, "_line_backing", None)
+        if not isinstance(voices, list) or not voices:
+            return None
+        if not isinstance(line_index, int) or not (0 <= line_index < len(voices)):
+            return None
+        # 0.27.13 (перенос из базы): ♪-маркеры брейков и мета-строки -- не — cm:morevoices:0013
+        pause = getattr(controller, "_line_pause", None)
+        meta = getattr(controller, "_line_meta", None)
+        # 0.5.5: ансамблевые строки из базы 0.27.45+ (`_line_ensemble`); на — cm:morevoices:0019
+        ensemble = getattr(controller, "_line_ensemble", None)
+        is_pause_row = (isinstance(pause, list) and line_index < len(pause)
+                        and bool(pause[line_index]))
+        is_meta_row = (isinstance(meta, list) and line_index < len(meta)
+                       and bool(meta[line_index]))
+        is_ens_row = (isinstance(ensemble, list) and line_index < len(ensemble)
+                      and bool(ensemble[line_index]))
+        # 0.5.6 (поле 17.10, фриз «Мельницы» AF): слот зовётся на КАЖДЫЙ
+        # пивот строки, а карта строилась O(N) заново. База списки голосов
+        # не мутирует -- только подменяет целиком при сборке экрана, поэтому
+        # карта запоминается по идентичности самих списков.
+        memo = getattr(controller, "_mv_align_memo", None)
+        if (memo is not None and memo[0] is voices and memo[1] is backing
+                and memo[2] is pause and memo[3] is meta and memo[4] is ensemble
+                and memo[5] == len(voices)):
+            align_map = memo[6]
+        else:
+            solo_v: List[int] = []
+            solo_b: List[bool] = []
+            for i, v in enumerate(voices):
+                if isinstance(pause, list) and i < len(pause) and pause[i]:
+                    continue
+                if isinstance(meta, list) and i < len(meta) and meta[i]:
+                    continue
+                if isinstance(ensemble, list) and i < len(ensemble) and ensemble[i]:
+                    continue
+                solo_v.append(v)
+                solo_b.append(bool(backing[i])
+                              if isinstance(backing, list) and i < len(backing)
+                              else False)
+            # 0.5.2 (поле: «сломано выравнивание бэк-вокала»): карта СНАЧАЛА --
+            # без дуэта всё по глобальному, включая бэк.
+            align_map = _duet_voice_align_map(solo_v, solo_b)
+            try:
+                controller._mv_align_memo = (voices, backing, pause, meta, ensemble,
+                                             len(voices), align_map)
+            except Exception:
+                pass
+        if is_pause_row or is_meta_row or is_ens_row:
+            # 0.5.4 (поле: «Veronica Fusaro -- Alice (ESC Version)», ♪-глиф — cm:morevoices:0014
+            _mv_align_diag(controller, voices, backing, pause, meta,
+                           ensemble, line_index, align_map,
+                           align_map.get(voices[line_index])
+                           if align_map else None)
+            if is_pause_row or is_meta_row:
+                return None
+            # ансамбль при живой карте -- центр; без дуэта -- глобальное
+            return "center" if align_map else None
+        if not align_map:
+            return None
+        if isinstance(backing, list) and line_index < len(backing) \
+                and backing[line_index]:
+            # 0.5.3 (поле, Jin «Loser»: бэк должен сидеть НА ОДНОМ КРАЮ со — cm:morevoices:0015
+            for j in range(line_index - 1, -1, -1):
+                if isinstance(pause, list) and j < len(pause) and pause[j]:
+                    continue
+                if isinstance(meta, list) and j < len(meta) and meta[j]:
+                    continue
+                if isinstance(backing, list) and j < len(backing) and backing[j]:
+                    continue
+                if isinstance(ensemble, list) and j < len(ensemble) \
+                        and ensemble[j]:
+                    return "center" if align_map else None
+                return align_map.get(voices[j])
+            return None
+        return align_map.get(voices[line_index])
+    except Exception:
+        return None
+
+
+# ---------- transform entry point ----------
+
+def transform_lines(lines: "List[Dict[str, Any]]", duration: float = 0.0
+                    ) -> "Optional[List[Dict[str, Any]]]":
+    """Точка входа, публикуемая в реестр как line_text_transform. Возвращает
+    None, если ни одна строка не изменилась (база тогда просто использует
+    исходный список -- не создаём лишний объект без нужды)."""
+    if not lines:
+        return None
+    out: List[Dict[str, Any]] = []
+    changed = False
+    for line_idx, item in enumerate(lines):
+        # 0.4.3: мета-строка базы 0.26.0 («Название + Автор») не режется -- — cm:morevoices:0016
+        if not isinstance(item, dict) or item.get("pause") or item.get("meta"):
+            out.append(item)
+            continue
+        if item.get("voice"):
+            # Голосовая строка из нативной модели (voice>0): это уже — cm:morevoices:0017
+            out.append(item)
+            continue
+        text = safe_str(item.get("text"))
+        if not _BRACKET_RE.search(text):
+            out.append(item)
+            continue
+
+        if not _base_bool_setting("remove_arc_brackets", True):
+            # Тумблер "Удалять дуговые скобки" выключен — не трогаем строку.
+            out.append(item)
+            continue
+
+        changed = True
+        raw_spans = item.get("word_spans")
+        spans = raw_spans if isinstance(raw_spans, list) else None
+        info = _analyze_line(text, spans)
+        total_segs = len(info["main_segs"]) + len(info["groups"])
+
+        main_item = dict(item)
+        main_item["text"] = info["main_text"]
+        if spans is not None:
+            if info["main_spans"]:
+                main_item["word_spans"] = info["main_spans"]
+            else:
+                main_item.pop("word_spans", None)
+        if total_segs >= 2:
+            main_item["lfy_bx"] = {"gid": "bx{}".format(line_idx),
+                                   "t": text, "n": total_segs,
+                                   "segs": info["main_segs"]}
+        out.append(main_item)
+
+        if not info["groups"]:
+            continue  # скобки были, но содержимое пустое — бэк-строки нет
+
+        back_text, back_segs, back_spans = _build_back_line(info["groups"])
+        back_item: Dict[str, Any] = {
+            "time": item.get("time"),
+            "text": back_text,
+            "backing": True,
+        }
+        if back_spans:
+            back_item["word_spans"] = back_spans
+        if total_segs >= 2:
+            back_item["lfy_bx"] = {"gid": "bx{}".format(line_idx),
+                                   "t": text, "n": total_segs,
+                                   "segs": back_segs}
+        out.append(back_item)
+
+    return out if changed else None
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+
+class Plugin(BasePlugin):
+    def on_plugin_load(self) -> None:
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        # 0.5.7: останавливаем фоновый воркер серверного скрипта запятой
+        # (Event.wait просыпается мгновенно) — раньше поток переживал
+        # выгрузку/хот-апдейт (утечка потока; аудит small-addons 08.11).
+        try:
+            stop = _REMOTE_COMMA.get("stop")
+            if stop is not None:
+                stop.set()
+            _REMOTE_COMMA["thread"] = None
+            _REMOTE_COMMA["started"] = False
+        except Exception:
+            pass
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        import types
+        if '_lyricfy_registry' not in sys.modules:
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy MoreVoices: registry API_VERSION={} is not the 1.0 "
+                     "this build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+
+        # НЕ трогаем слот, если там уже что-то ЧУЖОЕ (не наше) -- два — cm:morevoices:0018
+        existing_transform = getattr(reg, "line_text_transform", None)
+        if existing_transform is not None and existing_transform is not transform_lines:
+            self.log("LFy MoreVoices: reg.line_text_transform уже занят другим "
+                     "обработчиком -- не регистрируюсь поверх.")
+        else:
+            reg.line_text_transform = transform_lines
+
+        existing_align = getattr(reg, "line_align_provider", None)
+        if existing_align is not None and existing_align is not line_align_provider:
+            self.log("LFy MoreVoices: reg.line_align_provider уже занят другим "
+                     "обработчиком -- не регистрируюсь поверх.")
+        else:
+            reg.line_align_provider = line_align_provider
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+
+        self.log("LFy MoreVoices v{} registered with LyricFy registry "
+                 "(API_VERSION={})".format(__version__, reg.API_VERSION))
+
+    def _unregister_from_lyricfy(self) -> None:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "line_text_transform", None) is transform_lines:
+            reg.line_text_transform = None
+        if getattr(reg, "line_align_provider", None) is line_align_provider:
+            reg.line_align_provider = None
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy MoreVoices unregistered from LyricFy registry")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()
+
+
+def _create_settings_items() -> "List[Any]":
+    try:
+        from ui.settings import Header, Input, Switch, Text
+    except Exception:
+        return []
+    reg = sys.modules.get('_lyricfy_registry')
+    found = reg is not None and \
+        getattr(reg, "line_text_transform", None) is transform_lines
+    align_found = reg is not None and \
+        getattr(reg, "line_align_provider", None) is line_align_provider
+    if found and align_found:
+        status = ("LyricFy найден: скобки и дуэт-слот зарегистрированы. "
+                  "Дуэт-слот действует на базе 0.27.18+; на более старых "
+                  "дуэты ведёт сама LyricFy по тому же тумблеру ниже.")
+    elif found:
+        status = ("LyricFy найден, разрезание по скобкам зарегистрировано; "
+                  "дуэт-слот занят другим обработчиком.")
+    else:
+        status = "LyricFy не найден (не установлен или ещё не загрузился)."
+    return [
+        Header(text="LFy MoreVoices"),
+        Text(text=status, icon="msg_info"),
+        Text(
+            text="Этот аддон владеет бэк/голосовыми фишками LyricFy: вынос "
+                 "текста в скобках в бэк-строку, выравнивание дуэтов по "
+                 "голосам и все настройки бэк-вокала (ниже). Приглушение, "
+                 "масштаб и тайминговые механики бэк-строк считаются базой "
+                 "по значениям этих ключей.",
+            icon="msg_info",
+        ),
+        Header(text="Скобки"),
+        Switch(
+            key="remove_arc_brackets",
+            text="Удалять дуговые скобки",
+            default=True,
+            subtext=("Удаляет текст в круглых () и квадратных [] скобках из главной "
+                     "строки и выносит его в отдельную бэк-вокальную строку. "
+                     "Выключено — строки сразу остаются как в LRC."),
+            icon="msg_edit",
+        ),
+        Header(text="Дуэты"),
+        Switch(
+            key="duet_align_enabled",
+            text="Выравнивание дуэтов по голосам",
+            default=True,
+            subtext=("На треках с дуэтом глобальное выравнивание "
+                     "игнорируется: первый вокалист (группа) — слева, "
+                     "второй — справа, дуэт/хор (одновременный вокал, "
+                     "бэк-строки) — по центру. Кто «первый», а кто "
+                     "«второй», определяется порядком первого "
+                     "выступления голоса в треке. На треке без дуэта "
+                     "тумблер ни на что не влияет. Применяется при "
+                     "переоткрытии текста."),
+            icon="msg_text",
+        ),
+        Header(text="Бэк-вокал"),
+        Switch(
+            key="backing_vocal_enabled",
+            text="Бэк-вокал для строк с одинаковым таймингом",
+            default=False,
+            subtext=("Если у соседних строк ТОЧНО совпадающий (или обратный) тайминг — "
+                     "показывать более раннюю из них приглушённой (размер и прозрачность — "
+                     "настройки ниже). Влияет только на АВТООПРЕДЕЛЕНИЕ по таймингу: "
+                     "явный бэк от аддонов (LFy MoreVoices) и из нативной модели "
+                     "приглушается всегда, независимо от этого тумблера. Выключено по умолчанию."),
+            icon="msg_mute",
+        ),
+        Input(
+            key="backing_vocal_blend_pct",
+            text="Приглушение бэк-вокала (%)",
+            default="45",
+            subtext=("1–99. Процент влияния между прозрачностью неактивных строк (0-точка) и "
+                     "активной (100-точка); границы не достигаются — бэк-строка никогда не "
+                     "сливается ни с активной, ни с неактивной. Применяется к явному бэку "
+                     "(аддоны/модель) всегда, к автоопределённому по таймингу — когда тумблер "
+                     "выше включён. По умолчанию 45."),
+            icon="msg_mute",
+        ),
+        Switch(
+            key="backing_scale_influence_enabled",
+            text="Влияние масштаба неактивных строк на бэк-вокал",
+            default=True,
+            subtext=("ВЫКЛЮЧЕНО: масштаб бэк-строки регулируется между минимумом 18pt и "
+                     "размером активной строки. ВКЛЮЧЕНО: между масштабом неактивных строк "
+                     "и масштабом активной. Точку между якорями задаёт коэффициент ниже. "
+                     "По умолчанию включено."),
+            icon="msg_mute",
+        ),
+        Input(
+            key="backing_scale_blend_pct",
+            text="Коэффициент масштаба бэк-вокала (%)",
+            default="50",
+            subtext=("0–100. Где между якорями сидит масштаб бэк-строки: какие якоря — "
+                     "зависит от тумблера выше (неактивные↔активная или 18pt↔активная). "
+                     "50 (по умолчанию) — прежняя середина. Применяется при смене активной "
+                     "строки."),
+            icon="msg_mute",
+        ),
+        Text(
+            text="Текст в круглых () и квадратных [] скобках внутри строки "
+                 "выносится в одну бэк-вокальную строку с тем же временем, что "
+                 "и основная (флаг backing: компактный отступ и приглушение). "
+                 "Группы склеиваются: латиница/кириллица через запятую "
+                 "\"(Whoa, oh)\", иероглифы и неясные случаи — переносом строки "
+                 "(правила остальных языков дозагружаются с сервера). Пословные "
+                 "метки <мм:сс> внутри скобок дают бэк-строке настоящий karaoke "
+                 "по своим временам; метки главного текста перемапливаются на "
+                 "укороченную строку. LFy Predict 1.6.0+ по метаданным сегментов "
+                 "поёт бэк в своих слотах строки, а не синхронно с ней.",
+            icon="msg_info",
+        ),
+    ]

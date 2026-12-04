@@ -1,0 +1,3604 @@
+###################
+# LFy Predict — предсказание пословных таймингов для LyricFy (Universal Vocal
+# Timing Engine, prediction v2). Подключается ТОЛЬКО через
+# sys.modules['_lyricfy_registry'], не импортирует LyricFy напрямую.
+#
+# ТЕКУЩАЯ ВЕРСИЯ (1.15.0):
+# - ПОРТ из Lite 1.6.8 (аудит predict-family 08.11, дрейф 12 функций закрыт):
+#   E1 -- окно строки по СВОЕМУ концу (TTML 'end', кэп max(6, n*3) с);
+#   E2 -- концевая скобочная группа >= 20% звуков поёт отдельной фразой,
+#   владеющей хвостом окна (зазор PRED_BACK_TAIL_GAP);
+#   Вариант А -- непомеченный повтор едет по РАСКЛАДКЕ помеченного
+#   (_layout_fingerprint/_transfer_layout, тумблер PRED_REPEAT_LAYOUT_TRANSFER);
+#   _span_show -- подмена паузы переехала из слота ВНУТРЬ движка (E5 15%,
+#   E4 прицел выключен). TTML-бенч 244 -> 237 мс; счётчик transferred= в логе.
+# - Пакетная чистка: токенизатор перегенерирован из vps_search_server
+#   (_sync_tokenizer_into_plugin.py, SYNC RULE), мёртвые TOKENIZER_REV-блоки
+#   удалены; ownership-гард на del predict_addon_version.
+# История версий -- FIELD_LOG.md; контракт -- reference.md.
+###################
+__id__ = "lfy_predict"
+__name__ = "LFy Predict"
+__description__ = "Аддон LyricFy: предсказание пословных таймингов подсветки, когда реальных меток <мм:сс> в .lrc нет (Universal Vocal Timing Engine v2). Без LyricFy бесполезен; без него база показывает только реальные word-метки."
+__author__ = "@mrtwentis"
+__version__ = "1.15.0"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import re
+import unicodedata
+import sys
+import time
+from bisect import bisect_left
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from base_plugin import BasePlugin
+
+try:
+    from ui.settings import Header, Divider, Input, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+try:
+    from ui.bulletin import BulletinHelper
+    BULLETIN_AVAILABLE = True
+except Exception:
+    BULLETIN_AVAILABLE = False
+
+
+# ---------- duplicated from LyricFy base (can't import across plugin files) ----------
+
+def safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def float_safe(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(str(value).replace(",", ".").strip())
+    except Exception:
+        return default
+
+
+def clamp_int(value: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(value)
+    except Exception:
+        value = minimum
+    return max(minimum, min(maximum, value))
+
+
+def setting_int(plugin: Any, key: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        raw = plugin.get_setting(key, str(default)) if plugin else str(default)
+        return clamp_int(int(float(str(raw).replace(',', '.').strip())), minimum, maximum)
+    except Exception:
+        return clamp_int(default, minimum, maximum)
+
+
+# ---------- constants ----------
+# 1.14.0: ручные настройки паузы/кривой (vocal_max_pause_pct /
+# vocal_sound_curve_pct) УДАЛЕНЫ -- движок решает сам. Калибровка 19.09
+# end-to-end по корпусу word-LRC с VPS (30 треков, 10303 слов): occupancy
+# по ГЛОБАЛЬНОЙ оценке сек/звук вместо блочного P10 + линейная пауза.
+# Подбор сеткой (c, k, степень): плато MAE 0.408-0.412 -- формула устойчива;
+# статус-кво 1.13 (P10-occupancy) = 0.424, константная модель n*tau = 0.526.
+PRED_GLOBAL_SOUND_SEC = 0.30    # глобальная оценка сек/звук для occupancy
+PRED_PAUSE_COEF = 0.6           # доля СВОБОДНОЙ части окна (x), уходящая в паузу
+# Распределение звуков внутри пения -- прежняя вогнутая кривая, степень — cm:predict:0001
+PRED_CURVE_POWER = 0.5
+
+# ---- Prediction v2.0/v2.1 (prediction_v2.md) ----
+PRED_BLOCK_GAP_SEC = 2.5        # гэп-граница блоков (муз. паузы тоже рвут блок)
+PRED_MIN_BLOCK_LINES = 4        # блок короче -- статистика уровня трека
+PRED_MIN_SOUND_SEC = 0.07       # жёсткий пол длительности звука (70 мс)
+
+# Вариант А структурных пауз (Lite 1.6.8 -> Predict 1.15.0): перенос раскладки — cm:predict:0115
+PRED_REPEAT_LAYOUT_TRANSFER = True
+# Бэк-вокал E2 (Lite 1.6.6): концевая скобочная группа >= 20% звуков поют
+# отдельной фразой, владеющей хвостом окна.
+PRED_BACK_TAIL_SHARE_MIN = 0.2
+PRED_BACK_TAIL_GAP = 0.15
+# Окно по концу строки (E1, TTML 'end'): 0 -- поведение до 1.6.5 (окно всегда
+# до старта следующей строки).
+PRED_USE_LINE_END = True
+# E4+E5 (рендер-срез спана): прицел на гласную ВЫКЛЮЧЕН (frac=0), микропауза — cm:predict:0116
+PRED_VOWEL_LEAD_FRAC = 0.0
+PRED_VOWEL_LEAD_MAX = 0.09
+PRED_SOUND_GAP_SHARE = 0.15
+PRED_JOIN_MAX_BORROW_SHARE = 0.5   # заимствование <= 50% окна следующей строки
+PRED_JOIN_TAIL_BOOST = 2.0      # концентрация добавочного времени в хвосте
+PRED_OPAQUE_DIGIT_MIN_LEN = 5
+PRED_REPEAT_MIN_GROUP = 2       # v2.1: повтор = >=2 строк с одинаковым нормализованным текстом
+PRED_EVAL_TOLERANCE_MS = 150.0  # порог "в пределах слышимости" для eval
+
+# v2.2 рифмы (prediction_v2.md, разделы 3-6; аудит п.6 -- слабый сигнал с — cm:predict:0002
+PRED_RHYME_MIN_GROUP = 2          # рифма обязана образовывать пару (раздел 3 плана)
+PRED_RHYME_RATE_TOLERANCE = 0.30  # допуск темпа члена от медианы/якоря группы (30%)
+
+# Бэк-вокал (задача 1 пакета поддержки бэк-вокала, 1.5.0): порог переполнения — cm:predict:0003
+PRED_BX_PAUSE_BASE_W = 1.0
+PRED_BX_PAUSE_PUNCT_W = 2.0
+PRED_BX_PAUSE_CENTER_W = 3.0
+# Минимальная доля окна, резервируемая под межсегментные паузы: скобочное — cm:predict:0004
+PRED_BX_PAUSE_SHARE = 0.15
+_BX_PAUSE_PUNCT = set(",.!?;:\u3001\u3002\uFF0C\uFF0E\uFF1F\uFF01\uFF1B\u2026\u2014\u2013")
+
+
+def _dbg_log(line: str) -> None:
+    # Тонкая обёртка над reg.debug_log (контракт: WRITE-сторона лога для — cm:predict:0005
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "debug_log", None) if reg is not None else None
+        if fn is not None:
+            fn("predict", line, source=__name__)
+            return
+    except Exception:
+        pass
+    try:
+        print("[LFy Predict] " + line)
+    except Exception:
+        pass
+
+
+# Legacy-эвристика v1 (порт телефонного токенизатора). Используется как — cm:predict:0013
+# ===========================================================================
+# Токенизатор v2 -- ЕДИНЫЙ движок с сервером (SYNC RULE восстановлена, v5).
+# Источник истины: vps_search_server/tokenizer.py (TOKENIZER_REV ниже).
+# Скрипт vps_search_server/scripts/predict/predict_tokenizer.py -- ДОСЛОВНАЯ
+# копия того же файла (телефон качает и exec'ает через LFy VPS script_loader).
+# Менять алгоритм ТОЛЬКО в tokenizer.py, затем: (а) переложить файл в
+# scripts/predict/predict_tokenizer.py и на сервер, (б) перегенерить эту
+# врезку скриптом _sync_tokenizer_into_plugin.py.
+# Адаптации врезки против серверного файла (единственные допустимые отличия):
+#   1) safe_str не дублируется (общий, определён выше по файлу аддона);
+#   2) OPAQUE_DIGIT_MIN_LEN переименован в PRED_OPAQUE_DIGIT_MIN_LEN
+#      (определён в блоке констант аддона выше);
+#   3) эта шапка вместо серверной.
+# На телефоне uroman/cmudict/lingua недоступны -> try/except при импорте
+# деградирует конвейер до legacy-эвристики v1 (сохранена внутри движка
+# целиком) + фиксы v2-v5: тираж цифр ищется regex-поиском ВНУТРИ сегмента
+# ("1-800," не выбрасывается), таблицы звуков цифр берутся по языку строки,
+# язык строки -- detect_line_lang по письму (v5: lingua-уточнение латиницы/
+# кириллицы на сервере, на телефоне деградирует до письма). Порядок спанов
+# в аддоне (см. _line_spans_for): тумблер predict_remote_tokenizer_enabled
+# ВКЛ -- VPS-кэш (полный rev 5) -> дата-пак слогов (predict_syllables,
+# pyphen EN/RU, работает даже без сети) -> remote-скрипт (на телефоне всегда
+# деградирован -- uroman в Chaquopy нет) -> эта врезка; тумблер ВЫКЛ (по
+# умолчанию) -- пак -> врезка, prewarm-батч аддон не запрашивает.
+# ===========================================================================
+
+TOKENIZER_REV = 8
+
+
+# Legacy-эвристика v1 (порт телефонного токенизатора). Используется как
+_VOWELS = frozenset(
+    "аеёиоуыэюяАЕЁИОУЫЭЮЯaeiouyAEIOUY"
+    # Латиница с диакритикой -- французский/испанский/немецкий/португальский/
+    "áàâäãåāÁÀÂÄÃÅĀéèêëēÉÈÊËĒíìîïīÍÌÎÏĪóòôöõøōÓÒÔÖÕØŌúùûüūÚÙÛÜŪýÿÝŸœÆæ"
+)
+_DIAERESIS_BREAKS = frozenset("ïëüÏËÜ")
+_WORD_RE = re.compile(r"&|[^\s&]+", re.UNICODE)
+
+_ED_SYLLABIC_BEFORE = frozenset("td")
+_ES_SYLLABIC_BEFORE = frozenset("szx")
+_ES_SYLLABIC_DIGRAPHS = ("ch", "sh")
+
+
+def _suffix_silent_e_index(word: str) -> Optional[int]:
+    if len(word) < 3:
+        return None
+    lower = word.lower()
+    if lower.endswith("ed"):
+        if lower[-3] in _ED_SYLLABIC_BEFORE:
+            return None
+        return len(word) - 2
+    if lower.endswith("es"):
+        if lower[-3] in _ES_SYLLABIC_BEFORE:
+            return None
+        if len(word) >= 4 and lower[-4:-2] in _ES_SYLLABIC_DIGRAPHS:
+            return None
+        return len(word) - 2
+    return None
+
+
+_CONSONANT_INITIAL_SUFFIXES = ("fully", "ful", "less", "ment", "ness", "ly", "some", "ty", "ward", "wise")
+
+
+def _consonant_suffix_silent_e_index(segment: str) -> Optional[int]:
+    lower = segment.lower()
+    for suffix in _CONSONANT_INITIAL_SUFFIXES:
+        if lower.endswith(suffix) and len(segment) > len(suffix):
+            root = segment[: -len(suffix)]
+            if len(root) >= 2 and root[-1] in ("e", "E") and root[-2] not in _VOWELS:
+                return len(root) - 1
+    return None
+
+
+_LEGAL_ENGLISH_CONSONANT_CLUSTERS = frozenset([
+    "bl", "br", "cl", "cr", "dr", "dw", "fl", "fr", "gl", "gr", "pl", "pr",
+    "sc", "sk", "sl", "sm", "sn", "sp", "sq", "st", "sw", "tr", "tw", "wr",
+    "ch", "sh", "th", "ph", "wh", "gh", "ck", "qu", "kn", "gn", "pn", "ps",
+    "ct", "ft", "ld", "lf", "lk", "lm", "lp", "ls", "lt", "lb", "lch", "lge",
+    "mp", "nd", "nk", "nt", "ng", "nx", "nch",
+    "pt", "rd", "rf", "rk", "rl", "rm", "rn", "rp", "rs", "rt", "rch", "rge",
+    "ts", "xt", "wn", "ln",
+])
+_LEGAL_ENGLISH_ONSET_CLUSTERS_3 = frozenset(["scr", "spl", "spr", "str", "shr", "thr", "chr", "phr", "squ"])
+_LEGAL_ONSET_CLUSTERS_2 = frozenset([
+    "bl", "br", "cl", "cr", "dr", "dw", "fl", "fr", "gl", "gr", "pl", "pr",
+    "sc", "sk", "sl", "sm", "sn", "sp", "sq", "st", "sw", "tr", "tw", "wr",
+    "ch", "sh", "th", "ph", "wh", "gh", "qu", "kn", "gn", "pn", "ps",
+])
+
+
+def _is_legal_consonant_pair(pair: str) -> bool:
+    p = pair.lower()
+    if len(p) == 2 and p[0] == p[1]:
+        return True
+    return p in _LEGAL_ENGLISH_CONSONANT_CLUSTERS
+
+
+def _is_legal_onset_cluster(pair: str) -> bool:
+    return pair.lower() in _LEGAL_ONSET_CLUSTERS_2
+
+
+def _raw_vowel_letter_clusters(word: str) -> List[List[int]]:
+    positions = [i for i, ch in enumerate(word) if ch in _VOWELS]
+    if not positions:
+        return []
+    clusters = [[positions[0]]]
+    for p in positions[1:]:
+        if p == clusters[-1][-1] + 1:
+            clusters[-1].append(p)
+        else:
+            clusters.append([p])
+    return clusters
+
+
+def _looks_like_spelled_abbreviation(word: str) -> bool:
+    if any(ch.islower() for ch in word):
+        return False
+    clusters = _raw_vowel_letter_clusters(word)
+    if len(clusters) != 1:
+        return False
+    cluster = clusters[0]
+    letters_idx = [i for i, ch in enumerate(word) if ch.isalpha()]
+    if not letters_idx:
+        return False
+    letters = "".join(word[i] for i in letters_idx)
+    pos_map = {orig: li for li, orig in enumerate(letters_idx)}
+    if cluster[0] not in pos_map or cluster[-1] not in pos_map:
+        return False
+    li_start = pos_map[cluster[0]]
+    li_end = pos_map[cluster[-1]]
+    before_run_len = li_start
+    after_run_len = len(letters) - (li_end + 1)
+    before = letters[0:li_start] if before_run_len == 2 else ""
+    after = letters[li_end + 1:] if after_run_len == 2 else ""
+    for pair in (before, after):
+        if len(pair) == 2 and not _is_legal_consonant_pair(pair):
+            return True
+    return False
+
+
+def _is_y_word_initial_consonant(word: str, i: int) -> bool:
+    if word[i] not in ("y", "Y"):
+        return False
+    is_run_start = (i == 0) or (not word[i - 1].isalpha())
+    if not is_run_start:
+        return False
+    return i + 1 < len(word) and word[i + 1] in _VOWELS
+
+
+def _segment_silenced_vowel_positions(word: str) -> Set[int]:
+    silenced: Set[int] = set()
+    i, n = 0, len(word)
+    while i < n:
+        if not word[i].isalpha():
+            i += 1
+            continue
+        j = i
+        while j < n and word[j].isalpha():
+            j += 1
+        segment = word[i:j]
+        is_contraction_suffix = i > 0 and word[i - 1] in ("'", "’")
+        raw_vowel_count = sum(
+            1 for k, ch in enumerate(segment)
+            if ch in _VOWELS and not _is_y_word_initial_consonant(segment, k)
+        )
+        candidate: Optional[int] = None
+        if (
+            len(segment) >= 2
+            and segment[-1] in ("e", "E")
+            and segment[-2] not in _VOWELS
+            and (len(segment) > 2 or is_contraction_suffix)
+        ):
+            candidate = len(segment) - 1
+        else:
+            suffix_idx = _suffix_silent_e_index(segment)
+            if suffix_idx is not None:
+                candidate = suffix_idx
+            else:
+                consonant_suffix_idx = _consonant_suffix_silent_e_index(segment)
+                if consonant_suffix_idx is not None:
+                    candidate = consonant_suffix_idx
+        if candidate is not None and (raw_vowel_count > 1 or is_contraction_suffix):
+            silenced.add(i + candidate)
+        i = j
+    return silenced
+
+
+def _effective_is_vowel(word: str, i: int, silenced: Set[int]) -> bool:
+    if i in silenced:
+        return False
+    if word[i] not in _VOWELS:
+        return False
+    if _is_y_word_initial_consonant(word, i):
+        return False
+    return True
+
+
+def _vowel_cluster_ranges(word: str) -> List[Tuple[int, int]]:
+    silenced = _segment_silenced_vowel_positions(word)
+    ranges: List[Tuple[int, int]] = []
+    i, n = 0, len(word)
+    while i < n:
+        if _effective_is_vowel(word, i, silenced):
+            starts_with_y = word[i] in ("y", "Y")
+            j = i + 1
+            if not starts_with_y:
+                while (
+                    j < n
+                    and _effective_is_vowel(word, j, silenced)
+                    and word[j] not in _DIAERESIS_BREAKS
+                    and word[j - 1] not in _DIAERESIS_BREAKS
+                ):
+                    is_y = word[j] in ("y", "Y")
+                    j += 1
+                    if is_y:
+                        break
+            ranges.append((i, j))
+            i = j
+        else:
+            i += 1
+    return ranges
+
+
+def _intervocalic_split_point(word: str, between_start: int, between_end: int) -> int:
+    seg = word[between_start:between_end]
+    if not seg:
+        return between_start
+    last_non_letter = -1
+    for k, ch in enumerate(seg):
+        if not ch.isalpha():
+            last_non_letter = k
+    if last_non_letter >= 0:
+        return between_start + last_non_letter + 1
+    if len(seg) >= 3 and seg[-3:].lower() in _LEGAL_ENGLISH_ONSET_CLUSTERS_3:
+        return between_end - 3
+    if len(seg) >= 2 and _is_legal_onset_cluster(seg[-2:]):
+        return between_end - 2
+    return between_end - 1
+
+
+def _no_vowel_word_spans(word: str) -> List[Tuple[int, int]]:
+    n = len(word)
+    segments: List[Tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if word[i].isalpha():
+            j = i
+            while j < n and word[j].isalpha():
+                j += 1
+            segments.append((i, j))
+            i = j
+        else:
+            i += 1
+    if not segments:
+        return [(0, n)]
+    spans: List[Tuple[int, int]] = []
+    cursor = 0
+    for seg_idx, (seg_start, seg_end) in enumerate(segments):
+        seg_len = seg_end - seg_start
+        count = max(1, seg_len - 1)
+        next_boundary = segments[seg_idx + 1][0] if seg_idx + 1 < len(segments) else n
+        cut_points = [seg_start + round(seg_len * k / count) for k in range(1, count)]
+        piece_start = cursor
+        for cut in cut_points:
+            spans.append((piece_start, cut))
+            piece_start = cut
+        spans.append((piece_start, next_boundary))
+        cursor = next_boundary
+    return spans
+
+
+def _is_hyphen_spelled_letters(word: str) -> bool:
+    parts = word.split("-")
+    if len(parts) < 2:
+        return False
+    return all(len(p) == 1 and p.isalpha() for p in parts)
+
+
+def _word_syllable_spans(word: str) -> List[Tuple[int, int]]:
+    if _looks_like_spelled_abbreviation(word) or _is_hyphen_spelled_letters(word):
+        starts = [i for i, ch in enumerate(word) if ch.isalpha()]
+        boundaries = [0] + starts[1:] + [len(word)]
+        return [(boundaries[i], boundaries[i + 1]) for i in range(len(starts))]
+    ranges = _vowel_cluster_ranges(word)
+    if not ranges:
+        return _no_vowel_word_spans(word)
+    spans: List[Tuple[int, int]] = []
+    span_start = 0
+    for idx in range(len(ranges)):
+        if idx + 1 < len(ranges):
+            split = _intervocalic_split_point(word, ranges[idx][1], ranges[idx + 1][0])
+        else:
+            split = len(word)
+        spans.append((span_start, split))
+        span_start = split
+    return spans
+
+
+def _is_cjk_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x3040 <= cp <= 0x309F  # хирагана
+        or 0x30A0 <= cp <= 0x30FF  # катакана
+        or 0x4E00 <= cp <= 0x9FFF  # иероглифы CJK, основной блок
+        or 0x3400 <= cp <= 0x4DBF  # иероглифы CJK, расширение A
+        or 0xF900 <= cp <= 0xFAFF  # иероглифы CJK, совместимость
+        or 0xAC00 <= cp <= 0xD7A3  # хангыль, слоговые блоки
+        or 0x1100 <= cp <= 0x11FF  # хангыль джамо
+        or 0x3130 <= cp <= 0x318F  # хангыль, совместимость
+    )
+
+
+def _is_cyrillic_char(ch: str) -> bool:
+    return 0x0400 <= ord(ch) <= 0x04FF
+
+
+def _line_is_russian_dominant(text: str) -> bool:
+    cyr = sum(1 for ch in text if _is_cyrillic_char(ch))
+    lat = sum(1 for ch in text if ch.isalpha() and ch.isascii())
+    return cyr > lat
+
+
+_DIGIT_SOUNDS_EN = {"0": 2, "1": 1, "2": 1, "3": 1, "4": 1, "5": 1, "6": 1, "7": 2, "8": 1, "9": 1, "10": 1}
+_DIGIT_SOUNDS_RU = {"0": 1, "1": 2, "2": 1, "3": 1, "4": 3, "5": 1, "6": 1, "7": 1, "8": 2, "9": 2, "10": 2}
+_ORDINAL_SOUNDS_EN = {"1": 1, "2": 2, "3": 1, "4": 1, "5": 1, "6": 1, "7": 2, "8": 1, "9": 1, "10": 1}
+_ORDINAL_SOUNDS_RU = {"1": 2, "2": 2, "3": 2, "4": 3, "5": 2, "6": 2, "7": 2, "8": 2, "9": 3, "10": 3}
+
+_RU_ORDINAL_SUFFIXES = frozenset([
+    "й", "я", "е", "м", "х", "го", "му", "ми", "ых", "ой", "ом", "ую", "ое", "ая", "их", "ым", "ыми", "ем", "ей",
+])
+_RU_ORDINAL_RE = re.compile(r"^(\d+)-([а-яё]+)$", re.IGNORECASE)
+_EN_ORDINAL_RE = re.compile(r"^(\d+)(st|nd|rd|th)$", re.IGNORECASE)
+
+_DASH_CHARS = "-\u2010\u2011\u2012\u2013\u2014\u2015"
+_NUMBER_RUN_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER_SEP_RE = re.compile(r"[.,]")
+
+
+
+def _digit_run_count(run: str) -> int:
+    return len(_NUMBER_SEP_RE.sub("", run))
+
+
+def _line_is_number_only(text: str) -> bool:
+    has_digit = False
+    for ch in text:
+        if ch.isdigit():
+            has_digit = True
+        elif ch.isalpha() or _is_cjk_char(ch):
+            return False
+    return has_digit
+
+
+def _line_has_opaque_number(text: str) -> bool:
+    for m in _NUMBER_RUN_RE.finditer(text):
+        if _digit_run_count(m.group(0)) >= PRED_OPAQUE_DIGIT_MIN_LEN:
+            return True
+    return False
+
+
+def _even_divide_span(start: int, end: int, count: int) -> List[Tuple[int, int]]:
+    length = end - start
+    count = max(1, int(count))
+    if count > max(1, length):
+        spans: List[Tuple[int, int]] = [(start + k, start + k + 1) for k in range(length)]
+        spans.extend([(end, end)] * (count - length))
+        return spans
+    spans = []
+    prev = start
+    for k in range(1, count):
+        cut = start + round(length * k / count)
+        cut = max(prev + 1, min(cut, end - (count - k)))
+        spans.append((prev, cut))
+        prev = cut
+    spans.append((prev, end))
+    return spans
+
+
+def _digit_chunk_sound_count(digits: str, is_russian: bool) -> int:
+    table = _DIGIT_SOUNDS_RU if is_russian else _DIGIT_SOUNDS_EN
+    if digits in table:
+        return table[digits]
+    return len(digits)
+
+
+def _ordinal_chunk_sound_count(digits: str, is_russian: bool) -> int:
+    table = _ORDINAL_SOUNDS_RU if is_russian else _ORDINAL_SOUNDS_EN
+    if digits in table:
+        return table[digits]
+    return len(digits) + 1
+
+
+# Романизационный конвейер v2
+try:
+    from uroman import Uroman as _UromanCls, RomFormat as _RomFormat
+    _UROMAN = _UromanCls()
+except Exception:  # нет пакета -- конвейер деградирует до legacy
+    _UROMAN = None
+    _RomFormat = None
+
+try:
+    import cmudict as _cmudict_mod
+    _CMUDICT = _cmudict_mod.dict()
+except Exception:
+    _CMUDICT = None
+
+# --- G2P-голос espeak-ng (rev 6, Этап 2 syllable_g2p_plan) ---------------
+# Зависимость СИСТЕМНАЯ (apt install espeak-ng), не pip: на сервере ставится
+# один раз, в .plugin не вендорится (GPLv3+), на телефоне бинарника нет --
+# голос недоступен, конвейер деградирует (как uroman/cmudict).
+_ESPEAK_VOICES = {
+    "en": "en-us", "ru": "ru", "uk": "uk", "fr": "fr", "de": "de",
+    "es": "es", "it": "it", "pt": "pt", "pl": "pl", "tr": "tr",
+}
+try:
+    import shutil as _shutil
+    import subprocess as _subprocess
+    _ESPEAK = _shutil.which("espeak-ng")
+except Exception:
+    _ESPEAK = None
+
+# IPA-ядра слога: гласные (дифтонг = кластер гласных = ОДНО ядро); U+0329
+_ESPEAK_VOWELS = frozenset("aeiouyæøåəɪʊʏœɛɔʌɑɒɐɵɘɜɞɤɯʉɶɚɝ")
+_ESPEAK_STRIP = frozenset("ˈˌ\"ː")
+_ESPEAK_SYLLABIC = "\u0329"
+
+
+def _g2p_count_from_ipa(ipa: str) -> int:
+    # Чистая функция (юнит-тестится без бинарника): N ядер слога в IPA-строке — cm:predict:0121
+    ipa = re.sub(r"\([^)]*\)", "", safe_str(ipa))
+    nuclei = 0
+    prev_vowel = False
+    for ch in ipa:
+        if ch in _ESPEAK_STRIP:
+            continue
+        if ch == _ESPEAK_SYLLABIC:
+            nuclei += 1
+            prev_vowel = False
+            continue
+        if ch in _ESPEAK_VOWELS:
+            if not prev_vowel:
+                nuclei += 1
+            prev_vowel = True
+        else:
+            prev_vowel = False
+    return nuclei
+
+
+_G2P_CACHE: Dict[Tuple[str, str], Optional[int]] = {}
+_G2P_CACHE_MAX = 4096
+# Согласие голосов per-language (разбор Claude: лог с первого дня Этапа 2).
+_G2P_STATS: Dict[str, Dict[str, int]] = {}
+
+
+# --- японский: сегментация слов + чтения кандзи (rev 8, поле: «давай — cm:predict:0122
+_JA_TOK = None
+_JA_TOK_INITIALIZED = False
+
+
+def _get_ja_tok():
+    global _JA_TOK, _JA_TOK_INITIALIZED
+    if not _JA_TOK_INITIALIZED:
+        _JA_TOK_INITIALIZED = True
+        try:
+            from janome.tokenizer import Tokenizer as _JaTokCls
+            _JA_TOK = _JaTokCls()
+        except Exception:
+            _JA_TOK = None
+    return _JA_TOK
+
+_JA_SEG_CACHE: Dict[str, List[Tuple[str, str]]] = {}
+_JA_SMALL_KANA = frozenset("ャュョァィゥェォッ")
+
+
+def _ja_moras(reading: str) -> int:
+    # Моры чтения (катакана): малые каны сливаются с предыдущей (キャ = 1), — cm:predict:0123
+    n = 0
+    for ch in safe_str(reading):
+        if ch in _JA_SMALL_KANA or ch == "ー":
+            continue
+        if ch.isalpha():
+            n += 1
+    return n
+
+
+def _ja_segments(run: str) -> "Optional[List[Tuple[str, str]]]":
+    # [(surface, reading)] по словам; None = janome недоступен/ошибка.
+    tok = _get_ja_tok()
+    if tok is None:
+        return None
+    cached = _JA_SEG_CACHE.get(run)
+    if cached is not None:
+        return cached
+    try:
+        segs = [(t.surface, safe_str(t.reading) or t.surface)
+                for t in tok.tokenize(run)]
+    except Exception:
+        return None
+    if len(_JA_SEG_CACHE) >= 2048:
+        _JA_SEG_CACHE.clear()
+    _JA_SEG_CACHE[run] = segs
+    return segs
+
+
+def _g2p_counts(words: "List[str]", lang: str) -> None:
+    # Батч-фонемизация: ОДИН процесс espeak-ng на группу слов одного языка — cm:predict:0124
+    if _ESPEAK is None or lang not in _ESPEAK_VOICES:
+        return
+    todo: List[str] = []
+    for w in words:
+        w = safe_str(w).strip()
+        if not w or not any(ch.isalpha() for ch in w):
+            continue
+        key = (w, lang)
+        if key in _G2P_CACHE:
+            continue
+        if len(_G2P_CACHE) >= _G2P_CACHE_MAX:
+            _G2P_CACHE.clear()
+        todo.append(w)
+        _G2P_CACHE[key] = None  # место бронируем до результата
+    if not todo:
+        return
+    try:
+        proc = _subprocess.run(
+            [_ESPEAK, "-q", "--ipa", "-v", _ESPEAK_VOICES[lang]],
+            input="\n".join(todo), capture_output=True, text=True, timeout=10)
+        lines = (proc.stdout or "").splitlines()
+    except Exception:
+        for w in todo:
+            _G2P_CACHE.pop((w, lang), None)
+        return
+    if len(lines) != len(todo):  # форма вывода неожиданная -- голос мимо
+        for w in todo:
+            _G2P_CACHE.pop((w, lang), None)
+        return
+    for w, line in zip(todo, lines):
+        _G2P_CACHE[(w, lang)] = _g2p_count_from_ipa(line)
+
+# --- lingua-py: детектор языка внутри латиницы/кириллицы (v5, Этап 0) ---
+# Subset языков: каждый добавленный язык = RAM под модель на 1-ядерном VPS,
+# поэтому набор фиксированный и узкий (топ языков лирики, не весь список).
+# Detector лениво грузит модели, так что реальная память -- по факту
+# встреченных языков. Detector перегородок не строит: не установлен -- None,
+# конвейер ведёт себя как v4 (латиница=en, кириллица=ru).
+_LINGUA = None
+_LINGUA_CODES: Dict[Any, str] = {}
+_LINGUA_INITIALIZED = False
+
+
+def _ensure_lingua() -> None:
+    global _LINGUA, _LINGUA_CODES, _LINGUA_INITIALIZED
+    if _LINGUA_INITIALIZED:
+        return
+    _LINGUA_INITIALIZED = True
+    try:
+        from lingua import Language, LanguageDetectorBuilder as _LDB
+        langs = [
+            Language.ENGLISH, Language.RUSSIAN, Language.UKRAINIAN,
+            Language.FRENCH, Language.GERMAN, Language.SPANISH,
+            Language.ITALIAN, Language.PORTUGUESE, Language.POLISH,
+            Language.TURKISH,
+        ]
+        _LINGUA = _LDB.from_languages(*langs).build()
+        _LINGUA_CODES = {
+            Language.ENGLISH: "en", Language.RUSSIAN: "ru", Language.UKRAINIAN: "uk",
+            Language.FRENCH: "fr", Language.GERMAN: "de", Language.SPANISH: "es",
+            Language.ITALIAN: "it", Language.PORTUGUESE: "pt", Language.POLISH: "pl",
+            Language.TURKISH: "tr",
+        }
+    except Exception:
+        _LINGUA = None
+        _LINGUA_CODES = {}
+
+# Строки короче LINGUA_MIN_LETTERS букв lingua опознаёт ненадёжно (1-2 слова — cm:predict:0125
+LINGUA_MIN_LETTERS = 4
+LINGUA_MIN_CONFIDENCE = 0.5
+LINGUA_TRACK_MIN_LETTERS = 24
+_LINGUA_SCRIPT = {
+    "en": "lat", "fr": "lat", "de": "lat", "es": "lat", "it": "lat",
+    "pt": "lat", "pl": "lat", "tr": "lat",
+    "ru": "cyr", "uk": "cyr",
+}
+
+
+def _lingua_lang(text: str) -> Optional[str]:
+    _ensure_lingua()
+    if _LINGUA is None:
+        return None
+    letters = sum(1 for ch in text if ch.isalpha())
+    if letters < LINGUA_MIN_LETTERS:
+        return None
+    try:
+        values = _LINGUA.compute_language_confidence_values(text)
+    except Exception:
+        return None
+    if not values:
+        return None
+    best = max(values, key=lambda cv: cv.value)
+    if best.value < LINGUA_MIN_CONFIDENCE:
+        return None
+    return _LINGUA_CODES.get(best.language)
+
+
+# Прогрев детектора (16.09, поле: «токенизация работает через раз»): — cm:predict:0126
+def warm_up_lang_detector() -> None:
+    def _warm() -> None:
+        _ensure_lingua()
+        if _LINGUA is None:
+            return
+        for sample in ("I love you baby more than I can say tonight",
+                       "здравствуй мир моя любовь летит над городом",
+                       "je taime mon amour encore une fois ce soir"):
+            try:
+                _LINGUA.compute_language_confidence_values(sample)
+            except Exception:
+                pass
+
+    try:
+        import threading
+        threading.Thread(target=_warm, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _lingua_track_prior(texts: List[str]) -> Optional[str]:
+    if _LINGUA is None:
+        return None
+    joined = "\n".join(safe_str(t) for t in texts if safe_str(t))
+    if sum(1 for ch in joined if ch.isalpha()) < LINGUA_TRACK_MIN_LETTERS:
+        return None
+    try:
+        values = _LINGUA.compute_language_confidence_values(joined)
+    except Exception:
+        return None
+    if not values:
+        return None
+    best = max(values, key=lambda cv: cv.value)
+    if best.value < LINGUA_MIN_CONFIDENCE:
+        return None
+    return _LINGUA_CODES.get(best.language)
+
+
+def _script_lang_rule(text: str, is_russian: Optional[bool],
+                      counts: Dict[str, int]) -> str:
+    """Чистое письмо-правило (v4-поведение), без lingua."""
+    if counts.get("cyr") and counts.get("lat"):
+        if is_russian is True:
+            return "ru"
+        return "ru" if counts["cyr"] >= counts["lat"] else "en"
+    if counts.get("cyr"):
+        return "ru"
+    if is_russian is True:
+        return "ru"
+    return "en"
+
+
+def _line_script_counts(text: str) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for ch in text:
+        s = _script_class(ch)
+        if s != "other":
+            counts[s] = counts.get(s, 0) + 1
+    return counts
+
+
+def detect_line_lang(text: str, is_russian: Optional[bool] = None) -> str:
+    """Язык строки. v5: kana/hangul/han решают по-прежнему (японский/
+    корейский/китайский по письму однозначны); для латиницы/кириллицы
+    подключается lingua (язык ВНУТРИ письма: fr != en, uk != ru), письмо
+    остаётся фоллбэком коротких/неопознанных строк. Для батча строк
+    трека используйте detect_track_langs -- там добавлен track-prior.
+    Хинт is_russian ("ru" из запроса) -- тай-брейк смешанной строки."""
+    text = safe_str(text)
+    counts = _line_script_counts(text)
+    if counts.get("kana"):
+        return "ja"
+    if counts.get("hangul"):
+        return "ko"
+    if counts.get("han"):
+        return "zh"
+    dominant = "cyr" if counts.get("cyr") else ("lat" if counts.get("lat") else None)
+    if dominant:
+        refined = _lingua_lang(text)
+        if refined and _LINGUA_SCRIPT.get(refined) == dominant:
+            return refined
+    return _script_lang_rule(text, is_russian, counts)
+
+
+def detect_track_langs(texts: List[str], is_russian_flags: "Optional[List[Optional[bool]]]" = None) -> List[str]:
+    """Языки батча строк одного трека: track-level prior (lingua по склейке
+    строк) как подстраховка построчного детектора -- строки лирики часто
+    короче надёжного порога детекции. Вердикт строки приоритетнее;
+    при его отсутствии трековый язык применяется ТОЛЬКО при совпадении
+    класса письма; иначе -- письмо-правило v4."""
+    flags = is_russian_flags or [None] * len(texts)
+    prior = _lingua_track_prior(texts)
+    out: List[str] = []
+    for text, hint in zip(texts, flags):
+        text = safe_str(text)
+        if not text:
+            out.append("en")
+            continue
+        counts = _line_script_counts(text)
+        if counts.get("kana"):
+            out.append("ja")
+            continue
+        if counts.get("hangul"):
+            out.append("ko")
+            continue
+        if counts.get("han"):
+            out.append("zh")
+            continue
+        dominant = "cyr" if counts.get("cyr") else ("lat" if counts.get("lat") else None)
+        refined = _lingua_lang(text) if dominant else None
+        if refined and _LINGUA_SCRIPT.get(refined) == dominant:
+            out.append(refined)
+            continue
+        if prior and dominant and _LINGUA_SCRIPT.get(prior) == dominant:
+            out.append(prior)
+            continue
+        out.append(_script_lang_rule(text, hint, counts))
+    return out
+
+_VOWEL_CHARS = frozenset("aeiouyàáâãäåèéêëìíîïòóôõöùúûüæœø")
+_DIGIT_WORDS = {
+    "en": ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"],
+    "ru": ["ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"],
+    "ja": ["ゼロ", "いち", "に", "さん", "よん", "ご", "ろく", "なな", "はち", "きゅう"],
+    "ko": ["공", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"],
+}
+
+
+def _script_class(ch: str) -> str:
+    """Грубый класс письма символа."""
+    o = ord(ch)
+    if 0x3040 <= o <= 0x30FF or 0x31F0 <= o <= 0x31FF:
+        return "kana"
+    if 0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF or 0xF900 <= o <= 0xFAFF:
+        return "han"
+    if 0xAC00 <= o <= 0xD7A3 or 0x1100 <= o <= 0x11FF or 0x3130 <= o <= 0x318F:
+        return "hangul"
+    if 0x0400 <= o <= 0x04FF:
+        return "cyr"
+    if ch.isascii() and ch.isalpha():
+        return "lat"
+    return "other"
+
+
+def detect_line_lang(text: str, is_russian: Optional[bool] = None) -> str:
+    """Язык строки. v5: kana/hangul/han решают по-прежнему (японский/
+    корейский/китайский по письму однозначны); для латиницы/кириллицы
+    подключается lingua (язык ВНУТРИ письма: fr != en, uk != ru), письмо
+    остаётся фоллбэком коротких/неопознанных строк. Хинт is_russian ("ru"
+    из запроса) -- тай-брейк смешанной латиница+кириллица строки."""
+    counts: Dict[str, int] = {}
+    for ch in text:
+        s = _script_class(ch)
+        if s != "other":
+            counts[s] = counts.get(s, 0) + 1
+    if counts.get("kana"):
+        return "ja"
+    if counts.get("hangul"):
+        return "ko"
+    if counts.get("han"):
+        return "zh"
+    if counts.get("cyr") and counts.get("lat"):
+        # Смешанное письмо: lingua по полной строке надёжнее выбора по
+        # большинству; без lingua -- хинт/большинство как раньше.
+        mixed = _lingua_lang(text)
+        if mixed:
+            return mixed
+        if is_russian is True:
+            return "ru"
+        return "ru" if counts["cyr"] >= counts["lat"] else "en"
+    if counts.get("cyr") or counts.get("lat"):
+        # Внутри одного письма язык неочевиден -- спрашиваем lingua.
+        refined = _lingua_lang(text)
+        if refined:
+            return refined
+    if counts.get("cyr"):
+        return "ru"
+    if is_russian is True:
+        return "ru"
+    return "en"
+
+
+def _deaccent(s: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", s)
+                   if unicodedata.category(c) != "Mn")
+
+
+def _cmu_syllable_count(word: str) -> Optional[int]:
+    if _CMUDICT is None:
+        return None
+    phones = _CMUDICT.get(_deaccent(word).lower())
+    if not phones:
+        return None
+    return sum(1 for ph in phones[0] if ph and ph[-1] in "012")
+
+
+def _romanize_edges(text: str) -> List[Tuple[int, int, str]]:
+    """[(src_s, src_e, piece), ...] -- посимвольное выравнивание uroman.
+    Многосимвольные края (しゃ='sha', ー поглощён) уже склеены uroman'ом."""
+    edges = _UROMAN.romanize_string(text, rom_format=_RomFormat.EDGES)
+    out = []
+    for e in edges:
+        if e.txt:
+            out.append((int(e.start), int(e.end), e.txt))
+    return out
+
+
+def _roman_syllable_ranges(rom: str) -> List[Tuple[int, int]]:
+    """Слоги в координатах римского слова: гласный кластер = ядро слога,
+    согласное окружение -- ближайшему ядру."""
+    ranges: List[Tuple[int, int]] = []
+    i, n = 0, len(rom)
+    cur_start = 0
+    seen_vowel = False
+    while i < n:
+        if rom[i].lower() in _VOWEL_CHARS:
+            j = i + 1
+            while j < n and rom[j].lower() in _VOWEL_CHARS:
+                j += 1
+            if not seen_vowel:
+                cur_start = 0
+            ranges.append((cur_start, j))
+            cur_start = j
+            seen_vowel = True
+            i = j
+        else:
+            i += 1
+    if ranges and cur_start < n:
+        s, e = ranges[-1]
+        ranges[-1] = (s, n)
+    if not ranges and rom.strip():
+        ranges = [(0, n)]
+    return ranges
+
+
+def _cjk_run_spans(run: str, lang: Optional[str] = None) -> List[Tuple[int, int]]:
+    """Спаны CJK-куска: uroman-край = 1 звук (маленькая кана склеена,
+    хангыль-блок = слог, кандзи/хандзи = пиньинь-слог). Без uroman --
+    1 символ = 1 спан (как телефон).
+    rev 8 (японский): janome-сегментация слов + чтения кандзи -- моры
+    чтения = звуки слова (私 = ワタシ = 3 моры, 見る = ミル = 2), чтение
+    длиннее слова добивается слотами нулевой ширины (как у числовых
+    таблиц). Серверный голос: на телефоне janome нет -- деградация к
+    uroman/посимвольно. Китайский не сегментируется: 1 иероглиф = 1 слог
+    уже верно; хангыль-блок = слог тоже."""
+    if _UROMAN is None:
+        # v4: был (0, k + 1) -- кумулятивные спаны от нуля (баг не проявлялся — cm:predict:0127
+        return [(k, k + 1) for k in range(len(run))]
+    if lang == "ja":
+        segs = _ja_segments(run)
+        if segs is not None:
+            spans: List[Tuple[int, int]] = []
+            offset = 0
+            for surf, reading in segs:
+                start, end = offset, offset + len(surf)
+                offset = end
+                if not surf:
+                    continue
+                moras = _ja_moras(reading)
+                if moras <= 0:
+                    continue  # пунктуация -- приклеит _cover_gaps
+                spans += _even_divide_span(start, end, moras)
+            if spans:
+                return spans
+    spans = []
+    for (s, e, piece) in _romanize_edges(run):
+        if piece.strip():
+            spans.append((s, e))
+    return spans or [(0, len(run))]
+
+
+def _word_spans_via_roman(word: str) -> List[Tuple[int, int]]:
+    """Слоги не-латинского слова (кириллица, арабский, деванагари, ...):
+    роман -> гласные кластеры -> маппинг в исходные индексы."""
+    edges = _romanize_edges(word)
+    rom = "".join(p for (_, _, p) in edges)
+    table: List[Tuple[int, int]] = []
+    for (s, e, piece) in edges:
+        for _ in piece:
+            table.append((s, e))
+    spans = []
+    for (rs, re_) in _roman_syllable_ranges(rom):
+        if rs >= len(table) or re_ <= rs:
+            continue
+        src_s = table[rs][0]
+        src_e = table[re_ - 1][1]
+        if src_e > src_s:
+            spans.append((src_s, src_e))
+    return spans
+
+
+# Орфографический голос pyphen (rev 6): сервер переиспользует строгий — cm:predict:0128
+_ORTHO_COUNT = None
+try:
+    import importlib.util as _ilu
+    _pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "scripts", "predict_syllables", "predict_syllables.py")
+    if os.path.isfile(_pk_path):
+        _spec = _ilu.spec_from_file_location("lfy_predict_syllables_srv", _pk_path)
+        _pk_mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_pk_mod)
+        _ORTHO_COUNT = getattr(_pk_mod, "word_syllable_count", None)
+except Exception:
+    _ORTHO_COUNT = None
+
+
+def _g2p_crosscheck(seg: str, lang: str, default_spans: List[Tuple[int, int]],
+                    ctx: Dict[str, Any]) -> List[Tuple[int, int]]:
+    # Кросс-чек "2 из 3" (план Этапа 2): голоса -- G2P (espeak), текущий путь — cm:predict:0129
+    n_g2p = _G2P_CACHE.get((seg, lang))
+    if not n_g2p or not default_spans:
+        return default_spans
+    n_cur = len(default_spans)
+    n_ortho: Optional[int] = None
+    if _ORTHO_COUNT is not None:
+        try:
+            n_ortho = _ORTHO_COUNT(seg, lang)
+        except Exception:
+            n_ortho = None
+    agree = (n_g2p == n_cur) or (
+        n_ortho is not None and (n_g2p == n_ortho or n_cur == n_ortho))
+    st = _G2P_STATS.setdefault(lang, {"agree": 0, "conflict": 0})
+    if agree:
+        st["agree"] += 1
+        return default_spans
+    st["conflict"] += 1
+    ctx["confident"] = False
+    if lang == "en":
+        n_cmu = _cmu_syllable_count(seg)
+        if n_cmu:
+            return default_spans  # словарный tie-break: CMUdict точнее
+    return _even_divide_span(0, len(seg), min(n_g2p, max(1, len(seg))))
+
+
+def _alpha_segment_spans(seg: str, lang: str,
+                         ctx: "Optional[Dict[str, Any]]" = None) -> List[Tuple[int, int]]:
+    """Спаны буквенного сегмента (без цифр/дефисов) на координатах сегмента."""
+    if _script_class(seg[0]) in ("kana", "han", "hangul"):
+        return _cjk_run_spans(seg, lang)
+    if _UROMAN is None:
+        default = _word_syllable_spans(seg)
+    else:
+        default = None
+        # v5: CMUdict -- голос АНГЛИЙСКОГО; детектированный не-en (fr, de...) — cm:predict:0130
+        if lang == "en" and "'" not in seg:
+            n = _cmu_syllable_count(seg)
+            if n:
+                default = _even_divide_span(0, len(seg), n)
+        if default is None and (lang in ("ru",) or _script_class(seg[0]) == "cyr"):
+            via_roman = _word_spans_via_roman(seg)
+            if via_roman:
+                default = via_roman
+        if default is None:
+            default = _word_syllable_spans(seg)
+    return _g2p_crosscheck(seg, lang, default, ctx if ctx is not None else {})
+
+
+# --- числа читаются как СЛОВА (rev 7, поле 16.09: «1-» и «800» -- два — cm:predict:0131
+_NUM_RU_ONES = ["ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"]
+_NUM_RU_TEENS = ["десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+                 "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"]
+_NUM_RU_TENS = ["", "", "двадцать", "тридцать", "сорок", "пятьдесят",
+                "шестьдесят", "семьдесят", "восемьдесят", "девяносто"]
+_NUM_RU_HUNDREDS = ["", "сто", "двести", "триста", "четыреста", "пятьсот",
+                    "шестьсот", "семьсот", "восемьсот", "девятьсот"]
+_NUM_EN_ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+_NUM_EN_TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+                 "sixteen", "seventeen", "eighteen", "nineteen"]
+_NUM_EN_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+
+def _number_spoken_words_ru(n: int) -> List[str]:
+    # 0..9999. «1000» = «тысяча» (без «одна»), «2000» = «две тысячи».
+    words: List[str] = []
+    if n >= 1000:
+        t = n // 1000
+        if t == 1:
+            words.append("тысяча")
+        elif t == 2:
+            words += ["две", "тысячи"]
+        elif 3 <= t <= 4:
+            words += [_NUM_RU_ONES[t], "тысячи"]
+        else:
+            if t > 0:
+                words.append(_NUM_RU_ONES[t])
+            words.append("тысяч")
+        n %= 1000
+        if n == 0:
+            return words
+    if n >= 100:
+        words.append(_NUM_RU_HUNDREDS[n // 100])
+        n %= 100
+        if n == 0:
+            return words
+    if n >= 20:
+        words.append(_NUM_RU_TENS[n // 10])
+        n %= 10
+        if n == 0:
+            return words
+    if n >= 10:
+        words.append(_NUM_RU_TEENS[n - 10])
+    elif n > 0:
+        words.append(_NUM_RU_ONES[n])
+    elif not words:
+        words.append(_NUM_RU_ONES[0])
+    return words
+
+
+def _number_spoken_words_en(n: int) -> List[str]:
+    # 0..9999: «1234» = one thousand two hundred thirty four.
+    words: List[str] = []
+    if n >= 1000:
+        words.append(_NUM_EN_ONES[n // 1000])
+        words.append("thousand")
+        n %= 1000
+        if n == 0:
+            return words
+    if n >= 100:
+        words.append(_NUM_EN_ONES[n // 100])
+        words.append("hundred")
+        n %= 100
+        if n == 0:
+            return words
+    if n >= 20:
+        words.append(_NUM_EN_TENS[n // 10])
+        n %= 10
+        if n == 0:
+            return words
+    if n >= 10:
+        words.append(_NUM_EN_TEENS[n - 10])
+    elif n > 0:
+        words.append(_NUM_EN_ONES[n])
+    elif not words:
+        words.append(_NUM_EN_ONES[0])
+    return words
+
+
+def _number_run_sound_count(digits: str, lang: str) -> Optional[int]:
+    """Число звуков тиража, прочитанного как СЛОВО (rev 7). None = старый
+    поцифровой путь (ja/ko/zh, ведущие нули, вне 0..9999)."""
+    if lang not in ("en", "ru"):
+        return None
+    if len(digits) > 1 and digits[0] == "0":
+        return None  # «08» -- потелефонному, поцифрово
+    try:
+        n = int(digits)
+    except Exception:
+        return None
+    if not 0 <= n <= 9999:
+        return None
+    words = _number_spoken_words_ru(n) if lang == "ru" else _number_spoken_words_en(n)
+    total = 0
+    for w in words:
+        total += max(1, len(_word_syllable_spans(w)))
+    return total
+
+
+def _digit_run_spans(run: str, lang: str) -> List[Tuple[int, int]]:
+    """Цифровой тираж: слова-числительные на языке строки -> N звуков ->
+    равномерное деление тиража (кэп 1 символ = 1 спан, как на телефоне).
+    rev 7: en/ru читаются КАК СЛОВО («100» = «сто» = 1 звук), не поцифрово."""
+    digits = _NUMBER_SEP_RE.sub("", run)
+    if len(digits) >= PRED_OPAQUE_DIGIT_MIN_LEN:
+        return [(0, len(run))]  # атомарный неречитаемый блок
+    spoken = _number_run_sound_count(digits, lang)
+    if spoken is not None:
+        total = min(spoken, len(run))  # кэп: в n-символьном тираже не более n спанов
+        return _even_divide_span(0, len(run), max(1, total))
+    if _UROMAN is None:
+        # деградация: счёт из таблиц v1. Язык тиража = язык СТРОКИ (lang — cm:predict:0132
+        n = sum(_digit_chunk_sound_count(d, lang == "ru") for d in digits)
+        return _even_divide_span(0, len(run), min(max(1, n), len(run)))
+    words = _DIGIT_WORDS.get(lang, _DIGIT_WORDS["en"])
+    total = 0
+    for d in digits:
+        w = words[int(d)]
+        if lang == "ja" or _script_class(w[0]) in ("kana", "han", "hangul"):
+            total += max(1, len([1 for (_, _, p) in _romanize_edges(w) if p.strip()]))
+        elif lang == "en":
+            total += _cmu_syllable_count(w) or _DIGIT_SOUNDS_EN[d]
+        else:
+            total += max(1, len(_roman_syllable_ranges(_UROMAN.romanize_string(w))))
+    total = min(total, len(run))  # кэп: в n-символьном тираже не более n спанов
+    return _even_divide_span(0, len(run), max(1, total))
+
+
+def _iter_alpha_subs(text: str) -> List[str]:
+    # Все буквенные сегменты строки тем же сканом, что в _tokenize_line — cm:predict:0133
+    subs: List[str] = []
+    for m in _WORD_RE.finditer(text):
+        chunk = m.group(0)
+        if chunk == "&":
+            continue
+        pos = 0
+        while pos < len(chunk):
+            if chunk[pos] in _DASH_CHARS:
+                pos += 1
+                continue
+            run_end = pos
+            while run_end < len(chunk) and chunk[run_end] not in _DASH_CHARS:
+                run_end += 1
+            seg_len = run_end - pos
+            sp = 0
+            while sp < seg_len:
+                if _script_class(chunk[pos + sp]) in ("kana", "han", "hangul"):
+                    while sp < seg_len and \
+                            _script_class(chunk[pos + sp]) in ("kana", "han", "hangul"):
+                        sp += 1
+                    continue
+                rs = sp
+                while sp < seg_len and \
+                        _script_class(chunk[pos + sp]) not in ("kana", "han", "hangul"):
+                    sp += 1
+                sub = chunk[pos + rs:pos + sp]
+                if any(ch.isalpha() for ch in sub):
+                    subs.append(sub)
+            pos = run_end
+    return subs
+
+
+def _cover_gaps(text: str, spans: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    # Инвариант покрытия (rev 6, единая система вместо точечных фиксов): — cm:predict:0134
+    if not spans or not text:
+        return spans
+    clean = sorted((s, e) for s, e in spans if 0 <= s <= e <= len(text))
+    cov = bytearray(len(text))
+    for s, e in clean:
+        for i in range(s, e):
+            cov[i] = 1
+    gaps: List[Tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if cov[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not cov[j]:
+            j += 1
+        gaps.append((i, j))
+        i = j
+    if not gaps:
+        return clean
+    out = [[s, e] for s, e in clean]
+    left = -1  # индекс последнего спана, целиком левее текущего гэпа
+    for g0, g1 in gaps:
+        # пробелы не поются: приклеиваем только материю гэпа, обрезая — cm:predict:0135
+        c0, c1 = g0, g1
+        while c0 < c1 and text[c0].isspace():
+            c0 += 1
+        while c1 > c0 and text[c1 - 1].isspace():
+            c1 -= 1
+        if c0 >= c1:
+            continue
+        while left + 1 < len(out) and out[left + 1][1] <= g0:
+            left += 1
+        right = left + 1  # первый спан правее гэпа (гэп непокрыт)
+        has_material = any(ch.isalpha() or ch.isdigit() for ch in text[c0:c1])
+        if has_material:
+            if left >= 0:
+                out[left][1] = max(out[left][1], c1)
+            elif right < len(out):
+                out[right][0] = min(out[right][0], c0)
+        else:
+            if left < 0 and right < len(out):
+                out[right][0] = min(out[right][0], c0)  # ведущая пунктуация
+            elif left >= 0:
+                out[left][1] = max(out[left][1], c1)    # хвостовая/межсловная
+    return [(s, e) for s, e in out]
+
+
+def tokenize_line_with_lang(text: str, is_russian: Optional[bool] = None) -> Tuple[List[Tuple[int, int]], str]:
+    # tokenize_line + язык строки одним прогоном детектора (lingua вызывается — cm:predict:0136
+    text = safe_str(text)
+    if not text:
+        return [], "en"
+    lang = detect_line_lang(text, is_russian)
+    spans, _conf = _tokenize_line(text, lang)
+    return spans, lang
+
+
+def tokenize_lines_with_langs(texts: List[str], is_russian_flags: "Optional[List[Optional[bool]]]" = None) -> Tuple[List[List[Tuple[int, int]]], List[str], List[bool]]:
+    # Батч строк трека: детект языков ОДИН раз (с track-prior, см — cm:predict:0137
+    langs = detect_track_langs(texts, is_russian_flags)
+    if _ESPEAK is not None:
+        by_lang: Dict[str, List[str]] = {}
+        for text, lang in zip(texts, langs):
+            text = safe_str(text)
+            if not text:
+                continue
+            subs = _iter_alpha_subs(text)
+            if subs:
+                by_lang.setdefault(lang, []).extend(subs)
+        for lang, subs in by_lang.items():
+            _g2p_counts(subs, lang)
+    spans_list: List[List[Tuple[int, int]]] = []
+    confident: List[bool] = []
+    for text, lang in zip(texts, langs):
+        text = safe_str(text)
+        if not text:
+            spans_list.append([])
+            confident.append(True)
+            continue
+        try:
+            spans, conf = _tokenize_line(text, lang)
+        except Exception:
+            spans, conf = [], True
+        spans_list.append(spans)
+        confident.append(conf)
+    return spans_list, langs, confident
+
+
+def tokenize_line(text: str, is_russian: Optional[bool] = None) -> List[Tuple[int, int]]:
+    # Звуковые спаны строки на координатах исходного текста (v2 -- см. шапку — cm:predict:0138
+    text = safe_str(text)
+    if not text:
+        return []
+    return _tokenize_line(text, detect_line_lang(text, is_russian))[0]
+
+
+def _tokenize_line(text: str, lang: str) -> Tuple[List[Tuple[int, int]], bool]:
+    if _line_has_opaque_number(text) and _line_is_number_only(text):
+        return [], True
+    ctx: Dict[str, Any] = {"confident": True}
+    spans: List[Tuple[int, int]] = []
+    for m in _WORD_RE.finditer(text):
+        chunk = m.group(0)
+        chunk_start = m.start()
+        if chunk == "&":
+            spans.append((chunk_start, chunk_start + 1))
+            continue
+        ordinal_match = _RU_ORDINAL_RE.match(chunk)
+        if ordinal_match and ordinal_match.group(2).lower() in _RU_ORDINAL_SUFFIXES:
+            n = _ordinal_chunk_sound_count(ordinal_match.group(1), True)
+            spans.extend(_even_divide_span(chunk_start, chunk_start + len(chunk), n))
+            continue
+        ordinal_match = _EN_ORDINAL_RE.match(chunk)
+        if ordinal_match:
+            n = _ordinal_chunk_sound_count(ordinal_match.group(1), False)
+            spans.extend(_even_divide_span(chunk_start, chunk_start + len(chunk), n))
+            continue
+        # Дефис/тире -- граница токенов внутри чанка ("1-800", "well-known").
+        seg_bounds: List[Tuple[int, int]] = []
+        pos = 0
+        while pos < len(chunk):
+            if chunk[pos] in _DASH_CHARS:
+                pos += 1
+                continue
+            run_end = pos
+            while run_end < len(chunk) and chunk[run_end] not in _DASH_CHARS:
+                run_end += 1
+            seg_bounds.append((pos, run_end))
+            pos = run_end
+        if not seg_bounds:
+            continue  # чанк из одних дефисов
+        for si, (s_rel, e_rel) in enumerate(seg_bounds):
+            s_abs = chunk_start + s_rel
+            e_abs = chunk_start + e_rel
+            # Дефис(ы) сразу после сегмента достаются последнему непустому
+            # спану сегмента -- "часть предыдущего токена".
+            glue_end = (chunk_start + seg_bounds[si + 1][0]) if si + 1 < len(seg_bounds) \
+                else chunk_start + len(chunk)
+            seg_text = text[s_abs:e_abs]
+            seg_spans = []
+            seg_pos = 0
+            seg_len = e_rel - s_rel
+            while seg_pos < seg_len:
+                if _script_class(chunk[s_rel + seg_pos]) in ("kana", "han", "hangul"):
+                    run_start = seg_pos
+                    while seg_pos < seg_len and \
+                            _script_class(chunk[s_rel + seg_pos]) in ("kana", "han", "hangul"):
+                        seg_pos += 1
+                    for (a, b) in _cjk_run_spans(chunk[s_rel + run_start:s_rel + seg_pos], lang):
+                        seg_spans.append((s_abs + run_start + a, s_abs + run_start + b))
+                    continue
+                run_start = seg_pos
+                while seg_pos < seg_len and \
+                        _script_class(chunk[s_rel + seg_pos]) not in ("kana", "han", "hangul"):
+                    seg_pos += 1
+                sub = chunk[s_rel + run_start:s_rel + seg_pos]
+                # Цифровой тираж ищем РЕГАСОМ ВНУТРИ sub, а не fullmatch: — cm:predict:0139
+                m_num = _NUMBER_RUN_RE.search(sub)
+                if m_num and m_num.group(0) and \
+                        not any(ch.isalpha() for ch in sub):
+                    for (a, b) in _digit_run_spans(m_num.group(0), lang):
+                        seg_spans.append((s_abs + run_start + m_num.start() + a,
+                                          s_abs + run_start + m_num.start() + b))
+                elif any(ch.isalpha() for ch in sub):
+                    for (a, b) in _alpha_segment_spans(sub, lang, ctx):
+                        seg_spans.append((s_abs + run_start + a, s_abs + run_start + b))
+            if seg_spans and glue_end > e_abs:
+                for k in range(len(seg_spans) - 1, -1, -1):
+                    ls, le = seg_spans[k]
+                    if le > ls:
+                        seg_spans[k] = (ls, glue_end)
+                        break
+            spans.extend(seg_spans)
+    # rev 8: фильтр допускает слоты нулевой ширины (s == e): хвосты чтений — cm:predict:0140
+    return _cover_gaps(text, [(s, e) for (s, e) in spans if 0 <= s <= e <= len(text)]), \
+        ctx["confident"]
+
+def _line_is_cjk_heavy(text: str) -> bool:
+    # Строка, где БОЛЬШИНСТВО букв -- иероглифы/кана/хангыль. Используется — cm:predict:0037
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    cjk = sum(1 for ch in letters if _is_cjk_char(ch))
+    return cjk / len(letters) > 0.5
+
+def _line_language_hint(lines: "List[Dict[str, Any]]", index: int) -> Optional[bool]:
+    # Язык таблиц (RU/EN) для строк БЕЗ букв (телефонные номера): решает — cm:predict:0038
+    def _has_letters(t: str) -> bool:
+        return any(ch.isalpha() for ch in t)
+
+    item = lines[index] if 0 <= index < len(lines) else None
+    text = safe_str(item.get("text")) if isinstance(item, dict) else ""
+    if _has_letters(text):
+        return _line_is_russian_dominant(text)
+    for d in range(1, len(lines)):
+        for j in (index - d, index + d):
+            if 0 <= j < len(lines):
+                other = lines[j]
+                if not isinstance(other, dict) or other.get("pause"):
+                    continue
+                t = safe_str(other.get("text"))
+                if _has_letters(t):
+                    return _line_is_russian_dominant(t)
+    return None
+
+def _expand_number_block_spans(text: str, span_durs: List[Tuple[Tuple[int, int], float]],
+                                min_sound: float) -> List[Tuple[Tuple[int, int], float]]:
+    # Атомарный тираж цифр (>= PRED_OPAQUE_DIGIT_MIN_LEN, см — cm:predict:0039
+    out: List[Tuple[Tuple[int, int], float]] = []
+    for (s, e), dur in span_durs:
+        k = 1
+        # Расширять можно ТОЛЬКО атомарный тираж цифр. Проверки len(digits) — cm:predict:0040
+        if (min_sound > 0 and dur > min_sound and 0 <= s < e <= len(text)
+                and _NUMBER_RUN_RE.fullmatch(text[s:e])):
+            digits = _NUMBER_SEP_RE.sub("", text[s:e])
+            if len(digits) >= PRED_OPAQUE_DIGIT_MIN_LEN:
+                # эпсилон против float-хвоста: int(1.2/0.3) == 3, а не 4
+                k = int(dur / min_sound + 1e-9)
+        if k <= 1:
+            out.append(((s, e), dur))
+            continue
+        share = dur / float(k)
+        for piece in _even_divide_span(s, e, k):
+            out.append((piece, share))
+    return out
+
+# Локальная точка входа прежняя: движок v2 за алиасом. Все вызовы аддона и — cm:predict:0141
+_line_syllable_spans = tokenize_line
+
+
+def _vowel_cluster_count(text: str, is_russian: Optional[bool] = None) -> int:
+    # N "звуков" в тексте. В пайплайне ПРЕДСКАЗАНИЯ больше не используется — cm:predict:0042
+    if not text:
+        return 0
+    return len(_line_syllable_spans(text, is_russian))
+
+
+# ---------- движковая цепочка спанов (1.9.0) ----------
+# Встроенный токенизатор (врезка v5 выше) -- финальный фолбэк. Над ним:
+# тумблер predict_remote_tokenizer_enabled (по умолчанию ВЫКЛ) подключает
+# серверные пути аддона LFy VPS 1.0.0+/базы 0.14.1+: prewarm-батч готовых
+# спанов (слот vps_tokenize_provider, сеть живёт целиком в LFy VPS).
+# Дата-пак слогов (script_loader, addon_id "predict_syllables", LFy VPS
+# 1.1.0+) грузится НЕЗАВИСИМО от тумблера -- это офлайн-улучшение (pyphen
+# EN/RU словари вместо legacy v1 на EN/RU словах), после первой загрузки
+# живёт в дисковом кэше и работает без сети. Пак стоит ВЫШЕ remote-скрипта
+# токенизатора, потому что скрипт на телефоне ВСЕГДА деградирован (uroman
+# в Chaquopy нет), пак же несёт словари. Инвариант прежний: и счёт звуков
+# (n), и рендер берут спаны из ОДНОЙ точки (_line_spans_for), так что
+# серверные и локальные значения не могут разойтись внутри трека.
+
+_VPS_LINE_SPANS: Dict[int, List[Tuple[int, int]]] = {}
+# Спаны ИСХОДНЫХ строк bx-групп (1.6.0): ключ -- исходный текст. Prewarm греет — cm:predict:0043
+_VPS_ORIG_SPANS: Dict[str, List[Tuple[int, int]]] = {}
+_VPS_PROVIDER_COOLDOWN_SEC = 600.0
+_vps_provider_cooldown_until = 0.0
+
+# v2.3: confidence-метки последнего построения (план улучшений п.2). НЕ часть — cm:predict:0044
+_LAST_LINE_CONFIDENCE: Dict[int, Dict[str, Any]] = {}
+
+
+def _line_spans_for(index: int, text: str, is_russian: Optional[bool]) -> List[Tuple[int, int]]:
+    # ЕДИНАЯ точка спанов строки в пайплайне (1.9.0). Тумблер — cm:predict:0045
+    if _remote_enabled():
+        spans = _VPS_LINE_SPANS.get(index)
+        if spans is not None:
+            return spans
+    packed = _pack_tokenize(text, is_russian)
+    if packed is not None:
+        return packed
+    if _remote_enabled() and _REMOTE_TOKENIZER is not None:
+        remote = _remote_tokenize(text, is_russian)
+        if remote is not None:
+            return remote
+    return _line_syllable_spans(text, is_russian)
+
+
+def _orig_line_spans(text: str, is_russian: Optional[bool]) -> List[Tuple[int, int]]:
+    # Спаны ИСХОДНОЙ строки bx-группы (1.6.0): та же цепочка, что в — cm:predict:0046
+    if _remote_enabled():
+        spans = _VPS_ORIG_SPANS.get(text)
+        if spans is not None:
+            return spans
+    packed = _pack_tokenize(text, is_russian)
+    if packed is not None:
+        return packed
+    if _remote_enabled() and _REMOTE_TOKENIZER is not None:
+        remote = _remote_tokenize(text, is_russian)
+        if remote is not None:
+            return remote
+    return _line_syllable_spans(text, is_russian)
+
+
+def _vps_validate_spans(text: str, raw: Any) -> Optional[List[Tuple[int, int]]]:
+    # 0 <= s <= e <= len(text), монотонность; нулевая ширина легальна — cm:predict:0047
+    if not isinstance(raw, list):
+        return None
+    spans: List[Tuple[int, int]] = []
+    prev_end = 0
+    for pair in raw:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return None
+        try:
+            s, e = int(pair[0]), int(pair[1])
+        except Exception:
+            return None
+        if not (0 <= s <= e <= len(text)) or s < prev_end:
+            return None
+        spans.append((s, e))
+        prev_end = e
+    return spans
+
+
+def _vps_fetch_spans(lines: "List[Dict[str, Any]]") -> None:
+    # Батч-запрос к слоту vps_tokenize_provider (LFy VPS). Провайдер без сети — cm:predict:0048
+    global _vps_provider_cooldown_until
+    _VPS_LINE_SPANS.clear()
+    _VPS_ORIG_SPANS.clear()
+    if time.time() < _vps_provider_cooldown_until:
+        return
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "vps_tokenize_provider", None) if reg is not None else None
+        if fn is None:
+            return
+        indices: List[int] = []
+        items: List[Dict[str, Any]] = []
+        for i, item in enumerate(lines):
+            if not isinstance(item, dict) or item.get("pause"):
+                continue
+            text = safe_str(item.get("text"))
+            if not text:
+                continue
+            indices.append(i)
+            items.append({"text": text, "ru": _line_language_hint(lines, i)})
+        if not items:
+            return
+        # Исходные тексты bx-групп (1.6.0) -- в тот же батч: prewarm греет — cm:predict:0049
+        orig_texts: Dict[str, None] = {}
+        line_item_texts = {it["text"] for it in items}
+        for item in lines:
+            if not isinstance(item, dict) or item.get("pause"):
+                continue
+            bx = item.get("lfy_bx")
+            if not isinstance(bx, dict):
+                continue
+            t = safe_str(bx.get("t"))
+            if t and t not in orig_texts and t not in line_item_texts:
+                orig_texts[t] = None
+        for t in orig_texts:
+            items.append({"text": t, "ru": None})
+        results = fn(items)
+        if results is None:
+            _dbg_log("[predict:vps] слот вернул None (выключен или строк нет в prewarm-кэше)")
+            return
+        if not isinstance(results, list) or len(results) != len(items):
+            raise ValueError("bad results shape: {}".format(
+                len(results) if isinstance(results, list) else type(results).__name__))
+        got = 0
+        for i, item, raw in zip(indices, items, results):
+            spans = _vps_validate_spans(item["text"], raw)
+            if spans is not None:
+                _VPS_LINE_SPANS[i] = spans
+                got += 1
+        n_line_items = len(indices)
+        for offset, t in enumerate(orig_texts):
+            raw = results[n_line_items + offset]
+            spans = _vps_validate_spans(t, raw)
+            if spans is not None:
+                _VPS_ORIG_SPANS[t] = spans
+        _vps_provider_cooldown_until = 0.0
+        _dbg_log("[predict:vps] спаны с сервера: {}/{} строк".format(got, len(items)))
+    except Exception as e:
+        _vps_provider_cooldown_until = time.time() + _VPS_PROVIDER_COOLDOWN_SEC
+        _dbg_log("[predict:vps] провайдер битый, локальный токенизатор на 10 минут: " + str(e))
+
+
+# v2.3: рифм-ключи с сервера (план улучшений п.4) -- ИЗОЛИРОВАННЫЙ, полностью — cm:predict:0050
+_VPS_RHYME_KEYS: Dict[int, str] = {}
+
+
+def _vps_fetch_rhyme_keys(lines: "List[Dict[str, Any]]") -> None:
+    _VPS_RHYME_KEYS.clear()
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "vps_rhyme_provider", None) if reg is not None else None
+        if fn is None:
+            return  # слота ещё нет на сервере -- штатный, ожидаемый случай
+        indices: List[int] = []
+        items: List[Dict[str, Any]] = []
+        for i, item in enumerate(lines):
+            if not isinstance(item, dict) or item.get("pause"):
+                continue
+            text = safe_str(item.get("text"))
+            if not text:
+                continue
+            indices.append(i)
+            items.append({"text": text, "ru": _line_language_hint(lines, i)})
+        if not items:
+            return
+        results = fn(items)
+        if not isinstance(results, list) or len(results) != len(items):
+            return
+        for i, raw in zip(indices, results):
+            key = safe_str(raw).strip()
+            if key:
+                _VPS_RHYME_KEYS[i] = "vps:" + key
+    except Exception as e:
+        _dbg_log("[predict:vps-rhyme] провайдер битый, локальный фолбэк: " + str(e))
+
+
+# ---------- дата-пак слогов с сервера (1.9.0, LFy VPS 1.1.0+) ----------
+# ОФЛАЙН-улучшение, не зависящее от тумблера: script_loader(addon_id
+# "predict_syllables") доставляет пак (pyphen-словари EN/RU + движок
+# tokenizer.py, точка входа tokenize_line(text, ru)); EN/RU слова считают
+# словарём вместо legacy v1 даже без сети (диск-кэш LFy VPS). Грузится в
+# фоновом потоке; рефреш -- не чаще раза в час; битый пак -- cooldown 10
+# минут и работа на врезке. Пак выше remote-скрипта, потому что скрипт на
+# телефоне всегда деградирован (uroman в Chaquopy нет), пак несёт словари.
+
+_PACK_NS: Dict[str, Any] = {}
+_PACK_TOKENIZER = None            # tokenize_line(text, ru) или None
+_PACK_STATE = "untried"           # untried -> loading -> ready / failed
+_PACK_CHECK_INTERVAL_SEC = 3600.0
+_pack_last_check_at = 0.0
+_pack_cooldown_until = 0.0
+
+
+def _pack_worker() -> None:
+    global _PACK_TOKENIZER, _PACK_STATE, _pack_last_check_at, _pack_cooldown_until
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "script_loader", None) if reg is not None else None
+        if fn is None:
+            _PACK_STATE = "failed"
+            _dbg_log("[predict:pack] слот script_loader недоступен (нужен LFy VPS 1.1.0+)")
+            return
+        code = fn("predict_syllables")
+        _pack_last_check_at = time.time()
+        if not code:
+            _PACK_STATE = "failed" if _PACK_TOKENIZER is None else _PACK_STATE
+            _dbg_log("[predict:pack] пака нет (ни сети, ни дискового кэша) -- legacy v1")
+            return
+        ns: Dict[str, Any] = {"__name__": "lfy_predict_syllable_pack"}
+        exec(compile(code, "<predict_syllables>", "exec"), ns)
+        fn_tok = ns.get("tokenize_line")
+        if not callable(fn_tok):
+            raise ValueError("pack has no tokenize_line()")
+        _PACK_NS.clear()
+        _PACK_NS.update(ns)
+        _PACK_TOKENIZER = fn_tok
+        _PACK_STATE = "ready"
+        _pack_cooldown_until = 0.0
+        rev = safe_str(ns.get("SYLLABLE_PACK_REV", "?"))
+        langs = safe_str(ns.get("PACK_LANGS", "?"))
+        _dbg_log("[predict:pack] пак загружен (rev={}, langs={})".format(rev, langs))
+    except Exception as e:
+        _PACK_STATE = "failed"
+        _pack_cooldown_until = time.time() + _VPS_PROVIDER_COOLDOWN_SEC
+        _dbg_log("[predict:pack] пак битый, legacy v1 на 10 минут: " + str(e))
+
+
+def _ensure_syllable_pack() -> None:
+    # UI-поток: только планирование фоновой загрузки, никаких блокировок — cm:predict:0051
+    global _PACK_STATE, _pack_last_check_at
+    now = time.time()
+    if _PACK_STATE == "untried":
+        _PACK_STATE = "loading"
+        try:
+            import threading
+            threading.Thread(target=_pack_worker, daemon=True).start()
+        except Exception as e:
+            _PACK_STATE = "failed"
+            _dbg_log("[predict:pack] поток не стартовал: " + str(e))
+        return
+    if _PACK_STATE in ("ready", "failed") and \
+            now - _pack_last_check_at > _PACK_CHECK_INTERVAL_SEC and \
+            now > _pack_cooldown_until:
+        _PACK_STATE = "loading"
+        try:
+            import threading
+            threading.Thread(target=_pack_worker, daemon=True).start()
+        except Exception:
+            _PACK_STATE = "failed"
+
+
+def _pack_tokenize(text: str, is_russian: "Optional[bool]") -> "Optional[List[Tuple[int, int]]]":
+    # Спаны с дата-пака, той же валидацией, что и VPS-батч. None = пак не — cm:predict:0052
+    global _pack_cooldown_until
+    if _PACK_TOKENIZER is None:
+        return None
+    if time.time() < _pack_cooldown_until:
+        return None
+    try:
+        raw = _PACK_TOKENIZER(text, is_russian)
+    except Exception as e:
+        _pack_cooldown_until = time.time() + _VPS_PROVIDER_COOLDOWN_SEC
+        _dbg_log("[predict:pack] tokenize_line упал, legacy v1 на 10 минут: " + str(e))
+        return None
+    return _vps_validate_spans(text, raw)
+
+
+# ---------- обновляемый токенизатор со скрипта сервера (LFy VPS 1.1.0+) ----------
+# Гибридная схема: ПОЛНЫЙ токенизатор живёт скриптом на VPS
+# (scripts/predict/predict_tokenizer.py, точка входа tokenize_line(text, ru));
+# LFy VPS доставляет его слотом script_loader (manifest -> sha256 -> диск-кэш).
+# Локальный токенизатор этого файла -- фоллбэк (нет сети, нет кэша, скрипт
+# битый). Скачивание ТОЛЬКО в фоновом потоке (strategy зовётся с UI-потока):
+# первый вызов триггерит поток, этот трек поёт локально, следующий уже
+# со скриптом. Рефреш -- не чаще раза в час.
+
+_REMOTE_NS: Dict[str, Any] = {}
+_REMOTE_TOKENIZER = None          # tokenize_line(text, ru) или None
+_REMOTE_STATE = "untried"         # untried -> loading -> ready / failed
+_REMOTE_CHECK_INTERVAL_SEC = 3600.0
+_remote_last_check_at = 0.0
+_remote_cooldown_until = 0.0
+
+
+def _remote_enabled() -> bool:
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "get_base_setting", None) if reg is not None else None
+        if fn is None:
+            return False
+        raw = fn("predict_remote_tokenizer_enabled", False)
+        if isinstance(raw, bool):
+            return raw
+        return safe_str(raw).strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return False
+
+
+def _remote_tokenizer_worker() -> None:
+    global _REMOTE_TOKENIZER, _REMOTE_STATE, _remote_last_check_at, _remote_cooldown_until
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "script_loader", None) if reg is not None else None
+        if fn is None:
+            _REMOTE_STATE = "failed"
+            _dbg_log("[predict:remote] слот script_loader недоступен (нужен LFy VPS 1.1.0+)")
+            return
+        code = fn("predict")
+        _remote_last_check_at = time.time()
+        if not code:
+            _REMOTE_STATE = "failed" if _REMOTE_TOKENIZER is None else _REMOTE_STATE
+            _dbg_log("[predict:remote] скрипта нет (ни сети, ни дискового кэша) -- локальный токенизатор")
+            return
+        ns: Dict[str, Any] = {"__name__": "lfy_predict_remote_tokenizer"}
+        exec(compile(code, "<predict_tokenizer>", "exec"), ns)
+        fn_tok = ns.get("tokenize_line")
+        if not callable(fn_tok):
+            raise ValueError("script has no tokenize_line()")
+        _REMOTE_NS.clear()
+        _REMOTE_NS.update(ns)
+        _REMOTE_TOKENIZER = fn_tok
+        _REMOTE_STATE = "ready"
+        _remote_cooldown_until = 0.0
+        rev = "?"
+        try:
+            rev_fn = getattr(reg, "script_rev", None) if reg is not None else None
+            if callable(rev_fn):
+                rev = safe_str(rev_fn("predict"))
+        except Exception:
+            pass
+        _dbg_log("[predict:remote] токенизатор со скрипта загружен (rev={})".format(rev))
+    except Exception as e:
+        _REMOTE_STATE = "failed"
+        _remote_cooldown_until = time.time() + _VPS_PROVIDER_COOLDOWN_SEC
+        _dbg_log("[predict:remote] скрипт битый, локальный токенизатор на 10 минут: " + str(e))
+
+
+def _ensure_remote_tokenizer() -> None:
+    # UI-поток: только планирование фоновой загрузки, никаких блокировок.
+    global _REMOTE_STATE, _remote_last_check_at
+    if not _remote_enabled():
+        return
+    now = time.time()
+    if _REMOTE_STATE == "untried":
+        _REMOTE_STATE = "loading"
+        try:
+            import threading
+            threading.Thread(target=_remote_tokenizer_worker, daemon=True).start()
+        except Exception as e:
+            _REMOTE_STATE = "failed"
+            _dbg_log("[predict:remote] поток не стартовал: " + str(e))
+        return
+    if _REMOTE_STATE in ("ready", "failed") and             now - _remote_last_check_at > _REMOTE_CHECK_INTERVAL_SEC and             now > _remote_cooldown_until:
+        _REMOTE_STATE = "loading"
+        try:
+            import threading
+            threading.Thread(target=_remote_tokenizer_worker, daemon=True).start()
+        except Exception:
+            _REMOTE_STATE = "failed"
+
+
+def _remote_tokenize(text: str, is_russian: "Optional[bool]") -> "Optional[List[Tuple[int, int]]]":
+    # Спаны с серверного скрипта, той же валидацией, что и VPS-батч.
+    global _remote_cooldown_until
+    if time.time() < _remote_cooldown_until:
+        return None
+    try:
+        raw = _REMOTE_TOKENIZER(text, is_russian)
+    except Exception as e:
+        _remote_cooldown_until = time.time() + _VPS_PROVIDER_COOLDOWN_SEC
+        _dbg_log("[predict:remote] tokenize_line упал, локальный на 10 минут: " + str(e))
+        return None
+    return _vps_validate_spans(text, raw)
+
+
+def _next_real_line_time(lines: List[Dict[str, Any]], index: int) -> Optional[float]:
+    # Время следующей НЕ-паузной (не gap-маркер) строки с временем СТРОГО — cm:predict:0053
+    if not (0 <= index < len(lines)):
+        return None
+    t0 = float_safe(lines[index].get("time") if isinstance(lines[index], dict) else None, None)
+    if t0 is None:
+        return None
+    for j in range(index + 1, len(lines)):
+        item = lines[j]
+        if not isinstance(item, dict) or item.get("pause"):
+            continue
+        t = float_safe(item.get("time"), None)
+        if t is not None and t > t0:
+            return t
+    return None
+
+
+def _compute_track_base_sound_time(lines: List[Dict[str, Any]], percentile: float = 15.0,
+                                    fallback: float = 0.28,
+                                    skip_idx: "Optional[Set[int]]" = None) -> float:
+    # См. архитектуру в шапке блока -- P10-P25 по "сырым" (без вычета паузы) отношениям — cm:predict:0054
+    ratios: List[float] = []
+    for i, item in enumerate(lines):
+        if not isinstance(item, dict) or item.get("pause"):
+            continue
+        if skip_idx and i in skip_idx:
+            continue
+        t = item.get("time")
+        if t is None:
+            continue
+        nxt = _next_real_line_time(lines, i)
+        if nxt is None:
+            continue
+        window = float_safe(nxt, 0.0) - float_safe(t, 0.0)
+        if window <= 0:
+            continue
+        text = safe_str(item.get("text"))
+        if _line_is_cjk_heavy(text):
+            continue  # "звук/иероглиф" -- другая по природе плотность, не мешаем со статистикой
+        n = len(_line_spans_for(i, text, _line_language_hint(lines, i)))
+        if n <= 0:
+            continue
+        ratios.append(window / n)
+    if not ratios:
+        return fallback
+    ratios.sort()
+    idx = max(0, min(len(ratios) - 1, int(round((percentile / 100.0) * (len(ratios) - 1)))))
+    return ratios[idx]
+
+
+def _line_pause_and_singing(window: float, n_sounds: int) -> Tuple[float, float]:
+    # Возвращает (t_pause, t_singing), t_pause + t_singing == window (при — cm:predict:0055
+    if window <= 0 or n_sounds <= 0:
+        return 0.0, max(0.0, window)
+    occ = min(1.0, n_sounds * PRED_GLOBAL_SOUND_SEC / window)
+    x = 1.0 - occ
+    t_pause = window * min(1.0, PRED_PAUSE_COEF * x)
+    return t_pause, window - t_pause
+
+
+def _distribute_singing_time(n_sounds: int, t_singing: float, curve_power: float) -> List[float]:
+    # Длительности N звуков внутри T_singing по вогнутой кривой: — cm:predict:0056
+    if n_sounds <= 0 or t_singing <= 0:
+        return []
+    if n_sounds == 1:
+        return [t_singing]
+    weights = [((i + 1) / float(n_sounds)) ** curve_power for i in range(n_sounds)]
+    total_w = sum(weights)
+    if total_w <= 0:
+        return [t_singing / n_sounds] * n_sounds
+    return [t_singing * (w / total_w) for w in weights]
+
+
+def _distribute_singing_time_v2(n_sounds: int, t_singing: float, curve_power: float,
+                                 joined: bool, min_sound: float = 0.0) -> List[float]:
+    # v2.0: при соединении строк (заимствованное время) добавка концентрируется — cm:predict:0057
+    durations = _distribute_singing_time(n_sounds, t_singing, curve_power)
+    if joined and n_sounds >= 3 and len(durations) == n_sounds:
+        weights = []
+        for i, d in enumerate(durations):
+            tail = (i / float(n_sounds - 1)) ** 2
+            weights.append(d * (1.0 + PRED_JOIN_TAIL_BOOST * tail))
+        total_w = sum(weights)
+        if total_w > 0:
+            durations = [t_singing * (w / total_w) for w in weights]
+    return durations
+
+
+def _compress_durations(durations: List[float], n_sounds: int, target: float) -> List[float]:
+    # COMPRESSION (prediction_v2.md, раздел 15.1): если сумма длительностей — cm:predict:0058
+    if n_sounds <= 0 or not durations or len(durations) != n_sounds:
+        return durations
+    total = sum(durations)
+    if total <= target + 1e-9:
+        return durations  # умещается -- сжатие не нужно
+    if target <= 0:
+        return durations  # нет окна -- сжатие бессмысленно (хвост будет ghost)
+    # Пропорционально сжать -- сохранить форму кривой и относительные — cm:predict:0059
+    floor = PRED_MIN_SOUND_SEC
+    scale = target / total
+    out = [max(floor, d * scale) for d in durations]
+    # Корректировка: сумма может уехать ниже target из-за floor'ов снизу — cm:predict:0060
+    for _ in range(n_sounds):
+        s = sum(out)
+        if abs(s - target) < 1e-9:
+            break
+        if s > target:
+            excess = s - target
+            # уменьшаем самые длинные пропорционально их избытку
+            donors = [(i, d - floor) for i, d in enumerate(out) if d > floor + 1e-9]
+            if not donors:
+                break
+            slack = sum(s for _, s in donors)
+            if slack <= 0:
+                break
+            for i, sl in donors:
+                out[i] = max(floor, out[i] - excess * (sl / slack))
+        elif s < target:
+            short = target - s
+            # добавляем в самые длинные пропорционально их длине
+            receivers = [(i, d) for i, d in enumerate(out) if d > floor + 1e-9]
+            if not receivers:
+                break
+            w = sum(d for _, d in receivers)
+            if w <= 0:
+                break
+            for i, d in receivers:
+                out[i] += short * (d / w)
+    return out
+
+
+# ---------- мультикривые по сегментам BackVox (1.6.0, lfy_bx) ----------
+
+def _bx_valid_meta(raw: Any) -> "Optional[Dict[str, Any]]":
+    # Форма метаданных LFy BackVox 0.3.0: {"gid": str, "t": str, "n": int>=2, — cm:predict:0061
+    if not isinstance(raw, dict):
+        return None
+    gid = raw.get("gid")
+    t = raw.get("t")
+    n = raw.get("n")
+    segs = raw.get("segs")
+    if not isinstance(gid, str) or not gid:
+        return None
+    if not isinstance(t, str) or not t:
+        return None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 2:
+        return None
+    if not isinstance(segs, list) or not segs:
+        return None
+    return raw
+
+
+def _bx_collect_groups(blocks: List[List[Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+    # Группы членов одной исходной строки (main + бэк + продолжения): ключ — cm:predict:0062
+    groups: Dict[str, Dict[str, Any]] = {}
+    for block in blocks:
+        for m in block:
+            bx = m.get("bx")
+            if bx is None:
+                continue
+            g = groups.get(bx["gid"])
+            if g is None:
+                g = {"gid": bx["gid"], "t": bx["t"], "members": [], "primary": None}
+                groups[bx["gid"]] = g
+            if g["t"] != bx["t"]:
+                m["bx"] = None
+                continue
+            if g["primary"] is None:
+                g["primary"] = m
+                m["bx_primary"] = True
+            else:
+                m["bx_member"] = True
+            g["members"].append(m)
+    return groups
+
+
+def _bx_remap_span(cs: int, ce: int, seg: Dict[str, Any]) -> "Optional[Tuple[int, int]]":
+    # Звуковой спан [cs, ce) в координатах ИСХОДНОЙ строки -> координаты — cm:predict:0063
+    idx = seg["idx"]
+    p1 = bisect_left(idx, cs)
+    if p1 >= len(idx):
+        return None
+    p2 = bisect_left(idx, ce) - 1
+    if p2 < p1:
+        return None
+    return seg["os"] + p1, seg["os"] + p2 + 1
+
+
+def _layout_bx_group(group: "Optional[Dict[str, Any]]",
+                     lines: List[Dict[str, Any]],
+                     t_singing: float, compress_target: float,
+                     sound_curve_power: float, predict_all: bool
+                     ) -> "Optional[Dict[int, List[Dict[str, Any]]]]":
+    # Раскладка исходной строки между сегментами (main-прогоны + скобочные — cm:predict:0064
+    if group is None:
+        return None
+    members = group["members"]
+    if not members:
+        return None
+    by_o: Dict[int, Dict[str, Any]] = {}
+    for m in members:
+        for seg in m["bx"]["segs"]:
+            o = seg.get("o")
+            if not isinstance(o, int) or isinstance(o, bool) or o in by_o:
+                return None
+            s, e = seg.get("s"), seg.get("e")
+            os_, oe = seg.get("os"), seg.get("oe")
+            idx = seg.get("idx")
+            if not all(isinstance(v, int) and not isinstance(v, bool)
+                       for v in (s, e, os_, oe)):
+                return None
+            if e < s or oe < os_ or not isinstance(idx, list) or not idx:
+                return None
+            if any(not isinstance(v, int) or isinstance(v, bool) for v in idx):
+                return None
+            if sorted(idx) != list(idx):
+                return None
+            by_o[o] = seg
+    segs = [by_o[o] for o in sorted(by_o)]
+    n_meta = members[0]["bx"].get("n")
+    if n_meta is not None and n_meta != len(segs):
+        return None
+    orig_text = group["t"]
+    if segs[0]["s"] != 0 or segs[-1]["e"] != len(orig_text):
+        return None
+    for a, b in zip(segs, segs[1:]):
+        if a["e"] > b["s"]:
+            return None
+
+    primary = group["primary"]
+    window = primary["window"]
+    start = primary["time"]
+    if window <= 0:
+        return None
+    orig_spans = _orig_line_spans(orig_text, primary.get("is_russian"))
+    if not orig_spans:
+        return None
+    n_total = len(orig_spans)
+
+    # звуки исходника -> сегменты (по НАЧАЛЬНОМУ символу, как и спаны базы)
+    seg_sounds: List[List[Tuple[int, int]]] = [[] for _ in segs]
+    for cs, ce in orig_spans:
+        placed = False
+        for k, seg in enumerate(segs):
+            if seg["s"] <= cs < seg["e"]:
+                seg_sounds[k].append((cs, ce))
+                placed = True
+                break
+        if not placed:
+            return None  # звук вне сегментов -- метаданные не согласованы
+
+    # реальные метки членов -> якорные сегменты (времена абсолютны)
+    real_by_seg: List[List[Dict[str, Any]]] = [[] for _ in segs]
+    if not predict_all:
+        for m in members:
+            idx0 = m["index"]
+            item = lines[idx0] if 0 <= idx0 < len(lines) else None
+            sp = item.get("word_spans") if isinstance(item, dict) else None
+            if not sp:
+                continue
+            for seg in m["bx"]["segs"]:
+                for s in sp:
+                    ss = int(s.get("start_char", 0))
+                    if seg["os"] <= ss < seg["oe"]:
+                        real_by_seg[seg["o"]].append(s)
+    anchored = {k for k in range(len(segs)) if real_by_seg[k]}
+
+    # владельцы сегментов (ровно один член на сегмент)
+    owner_of: Dict[int, int] = {}
+    for m in members:
+        for seg in m["bx"]["segs"]:
+            owner_of[seg["o"]] = m["index"]
+
+    def cluster_bounds(k: int) -> "Tuple[float, float]":
+        times = [float_safe(s.get("time"), 0.0) for s in real_by_seg[k]]
+        return min(times), max(times)
+
+    def boundary_weight(k: int) -> float:
+        # вес паузы на границе после сегмента k: пунктуация исходника у — cm:predict:0065
+        a, b = segs[k], segs[k + 1]
+        w = PRED_BX_PAUSE_BASE_W
+        lo = max(0, a["e"] - 1)
+        hi = min(len(orig_text), b["s"] + 1)
+        if any(ch in _BX_PAUSE_PUNCT for ch in orig_text[lo:hi]):
+            w *= PRED_BX_PAUSE_PUNCT_W
+        return w
+
+    # центральная граница: с наименьшим отклонением накопленных звуков
+    # от половины -- там самая большая пауза (центр строки)
+    center_b: Optional[int] = None
+    cum = 0
+    best = None
+    for k in range(len(segs) - 1):
+        cum += len(seg_sounds[k])
+        d = abs(cum - n_total / 2.0)
+        if best is None or d < best:
+            best = d
+            center_b = k
+
+    result: Dict[int, List[Dict[str, Any]]] = {m["index"]: [] for m in members}
+
+    def emit_predicted(k: int, sounds: List[Tuple[int, int]],
+                       times: List[float], durs: List[float]) -> None:
+        seg = segs[k]
+        out = result[owner_of[k]]
+        for (cs, ce), t0, dur in zip(sounds, times, durs):
+            rem = _bx_remap_span(cs, ce, seg)
+            if rem is None:
+                continue
+            out.append({"start_char": rem[0], "end_char": rem[1],
+                        "time": t0, "dur": dur})
+
+    def emit_real(k: int) -> None:
+        out = result[owner_of[k]]
+        for s in real_by_seg[k]:
+            out.append(dict(s))
+
+    window_end = start + window
+    cur = start
+    k = 0
+    while k < len(segs):
+        if not seg_sounds[k]:
+            k += 1
+            continue
+        if k in anchored:
+            a, b = cluster_bounds(k)
+            emit_real(k)
+            cur = max(cur, b)
+            k += 1
+            continue
+        # свободный промежуток до следующего якорного сегмента или конца окна
+        j = k
+        while j < len(segs) and j not in anchored:
+            j += 1
+        gap_end = window_end if j >= len(segs) else min(window_end, cluster_bounds(j)[0])
+        slot = max(cur, start)
+        avail = gap_end - slot
+        ks = [x for x in range(k, j) if seg_sounds[x]]
+        if not ks or avail <= 0:
+            cur = gap_end
+            k = j
+            continue
+        n_gap = sum(len(seg_sounds[x]) for x in ks)
+        gap_len = avail
+        floor_total = n_gap * PRED_MIN_SOUND_SEC
+        # паузный бюджет: свободное время окна, но не меньше минимальной
+        # доли (эхо не поёт встык); потолок -- пол 70 мс на звук
+        free = max(gap_len - min(t_singing * n_gap / n_total if t_singing > 0 else 0.0,
+                                 gap_len),
+                   min(PRED_BX_PAUSE_SHARE * gap_len, max(0.0, gap_len - floor_total)))
+        free = min(free, max(0.0, gap_len - floor_total))
+        sing_gap = gap_len - free
+        # паузы: по весам внутренних границ промежутка
+        ws = []
+        for x in range(k, j - 1):
+            w = boundary_weight(x)
+            if center_b is not None and x == center_b:
+                w *= PRED_BX_PAUSE_CENTER_W
+            ws.append(w)
+        pauses = [0.0] * (j - k)
+        if ws and free > 0:
+            tot = sum(ws)
+            for bi, w in enumerate(ws):
+                pauses[bi] = free * w / tot
+        cur2 = slot
+        for x in range(k, j):
+            sounds = seg_sounds[x]
+            p = pauses[x - k]
+            if sounds:
+                budget = min(sing_gap * len(sounds) / n_gap + p,
+                             max(0.05, gap_end - cur2))
+                durs = _distribute_singing_time(len(sounds), sing_gap * len(sounds) / n_gap,
+                                                sound_curve_power)
+                durs = _compress_durations(durs, len(sounds), budget)
+                times = []
+                t0 = cur2
+                for dur in durs:
+                    times.append(t0)
+                    t0 += dur
+                emit_predicted(k=x, sounds=sounds, times=times, durs=durs)
+                cur2 += sum(durs) + p
+            else:
+                cur2 += p
+        cur = gap_end
+        k = j
+    result = {k2: v2 for k2, v2 in result.items() if v2}
+    if not result:
+        return None
+    return result
+
+_REPEAT_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_REPEAT_SPACE_RE = re.compile(r"\s+")
+
+
+def _repeat_key(text: str) -> str:
+    # v2.1 (план, раздел 6.1 "идентичные слова"): регистр, пунктуация и пробелы — cm:predict:0066
+    t = _REPEAT_PUNCT_RE.sub(" ", safe_str(text).lower())
+    return _REPEAT_SPACE_RE.sub(" ", t).strip()
+
+
+# ---------- бэк-вокал: раздельные кривые main/back (задача 1 пакета, 1.5.0) ----------
+# Токенизация покрывает ВЕСЬ текст строки (скобки из неё НЕ вырезаются --
+# единая точка спанов _line_spans_for и сервер не меняются); скобочные спаны
+# лишь получают СВОЁ время по правилам позиции скобочной группы в строке
+# (_layout_back_vocal), вместо того чтобы оттягивать время основной кривой.
+# Дефолт (окно терпит все звуки -- overflow <= порога) -- прежняя
+# последовательная кривая, код-путь не меняется совсем.
+
+_BRACKET_RE = re.compile(r"\(([^()]*)\)")
+
+
+def _bracket_ranges(text: str) -> "List[Tuple[int, int]]":
+    # Диапазоны [start, end) скобочных групп верхнего уровня, скобки включены — cm:predict:0067
+    return [(m.start(), m.end()) for m in _BRACKET_RE.finditer(safe_str(text))]
+
+
+def _strip_bracket_text(text: str) -> str:
+    # Текст без содержимого скобочных групп (для рифмовых ключей: рифма по — cm:predict:0068
+    return re.sub(r"\s{2,}", " ", _BRACKET_RE.sub(" ", safe_str(text))).strip()
+
+
+def _has_letters_or_cjk(text: str) -> bool:
+    return any(ch.isalpha() or _is_cjk_char(ch) for ch in text)
+
+
+def _back_segments(text: str, spans: "List[Tuple[int, int]]"
+                   ) -> "List[Tuple[str, List[Tuple[int, int]], Optional[str]]]":
+    # Сегменты строки в порядке текста: ('main', спаны, None) и ('back', спаны, — cm:predict:0069
+    ranges = _bracket_ranges(text)
+    if not ranges:
+        return []
+    segs: List[List[Any]] = []
+    for sp in spans:
+        s = int(sp[0])
+        gi = -1
+        for k, (rs, re_) in enumerate(ranges):
+            if rs <= s < re_:
+                gi = k
+                break
+        kind = "back" if gi >= 0 else "main"
+        if segs and segs[-1][0] == kind:
+            segs[-1][1].append(sp)
+        else:
+            segs.append([kind, [sp]])
+    out: List[Tuple[str, List[Tuple[int, int]], Optional[str]]] = []
+    for i, (kind, sp) in enumerate(segs):
+        if kind == "main":
+            out.append(("main", sp, None))
+            continue
+        has_before = any(segs[j][0] == "main" for j in range(i))
+        has_after = any(segs[j][0] == "main" for j in range(i + 1, len(segs)))
+        pos = "start" if not has_before else ("end" if not has_after else "middle")
+        out.append(("back", sp, pos))
+    return out
+
+
+def _layout_back_vocal(text: str, all_spans: "List[Tuple[int, int]]", start: float,
+                       window: float, t_singing: float, joined: bool,
+                       min_sound: float, curve_power: float,
+                       compress_target: float) -> "Optional[List[Dict[str, Any]]]":
+    # Раздельная укладка main/back. Возвращает ГОТОВЫЕ спан-словари строки или — cm:predict:0070
+    if window <= 0 or min_sound <= 0 or not all_spans or t_singing <= 0:
+        return None
+    segs = _back_segments(text, all_spans)
+    if not segs:
+        return None
+    main_n = sum(len(sp) for kind, sp, _ in segs if kind == "main")
+    if main_n == 0:
+        return None  # строка целиком в скобках -- одна кривая, как раньше
+
+    # Основная последовательность = все спаны, КРОМЕ вынесенных в параллельные — cm:predict:0071
+    seq_spans: List[Tuple[int, int]] = []
+    streams: List[Tuple[str, List[Tuple[int, int]]]] = []
+    has_middle = False
+    for kind, sp, pos in segs:
+        if kind == "main" or pos == "middle" or (pos == "start" and len(sp) < 2):
+            seq_spans.extend(sp)
+            if kind == "back" and pos == "middle":
+                has_middle = True  # сработает возврат курсора (правило 2)
+        else:
+            streams.append((pos, sp))
+    if not streams and not has_middle:
+        return None  # менять нечего -- прежняя последовательная кривая
+    n_seq = len(seq_spans)
+    if n_seq <= 0:
+        return None
+    # ХВОСТ СКОБОК (E2, Lite 1.6.6): концевая скобочная группа с заметной долей — cm:predict:0119
+    # звуков -- не эхо, а отдельная фраза, владеющая хвостом окна: основной
+    # текст поёт свою долю бюджета, скобочная -- остаток с межфразовым зазором.
+    n_back_end = sum(len(sp) for pos, sp in streams if pos == "end")
+    tail_mode = (n_back_end > 0 and
+                 n_back_end >= PRED_BACK_TAIL_SHARE_MIN * (n_seq + n_back_end))
+    if tail_mode:
+        seq_budget = min(t_singing, compress_target) * n_seq / float(n_seq + n_back_end)
+    else:
+        seq_budget = t_singing
+    durs = _distribute_singing_time_v2(n_seq, seq_budget, curve_power, joined)
+    durs = _compress_durations(durs, n_seq, compress_target)
+    seq_end = sum(durs)
+
+    # Прохождение по сегментам: последовательные звуки получают времена из — cm:predict:0072
+    placed: List[Tuple[Tuple[int, int], float, float]] = []  # (span, time, dur)
+    cursor = 0.0
+    di = 0
+    last_main_time: Optional[float] = None
+    for kind, sp, pos in segs:
+        if kind == "back" and not (pos == "middle" or (pos == "start" and len(sp) < 2)):
+            continue  # вынесен в параллельный поток -- время назначается ниже
+        t_before = cursor
+        for s_e in sp:
+            placed.append((s_e, cursor, durs[di]))
+            if kind == "main":
+                last_main_time = cursor
+            cursor += durs[di]
+            di += 1
+        if kind == "back" and pos == "middle":
+            cursor = t_before
+
+    # Параллельные потоки скобок.
+    for pos, sp in streams:
+        n_b = len(sp)
+        if pos == "start":
+            t0 = 0.0  # правило 1: одновременно с основным вокалом от начала окна
+        elif tail_mode and pos == "end":
+            # хвост окна за основным текстом: отступ -- межфразовый разрыв
+            t0 = seq_end + PRED_BACK_TAIL_GAP * max(0.0, compress_target - seq_end)
+        elif n_b <= main_n and last_main_time is not None:
+            t0 = last_main_time  # правило 3: выравнивание по последнему звуку
+        else:
+            t0 = 0.0  # правило 3: звуков больше -- одновременно со всей строкой
+        budget = max(0.05, compress_target - t0)
+        bd = _distribute_singing_time(n_b, budget, curve_power)
+        bd = _compress_durations(bd, n_b, budget)
+        for s_e, d in zip(sp, bd):
+            placed.append((s_e, t0, d))
+
+    # Рендер и _merge_spans_to_words в базе ждут char-порядок -- сортируем; — cm:predict:0073
+    placed.sort(key=lambda p: int(p[0][0]))
+    flat: List[Tuple[int, int, float, float]] = []
+    for (s, e), t, d in placed:
+        cur = start + t
+        for (ps, pe), pd in _expand_number_block_spans(text, [((s, e), d)], min_sound):
+            flat.append((ps, pe, cur, pd))
+            cur += pd
+    n_flat = len(flat)
+    out_spans: List[Dict[str, Any]] = []
+    for idx, (ps, pe, cur, pd) in enumerate(flat):
+        t_show, d_show = _span_show(cur, pd, idx == n_flat - 1)
+        out_spans.append({"start_char": ps, "end_char": pe, "time": t_show, "dur": d_show})
+    return out_spans
+
+
+# ---- v2.2: рифмы (EN US + RU) ----
+# Фонетический ключ = нормализованное окончание ПОСЛЕДНЕГО слова строки.
+# Принцип (обсуждён с пользователем): не точная фонетика, а КОНСИСТЕНТНАЯ
+# нормализация по правилам чтения -- одинаковое написание даёт одинаковый
+# ключ всегда, рифмующиеся написания сводятся в один класс по возможности.
+# Последствия принципа (осознанные компромиссы): исключения без словаря
+# неразличимы ("love"/"move" -- один класс "ove", ложная пара внутри класса
+# возможна -- её отсекает тайминг-gate); полная G2P/словари сознательно не
+# заводятся ("не бесконечно большим кодом"). Пустой ключ = рифмовать не по
+# чему -- нормальный случай (раздел 5 плана), а не ошибка.
+
+# Классы гласных EN: диграфы проверяются ДО одиночных букв.
+_EN_RHYME_DIGRAPHS = {
+    "ee": "EE", "ea": "EE", "oo": "UU", "ou": "OW", "ow": "OW",
+    "oi": "OY", "oy": "OY", "ai": "AY", "ay": "AY", "ei": "AY", "ey": "AY",
+    "au": "AW", "aw": "AW", "oa": "OH", "oe": "OH", "ue": "UU", "ui": "UU",
+    "eu": "UU", "ew": "UU",
+}
+# одиночные гласные вне magic-e (короткие)
+_EN_RHYME_SHORT = {"a": "A", "e": "E", "i": "I", "o": "O", "u": "U"}
+# magic-e (гласная + одна согласная + немая e): долгие классы
+_EN_RHYME_MAGIC = {"a": "AY", "e": "EE", "i": "AI", "o": "OH", "u": "UU"}
+# закрытые классы долготы перед определёнными кодами -- стандартные правила — cm:predict:0074
+_EN_RHYME_LONG_CODAS = {"i": ("ld", "nd", "gn"), "o": ("ld", "st", "lt")}
+# нормализация коды: непроизносимые/слитные сочетания согласных
+_EN_RHYME_CODA_MAP = (("dge", "j"), ("ck", "k"), ("ph", "f"), ("gh", ""),
+                      ("dg", "j"), ("ng", "n"))
+
+
+def _rhyme_last_word(text: str) -> str:
+    # Последний кусок строки, содержащий буквы. Скобки/пунктуация по краям — cm:predict:0075
+    for token in reversed(_WORD_RE.findall(safe_str(text))):
+        if token == "&" or not any(ch.isalpha() for ch in token):
+            continue
+        parts = re.split("[" + _DASH_CHARS + "]", token)
+        for part in reversed(parts):
+            if any(ch.isalpha() for ch in part):
+                return part
+    return ""
+
+
+def _en_rhyme_key(word: str) -> str:
+    # EN (US): ключ = класс последнего гласного ядра + нормализованная кода.
+    w = re.sub(r"[^a-z']", "", safe_str(word).lower())
+    w = re.sub(r"'s$", "", w).replace("'", "")
+    if not w:
+        return ""
+    # Немые суффиксы -ed/-es (та же логика, что в токенизаторе): played -> — cm:predict:0076
+    suffix = ""
+    suffix_magic = False
+    if len(w) >= 3 and w.endswith(("ed", "es")):
+        prev = w[-3]
+        sibilant = prev in ("s", "z", "x") or (len(w) >= 4 and w[-4:-2] in ("ch", "sh"))
+        if prev not in "aeiou" and prev not in ("t", "d") and not sibilant:
+            stem = w[:-2]
+            suffix = "d" if w[-1] == "d" else "s"
+            if (len(stem) >= 2 and stem[-1] not in "aeiouy" and stem[-2] in "aeiou"
+                    and (len(stem) == 2 or stem[-3] not in "aeiou")):
+                suffix_magic = True
+            w = stem
+    # Слоговое -le (table/little): конечная "e" -- не ядро, а слогообразующий — cm:predict:0077
+    syllabic_le = len(w) >= 3 and w[-1] == "e" and w[-2] == "l" and w[-3] not in "aeiouy"
+    if syllabic_le:
+        w = w[:-1]  # table -> tabl
+    # magic-e: одиночная гласная + одна согласная + немая e$ (make/hope/care) — cm:predict:0078
+    magic = suffix_magic
+    if syllabic_le:
+        # table: ядро | одна согласная | le -> magic; little: две (tt) -> нет
+        vi = len(w) - 2
+        while vi >= 0 and w[vi] not in "aeiouy":
+            vi -= 1
+        if vi >= 0 and (len(w) - 2) - vi == 1:
+            magic = True
+    elif len(w) >= 3 and w[-1] == "e" and w[-2] not in "aeiouy" \
+            and w[-3] in "aeiou" and (len(w) == 3 or w[-4] not in "aeiouy"):
+        magic = True
+        w = w[:-1]  # make -> mak
+    # Последний гласный кластер (y -- гласная не в начале слова).
+    i = len(w) - 1
+    while i >= 0 and w[i] not in "aeiouy":
+        i -= 1
+    if i < 0:
+        return ""
+    j = i
+    while j >= 0 and w[j] in "aeiouy" and not (j == 0 and w[j] == "y"):
+        j -= 1
+    cluster = w[j + 1:i + 1]
+    coda = w[i + 1:] + suffix
+    if len(cluster) == 1 and cluster == "y" and not coda:
+        # конечное "y" после согласной: EE при >=2 ядрах (happy/city),
+        # AI у односложных (my/sky/cry)
+        nuclei = 0
+        k = j
+        while k >= 0:
+            if w[k] in "aeiouy" and not (k == 0 and w[k] == "y"):
+                nuclei += 1
+                while k >= 0 and w[k] in "aeiouy" and not (k == 0 and w[k] == "y"):
+                    k -= 1
+            else:
+                k -= 1
+        cls = "EE" if nuclei >= 1 else "AI"
+    elif len(cluster) == 1 and cluster == "e" and not coda and i <= 1:
+        cls = "EE"  # be/he/we/me -- всегда долгие
+    elif len(cluster) == 1 and coda[:1] == "w":
+        cls = _EN_RHYME_DIGRAPHS.get(cluster + "w")  # low/show (ow), saw (aw), new (ew)
+        if cls is not None:
+            coda = coda[1:]
+        else:
+            cls = _EN_RHYME_SHORT.get(cluster, "U")
+    elif len(cluster) == 1 and cluster == "i" and coda.startswith("gh"):
+        cls, coda = "AI", coda[2:]  # light/night/high
+    elif len(cluster) == 1 and cluster in _EN_RHYME_LONG_CODAS \
+            and coda[:2] in _EN_RHYME_LONG_CODAS[cluster]:
+        cls = _EN_RHYME_MAGIC[cluster]  # find/kind, cold/most
+    elif len(cluster) == 1:
+        cls = _EN_RHYME_MAGIC[cluster] if magic else _EN_RHYME_SHORT.get(cluster, "U")
+    else:
+        cls = _EN_RHYME_DIGRAPHS.get(cluster[-2:])
+        if cls is None:
+            cls = _EN_RHYME_SHORT.get(cluster[-1], "U")
+    for a, b in _EN_RHYME_CODA_MAP:
+        coda = coda.replace(a, b)
+    coda = re.sub(r"(.)\1+", r"\1", coda)  # удвоенные согласные -- один звук
+    return cls + coda
+
+
+_RU_RHYME_MAP = {"ё": "о", "ы": "и", "э": "е", "ъ": "", "я": "а", "ю": "у"}
+_RU_RHYME_VOWELS = "аеиоу"
+
+
+def _ru_rhyme_key(word: str) -> str:
+    # RU: русская орфография на концах почти фонемна (редукция а/о уже — cm:predict:0079
+    w = re.sub(r"[^а-яё]", "", safe_str(word).lower())
+    w = "".join(_RU_RHYME_MAP.get(ch, ch) for ch in w)
+    if not w or not any(c in _RU_RHYME_VOWELS for c in w):
+        return ""
+    i = len(w) - 1
+    while i >= 0 and w[i] not in _RU_RHYME_VOWELS:
+        i -= 1
+    return w[i:]
+
+
+def _rhyme_key(text: str, is_russian: Optional[bool],
+               index: "Optional[int]" = None) -> str:
+    # Фонетический ключ рифмы строки. is_russian -- хинт языка строки из — cm:predict:0080
+    if index is not None and index in _VPS_RHYME_KEYS:
+        return _VPS_RHYME_KEYS[index]
+    word = _rhyme_last_word(text)
+    if not word:
+        return ""
+    if is_russian is True:
+        return _ru_rhyme_key(word)
+    return _en_rhyme_key(word)
+
+
+_RHYME_LETTER_VOWELS = "aeiouyаеёиоуыэюя"
+
+
+def _letter_key(text: str) -> str:
+    # Уровень 3 -- буквенная подстраховка (без фонетики): последняя гласная — cm:predict:0081
+    word = _rhyme_last_word(text)
+    if not word:
+        return ""
+    w = re.sub(r"[^a-zа-яё]", "", safe_str(word).lower())
+    while w and w[-1] in _RHYME_LETTER_VOWELS:
+        w = w[:-1]  # хвостовые гласные буквы в ключ не идут (love -> lov)
+    if not w:
+        return ""
+    for i in range(len(w) - 1, -1, -1):
+        if w[i] in _RHYME_LETTER_VOWELS:
+            return w[i] + w[-1] if i < len(w) - 1 else w[i]
+    return ""
+
+
+def _rhyme_group_eval(idxs: List[int], entry_by_index: Dict[int, Dict[str, Any]]
+                      ) -> Tuple[Optional[float], List[int]]:
+    # Оценка одной группы-кандидата: (консенсусный темп, подтверждённые члены) — cm:predict:0082
+    anchor_map: Dict[int, float] = {}
+    rate_map: Dict[int, float] = {}
+    for i in idxs:
+        e = entry_by_index.get(i)
+        if e is None:
+            continue
+        n = e["m"]["n"]
+        if e.get("anchor") is not None and n > 0 and e["anchor"] > 0.05:
+            anchor_map[i] = e["anchor"] / n
+        elif (e.get("render") and not e.get("joined")
+              and e.get("base_sing") is not None and n > 0
+              and e["m"]["window"] > 0):
+            rate_map[i] = e["base_sing"] / n
+    r = None
+    if anchor_map:
+        r = _median_of(list(anchor_map.values()))
+    elif len(rate_map) >= PRED_RHYME_MIN_GROUP:
+        med = _median_of(list(rate_map.values()))
+        in_sync = {i: v for i, v in rate_map.items()
+                   if abs(v - med) <= PRED_RHYME_RATE_TOLERANCE * med}
+        if len(in_sync) < PRED_RHYME_MIN_GROUP:
+            return None, []  # темпы расходятся -- рифмы нет по задумано
+        r = _median_of(list(in_sync.values()))
+        rate_map = in_sync
+    if r is None or r <= 0:
+        return None, []
+    # при якоре синхронизируем только членов, чей собственный темп — cm:predict:0083
+    members = list(anchor_map.keys()) + [i for i, v in rate_map.items()
+                                         if abs(v - r) <= PRED_RHYME_RATE_TOLERANCE * r
+                                         or (entry_by_index[i]["m"]["window"] /
+                                             max(entry_by_index[i]["m"]["n"], 1))
+                                         * (1.0 + PRED_RHYME_RATE_TOLERANCE) >= r]
+    if len(members) < PRED_RHYME_MIN_GROUP:
+        return None, []  # пара не подтвердилась
+    return r, members
+
+
+def _prediction_v2_rhyme_consensus(stats: List[Dict[str, Any]],
+                                    entry_by_index: Dict[int, Dict[str, Any]]
+                                    ) -> Tuple[Dict[int, float], int]:
+    # v2.2: консенсус ТЕМПА (сек/звук) по группам рифмующихся окончаний на — cm:predict:0084
+    phon_groups: Dict[str, List[int]] = {}
+    for st in stats:
+        for m in st["members"]:
+            if m.get("rhyme_fallback"):
+                continue  # скобочный фолбэк -- после обычных групп
+            k = m.get("rhyme_key")
+            if k:
+                phon_groups.setdefault(k, []).append(m["index"])
+    phon_groups = {k: v for k, v in phon_groups.items() if len(v) >= PRED_RHYME_MIN_GROUP}
+    grouped: Set[int] = set()
+    for v in phon_groups.values():
+        grouped.update(v)
+    candidates: List[List[int]] = list(phon_groups.values())
+    # буквенная подстраховка -- только неохваченные фонетикой строки
+    letter_groups: Dict[str, List[int]] = {}
+    for st in stats:
+        for m in st["members"]:
+            k = m.get("letter_key")
+            if k and m["index"] not in grouped:
+                letter_groups.setdefault(k, []).append(m["index"])
+    for v in letter_groups.values():
+        if len(v) >= PRED_RHYME_MIN_GROUP:
+            candidates.append(v)
+
+    rate_by_index: Dict[int, float] = {}
+    formed = 0
+    for idxs in candidates:
+        r, members = _rhyme_group_eval(idxs, entry_by_index)
+        if r is None:
+            continue
+        formed += 1
+        for i in members:
+            rate_by_index[i] = r
+
+    # фолбэк: полностью скобочные строки
+    fb_groups: Dict[str, List[int]] = {}
+    leftover: Dict[str, List[int]] = {}
+    for st in stats:
+        for m in st["members"]:
+            k = m.get("rhyme_key")
+            if not k:
+                continue
+            if m.get("rhyme_fallback"):
+                fb_groups.setdefault(k, []).append(m["index"])
+            elif m["index"] not in rate_by_index:
+                leftover.setdefault(k, []).append(m["index"])
+    for k, idxs in fb_groups.items():
+        pool = idxs + leftover.get(k, [])
+        if len(pool) < PRED_RHYME_MIN_GROUP:
+            continue
+        r, members = _rhyme_group_eval(pool, entry_by_index)
+        if r is None:
+            continue
+        formed += 1
+        for i in members:
+            if i not in rate_by_index:
+                rate_by_index[i] = r
+    return rate_by_index, formed
+
+
+def _prediction_v2_blocks(lines: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    # Гэп-сегментация: блок = подряд идущие вокальные строки с реальным временем, — cm:predict:0085
+    blocks: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    prev_time = None
+    for i, item in enumerate(lines):
+        if not isinstance(item, dict) or item.get("pause"):
+            if current:
+                blocks.append(current)
+                current = []
+            prev_time = None
+            continue
+        t = item.get("time")
+        if t is None:
+            continue
+        t = float_safe(t, 0.0)
+        text = safe_str(item.get("text"))
+        lang_hint = _line_language_hint(lines, i)
+        # Строка, разрезанная LFy BackVox (1.6.0): звуки считаются по — cm:predict:0086
+        bx = _bx_valid_meta(item.get("lfy_bx"))
+        if bx is not None:
+            n = len(_orig_line_spans(safe_str(bx.get("t")), lang_hint))
+        else:
+            n = len(_line_spans_for(i, text, lang_hint))
+        if n <= 0:
+            continue
+        nxt = _next_real_line_time(lines, i)
+        if nxt is None:
+            window = PRED_BLOCK_GAP_SEC
+        else:
+            window = max(0.0, float_safe(nxt, 0.0) - t)
+        # Окно по СВОЕМУ концу строки (E1, TTML 'end' от базы): дуэтные оверлапы и — cm:predict:0142
+        own_end = item.get("end")
+        own_end = float_safe(own_end, 0.0) if (own_end is not None and PRED_USE_LINE_END) else 0.0
+        if own_end > t and n > 0:
+            ext = own_end - t
+            if ext > window and ext >= n * PRED_MIN_SOUND_SEC                     and ext <= max(6.0, n * 3.0):
+                window = ext
+        # has_next -- ЯВНЫЙ флаг вместо угадывания по магнитуде window: раньше — cm:predict:0087
+        has_next = nxt is not None
+        if current and prev_time is not None and (t - prev_time) > PRED_BLOCK_GAP_SEC:
+            blocks.append(current)
+            current = []
+        # Рифмовые ключи -- по основному тексту (рифма по скобкам не — cm:predict:0088
+        main_text = _strip_bracket_text(text)
+        if _has_letters_or_cjk(main_text):
+            rhyme_src, rhyme_fb = main_text, False
+        else:
+            rhyme_src, rhyme_fb = text, True
+        current.append({"index": i, "time": t, "n": n, "text": text,
+                        "window": window, "has_next": has_next,
+                        "cjk": _line_is_cjk_heavy(text),
+                        "repeat_key": _repeat_key(text),
+                        "rhyme_key": _rhyme_key(rhyme_src, lang_hint, index=i),
+                        "letter_key": _letter_key(rhyme_src),
+                        "rhyme_fallback": rhyme_fb,
+                        "is_russian": lang_hint,
+                        "has_real": bool(item.get("word_spans")),
+                        "bx": bx})
+        prev_time = t
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def _prediction_v2_block_stats(blocks: List[List[Dict[str, Any]]],
+                                lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    # Устойчивый минимум: P10 отношений окно/звук по НЕ-CJK строкам блока; — cm:predict:0089
+    bx_member_idx = {m["index"] for block in blocks for m in block
+                     if m.get("bx_member")}
+    track_min = max(PRED_MIN_SOUND_SEC,
+                    _compute_track_base_sound_time(lines, 15.0, skip_idx=bx_member_idx))
+    stats: List[Dict[str, Any]] = []
+    for block in blocks:
+        ratios = sorted(m["window"] / m["n"] for m in block
+                        if not m["cjk"] and m["window"] > 0 and not m["has_real"]
+                        and not m.get("bx_member"))
+        if len(block) >= PRED_MIN_BLOCK_LINES and ratios:
+            idx = max(0, int(round(0.10 * (len(ratios) - 1))))
+            robust_min = max(PRED_MIN_SOUND_SEC, ratios[idx])
+        else:
+            robust_min = track_min
+        stats.append({"members": block, "min_sound": robust_min})
+    return stats
+
+
+def _median_of(values: List[float]) -> Optional[float]:
+    if not values:
+        return None
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2.0
+
+
+def _real_anchor_singing(item: Dict[str, Any]) -> Optional[float]:
+    # v2.1: длительность пения по РЕАЛЬНЫМ word-меткам строки -- от первой до — cm:predict:0090
+    spans = item.get("word_spans") if isinstance(item, dict) else None
+    if not spans:
+        return None
+    first = float_safe(spans[0].get("time"), None)
+    last = float_safe(spans[-1].get("time"), None)
+    if first is None or last is None:
+        return None
+    S = last - first
+    return S if S > 0.05 else None
+
+
+def _prediction_v2_repeat_groups(stats: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    # v2.1 (план, раздел 6): группы повторов = члены блоков с одинаковым — cm:predict:0091
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for st in stats:
+        for m in st["members"]:
+            key = m.get("repeat_key")
+            if key:
+                groups.setdefault(key, []).append(m)
+    return {k: v for k, v in groups.items() if len(v) >= PRED_REPEAT_MIN_GROUP}
+
+
+def _prediction_v2_join_plan(members: List[Dict[str, Any]], min_sound: float
+                             ) -> Dict[int, Dict[str, Any]]:
+    # v2.3: блочное многошаговое JOIN вместо однохопового греди (аудит, — cm:predict:0092
+    donated: Dict[int, float] = {m["index"]: 0.0 for m in members}
+    plan: Dict[int, Dict[str, Any]] = {}
+    for mi, m in enumerate(members):
+        n, window = m["n"], m["window"]
+        min_needed = n * min_sound
+        deficit = min_needed - window
+        if m.get("has_real") or window <= 0 or n <= 0 or deficit <= 0.05:
+            plan[m["index"]] = {"joined": False, "borrow": 0.0}
+            continue
+        total_borrow = 0.0
+        mj = mi + 1
+        while mj < len(members) and (deficit - total_borrow) > 0.05:
+            donor = members[mj]
+            if donor["time"] <= m["time"]:
+                mj += 1
+                continue
+            donor_min_needed = donor["n"] * min_sound
+            if donor["window"] < donor_min_needed:
+                break  # донор сам в дефиците -- дальше по цепочке не ходим
+            already = donated[donor["index"]]
+            cap_share = PRED_JOIN_MAX_BORROW_SHARE * donor["window"] - already
+            cap_floor = donor["window"] - donor_min_needed - already
+            available = max(0.0, min(cap_share, cap_floor))
+            if available <= 0.0:
+                mj += 1
+                continue  # этот донор уже выбрал лимит -- пробуем следующего
+            take = min(available, deficit - total_borrow)
+            donated[donor["index"]] += take
+            total_borrow += take
+            mj += 1
+        joined = total_borrow > 0.05
+        plan[m["index"]] = {"joined": joined, "borrow": total_borrow if joined else 0.0}
+    return plan
+
+
+def _norm_word(w: str) -> str:
+    # Нормализованное слово для выравнивания повторов: регистр и небуквенные
+    # символы не участвуют. (порт из Lite 1.6.8)
+    return re.sub(r"[^\w]", "", safe_str(w).lower())
+
+
+def _span_show(t: float, dur: float, is_last: bool) -> Tuple[float, float]:
+    # E4+E5, рендер-срез спана: (время, длительность) подсветки. Прицел на — cm:predict:0143
+    lead = min(dur * PRED_VOWEL_LEAD_FRAC, PRED_VOWEL_LEAD_MAX, dur * 0.5)
+    t_show, d_show = (t + lead, dur - lead) if lead > 0 else (t, dur)
+    if not is_last and PRED_SOUND_GAP_SHARE > 0:
+        d_show = max(PRED_MIN_SOUND_SEC, d_show * (1.0 - PRED_SOUND_GAP_SHARE))
+    return t_show, d_show
+
+
+def _layout_fingerprint(item: Dict[str, Any]) -> "Optional[List[Tuple[int, int, float, str]]]":
+    # Раскладка помеченной строки: [(cs, ce, frac, norm)] на каждое слово.
+    # (Вариант А, порт из Lite 1.6.8)
+    spans = item.get("word_spans") if isinstance(item, dict) else None
+    if not spans:
+        return None
+    marked = []
+    for s in spans:
+        t = float_safe(s.get("time"), None)
+        if t is None:
+            continue
+        marked.append((int(s.get("start_char", -1)), int(s.get("end_char", -1)), t))
+    if len(marked) < 2:
+        return None
+    t0, tN = marked[0][2], marked[-1][2]
+    S = tN - t0
+    if S <= 0.05:
+        return None
+    text = safe_str(item.get("text"))
+    words = [(m.start(), m.end(), m.group(0)) for m in _WORD_RE.finditer(text)
+             if m.group(0).strip()]
+    if len(words) < 2:
+        return None
+    raw = []
+    for ws, we, w in words:
+        t = None
+        for sc, ec, st in marked:
+            if sc < we and ec > ws and (t is None or st < t):
+                t = st
+        raw.append((ws, we, None if t is None else (t - t0) / S))
+    known = [i for i, (_, _, f) in enumerate(raw) if f is not None]
+    if len(known) < 2:
+        return None
+    out: List[Tuple[int, int, float, str]] = []
+    for i, (ws, we, f) in enumerate(raw):
+        if f is None:
+            prev_i = max((k for k in known if k < i), default=None)
+            next_i = min((k for k in known if k > i), default=None)
+            if prev_i is None:
+                f = raw[next_i][2]
+            elif next_i is None:
+                f = raw[prev_i][2]
+            else:
+                w0, w1 = raw[prev_i][0], raw[next_i][0]
+                f0, f1 = raw[prev_i][2], raw[next_i][2]
+                share = (ws - w0) / float(w1 - w0) if w1 > w0 else 0.0
+                f = f0 + (f1 - f0) * share
+        out.append((ws, we, f, _norm_word(words[i][2])))
+    for i in range(1, len(out)):  # время слов не убывает
+        if out[i][2] < out[i - 1][2]:
+            out[i] = (out[i][0], out[i][1], out[i - 1][2], out[i][3])
+    return out
+
+
+def _transfer_word_fracs(fp: "List[Tuple[int, int, float, str]]",
+                         text: str) -> "Optional[List[float]]":
+    # Доля пения на каждое СЛОВО целевой строки: слова источника (fp) и цели — cm:predict:0144
+    twords = [(m.start(), m.end(), m.group(0)) for m in _WORD_RE.finditer(text)
+              if m.group(0).strip()]
+    if len(twords) < 2 or len(fp) < 2:
+        return None
+    if len(twords) == len(fp):
+        return [f for _, _, f, _n in fp]
+    pool: Dict[str, List[int]] = {}
+    for j, (_ws, _we, _f, norm) in enumerate(fp):
+        if norm:
+            pool.setdefault(norm, []).append(j)
+    used: Set[int] = set()
+    fracs: List[Optional[float]] = [None] * len(twords)
+    for i, (ws, _we, w) in enumerate(twords):
+        for j in pool.get(_norm_word(w)) or []:
+            if j not in used:
+                used.add(j)
+                fracs[i] = fp[j][2]
+                break
+    known = [i for i, f in enumerate(fracs) if f is not None]
+    if len(known) < 2:
+        return None
+    out: List[float] = []
+    for i, (ws, _we, _w) in enumerate(twords):
+        f = fracs[i]
+        if f is None:
+            prev_i = max((k for k in known if k < i), default=None)
+            next_i = min((k for k in known if k > i), default=None)
+            if prev_i is None:
+                f = fracs[next_i]
+            elif next_i is None:
+                f = fracs[prev_i]
+            else:
+                w0, w1 = twords[prev_i][0], twords[next_i][0]
+                f0, f1 = fracs[prev_i], fracs[next_i]
+                share = (ws - w0) / float(w1 - w0) if w1 > w0 else 0.0
+                f = f0 + (f1 - f0) * share
+        out.append(f)
+    for i in range(1, len(out)):
+        if out[i] < out[i - 1]:
+            out[i] = out[i - 1]
+    return out
+
+
+def _transfer_layout(fp: "List[Tuple[int, int, float, str]]", text: str,
+                     tokens: List[Tuple[int, int]]) -> "Optional[List[float]]":
+    # Доли пения (0..1) для ТОКЕНОВ целевой строки: токен наследует долю — cm:predict:0145
+    if not tokens:
+        return None
+    wf = _transfer_word_fracs(fp, text)
+    if wf is None:
+        return None
+    twords = [(m.start(), m.end()) for m in _WORD_RE.finditer(text)
+              if m.group(0).strip()]
+    fracs: List[float] = []
+    for cs, ce in tokens:
+        center = (cs + ce) / 2.0
+        wi = None
+        for i, (ws, we) in enumerate(twords):
+            if ws <= center < we:
+                wi = i
+                break
+            if cs < we and ce > ws and wi is None:
+                wi = i
+        if wi is None:
+            wi = min(range(len(twords)),
+                     key=lambda i: min(abs(twords[i][0] - center),
+                                       abs(twords[i][1] - center)))
+        ws, we = twords[wi]
+        f_w = wf[wi]
+        f_next = wf[wi + 1] if wi + 1 < len(wf) else 1.0
+        if f_next < f_w:
+            f_next = f_w
+        # Позиция по СТАРТУ токена в слове: полнословный токен наследует onset
+        span = we - ws
+        pos = 0.0 if span <= 0 else min(1.0, max(0.0, (cs - ws) / float(span)))
+        fracs.append(f_w + (f_next - f_w) * pos)
+    for i in range(1, len(fracs)):
+        if fracs[i] < fracs[i - 1]:
+            fracs[i] = fracs[i - 1]
+    return fracs
+
+
+def build_word_highlight_spans_v2(lines: List[Dict[str, Any]],
+                                   predict_all: bool = False,
+                                   rhyme_enabled: bool = False
+                                   ) -> Dict[int, List[Dict[str, Any]]]:
+    # Prediction v2.0: блочный минимум вместо трекового, соединение строк — cm:predict:0093
+    # Мета-строка базы («Название + Автор») не поётся: движок сам видит её — cm:predict:0117
+    # как pause (1.15.0: переехало из слота word_highlight_strategy внутрь
+    # движка -- подмена паузы теперь живёт здесь, см. _span_show)
+    lines = [dict(it, pause=True) if isinstance(it, dict) and it.get("meta") else it
+             for it in lines]
+    sound_curve_power = PRED_CURVE_POWER
+    started = time.time()
+    _LAST_LINE_CONFIDENCE.clear()
+    # Дата-пак слогов -- офлайн-данные, грузится независимо от тумблера.
+    _ensure_syllable_pack()
+    if _remote_enabled():
+        # серверная токенизация подключена тумблером (1.8.1): прогрев
+        # remote-скрипта + чтение prewarm-батча LFy VPS из кэша
+        _ensure_remote_tokenizer()
+        _vps_fetch_spans(lines)
+    if rhyme_enabled:
+        _vps_fetch_rhyme_keys(lines)
+    else:
+        _VPS_RHYME_KEYS.clear()
+    blocks = _prediction_v2_blocks(lines)
+    bx_groups = _bx_collect_groups(blocks)
+    stats = _prediction_v2_block_stats(blocks, lines)
+    repeat_groups = _prediction_v2_repeat_groups(stats)
+    result: Dict[int, List[Dict[str, Any]]] = {}
+    joined_count = 0
+    synced_count = 0
+    transferred_count = 0
+    rhyme_synced = 0
+    anchored_groups = 0
+    back_lines = 0
+    bx_rendered = 0
+    block_summary = []
+
+    # ---- проход 1: план строки по v2.0 (заимствование + базовое пение) ----
+    plan: List[Dict[str, Any]] = []
+    for st in stats:
+        min_sound = st["min_sound"]
+        block_summary.append(int(min_sound * 1000))
+        members = st["members"]
+        join_plan = _prediction_v2_join_plan(members, min_sound)
+        for mi, m in enumerate(members):
+            entry: Dict[str, Any] = {"m": m, "min_sound": min_sound, "joined": False,
+                                     "borrow": 0.0, "base_sing": None, "anchor": None,
+                                     "fp": None, "render": False, "confidence": None}
+            i = m["index"]
+            if m["has_real"] and not predict_all:
+                # Рендер -- реальные спаны (как в v2.0), НО строка ещё и якорь
+                # своей группы повторов.
+                if 0 <= i < len(lines):
+                    entry["anchor"] = _real_anchor_singing(lines[i])
+                    # Вариант А: относительная раскладка меток -- источник для
+                    # непомеченных повторов этой группы.
+                    if PRED_REPEAT_LAYOUT_TRANSFER:
+                        entry["fp"] = _layout_fingerprint(lines[i])
+                entry["confidence"] = "real"
+                plan.append(entry)
+                continue
+            n = m["n"]
+            window = m["window"]
+            if window <= 0 or n <= 0:
+                plan.append(entry)
+                continue
+            # JOIN (v2.3, блочное многошаговое заимствование) -- см — cm:predict:0094
+            jp = join_plan.get(i, {"joined": False, "borrow": 0.0})
+            joined, borrow = jp["joined"], jp["borrow"]
+            if joined:
+                joined_count += 1
+            t_pause, t_singing = _line_pause_and_singing(window, n)
+            # COMPRESSION (раздел 15.1): min_sound -- мягкий ориентир, не жёсткий — cm:predict:0095
+            entry["joined"] = joined
+            entry["borrow"] = borrow if joined else 0.0
+            entry["base_sing"] = t_singing
+            entry["render"] = True
+            plan.append(entry)
+
+    # ---- консенсус групп повторов (v2.1) ----
+    group_S: Dict[str, float] = {}
+    group_anchored: Dict[str, bool] = {}
+    group_fp: Dict[str, List[Tuple[int, int, float, str]]] = {}
+    entry_by_index = {e["m"]["index"]: e for e in plan}
+    for key, members_g in repeat_groups.items():
+        anchors: List[float] = []
+        cleans: List[float] = []
+        for m in members_g:
+            e = entry_by_index.get(m["index"])
+            if e is None:
+                continue
+            if e["anchor"] is not None:
+                anchors.append(e["anchor"])
+            elif (e["render"] and not e["joined"] and e["base_sing"] is not None
+                  and e["m"]["window"] >= e["m"]["n"] * e["min_sound"]):
+                # "Чистый" член: окно вмещает минимум без заимствования -- его — cm:predict:0096
+                cleans.append(e["base_sing"])
+        S = _median_of(anchors)
+        if S is not None:
+            group_S[key] = S
+            group_anchored[key] = True
+            anchored_groups += 1
+            # Вариант А: раскладка от первого помеченного члена группы
+            # (детерминированно -- самое раннее вхождение).
+            for m in members_g:
+                e = entry_by_index.get(m["index"])
+                if e is not None and e.get("fp") is not None:
+                    group_fp[key] = e["fp"]
+                    break
+            continue
+        S = _median_of(cleans)
+        if S is not None:
+            group_S[key] = S
+            group_anchored[key] = False
+
+    # ---- консенсус групп рифм (v2.2, только при включённом тумблере) ----
+    rhyme_rate: Dict[int, float] = {}
+    rhyme_groups_n = 0
+    if rhyme_enabled:
+        rhyme_rate, rhyme_groups_n = _prediction_v2_rhyme_consensus(stats, entry_by_index)
+
+    # ---- проход 2: финальное пение + спаны ----
+    bx_done: Set[int] = set()
+    for e in plan:
+        m = e["m"]
+        i = m["index"]
+        bxm = m.get("bx")
+        if bxm is not None and i in bx_done:
+            continue  # член группы уже получил спаны раскладкой primary
+        if bxm is not None and m.get("bx_primary"):
+            # Мультикривые (1.6.0): время пения группы -- по той же цепочке — cm:predict:0097
+            window_g = m["window"]
+            base_g = e["base_sing"]
+            if base_g is None:
+                base_g = e.get("anchor")
+            if base_g is None:
+                base_g = window_g
+            key_g = m.get("repeat_key")
+            S_g = group_S.get(key_g) if key_g else None
+            if e["joined"]:
+                t_singing_g = window_g + e["borrow"]
+            elif S_g is not None:
+                t_singing_g = min(S_g, window_g)
+            elif i in rhyme_rate:
+                t_singing_g = min(rhyme_rate[i] * m["n"], window_g)
+            else:
+                t_singing_g = base_g + e["borrow"]
+            compress_g = (window_g + e["borrow"]) if e["joined"] else window_g
+            group_res = _layout_bx_group(bx_groups.get(bxm.get("gid")), lines,
+                                         t_singing_g, compress_g,
+                                         sound_curve_power, predict_all)
+            if group_res is not None:
+                for gi, gspans in group_res.items():
+                    result[gi] = gspans
+                    # "bx" -- НЕ разбито тоньше: внутри группы могут быть и — cm:predict:0098
+                    _LAST_LINE_CONFIDENCE[gi] = {"tier": "bx", "compressed": None}
+                bx_done.update(group_res.keys())
+                bx_rendered += 1
+                continue
+            # метаданные не разобрались -- primary и члены поют своей кривой
+        if m.get("has_real") and not predict_all:
+            # Сводный словарь (контракт word_highlight_strategy): реальные — cm:predict:0099
+            real_spans = lines[i].get("word_spans") if 0 <= i < len(lines) else None
+            if real_spans:
+                result[i] = list(real_spans)
+                _LAST_LINE_CONFIDENCE[i] = {"tier": "real", "compressed": False}
+            continue
+        if not e["render"]:
+            continue
+        n = m["n"]
+        window = m["window"]
+        start = m["time"]
+        min_sound = e["min_sound"]
+        joined = e["joined"]
+        borrow = e["borrow"]
+        key = m.get("repeat_key")
+        S = group_S.get(key) if key else None
+        anchored = bool(S is not None and group_anchored.get(key))
+        all_spans = _line_spans_for(m["index"], m["text"], m.get("is_russian"))
+        if joined:
+            # v2.0: окно + заимствование; консенсус группы неприменим
+            # (окно уже меньше минимума звуков).
+            t_singing = window + borrow
+            e["confidence"] = "joined"
+        elif S is not None:
+            # v2.1: вся группа поёт одно время; разница окон -- пауза — cm:predict:0100
+            t_singing = min(S, window)
+            # Вариант А: непомеченный повтор едет по раскладке помеченного — cm:predict:0118
+            fp = group_fp.get(key) if (PRED_REPEAT_LAYOUT_TRANSFER and not joined) else None
+            fractions = _transfer_layout(fp, m["text"], all_spans) if fp is not None else None
+            if fractions is not None:
+                onsets = [start + f * t_singing for f in fractions]
+                spans = []
+                for idx, (cs, ce) in enumerate(all_spans):
+                    t0 = onsets[idx]
+                    t1 = onsets[idx + 1] if idx + 1 < len(onsets) else (start + t_singing)
+                    t_show, d_show = _span_show(
+                        t0, max(PRED_MIN_SOUND_SEC, t1 - t0), idx == len(onsets) - 1)
+                    spans.append({"start_char": cs, "end_char": ce,
+                                  "time": t_show, "dur": d_show})
+                result[i] = spans
+                _LAST_LINE_CONFIDENCE[i] = {"tier": "repeat_layout", "compressed": False}
+                transferred_count += 1
+                continue
+            synced_count += 1
+            e["confidence"] = "repeat_anchored" if anchored else "repeat"
+        elif i in rhyme_rate:
+            # v2.2: общий темп группы рифм; клэмп окном + COMPRESSION дают — cm:predict:0101
+            t_singing = min(rhyme_rate[i] * n, window)
+            rhyme_synced += 1
+            e["confidence"] = "rhyme"
+        else:
+            t_singing = e["base_sing"] + borrow
+            e["confidence"] = "solo"
+        # Окно для COMPRESSION: при JOIN -- окно+borrow, иначе -- окно строки.
+        compress_target = (window + borrow) if joined else window
+        # Бэк-вокал (1.5.0): при переполнении окна скобочный текст получает — cm:predict:0102
+        if not (m.get("has_real") and not predict_all):
+            back_spans = _layout_back_vocal(
+                m["text"], all_spans, start, window, t_singing, joined,
+                min_sound, sound_curve_power, compress_target)
+            if back_spans is not None:
+                result[i] = back_spans
+                back_lines += 1
+                # _layout_back_vocal жмёт main- и back-потоки своими вызовами — cm:predict:0103
+                _LAST_LINE_CONFIDENCE[i] = {"tier": e["confidence"], "compressed": None}
+                continue
+        # COMPRESSION (раздел 15.1): жмём длительности так, чтобы все N звуков — cm:predict:0104
+        compressed = False
+        if not (m.get("has_real") and not predict_all):
+            # без якорей: распределяем и сжимаем
+            durations = _distribute_singing_time_v2(n, t_singing, sound_curve_power,
+                                                    joined)
+            # compressed -- реально ли COMPRESSION урезала сумму кривой — cm:predict:0105
+            pre_sum = sum(durations)
+            durations = _compress_durations(durations, n, compress_target)
+            compressed = pre_sum > compress_target + 0.02
+        else:
+            durations = _distribute_singing_time_v2(n, t_singing, sound_curve_power,
+                                                    joined, 0.0)
+        # Атомарные тиражи цифр: сколько времени кривая выдала блоку, столько — cm:predict:0106
+        pairs = _expand_number_block_spans(
+            m["text"], list(zip(all_spans, durations)), min_sound)
+        spans: List[Dict[str, Any]] = []
+        cursor = start
+        n_pairs = len(pairs)
+        for idx, ((cs, ce), dur) in enumerate(pairs):
+            t_show, d_show = _span_show(cursor, dur, idx == n_pairs - 1)
+            spans.append({"start_char": cs, "end_char": ce, "time": t_show, "dur": d_show})
+            cursor += dur
+        if spans:
+            result[i] = spans
+            _LAST_LINE_CONFIDENCE[i] = {"tier": e["confidence"], "compressed": compressed}
+    elapsed_ms = int((time.time() - started) * 1000)
+    _dbg_log("[predict:v2] blocks={} joined={} groups={} synced={} anchored={} "
+                      "transferred={} rhyme_groups={} rhyme_synced={} back_lines={} "
+                      "bx_groups={} bx_rendered={} elapsed={}ms "
+                      "min_sound_ms={}".format(
+        len(stats), joined_count, len(group_S), synced_count, anchored_groups,
+        transferred_count, rhyme_groups_n, rhyme_synced, back_lines,
+        len(bx_groups), bx_rendered, elapsed_ms, block_summary[:8]))
+    return result
+def prediction_eval_compare(lines: List[Dict[str, Any]],
+                             predicted: Dict[int, List[Dict[str, Any]]],
+                             tolerance_ms: float = PRED_EVAL_TOLERANCE_MS,
+                             confidence: "Optional[Dict[int, Dict[str, Any]]]" = None
+                            ) -> Tuple[str, List[str]]:
+    """Eval-harness: на строках с РЕАЛЬНЫМИ word-метками сравнивает
+    предсказанные времена начал слов с реальными метками. Возвращает
+    (сводка, детали по строкам). Ground truth -- сами метки; предсказание
+    должно строиться в режиме predict_all=True.
+
+    confidence (v2.3, план улучшений п.2) -- снимок _LAST_LINE_CONFIDENCE,
+    снятый СРАЗУ после вызова word_highlight_strategy(predict_all=True) (до
+    следующего построения, которое кэш перезапишет). Если передан, сводка
+    разбивается по тирам -- это то, ради чего confidence вообще заводился:
+    одна общая MAE не показывает, что "solo"-строки могут быть систематически
+    хуже "repeat_anchored", а по общему числу это не будет заметно, если
+    низкодоверенных строк в тексте меньшинство."""
+    errors: List[float] = []
+    details: List[str] = []
+    lines_used = 0
+    tier_errors: Dict[str, List[float]] = {}
+    for i, item in enumerate(lines):
+        if not isinstance(item, dict) or item.get("pause"):
+            continue
+        real = item.get("word_spans")
+        if not real:
+            continue
+        pred = predicted.get(i)
+        if not pred:
+            continue
+        line_errors = []
+        text = safe_str(item.get("text"))
+        for wspan in real:
+            actual = float_safe(wspan.get("time"), None)
+            if actual is None:
+                continue
+            ws = int(wspan.get("start_char", 0))
+            ptime = None
+            for psp in pred:
+                if int(psp.get("start_char", 0)) >= ws:
+                    ptime = float_safe(psp.get("time"), None)
+                    break
+            if ptime is None:
+                continue
+            err_ms = abs(ptime - actual) * 1000.0
+            errors.append(err_ms)
+            line_errors.append((ws, actual, ptime, err_ms))
+        if line_errors:
+            lines_used += 1
+            line_mae = sum(e for _, _, _, e in line_errors) / len(line_errors)
+            tier = "?"
+            if confidence is not None and i in confidence:
+                c = confidence[i]
+                tier = c["tier"] + ("*" if c.get("compressed") else "")
+            tier_errors.setdefault(tier, []).extend(e for _, _, _, e in line_errors)
+            details.append("[predict:eval] line {} '{}' [{}]: words={} mae={:.0f}ms".format(
+                i, text[:40], tier, len(line_errors), line_mae))
+            for ws, actual, ptime, err_ms in line_errors:
+                if err_ms > tolerance_ms:
+                    details.append("[predict:eval]   char@{} actual={:.2f}s pred={:.2f}s (+{:.0f}ms)".format(
+                        ws, actual, ptime, err_ms))
+    if not errors:
+        return ("нет строк с word-метками для сравнения", details)
+    errors.sort()
+    mae = sum(errors) / len(errors)
+    median = errors[len(errors) // 2]
+    within = sum(1 for e in errors if e <= tolerance_ms) * 100.0 / len(errors)
+    summary = ("words={} lines={} mae={:.0f}ms median={:.0f}ms max={:.0f}ms within{:.0f}ms={:.0f}%".format(
+        len(errors), lines_used, mae, median, errors[-1], tolerance_ms, within))
+    if tier_errors:
+        # '*' после тира -- COMPRESSION резала кривую этой строки (см — cm:predict:0107
+        tier_lines = []
+        for tier in sorted(tier_errors.keys()):
+            te = tier_errors[tier]
+            te_mae = sum(te) / len(te)
+            tier_lines.append("{}: n={} mae={:.0f}ms".format(tier, len(te), te_mae))
+        details.append("[predict:eval] по тирам: " + "; ".join(tier_lines))
+    return (summary, details)
+
+
+
+# ---------- registry entry point (slot: word_highlight_strategy) ----------
+
+def _read_rhyme_enabled(plugin: Any) -> bool:
+    # v2.2, выключено по умолчанию: включается осознанно, полевая eval-проверка — cm:predict:0108
+    try:
+        raw = plugin.get_setting("rhyme_enabled", False) if plugin else False
+        return safe_str(raw).strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return False
+
+
+def word_highlight_strategy(controller: Any, lines: "List[Dict[str, Any]]",
+                            predict_all: bool = False) -> Dict[int, List[Dict[str, Any]]]:
+    # Слот реестра. controller -- LyricsViewer базы (нужен только ради — cm:predict:0109
+    plugin = getattr(controller, "plugin", None)
+    # 1.15.0: мета-строка нормализуется в движке (pause=True) -- подмена паузы — cm:predict:0120
+    # переехала из слота внутрь build_word_highlight_spans_v2/_span_show.
+    result = build_word_highlight_spans_v2(lines,
+                                           predict_all=predict_all,
+                                           rhyme_enabled=_read_rhyme_enabled(plugin))
+    # Диагностика 12.09: пустое предсказание раньше молчало -- трек без — cm:predict:0111
+    if not result:
+        try:
+            dbg = getattr(controller, "_dbg", None)
+            if dbg is not None:
+                dbg("predict", "[LFy Predict] предсказание ПУСТОЕ (0 строк со "
+                    "спанами): караоке на этом треке не будет, строки без "
+                    "реальных меток -- белые (проверь токенизацию/язык)",
+                    source="LFy Predict")
+        except Exception:
+            pass
+    return result
+
+
+# ---------- eval + settings page ----------
+
+def _run_eval(view) -> None:
+    # Кнопка "Eval" на этой странице: предсказание в режиме predict_all для — cm:predict:0112
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        viewer = None
+        if reg is not None:
+            getter = getattr(reg, "get_active_viewer", None)
+            if getter is not None:
+                viewer = getter()
+        lines = getattr(viewer, "lines", None) if viewer is not None else None
+        if not lines:
+            _bulletin_error("Нет открытого текста для eval")
+            return
+        marked = sum(1 for it in lines if isinstance(it, dict) and it.get("word_spans"))
+        if not marked:
+            _bulletin_error("В тексте нет word-меток <мм:сс> -- eval невозможен")
+            return
+        predicted = word_highlight_strategy(viewer, lines, predict_all=True)
+        confidence_snapshot = dict(_LAST_LINE_CONFIDENCE)  # копия -- следующий
+        # build (например, живой рендер после ухода со страницы eval) — cm:predict:0113
+        summary, details = prediction_eval_compare(lines, predicted,
+                                                    confidence=confidence_snapshot)
+        _dbg_log("[predict:eval] " + summary)
+        for d in details[:60]:
+            _dbg_log(d)
+        _bulletin_success("Eval: " + summary + " (полный отчёт в debug-логе)")
+    except Exception as e:
+        _bulletin_error("Eval failed: " + str(e))
+        _dbg_log("eval failed: " + str(e))
+
+
+def _bulletin_success(text: str) -> None:
+    try:
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_success(text)
+            return
+    except Exception:
+        pass
+    _dbg_log(text)
+
+
+def _bulletin_error(text: str) -> None:
+    try:
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_error(text)
+            return
+    except Exception:
+        pass
+    _dbg_log(text)
+
+
+def _export_own_log(view) -> None:
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+        if fn is not None:
+            fn(view, __name__)
+    except Exception as e:
+        _dbg_log("export own log failed: " + str(e))
+
+
+def _create_settings_items() -> "List[Any]":
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    import sys as _sys
+    reg = _sys.modules.get('_lyricfy_registry')
+    registered = reg is not None and getattr(reg, "word_highlight_strategy", None) is word_highlight_strategy
+    if registered:
+        status = "LyricFy найден, предсказание зарегистрировано."
+    elif reg is not None and getattr(reg, "API_VERSION", None) is not None:
+        status = "Реестр есть, но слот не занят (база слишком старая -- нужна 0.14.0+)."
+    else:
+        status = "LyricFy не найден (не установлен или ещё не загрузился)."
+    return [
+        Header(text="LFy Predict"),
+        Text(text=status, icon="msg_info"),
+        Divider(),
+        Switch(
+            key="sound_level_highlight",
+            text="Позвуковая синхронизация",
+            default=False,
+            subtext=("Вкл -- каждый звук строки подсвечивается отдельно. Выкл (по умолчанию) -- "
+                     "слова подсвечиваются целиком: тайминги те же (первый звук слова зажигает "
+                     "всё слово), границы слов -- та же токенизация, что и позвукового режима. "
+                     "Ключ хранится в базе (0.15.0+), рендерится здесь."),
+            icon="msg_forward",
+        ),
+        Switch(
+            key="word_highlight_predicted_enabled",
+            text="Предсказывать при отсутствии реальных меток",
+            default=False,
+            subtext=("Если пословных меток в .lrc нет — оценивать их по количеству гласных "
+                     "звуков в словах и длительности строки. Это ДОГАДКА, не точные данные — "
+                     "выключено по умолчанию, включай осознанно. Ключ хранится в базе, "
+                     "рендерится здесь (0.15.0+)."),
+            icon="msg_forward",
+        ),
+        Switch(
+            key="predict_remote_tokenizer_enabled",
+            text="Токенизация с сервера (если доступна)",
+            default=False,
+            subtext=("По умолчанию ВЫКЛ: работает встроенный токенизатор (обновляется "
+                     "вместе с аддоном), сервер не используется. ВКЛ -- аддон берёт "
+                     "спаны из prewarm-кэша LFy VPS и обновляемый скрипт-токенизатор "
+                     "с сервера (LFy VPS 1.1.0+, проверка sha256, дисковый кэш); нет "
+                     "сети/сервера -- встроенный. Ключ хранится в базе, рендерится здесь."),
+            icon="msg_photo_settings",
+        ),
+        Switch(
+            key="rhyme_enabled",
+            text="Рифменная синхронизация темпа (v2.2, эксперимент)",
+            default=False,
+            subtext=("Строки с совпадающим фонетическим окончанием (EN/RU) поют с общим "
+                     "темпом (сек/звук), если их собственные оценки темпа расходятся не "
+                     "более чем на 30% -- иначе рифма считается отсутствующей по задумке. "
+                     "Приоритет ниже консенсуса повторов. Выключено по умолчанию; "
+                     "полевая eval-проверка решает, останется ли включённой."),
+            icon="msg_photo_settings",
+        ),
+        Divider(),
+        Text(
+            text="Eval предсказания таймингов (текущий трек, в debug-лог)",
+            icon="msg_forward",
+            on_click=_run_eval,
+        ),
+        Text(
+            text="Экспортировать debug-лог LFy Predict (буфер обмена)",
+            icon="msg_copy",
+            on_click=_export_own_log,
+        ),
+    ]
+
+
+# ---------- plugin lifecycle ----------
+
+class Plugin(BasePlugin):
+    def on_plugin_load(self) -> None:
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        if '_lyricfy_registry' not in sys.modules:
+            import types
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy Predict: registry API_VERSION={} is not the 1.0 this "
+                     "build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+        existing = getattr(reg, "word_highlight_strategy", None)
+        if existing is not None and existing is not word_highlight_strategy:
+            self.log("LFy Predict: reg.word_highlight_strategy уже занят другим "
+                     "обработчиком -- не регистрируюсь поверх.")
+        else:
+            reg.word_highlight_strategy = word_highlight_strategy
+            reg.predict_addon_version = __version__
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+        self.log("LFy Predict v{} registered (word_highlight_strategy={})".format(
+            __version__, getattr(reg, "word_highlight_strategy") is word_highlight_strategy))
+
+    def _unregister_from_lyricfy(self) -> None:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "word_highlight_strategy", None) is word_highlight_strategy:
+            reg.word_highlight_strategy = None
+        # 1.15.0: снимаем маркер ТОЛЬКО если он записан этой сборкой -- выгрузка — cm:predict:0146
+        if getattr(reg, "predict_addon_version", None) == __version__:
+            del reg.predict_addon_version
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy Predict unregistered")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()

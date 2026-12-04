@@ -1,0 +1,3207 @@
+###################
+# LFy Lyric Search — единый автопоиск текста песни (локальные + VPS).
+# 0.5.8: KRC/TTML конвейер сведён к канону (волна 6.3 аудита 08.11).
+# - krc_decrypt зовёт reg.krc_decrypt (канонический дешифратор публикует
+#   база 0.27.50+); локальная копия — фолбэк с каноническим порядком skips
+#   для krc1: (8, 12, 0, 4) — раньше (0, 4) пробовались первыми, копии
+#   разъехались с LFy Importer и сервером.
+# - TTML-коллектор слов держит "e" (end) — твин _ttml_words базы; выход
+#   ttml_to_lrc не менялся.
+# - register/unregister переведены на канонический сниппет реестра
+#   (_LFY_SLOTS, политики overwrite/set_none) — канонизация при касании.
+# Контракт с базой: сырой текст / v2 model через lyrics_search_provider и lyrics_late_provider.
+###################
+
+__id__ = "lfy_lyric_search"
+__name__ = "LFy Lyric Search"
+__description__ = "Аддон LyricFy: единый автопоиск текста — сервер (VPS), KuGou (KRC), lrc.red (Apple TTML), Unison (TTML), LRCLIB, NetEase, Genius; интерактивный приоритет источников и параллельный режим с поздней заменой лучшим. Без LyricFy бесполезен."
+__author__ = "@mrtwentis"
+__version__ = "0.5.8"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import base64
+import html
+import json
+import os
+import re
+import threading
+import time
+import traceback
+import zlib
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait as futures_wait
+from typing import Any, Callable, Dict, List, Optional
+
+import requests
+
+from base_plugin import BasePlugin
+
+
+# ---------- isolated debug logging (no controller needed) ----------
+
+def _lsy(tag: str, message: str) -> None:
+    """Единая точка лога этого аддона. Приоритет: reg.debug_log (модульный
+    аналог controller._dbg, публикуемый LyricFy 0.13.11+) -- пишет в общий
+    дебаг-буфер базы И в изолированное окно этого source, экспортируемое
+    reg.export_debug_log(view, __name__) без logcat. Если базы ещё нет --
+    fallback на plugin.log живого инстанса, затем print."""
+    try:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "debug_log", None) if reg is not None else None
+        if fn is not None:
+            fn(tag, message, source=__name__)
+            return
+    except Exception:
+        pass
+    try:
+        p = Plugin.get_instance()
+        if p is not None:
+            p.log("[{}] {}".format(tag, message))
+            return
+    except Exception:
+        pass
+    try:
+        print("[LyricFy:search] [{}] {}".format(tag, message))
+    except Exception:
+        pass
+
+
+def _lsy_export_own_log(view) -> None:
+    """Кнопка настроек: изолированный лог ЭТОГО аддона в буфер обмена + файл."""
+    reg = None
+    try:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+    except Exception:
+        pass
+    fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+    if fn is None:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("LyricFy не найден -- экспорт лога недоступен")
+        except Exception:
+            pass
+        return
+    try:
+        fn(view, __name__)
+    except Exception as e:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("Экспорт лога не удался: " + str(e))
+        except Exception:
+            pass
+
+
+# ---------- duplicated from LyricFy base (can't import across plugin files) ----------
+
+def safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def float_safe(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None:
+            return default
+        return float(value)
+    except Exception:
+        return default
+
+
+def normalize_key(*parts: str) -> str:
+    text = " ".join([safe_str(p) for p in parts if safe_str(p)]).lower()
+    text = re.sub(r"[^\wа-яё()\[\]]+", " ", text, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def get_ngrams(s: str, n: int):
+    s = s.replace(" ", "")
+    if len(s) < n:
+        return {s} if s else set()
+    return {s[i:i+n] for i in range(len(s)-n+1)}
+
+
+def _ngram_sim(a: str, b: str, n: int) -> float:
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    sa, sb = get_ngrams(a, n), get_ngrams(b, n)
+    if not sa and not sb:
+        return 1.0
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / max(len(sa), len(sb))
+
+
+def levenshtein_ratio(a: str, b: str) -> float:
+    a, b = a.replace(" ", ""), b.replace(" ", "")
+    if not a and not b: return 1.0
+    if not a or not b: return 0.0
+    if a == b: return 1.0
+    la, lb = len(a), len(b)
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        curr = [i] + [0] * lb
+        ca = a[i - 1]
+        for j in range(1, lb + 1):
+            curr[j] = min(prev[j - 1] + (0 if ca == b[j - 1] else 1), prev[j] + 1, curr[j - 1] + 1)
+        prev = curr
+    shorter = min(la, lb)
+    return max(0.0, 1.0 - (prev[lb] / shorter)) if shorter else 0.0
+
+
+def _digit_mismatch_factor(a: str, b: str) -> float:
+    # v0.1.7: склейка ВСЕХ цифр строки ("track 1-800" -> "1800"): раньше — cm:lsearch:0001
+    da, db = "".join(re.findall(r"\d+", a)), "".join(re.findall(r"\d+", b))
+    if not da or not db: return 1.0
+    return 1.0 if da == db else 0.5
+
+
+def ngram_similarity(a: str, b: str) -> float:
+    bi = _ngram_sim(a, b, 2)
+    tri = _ngram_sim(a, b, 3)
+    base = (bi + tri) / 2.0
+    if base < 0.8:
+        base = max(base, levenshtein_ratio(a, b))
+    return base * _digit_mismatch_factor(a, b)
+
+
+# ---------- strict matching helpers (v0.1.7) ----------
+
+_VERSION_MARKER_RE = re.compile(
+    r"remix|version|верси|live|acoustic|акустик|cover|кавер|karaoke|"
+    r"instrumental|инструментал|remaster|edit|sped\s*up|slowed(?:\s*\+?\s*reverb)?|"
+    r"radio|extended|deluxe|bonus|demo|mono|stereo|hybrid|bootleg|vip|mix",
+    re.IGNORECASE)
+
+_INFO_SUBTITLE_RE = re.compile(
+    r"^(?:from\s+(?:the\s+)?(?:series|movie|film|soundtrack|motion\s+picture|album|game|anime)|"
+    r"theme\s+(?:song\b|from\b)?|main\s+theme|original\s+soundtrack|soundtrack|ost\b|score\b|"
+    r"opening\s+(?:theme\b)?|ending\s+(?:theme\b)?|op\b|ed\b)",
+    re.IGNORECASE)
+
+_ROMAN_TO_NUM = {
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5",
+    "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+}
+
+_WORD_NUM_MAP = {
+    "one": "1", "один": "1",
+    "two": "2", "два": "2",
+    "three": "3", "три": "3",
+    "four": "4", "четыре": "4",
+    "five": "5", "пять": "5",
+    "six": "6", "шесть": "6",
+    "seven": "7", "семь": "7",
+    "eight": "8", "восемь": "8",
+    "nine": "9", "девять": "9",
+    "ten": "10", "десять": "10",
+}
+
+_PART_PATTERNS = [
+    re.compile(r"\b(pt\.?|part|часть|vol\.?|volume|act|chapter)\s*#?\s*([0-9]+|[ivxlcdm]+)\b", re.IGNORECASE),
+    re.compile(r"\b(pt\.?|part|часть)\s+(one|two|three|four|five|six|seven|eight|nine|ten|один|два|три)\b", re.IGNORECASE),
+    re.compile(r"(?:^|[\s,–—\-\(\[])\s*(ii|iii|iv|vi|vii|viii|ix|x)\s*(?:$|[\s,–—\-\)\]])", re.IGNORECASE),
+]
+
+
+def _extract_part(text: str) -> Optional[str]:
+    """Returns normalized part string (e.g. '2') or None if no part/sequel marker found."""
+    if not text:
+        return None
+    raw = safe_str(text)
+    for pat in _PART_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            val = m.group(m.lastindex).lower().strip()
+            if val in _WORD_NUM_MAP:
+                return _WORD_NUM_MAP[val]
+            if val in _ROMAN_TO_NUM:
+                return _ROMAN_TO_NUM[val]
+            if val.isdigit():
+                return str(int(val))
+            return val
+    return None
+
+
+def _has_part_conflict(a: str, b: str) -> bool:
+    """True if one title has a part/sequel marker and the other does not,
+    or if both have different parts (e.g. Part 1 vs Part 2)."""
+    pa, pb = _extract_part(a), _extract_part(b)
+    if pa is None and pb is None:
+        return False
+    if pa is None or pb is None:
+        return True
+    return pa != pb
+
+
+def _norm_parts(text: str) -> str:
+    """Normalize 'Pt. II', 'Part 2', etc. to 'part 2' for core comparison."""
+    def _sub(m):
+        val = m.group(m.lastindex).lower().strip()
+        num = _WORD_NUM_MAP.get(val) or _ROMAN_TO_NUM.get(val) or (str(int(val)) if val.isdigit() else val)
+        return " part " + num + " "
+    t = _PART_PATTERNS[0].sub(_sub, text)
+    t = _PART_PATTERNS[1].sub(_sub, t)
+    return t
+
+
+def _has_version_marker(text: str) -> bool:
+    return bool(_VERSION_MARKER_RE.search(safe_str(text)))
+
+
+def _title_core(title: str) -> str:
+    """Нормализованное название БЕЗ version-маркеров и информационных подзаголовков.
+    Маркеры частей/выпусков (Pt. II, Part 1) нормализуются, но СОХРАНЯЮТСЯ в ядре.
+    """
+    t = safe_str(title)
+    if not t:
+        return ""
+    t = _norm_parts(t)
+
+    def _strip_paren(m):
+        content = m.group(0)
+        inner = content.strip("()[] \t")
+        if _extract_part(content):
+            return " " + content + " "
+        if _VERSION_MARKER_RE.search(content) or _INFO_SUBTITLE_RE.search(inner):
+            return " "
+        return " " + content + " "
+
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", _strip_paren, t)
+    dash_parts = re.split(r"\s+[-–—]\s+", t)
+    if len(dash_parts) > 1:
+        t = " ".join([dash_parts[0]] + [
+            p for p in dash_parts[1:]
+            if not _VERSION_MARKER_RE.search(p)
+            and not _INFO_SUBTITLE_RE.search(p.strip())
+            and not _extract_part(p)
+        ])
+    return normalize_key(t)
+
+
+_DERIVATION_SUFFIXES = ("d", "ed", "r", "er", "ing", "less", "ful", "able", "ness")
+
+
+def _is_derivation_word(w1: str, w2: str) -> bool:
+    if len(w1) > len(w2):
+        w1, w2 = w2, w1
+    if w1 == w2 or not w1 or not w2:
+        return False
+    if w2.startswith(w1):
+        suf = w2[len(w1):]
+        if suf in _DERIVATION_SUFFIXES:
+            return True
+    if w1.endswith("e") and w2.startswith(w1[:-1]):
+        suf = w2[len(w1) - 1:]
+        if suf in _DERIVATION_SUFFIXES:
+            return True
+    if len(w1) >= 3 and w2.startswith(w1 + w1[-1]):
+        suf = w2[len(w1) + 1:]
+        if suf in _DERIVATION_SUFFIXES:
+            return True
+    return False
+
+
+def _has_word_derivation_conflict(a: str, b: str) -> bool:
+    wa = normalize_key(a or "").split()
+    wb = normalize_key(b or "").split()
+    if not wa or not wb:
+        return False
+    if len(wa) == len(wb):
+        for w1, w2 in zip(wa, wb):
+            if _is_derivation_word(w1, w2):
+                return True
+    if len(wa) == 1 and len(wb) == 1:
+        return _is_derivation_word(wa[0], wb[0])
+    return False
+
+
+_REMIX_PAREN_RE = re.compile(
+    r"[\(\[]\s*([^\)\]]+?)\s+(?:remix|mix|edit|bootleg|flip|rework|dub|vip|acoustic|version|cover)\s*[\)\]]",
+    re.IGNORECASE
+)
+_REMIX_DASH_RE = re.compile(
+    r"\s+[-–—]\s+([^\-–—\(\)\[\]]+?)\s+(?:remix|mix|edit|bootleg|flip|rework|dub|vip|acoustic|version|cover)\s*$",
+    re.IGNORECASE
+)
+
+
+def _extract_version_descriptor(text: str) -> Optional[str]:
+    if not text:
+        return None
+    m = _REMIX_PAREN_RE.search(text)
+    if m:
+        desc = re.sub(r"[^a-z0-9]", "", m.group(1).lower())
+        if desc and desc not in ("the", "a", "an", "original", "official", "radio", "extended", "club"):
+            return desc
+    m2 = _REMIX_DASH_RE.search(text)
+    if m2:
+        desc = re.sub(r"[^a-z0-9]", "", m2.group(1).lower())
+        if desc and desc not in ("the", "a", "an", "original", "official", "radio", "extended", "club"):
+            return desc
+    return None
+
+
+def _has_version_descriptor_conflict(a: str, b: str) -> bool:
+    da, db = _extract_version_descriptor(a), _extract_version_descriptor(b)
+    if da is None and db is None:
+        return False
+    if da and db:
+        return da != db and (da not in db) and (db not in da)
+    return False
+
+
+def _title_match(a: str, b: str) -> "tuple":
+    """(sim, version_conflict).
+    sim: схожесть ядер с безопасным prefix-правилом (только для информационных подзаголовков).
+    conflict: маркер версии есть ровно у одной стороны, несовпадение части (Part 1 vs 2),
+    конфликт ремиксера/версии (RetroVision vs Waysen),
+    ИЛИ морфологический конфликт слов (Fade vs Faded, Lose vs Loser).
+    """
+    core_a, core_b = _title_core(a), _title_core(b)
+    sim = ngram_similarity(core_a, core_b) if core_a and core_b else 0.0
+    part_conflict = _has_part_conflict(a, b)
+    if sim < 0.75 and core_a and core_b and not part_conflict:
+        short, long_ = (core_a, core_b) if len(core_a) <= len(core_b) else (core_b, core_a)
+        if len(short) >= 4 and len(long_) > len(short) and long_[len(short)] == " ":
+            remainder = long_[len(short):].strip()
+            if _INFO_SUBTITLE_RE.search(remainder):
+                sim = max(sim, 0.9)
+    version_conflict = _has_version_marker(a) != _has_version_marker(b)
+    desc_conflict = _has_version_descriptor_conflict(a, b)
+    derivation_conflict = _has_word_derivation_conflict(core_a, core_b)
+
+    if desc_conflict or derivation_conflict:
+        sim = min(sim, 0.45)
+
+    conflict = version_conflict or part_conflict or desc_conflict or derivation_conflict
+    return sim, conflict
+
+
+_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:,+|/+|&+|;+|\bfeat\.?\b|\bfeaturing\b|\bft\.?\b|\bwith\b|\bvs\.?\b|\bx\b|、)\s*",
+    re.IGNORECASE)
+
+
+def _artist_set(artist: str) -> "frozenset":
+    # Разделение на СЫРОЙ строке (после normalize_key запятые/& уже пробелы — cm:lsearch:0002
+    raw = safe_str(artist)
+    if not raw.strip():
+        return frozenset()
+    parts = _ARTIST_SPLIT_RE.split(raw)
+    return frozenset(p for p in (normalize_key(p) for p in parts) if p)
+
+
+def _artist_set_sim(a: str, b: str) -> float:
+    sa, sb = _artist_set(a), _artist_set(b)
+    if not sa and not sb:
+        return 0.5
+    if not sa or not sb:
+        return 0.0
+    jaccard = len(sa & sb) / max(len(sa), len(sb))
+    if jaccard > 0:
+        return jaccard
+    # Substring / word-level subset check when multi-artist delimiters were missing
+    na, nb = normalize_key(a), normalize_key(b)
+    words_a = set(re.findall(r"\w+", na))
+    words_b = set(re.findall(r"\w+", nb))
+    _STOP = {"the", "a", "an", "and", "feat", "ft", "of", "with", "vs"}
+    c_a, c_b = words_a - _STOP, words_b - _STOP
+    if c_a and c_b:
+        if c_a.issubset(c_b) or c_b.issubset(c_a):
+            return 0.8
+        common = c_a & c_b
+        if common:
+            return len(common) / max(len(c_a), len(c_b))
+    return 0.0
+
+
+# 0.4.1: persistent session with keep-alive connection pooling
+_ORIG_REQUESTS_GET = getattr(requests, "get", None)
+_ORIG_REQUESTS_REQUEST = getattr(requests, "request", None)
+_SESSION = requests.Session()
+try:
+    _adapter = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
+    _SESSION.mount("http://", _adapter)
+    _SESSION.mount("https://", _adapter)
+except Exception:
+    pass
+
+
+def _http_get(*args, **kwargs):
+    req_mod = globals().get("requests")
+    cur_get = getattr(req_mod, "get", None) if req_mod else None
+    if cur_get is not None and cur_get is not _ORIG_REQUESTS_GET:
+        return cur_get(*args, **kwargs)
+    return _SESSION.get(*args, **kwargs)
+
+
+def _http_request(method: str, url: str, **kwargs):
+    req_mod = globals().get("requests")
+    cur_req = getattr(req_mod, "request", None) if req_mod else None
+    if cur_req is not None and cur_req is not _ORIG_REQUESTS_REQUEST:
+        return cur_req(method, url, **kwargs)
+    return _SESSION.request(method, url, **kwargs)
+
+
+def request_with_retry(method: str, url: str, retries: int = 3, **kwargs) -> requests.Response:
+    # retries=3 (было 2): LRCLIB душит параллельные запросы 503-ми, полевой — cm:lsearch:0003
+    r = None
+    for attempt in range(retries + 1):
+        try:
+            r = _http_request(method, url, **kwargs)
+            if r.status_code not in (429, 500, 502, 503, 504):
+                return r
+        except Exception as e:
+            if attempt == retries:
+                raise e
+        time.sleep(0.7 * (attempt + 1))
+    return r
+
+
+def _lrclib_item_id(item: Optional[Dict[str, Any]]) -> int:
+    try:
+        return int(item.get("id") or 0) if item else 0
+    except Exception:
+        return 0
+
+
+def _lrclib_same_trackish(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bool:
+    if not a or not b:
+        return False
+    # v0.1.7: ядра названий + множества артистов; version-conflict — cm:lsearch:0004
+    t_sim, conflict = _title_match(safe_str(a.get("trackName")), safe_str(b.get("trackName")))
+    if conflict:
+        return False
+    artist_ok = (not _artist_set(safe_str(a.get("artistName"))) and not _artist_set(safe_str(b.get("artistName")))) or \
+                _artist_set_sim(safe_str(a.get("artistName")), safe_str(b.get("artistName"))) >= 0.5
+    ad = float_safe(a.get("duration"), 0.0)
+    bd = float_safe(b.get("duration"), 0.0)
+    dur_ok = (ad <= 0 or bd <= 0 or abs(ad - bd) <= 8)
+    return t_sim >= 0.75 and artist_ok and dur_ok
+
+
+# ---------- search-specific constants ----------
+
+NETWORK_TIMEOUT = 6
+HIGH_CONFIDENCE_THRESHOLD = 0.72
+
+LRCLIB_GET_URL = "https://lrclib.net/api/get"
+LRCLIB_GET_ID_URL = "https://lrclib.net/api/get/"
+LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+LRCLIB_USER_AGENT = "ExteraGram-LyricFy-Lyrics/1.0 (@mrtwentis)"
+
+# ---------- providers / race constants (0.2.0) ----------
+
+PROVIDER_IDS = ("server", "kugou", "binilyrics", "unison", "lrclib", "netease", "genius")
+PROVIDER_LABELS = {
+    "server": "Сервер (VPS)",
+    "kugou": "KuGou (пословный)",
+    "binilyrics": "lrc.red (пословный)",
+    "unison": "Unison (пословный)",
+    "lrclib": "LRCLIB (синхр.)",
+    "netease": "NetEase",
+    "genius": "Genius (текст)",
+}
+# 0.5.2: Unison -- ПЕРВЫЙ (решение владельца 27.09): при параллельном поиске — cm:lsearch:0005
+DEFAULT_PROVIDER_ORDER = ["unison", "server", "binilyrics", "kugou", "lrclib", "netease", "genius"]
+# дефолты прошлых версий: сохранённый на устройстве файл, ПОБАЙТНО равный — cm:lsearch:0006
+_LEGACY_DEFAULT_PROVIDER_ORDER = [
+    ["server", "kugou", "binilyrics", "unison", "lrclib", "netease", "genius"],   # до 0.5.2
+    ["unison", "server", "kugou", "binilyrics", "lrclib", "netease", "genius"],   # 0.5.2
+]
+
+DEFAULT_VPS_SEARCH_ENABLED = True    # 0.4.0: сервер включён по умолчанию
+DEFAULT_VPS_SEARCH_URL = "http://107.175.89.165:8000"  # 0.4.0: официальный рабочий VPS
+DEFAULT_RACE_ENABLED = True
+DEFAULT_RACE_WAIT_SEC = 0.0            # 0.4.1: мгновенный локальный показ (0с), сервер догоняет через late upgrade
+
+VPS_SEARCH_TIMEOUT_SEC = 15.0
+SERVER_DEAD_COOLDOWN_SEC = 15.0      # короткий кулдаун (15с): временная сетевая ошибка не выключает сервер надолго
+RACE_TOTAL_DEADLINE_SEC = 40.0       # страховка гонки: дольше старого худшего пути (~30с) ждать нельзя
+LATE_UPGRADE_MAX_WAIT_SEC = 25.0     # потолок ожидания сервера в late-апгрейде (сервер сам таймаутится на 15с)
+
+# Авто-ретрай (0.3.0): при полном промахе поиск сам повторяется в фоне — cm:lsearch:0007
+DEFAULT_AUTO_RETRY_ENABLED = True
+RETRY_DELAYS_SEC = (5.0, 15.0, 30.0, 60.0, 120.0, 180.0)
+
+
+# ---------- provider priority order (stored in the addon's OWN dir) ----------
+# reg.get_base_setting -- read-only по контракту («пишут только экраны
+# настроек» через виджеты с key=), а порядок источников -- динамическая
+# структура, виджетом не выражается. Храним в файле аддона.
+
+def _order_dir() -> Optional[str]:
+    try:
+        from org.telegram.messenger import ApplicationLoader
+        from java.io import File
+        d = File(ApplicationLoader.applicationContext.getExternalCacheDir(), __id__)
+        if not d.exists():
+            d.mkdirs()
+        return d.getAbsolutePath()
+    except Exception as e:
+        _lsy("settings", "order dir unavailable: " + str(e))
+        return None
+
+
+_ORDER_LOCK = threading.Lock()
+
+
+def load_provider_order() -> List[str]:
+    path_dir = _order_dir()
+    order: List[str] = []
+    if path_dir is not None:
+        try:
+            with open(os.path.join(path_dir, "provider_order.json"), "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            # 0.5.2: save_provider_order пишет {"order": [...]}, а тут ждали — cm:lsearch:0008
+            if isinstance(raw, dict) and isinstance(raw.get("order"), list):
+                raw = raw["order"]
+            if isinstance(raw, list):
+                order = [safe_str(x) for x in raw]
+                # 0.5.2/0.5.3 миграция: сохранённый порядок == один из — cm:lsearch:0009
+                if any(order == legacy for legacy in _LEGACY_DEFAULT_PROVIDER_ORDER):
+                    order = []
+                    save_provider_order(list(DEFAULT_PROVIDER_ORDER))
+        except Exception:
+            order = []
+    # валидация: точное множество источников; новые -- в конец по дефолту
+    known = [p for p in order if p in PROVIDER_IDS]
+    for p in DEFAULT_PROVIDER_ORDER:
+        if p not in known:
+            known.append(p)
+    return known
+
+
+def save_provider_order(order: List[str]) -> None:
+    path_dir = _order_dir()
+    if path_dir is None:
+        return
+    with _ORDER_LOCK:
+        try:
+            tmp = {"order": [p for p in order if p in PROVIDER_IDS]}
+            with open(os.path.join(path_dir, "provider_order.json"), "w", encoding="utf-8") as f:
+                json.dump(tmp, f)
+        except Exception as e:
+            _lsy("settings", "order save failed: " + str(e))
+
+
+def _move_provider_up(provider_id: str):
+    """on_click строки источника: поднять на позицию выше (с первой -- в
+    конец). Порядок применяется к следующим поискам сразу; строки страницы
+    обновятся при переоткрытии настроек."""
+    def _on_click(_view) -> None:
+        order = load_provider_order()
+        if provider_id in order:
+            i = order.index(provider_id)
+            j = (i - 1) % len(order)
+            order[i], order[j] = order[j], order[i]
+            save_provider_order(order)
+            _lsy("settings", "provider order: " + " -> ".join(order))
+            try:
+                from ui.bulletin import BulletinHelper
+                BulletinHelper.show_success("Приоритет: " + " > ".join(
+                    PROVIDER_LABELS.get(p, p) for p in order))
+            except Exception:
+                pass
+    return _on_click
+
+
+# ---------- base-stored settings (read-only, как у LFy VPS) ----------
+
+def _read_setting(key: str, default: Any) -> Any:
+    try:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "get_base_setting", None) if reg is not None else None
+        if fn is None:
+            return default
+        value = fn(key, default)
+        return default if value is None else value
+    except Exception:
+        return default
+
+
+def _read_bool(key: str, default: bool) -> bool:
+    raw = _read_setting(key, default)
+    if isinstance(raw, bool):
+        return raw
+    return safe_str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_float(key: str, default: float) -> float:
+    try:
+        v = float(safe_str(_read_setting(key, default)).replace(",", ".").strip())
+        return v
+    except Exception:
+        return default
+
+
+def normalize_url(raw: Any) -> str:
+    # Базовый URL без /search на конце; /health -- частая вставка из браузера, — cm:lsearch:0010
+    url = safe_str(raw).strip().rstrip("/")
+    for suffix in ("/search", "/health"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)]
+    return url
+
+
+def _vps_plugin_present() -> bool:
+    """LFy VPS установлен и зарегистрирован в реестре (слот токенизации
+    публикуется им при загрузке независимо от тумблера токенизации)."""
+    import sys                                  # модульного import sys нет, как в _lsy
+    reg = sys.modules.get('_lyricfy_registry')
+    return reg is not None and getattr(reg, "vps_tokenize_provider", None) is not None
+
+
+def server_url() -> Optional[str]:
+    """None = сервер недоступен/выключен/не настроен; str = базовый URL.
+    0.5.4: связь с сервером -- ТОЛЬКО через установленный LFy VPS: без него
+    серверный поиск выключен целиком. Адрес -- общий ключ vps_search_url,
+    редактируется ТОЛЬКО на странице LFy VPS; своего поля ввода в Lyric
+    Search больше нет."""
+    if not _vps_plugin_present():
+        return None
+    if not _read_bool("vps_search_enabled", DEFAULT_VPS_SEARCH_ENABLED):
+        return None
+    url = normalize_url(_read_setting("vps_search_url", DEFAULT_VPS_SEARCH_URL))
+    return url or DEFAULT_VPS_SEARCH_URL
+
+
+# ---------- search providers (local, логика 0.1.x без изменений) ----------
+
+class LrclibLyricsProvider:
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+
+    def get_lyrics_fast(self, track) -> "Optional[Dict[str, Any]]":
+        """Быстрый поиск (Fast-Path, 0.4.0): точечный запрос строго по названию
+        и артисту без тяжелых фильтраций. Берём самый свежий аплоад с синхронизацией
+        (max id) за 1 сетевой вызов (150-300 мс)."""
+        title = safe_str(getattr(track, "title", "")).strip()
+        artist = safe_str(getattr(track, "artist", "")).strip()
+        query = safe_str(getattr(track, "query", "")).strip()
+        if not title and not query:
+            return None
+        params: Dict[str, Any] = {}
+        if title:
+            params["track_name"] = title
+            if artist:
+                params["artist_name"] = artist
+        else:
+            params["q"] = query
+        try:
+            r = _http_get(
+                LRCLIB_SEARCH_URL,
+                params=params,
+                headers=self._headers(),
+                timeout=(2.0, 4.0),
+            )
+            data = None
+            if r.status_code == 200:
+                try:
+                    data = r.json()
+                except Exception:
+                    data = None
+            if not isinstance(data, list) or not data:
+                if artist and title:
+                    r2 = _http_get(
+                        LRCLIB_SEARCH_URL,
+                        params={"q": "{} {}".format(title, artist)},
+                        headers=self._headers(),
+                        timeout=(2.0, 3.5),
+                    )
+                    if r2.status_code == 200:
+                        try:
+                            data = r2.json()
+                        except Exception:
+                            pass
+            if not isinstance(data, list) or not data:
+                clean_title = re.sub(r"\(.*?\)|\[.*?\]", "", title).strip()
+                if clean_title and clean_title != title:
+                    r3 = _http_get(
+                        LRCLIB_SEARCH_URL,
+                        params={"track_name": clean_title, "artist_name": artist} if artist else {"q": clean_title},
+                        headers=self._headers(),
+                        timeout=(2.0, 3.5),
+                    )
+                    if r3.status_code == 200:
+                        try:
+                            data = r3.json()
+                        except Exception:
+                            pass
+            if not isinstance(data, list) or not data:
+                return None
+            synced_pool = [it for it in data if isinstance(it, dict) and it.get("syncedLyrics")]
+            pool = synced_pool if synced_pool else [it for it in data if isinstance(it, dict) and it.get("plainLyrics")]
+            if not pool:
+                return None
+            # 0.5.6: фильтрация конфликтов версий (acoustic/remix/cover vs оригинал) перед max(id)
+            if title:
+                filtered_pool = []
+                for it in pool:
+                    t_sim, conflict = _title_match(title, safe_str(it.get("trackName")))
+                    if not conflict and t_sim >= 0.70:
+                        filtered_pool.append(it)
+                if filtered_pool:
+                    pool = filtered_pool
+            # Последний загруженный файл = max(id)
+            best = max(pool, key=lambda x: int(x.get("id") or 0))
+            _lsy("lrclib", "fast-path hit: '{}' | '{}' id={} synced={}".format(
+                safe_str(best.get("trackName")), safe_str(best.get("artistName")),
+                best.get("id"), bool(best.get("syncedLyrics"))))
+            return self._record_to_result(best, track)
+        except Exception as e:
+            _lsy("lrclib", "fast-path exception: " + str(e))
+            return None
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        if not track.query:
+            _lsy("lrclib", "skip: track.query is empty")
+            return None
+        # 0.4.0 Fast-Path: мгновенный опрос без ожидания
+        fast = self.get_lyrics_fast(track)
+        if fast is not None and fast.get("synced_text"):
+            return fast
+        # Входные поля -- то, из чего дальше собираются ВСЕ запросы и скоринг; — cm:lsearch:0011
+        _lsy("lrclib", "track: title='{}' artist='{}' query='{}' duration={:.1f}".format(
+            safe_str(track.title), safe_str(track.artist), safe_str(track.query),
+            float_safe(getattr(track, "duration", 0.0))))
+
+        # Полевой (track_name+artist_name) и ключевой (q=...) /api/search идут — cm:lsearch:0012
+        holder: Dict[str, Any] = {"field": [], "keyword": []}
+
+        def _run_field():
+            try:
+                holder["field"] = self._search_song_rows(track.title, track.artist)
+            except Exception as e:
+                _lsy("lrclib", "fielded search FAILED: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+
+        def _run_keyword():
+            try:
+                holder["keyword"] = self._collect_keyword_candidates(track)
+                _lsy("lrclib", "keyword search: {} rows".format(len(holder["keyword"])))
+            except Exception as e:
+                _lsy("lrclib", "keyword search FAILED: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+
+        t_field = threading.Thread(target=_run_field, daemon=True)
+        t_keyword = threading.Thread(target=_run_keyword, daemon=True)
+        t_field.start()
+        t_keyword.start()
+        t_field.join(timeout=NETWORK_TIMEOUT * 2 + 3)
+        t_keyword.join(timeout=NETWORK_TIMEOUT * 2 + 3)
+
+        all_candidates = self._merge_candidates(holder["field"], holder["keyword"])
+        _lsy("lrclib", "combined pool: {} candidates (field={} keyword={})".format(
+            len(all_candidates), len(holder["field"]), len(holder["keyword"])))
+        best = self._choose_best_candidate(track, all_candidates) if all_candidates else None
+
+        if best is None:
+            # Ни полевой, ни ключевой поиск не дали уверенного совпадения -- — cm:lsearch:0013
+            exact = None
+            try:
+                exact = self._get_exact(track)
+            except Exception as e:
+                _lsy("lrclib", "exact stage FAILED: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+            if exact is not None:
+                exact = self._live_refresh(exact)
+            _lsy("lrclib", "exact stage result: {}".format(
+                "synced" if exact and exact.get("syncedLyrics")
+                else ("plain/instrumental" if exact else "nothing")))
+            return self._record_to_result(exact, track) if exact else None
+
+        # Трек опознан (best) -- дозатягиваем дубли песни полевым поиском по
+        # КАНОНИЧЕСКИМ метаданным найденной строки.
+        try:
+            canon_rows = self._search_song_rows(safe_str(best.get("trackName")), safe_str(best.get("artistName")))
+            if canon_rows:
+                before = len(all_candidates)
+                all_candidates = self._merge_candidates(all_candidates, canon_rows)
+                _lsy("lrclib", "canonical refresh: {} rows, pool {} -> {}".format(
+                    len(canon_rows), before, len(all_candidates)))
+        except Exception as e:
+            _lsy("lrclib", "canonical refresh failed: " + str(e))
+
+        # Теперь выбираем, ЧЕЙ текст брать среди кандидатов той же песни.
+        def _identity_ok(row) -> bool:
+            if row is None:
+                return False
+            t_sim, conflict = _title_match(track.title, safe_str(row.get("trackName")))
+            if conflict or t_sim < 0.75:
+                return False
+            if track.artist and safe_str(row.get("artistName")) and \
+                    _artist_set_sim(track.artist, safe_str(row.get("artistName"))) < 0.5:
+                return False
+            rd = float_safe(row.get("duration"), 0.0)
+            if track.duration > 0 and rd > 0 and abs(track.duration - rd) > 8:
+                return False
+            return True
+
+        same_song = [it for it in all_candidates if it is best or _lrclib_same_trackish(best, it)]
+        _lsy("lrclib", "same-song pool ({}): {}".format(len(same_song), ", ".join(
+            "id={} '{}'|'{}' d={} synced={}".format(
+                _lrclib_item_id(it), safe_str(it.get("trackName"))[:24], safe_str(it.get("artistName"))[:24],
+                float_safe(it.get("duration")), bool(it.get("syncedLyrics")))
+            for it in same_song)))
+
+        chosen = None
+        picked_how = ""
+        attach = self._get_attach_target(track)
+        if attach is not None and attach.get("syncedLyrics"):
+            if _identity_ok(attach):
+                chosen = attach
+                picked_how = "attach-target"
+            else:
+                _lsy("lrclib", "attach-target id={} rejected (identity gate): '{}' | '{}'".format(
+                    _lrclib_item_id(attach), safe_str(attach.get("trackName")), safe_str(attach.get("artistName"))))
+        if chosen is None:
+            if attach is not None:
+                _lsy("lrclib", "attach-target unusable -- same-song pick")
+            # v0.1.7: тот же гейт для same-song строк + предпочтение точной — cm:lsearch:0014
+            pool = [it for it in same_song if it is best or _identity_ok(it)]
+            if not pool:
+                pool = same_song or [best]
+            near_dur = [it for it in pool
+                        if not (track.duration > 0 and float_safe(it.get("duration"), 0.0) > 0
+                                and abs(track.duration - float_safe(it.get("duration"), 0.0)) > 5)]
+            if near_dur:
+                pool = near_dur
+            synced_rows = [it for it in pool if it.get("syncedLyrics")]
+            pool = synced_rows if synced_rows else pool
+            chosen = max(pool, key=_lrclib_item_id)
+            picked_how = "same-song (v{}: dur/synced filter, max-id tie-break)".format(__version__)
+        chosen = self._live_refresh(chosen)
+        _lsy("lrclib", "picked[{}]: {} | {} | synced={} id={} (song identified among {} combined candidates, {} same-song rows)".format(
+            picked_how,
+            safe_str(chosen.get("trackName")), safe_str(chosen.get("artistName")),
+            bool(chosen.get("syncedLyrics")), _lrclib_item_id(chosen),
+            len(all_candidates), len(same_song)))
+        # attach-target матчится с метаданными самого играющего трека -- его — cm:lsearch:0015
+        return self._record_to_result(chosen, track,
+                                      display=None if picked_how == "attach-target" else best)
+
+
+    def _headers(self) -> Dict[str, str]:
+        return {"User-Agent": LRCLIB_USER_AGENT, "Accept": "application/json"}
+
+    def _search_song_rows(self, title: str, artist: str) -> List[Dict[str, Any]]:
+        """Полевой /api/search (track_name + artist_name): возвращает ВСЕ строки
+        этой песни из базы LRCLIB, включая каждый дубль-аплоад."""
+        params: Dict[str, Any] = {}
+        if title:
+            params["track_name"] = title
+        if artist:
+            params["artist_name"] = artist
+        if not params:
+            return []
+        r = request_with_retry("GET", LRCLIB_SEARCH_URL, params=params,
+                               headers=self._headers(), timeout=(3.0, NETWORK_TIMEOUT), retries=3)
+        if r.status_code != 200:
+            _lsy("lrclib", "fielded search HTTP {}: params={}".format(r.status_code, params))
+            return []
+        data = r.json()
+        rows = data if isinstance(data, list) else []
+        _lsy("lrclib", "fielded search('{}' | '{}'): {} rows".format(title, artist, len(rows)))
+        return rows
+
+    def _get_attach_target(self, track) -> Optional[Dict[str, Any]]:
+        """Оценка "куда прикрепится свежая публикация с метаданными ЭТОГО трека".
+        Сервер LRCLIB при publish ищет трек по ТОЧНОМУ (lower) имени/артисту и
+        длительности ±2с и берёт СТАРЕЙШИЙ (ORDER BY tracks.id LIMIT 1) --
+        /api/get с теми же параметрами возвращает ровно его. Сам ответ
+        /api/get кэшируется сервером на 24ч -- поэтому id отсюда, а содержимое
+        затем обновляет _live_refresh. Только строгие попытки."""
+        if not track.title or not track.artist:
+            return None
+        attempts: List[Dict[str, Any]] = []
+        base: Dict[str, Any] = {"track_name": track.title, "artist_name": track.artist}
+        if track.duration > 0:
+            with_dur = dict(base)
+            with_dur["duration"] = int(round(track.duration))
+            attempts.append(with_dur)
+        attempts.append(base)
+        clean_title = re.sub(r"\(.*?\)|\[.*?\]", "", track.title).strip()
+        if clean_title and clean_title != track.title:
+            cb: Dict[str, Any] = {"track_name": clean_title, "artist_name": track.artist}
+            if track.duration > 0:
+                cbd = dict(cb)
+                cbd["duration"] = int(round(track.duration))
+                attempts.append(cbd)
+            attempts.append(cb)
+        for params in attempts:
+            try:
+                r = _http_get(LRCLIB_GET_URL, params=params, headers=self._headers(),
+                                 timeout=(3.0, NETWORK_TIMEOUT))
+                if r.status_code == 404:
+                    continue
+                r.raise_for_status()
+                data = r.json()
+                if isinstance(data, dict) and data.get("id"):
+                    _lsy("lrclib", "attach-target probe hit: id={} params={}".format(data.get("id"), params))
+                    return data
+            except Exception as e:
+                _lsy("lrclib", "attach-target probe failed ({}): {}".format(params, e))
+        return None
+
+    def _live_refresh(self, row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Перечитывает текст выбранного трека напрямую /api/get/{id}: этот
+        маршрут у сервера БЕЗ кэша (в отличие от /api/search и /api/get,
+        кэшируемых на 24ч) и всегда отдаёт текущий last_lyrics трека."""
+        rid = _lrclib_item_id(row) if row else 0
+        if not rid:
+            return row
+        try:
+            r = _http_get(LRCLIB_GET_ID_URL + str(rid), headers=self._headers(),
+                             timeout=(3.0, NETWORK_TIMEOUT))
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and (data.get("syncedLyrics") or data.get("plainLyrics") or data.get("instrumental")):
+                    _lsy("lrclib", "live refresh id={}: OK (synced={} plain={})".format(
+                        rid, bool(data.get("syncedLyrics")), bool(data.get("plainLyrics"))))
+                    return data
+            _lsy("lrclib", "live refresh id={}: HTTP {} -- keeping search payload".format(rid, r.status_code))
+        except Exception as e:
+            _lsy("lrclib", "live refresh id={} failed: {} -- keeping search payload".format(rid, e))
+        return row
+
+    def _get_exact(self, track) -> Optional[Dict[str, Any]]:
+        if not track.title:
+            return None
+        attempts: List[Dict[str, Any]] = []
+        base: Dict[str, Any] = {"track_name": track.title}
+        if track.artist:
+            base["artist_name"] = track.artist
+        if track.duration > 0:
+            with_dur = dict(base)
+            with_dur["duration"] = int(round(track.duration))
+            attempts.append(with_dur)
+        attempts.append(base)
+        if track.artist and track.title:
+            attempts.append({"track_name": track.title})
+
+        for params in attempts:
+            try:
+                r = _http_get(LRCLIB_GET_URL, params=params, headers=self._headers(),
+                                 timeout=(3.0, NETWORK_TIMEOUT))
+                if r.status_code == 404:
+                    _lsy("lrclib", "exact get 404: params={}".format(params))
+                    continue
+                r.raise_for_status()
+                data = r.json()
+                if isinstance(data, dict) and (data.get("syncedLyrics") or data.get("plainLyrics") or data.get("instrumental")):
+                    if data.get("syncedLyrics") or data.get("instrumental"):
+                        return data
+                    if not hasattr(self, "_last_plain_exact") or self._last_plain_exact is None:
+                        self._last_plain_exact = data
+            except Exception as e:
+                _lsy("lrclib", "exact get failed: params={} error: {}".format(params, e))
+        plain = getattr(self, "_last_plain_exact", None)
+        self._last_plain_exact = None
+        return plain
+
+    def _collect_keyword_candidates(self, track) -> List[Dict[str, Any]]:
+        """Ключевой /api/search по нескольким вариантам q=/track_name+artist_name,
+        запросы идут параллельно. Возвращает только собранный и де-дублированный
+        набор строк."""
+        searches: List[Dict[str, Any]] = []
+        if track.title:
+            by: Dict[str, Any] = {"track_name": track.title}
+            if track.artist:
+                by["artist_name"] = track.artist
+            searches.append(by)
+        if track.query:
+            searches.append({"q": track.query})
+        if track.title:
+            searches.append({"q": track.title})
+        if track.artist:
+            searches.append({"q": track.artist})
+        if track.title or track.artist:
+            nq = normalize_key(track.artist, track.title)
+            if nq and nq != normalize_key(track.query):
+                searches.append({"q": nq})
+
+        def _split_camel(s: str) -> str:
+            s = re.sub(r"([a-zа-яё])([A-ZА-Я])", r"\1 \2", s)
+            s = re.sub(r"([A-ZА-Я]{2,})([A-ZА-Я][a-zа-я])", r"\1 \2", s)
+            return s.strip()
+
+        ct = _split_camel(track.title) if track.title else ""
+        ca = _split_camel(track.artist) if track.artist else ""
+        if ct != track.title or ca != track.artist:
+            parts = [p for p in [ca, ct] if p]
+            if parts:
+                searches.append({"q": " ".join(parts)})
+            if ct:
+                cby: Dict[str, Any] = {"track_name": ct}
+                if ca:
+                    cby["artist_name"] = ca
+                searches.append(cby)
+        clean_title = re.sub(r"\(.*?\)|\[.*?\]", "", track.title).strip()
+        if clean_title and clean_title != track.title:
+            searches.append({"q": f"{track.artist} {clean_title}".strip()})
+            searches.append({"track_name": clean_title, "artist_name": track.artist})
+        seen = set()
+        unique: List[Dict[str, Any]] = []
+        for p in searches:
+            k = str(sorted(p.items()))
+            if k not in seen:
+                seen.add(k)
+                unique.append(p)
+
+        candidates: List[Dict[str, Any]] = []
+        lock = threading.Lock()
+
+        def do_search(params):
+            artist_only = list(params.keys()) == ["q"] and track.artist and normalize_key(params["q"]) == normalize_key(track.artist)
+            try:
+                r = _http_get(LRCLIB_SEARCH_URL, params=params, headers=self._headers(),
+                                 timeout=(3.0, NETWORK_TIMEOUT))
+                r.raise_for_status()
+                data = r.json()
+                if isinstance(data, list):
+                    with lock:
+                        for item in data:
+                            if isinstance(item, dict):
+                                if artist_only:
+                                    item = dict(item)
+                                    item["_artist_only_query"] = True
+                                candidates.append(item)
+            except Exception as e:
+                _lsy("lrclib", "keyword query {} FAILED: {}".format(params, e))
+
+        def run_batch(batch):
+            threads = [threading.Thread(target=do_search, args=(p,), daemon=True) for p in batch]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=3.5)
+
+        for i in range(0, len(unique), 3):
+            run_batch(unique[i:i + 3])
+            if i + 3 < len(unique):
+                time.sleep(0.4)
+
+        if not candidates:
+            return []
+
+        deduped = []
+        seen = set()
+        for item in candidates:
+            key = safe_str(item.get("id")) or normalize_key(item.get("trackName"), item.get("artistName"), str(item.get("duration")))
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            deduped.append(item)
+        _lsy("lrclib", "keyword candidates for '{}': {}".format(track.query, len(deduped)))
+        return deduped
+
+    def _merge_candidates(self, *lists: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        seen = set()
+        merged: List[Dict[str, Any]] = []
+        for lst in lists:
+            for item in lst:
+                key = safe_str(item.get("id")) or normalize_key(item.get("trackName"), item.get("artistName"), str(item.get("duration")))
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                merged.append(item)
+        return merged
+
+    def _choose_best_candidate(self, track, candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        target_title = normalize_key(track.title)
+        target_artist = normalize_key(track.artist)
+        target_duration = track.duration
+
+        best_score = -99999.0
+        best_item = None
+        seen_ids = set()
+
+        for item in candidates:
+            item_id = safe_str(item.get("id"))
+            if item_id and item_id in seen_ids:
+                continue
+            if item_id:
+                seen_ids.add(item_id)
+
+            title = normalize_key(item.get("trackName"))
+            artist = normalize_key(item.get("artistName"))
+            duration = float_safe(item.get("duration"), 0.0)
+            has_synced = bool(item.get("syncedLyrics"))
+            has_plain = bool(item.get("plainLyrics"))
+            instrumental = bool(item.get("instrumental"))
+            if not has_synced and not has_plain and not instrumental:
+                continue
+
+            score = 0.0
+            t_sim, t_conflict = _title_match(track.title, safe_str(item.get("trackName")))
+            a_sim = _artist_set_sim(track.artist, safe_str(item.get("artistName")))
+            # decisive synced-бонус: LRCLIB часто хранит две строки одного — cm:lsearch:0016
+            if has_synced and not t_conflict:
+                score += 90
+            elif has_synced:
+                score += 55
+            elif has_plain:
+                score += 12
+            if instrumental:
+                score += 3
+
+            if target_title and title:
+                if title == target_title:
+                    score += 32
+                elif target_title in title or title in target_title:
+                    cov = min(len(target_title), len(title)) / max(len(target_title), len(title), 1)
+                    score += 10 + 22 * cov
+                else:
+                    score += ngram_similarity(target_title, title) * 28
+
+            if target_artist and artist:
+                if artist == target_artist:
+                    score += 28
+                else:
+                    score += a_sim * 24.0
+
+            if target_duration > 0 and duration > 0:
+                diff = abs(duration - target_duration)
+                if diff <= 2:
+                    score += 22
+                elif diff <= 5:
+                    score += 14
+                elif diff <= 12:
+                    score += 5
+                else:
+                    score -= min(20.0, diff / 3.0)
+
+            if t_conflict:
+                score -= 30
+
+            duration_close = (target_duration > 0 and duration > 0 and abs(duration - target_duration) <= 12)
+            if t_sim < 0.25:
+                score -= 18
+            if target_artist and artist and a_sim < 0.25:
+                score -= 18
+            if item.get("_artist_only_query") and t_sim < 0.25:
+                score -= 12
+
+            if duration_close and t_sim >= 0.75:
+                score += 18
+
+            v_desc_q = _extract_version_descriptor(track.title)
+            v_desc_c = _extract_version_descriptor(safe_str(item.get("trackName")))
+            if v_desc_q and v_desc_c:
+                if v_desc_q == v_desc_c or v_desc_q in v_desc_c or v_desc_c in v_desc_q:
+                    score += 24.0
+                else:
+                    score -= 40.0
+
+            _lsy("score", "cand id={}: {} | {} | synced={} | score={:.1f} | title={:.2f} artist={:.2f} dur={:.1f} vconf={}".format(
+                safe_str(item.get("id")),
+                safe_str(item.get("trackName")), safe_str(item.get("artistName")),
+                has_synced, score, t_sim, a_sim, duration, t_conflict))
+
+            if score > best_score:
+                best_score = score
+                best_item = item
+
+        if best_item is None or best_score < 55.0:
+            _lsy("score", "rejected all candidates for '{}': best_score={:.1f} (threshold 55)".format(track.query, best_score))
+            return None
+
+        best_title_sim, best_title_conflict = _title_match(track.title, safe_str(best_item.get("trackName")))
+        best_artist_sim = _artist_set_sim(track.artist, safe_str(best_item.get("artistName"))) if target_artist else 0.5
+        best_duration = float_safe(best_item.get("duration"), 0.0)
+        # финальные гейты 0.1.7: ядро названия >= 0.75, длительность <= 15с,
+        # множество артистов >= 0.5, без version-conflict.
+        if target_title and best_title_sim < 0.75:
+            _lsy("score", "rejected winner (strict title gate): {} | {} | title={:.2f} artist={:.2f} dur={:.1f}".format(
+                safe_str(best_item.get("trackName")), safe_str(best_item.get("artistName")), best_title_sim, best_artist_sim, best_duration))
+            return None
+        if target_duration > 0 and best_duration > 0 and abs(best_duration - target_duration) > 15:
+            _lsy("score", "rejected winner (duration gate): {} | {} | dur_delta={:.0f}s".format(
+                safe_str(best_item.get("trackName")), safe_str(best_item.get("artistName")), abs(best_duration - target_duration)))
+            return None
+        best_artist_raw = safe_str(best_item.get("artistName"))
+        if target_artist and best_artist_raw and best_artist_sim < 0.5:
+            _lsy("score", "rejected winner (artist gate): {} | {} | artist_sim={:.2f}".format(
+                safe_str(best_item.get("trackName")), best_artist_raw, best_artist_sim))
+            return None
+        if best_title_conflict and target_title:
+            _lsy("score", "rejected winner (version gate): {} | {} (target '{}')".format(
+                safe_str(best_item.get("trackName")), safe_str(best_item.get("artistName")), track.title))
+            return None
+        _lsy("score", "selected: {} | {} | synced={} | score={:.1f}".format(
+            safe_str(best_item.get("trackName")), safe_str(best_item.get("artistName")), bool(best_item.get("syncedLyrics")), best_score))
+        return best_item
+
+    def _record_to_result(self, data: Dict[str, Any], track=None, display=None) -> "Optional[Dict[str, Any]]":
+        # Возвращает СЫРОЙ ТЕКСТ -- парсинг живёт только в базе.
+        source_url = None
+        try:
+            if data.get("id") is not None:
+                source_url = "https://lrclib.net/api/get/" + str(data.get("id"))
+        except Exception:
+            pass
+
+        matched_title = safe_str(data.get("trackName"))
+        matched_artist = safe_str(data.get("artistName"))
+        if display is not None:
+            # идентичность для confidence/кэша/экрана -- по строке, по которой — cm:lsearch:0017
+            matched_title = safe_str(display.get("trackName")) or matched_title
+            matched_artist = safe_str(display.get("artistName")) or matched_artist
+
+        if bool(data.get("instrumental")) and not data.get("plainLyrics") and not data.get("syncedLyrics"):
+            return {
+                "synced_text": "[00:00.00]Инструментал",
+                "plain_text": None,
+                "source": "LRCLIB", "source_url": source_url,
+                "matched_title": matched_title,
+                "matched_artist": matched_artist,
+            }
+
+        synced_text = safe_str(data.get("syncedLyrics"))
+        plain_text = safe_str(data.get("plainLyrics"))
+        if not synced_text and not plain_text:
+            return None
+        return {
+            "synced_text": synced_text or None,
+            "plain_text": plain_text or None,
+            "source": "LRCLIB", "source_url": source_url,
+            "matched_title": matched_title,
+            "matched_artist": matched_artist,
+        }
+
+
+def _genius_request(url: str, query: str, page: int, per_page: int) -> Optional[Dict[str, Any]]:
+    try:
+        try:
+            eq = requests.utils.quote(query, safe="")
+        except Exception:
+            eq = query.encode("ascii", "ignore").decode("ascii")
+        full = "{}?q={}&per_page={}&page={}".format(url, eq, per_page, page)
+        r = requests.get(full, headers={
+            "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json",
+            "Referer": "https://genius.com/search",
+        }, timeout=(3.0, NETWORK_TIMEOUT))
+        if r.status_code != 200:
+            return None
+        return r.json()
+    except Exception:
+        return None
+
+
+def _genius_search_song(query: str, page: int = 1, per_page: int = 5) -> List[Dict[str, Any]]:
+    hits: List[Dict[str, Any]] = []
+    data = _genius_request("https://genius.com/api/search/song", query, page, per_page)
+    if not data:
+        return hits
+    for hit in ((data.get("response") or {}).get("hits") or []):
+        result = hit.get("result") or hit
+        if result:
+            hits.append(result)
+    return hits
+
+
+def _genius_search_multi(query: str, per_page: int = 5) -> List[Dict[str, Any]]:
+    hits: List[Dict[str, Any]] = []
+    data = _genius_request("https://genius.com/api/search/multi", query, 1, per_page)
+    if not data:
+        return hits
+    for sec in ((data.get("response") or {}).get("sections") or []):
+        for hit in (sec.get("hits") or []):
+            if hit.get("type") == "song":
+                result = hit.get("result") or {}
+                if result:
+                    hits.append(result)
+    return hits
+
+
+def _has_strong_hit(hits, target_title=""):
+    if not hits:
+        return False
+    if not target_title:
+        return len(hits) >= 3
+    for h in hits:
+        t = normalize_key(h.get("title", ""))
+        if t and ngram_similarity(target_title, t) >= 0.6:
+            return True
+    return False
+
+
+def _genius_search_candidates(query: str, per_page: int = 5, target_title: str = "") -> List[Dict[str, Any]]:
+    hits = _genius_search_song(query, 1, per_page)
+    if not _has_strong_hit(hits, target_title):
+        hits += _genius_search_song(query, 2, per_page)
+    if not hits:
+        hits = _genius_search_multi(query, per_page)
+    return hits
+
+
+def _genius_scrape_lyrics(url: str) -> Optional[str]:
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"},
+                         timeout=(3.0, NETWORK_TIMEOUT))
+        if r.status_code != 200:
+            return None
+        html = r.text
+        lines = []
+
+        def _extract(html_text):
+            results = []
+            pos = 0
+            marker = 'data-lyrics-container="true"'
+            while True:
+                start = html_text.find(marker, pos)
+                if start == -1:
+                    break
+                tag_end = html_text.find('>', start)
+                if tag_end == -1:
+                    pos = start + 1
+                    continue
+                depth = 1
+                i = tag_end + 1
+                while i < len(html_text) and depth > 0:
+                    op = html_text.find('<div', i)
+                    cl = html_text.find('</div>', i)
+                    if cl == -1:
+                        break
+                    if op != -1 and op < cl:
+                        depth += 1
+                        i = op + 4
+                    else:
+                        depth -= 1
+                        if depth == 0:
+                            results.append(html_text[tag_end + 1:cl])
+                            pos = cl + 6
+                            break
+                        i = cl + 6
+                else:
+                    pos = start + 1
+            return results
+
+        for c in _extract(html):
+            text = re.sub(r'<br\s*/?>', '\n', c, flags=re.IGNORECASE)
+            text = re.sub(r'<[^>]+>', '', text)
+            text = (text.replace('&amp;', '&').replace('&quot;', '"').replace('&#x27;', "'")
+                    .replace('&lt;', '<').replace('&gt;', '>').replace('&#39;', "'"))
+            for line in text.split('\n'):
+                lines.append(line.strip())
+
+        if lines:
+            sp = re.compile(r'^\[[^\]]{1,80}\]$', re.UNICODE)
+            lines = [l for l in lines if not sp.match(l.strip())]
+            hdr = re.compile(r'^(?:Lyrics|Текст\s+песни|[A-Za-z0-9].{0,60}Lyrics\s*\[|.{0,10}\[Текст\s+песни)',
+                             re.IGNORECASE | re.UNICODE)
+            lines = [l for l in lines if not hdr.search(l.strip())]
+            while lines and not lines[0]:
+                lines.pop(0)
+            while lines and not lines[-1]:
+                lines.pop()
+            return '\n'.join(lines) if lines else None
+
+        m = re.search(r'"lyrics":\{"body":\{"plain":"(.*?)"', html)
+        if m:
+            text = m.group(1).encode('utf-8').decode('unicode_escape')
+            return text if text.strip() else None
+    except Exception:
+        pass
+    return None
+
+
+def _try_get_genius_lyrics(track) -> "Optional[Dict[str, Any]]":
+    try:
+        if not track.query:
+            return None
+        target_title = normalize_key(track.title)
+        target_artist = normalize_key(track.artist)
+
+        all_hits: List[Dict[str, Any]] = []
+
+        def _add(q, artist_only=False):
+            hits = _genius_search_candidates(q, per_page=5, target_title=target_title)
+            for h in hits:
+                h = dict(h)
+                if artist_only:
+                    h["_artist_only_query"] = True
+                all_hits.append(h)
+
+        def _split_camel(s):
+            s = re.sub(r"([a-zа-яё])([A-ZА-Я])", r"\1 \2", s)
+            s = re.sub(r"([A-ZА-Я]{2,})([A-ZА-Я][a-zа-я])", r"\1 \2", s)
+            return s.strip()
+
+        ct = _split_camel(track.title) if track.title else ""
+        ca = _split_camel(track.artist) if track.artist else ""
+        camel_changed = (ct != (track.title or "") or ca != (track.artist or ""))
+        norm_q = (target_artist + " " + target_title).strip() if (target_artist and target_title) else (target_artist or target_title)
+
+        queries_raw: List[tuple] = []
+        if track.query:
+            queries_raw.append((track.query, False))
+        if norm_q and norm_q != normalize_key(track.query or ""):
+            queries_raw.append((norm_q, False))
+        if camel_changed and ct and ct != track.title:
+            queries_raw.append((ct, False))
+            if track.artist:
+                queries_raw.append((ct + " " + track.artist, False))
+        elif track.title:
+            queries_raw.append((track.title, False))
+        if track.artist:
+            queries_raw.append((track.artist, True))
+
+        seen = set()
+        queries: List[tuple] = []
+        for q in queries_raw:
+            k = normalize_key(q[0])
+            if k and k not in seen:
+                seen.add(k)
+                queries.append(q)
+
+        for q in queries:
+            _add(*q)
+            if any(normalize_key(h.get("title", "")) == target_title for h in all_hits):
+                break
+
+        if not all_hits:
+            return None
+
+        best_score = -99999.0
+        best_hit = None
+        seen_ids = set()
+
+        for hit in all_hits:
+            hid = safe_str(hit.get("id"))
+            if hid and hid in seen_ids:
+                continue
+            if hid:
+                seen_ids.add(hid)
+
+            title = normalize_key(hit.get("title", ""))
+            artist = normalize_key((hit.get("primary_artist") or {}).get("name", ""))
+            score = 0.0
+
+            if target_title and title:
+                if title == target_title:
+                    score += 32
+                elif target_title in title or title in target_title:
+                    cov = min(len(target_title), len(title)) / max(len(target_title), len(title), 1)
+                    score += 10 + 22 * cov
+                else:
+                    sim = ngram_similarity(target_title, title)
+                    score += sim * 28
+                    if sim >= 0.95 and title.replace(" ", "") == target_title.replace(" ", ""):
+                        score += 6
+
+            if target_artist and artist:
+                if artist == target_artist:
+                    score += 28
+                elif target_artist in artist or artist in target_artist:
+                    score += 18
+                else:
+                    score += ngram_similarity(target_artist, artist) * 24
+
+            title_sim = ngram_similarity(target_title, title) if target_title and title else 0.5
+            artist_sim = ngram_similarity(target_artist, artist) if target_artist and artist else 0.5
+            artist_contains = bool(target_artist and artist and (target_artist in artist or artist in target_artist))
+
+            if target_title and title and title_sim < 0.25:
+                score -= 150
+            if target_artist and artist and artist_sim < 0.25 and not artist_contains:
+                score -= 150
+            if hit.get("_artist_only_query") and title_sim < 0.25:
+                score -= 35
+            if title_sim < 0.2 and artist_sim < 0.2:
+                score -= 20
+
+            if score > best_score:
+                best_score = score
+                best_hit = hit
+
+        if not best_hit or best_score < 40.0:
+            return None
+
+        g_title_sim = ngram_similarity(normalize_key(best_hit.get("title", "")), target_title) if target_title else 0.5
+        g_artist_sim = ngram_similarity(normalize_key((best_hit.get("primary_artist") or {}).get("name", "")), target_artist) if target_artist else 0.5
+        # у Genius нет duration для перепроверки -- артист-порог заметно строже.
+        if target_title and g_title_sim < 0.30 and g_artist_sim < 0.93:
+            return None
+
+        matched_title = safe_str(best_hit.get("title"))
+        matched_artist = safe_str((best_hit.get("primary_artist") or {}).get("name"))
+        song_url = safe_str(best_hit.get("url"))
+        if not song_url:
+            return None
+
+        raw = _genius_scrape_lyrics(song_url)
+        if not raw or not raw.strip():
+            return None
+
+        return {
+            "synced_text": None,
+            "plain_text": raw,
+            "source": "Genius", "source_url": song_url,
+            "matched_title": matched_title, "matched_artist": matched_artist,
+        }
+    except Exception:
+        return None
+
+
+def _match_confidence(track, result: "Optional[Dict[str, Any]]") -> float:
+    """v0.1.7: title -- по ядрам, artist -- по МНОЖЕСТВАМ. Ядро названия
+    слабее 0.75 -- conf умножается на 0.4 и в early-return не попадает."""
+    if result is None:
+        return -1.0
+    has_text = bool(result.get("synced_text") or result.get("plain_text") or
+                    (isinstance(result.get("model"), dict) and result["model"].get("lines")) or
+                    (result.get("raw") and result.get("raw_format")))
+    if not has_text:
+        return -1.0
+    t_sim, conflict = _title_match(track.title, safe_str(result.get("matched_title")))
+    a_sim = _artist_set_sim(track.artist, safe_str(result.get("matched_artist")))
+    conf = t_sim * 0.6 + a_sim * 0.4
+    if conflict:
+        conf -= 0.15
+    if t_sim < 0.75:
+        conf *= 0.4
+    if result.get("synced_text") or (isinstance(result.get("model"), dict) and result["model"].get("lines")) or result.get("raw"):
+        conf += 0.05
+    return conf
+
+
+# ---------- TTML / Syllable parser (lrc.red & Unison) ------------------------
+
+_P_RE = re.compile(r"<p\b([^>]*)>(.*?)</p>", re.S)
+_BEGIN_RE = re.compile(r'begin="([^"]+)"')
+_END_RE = re.compile(r'end="([^"]+)"')
+_SPAN_OPEN_RE = re.compile(r"<span\b([^>]*)>", re.S)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _tc_to_ms(tc: str) -> Optional[float]:
+    tc = (tc or "").strip()
+    m = re.match(r"^(\d+):(\d{2}):(\d{2})(?:[.,](\d+))?$", tc)
+    if m:
+        h, mi, s, frac = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "0"
+        return (h * 3600 + mi * 60 + s) * 1000 + int((frac + "000")[:3])
+    m = re.match(r"^(\d+(?:[.,]\d+)?)s?$", tc)
+    if m:
+        return float(m.group(1).replace(",", ".")) * 1000
+    m = re.match(r"^(\d+):(\d{2})(?:[.,](\d+))?$", tc)
+    if m:
+        mi, s, frac = int(m.group(1)), int(m.group(2)), m.group(3) or "0"
+        return (mi * 60 + s) * 1000 + int((frac + "000")[:3])
+    return None
+
+
+def _stamp_ms(ms: float) -> str:
+    ms = max(0, int(ms))
+    return "%02d:%02d.%02d" % (ms // 60000, (ms // 1000) % 60, (ms % 1000) // 10)
+
+
+def _tt_role(attrs: str) -> str:
+    m = re.search(r'ttm:role="([^"]*)"', attrs or "")
+    return (m.group(1) or "").lower() if m else ""
+
+
+def _find_matching_span(s: str, open_start: int):
+    m = _SPAN_OPEN_RE.match(s, open_start)
+    if not m:
+        return None
+    attrs = m.group(1)
+    depth, j = 1, m.end()
+    while depth > 0:
+        nxt_open = _SPAN_OPEN_RE.search(s, j)
+        nxt_close = s.find("</span>", j)
+        if nxt_close == -1:
+            return None
+        if nxt_open and nxt_open.start() < nxt_close:
+            depth += 1
+            j = nxt_open.end()
+        else:
+            depth -= 1
+            if depth == 0:
+                return attrs, s[m.end():nxt_close], nxt_close + len("</span>")
+            j = nxt_close + len("</span>")
+
+
+def _text_outside_spans(s: str) -> str:
+    out: List[str] = []
+    pos = 0
+    while True:
+        om = _SPAN_OPEN_RE.search(s, pos)
+        if om is None:
+            out.append(s[pos:])
+            break
+        out.append(s[pos:om.start()])
+        hit = _find_matching_span(s, om.start())
+        if hit is None:
+            out.append(s[om.start():])
+            break
+        pos = hit[2]
+    return "".join(out)
+
+
+def _begin_attr(attrs: str) -> Optional[str]:
+    m = _BEGIN_RE.search(attrs or "")
+    return m.group(1) if m else None
+
+
+def _collect_words(content: str, in_bg: bool) -> List[dict]:
+    words: List[dict] = []
+    pos = 0
+    while True:
+        om = _SPAN_OPEN_RE.search(content, pos)
+        if om is None:
+            tail = html.unescape(_TAG_RE.sub("", content[pos:]))
+            if tail and words:
+                words[-1]["text"] += tail
+            return words
+        hit = _find_matching_span(content, om.start())
+        if hit is None:
+            tail = html.unescape(_TAG_RE.sub("", content[om.start():]))
+            if tail and words:
+                words[-1]["text"] += tail
+            return words
+        attrs, inner, after = hit
+        gap_text = html.unescape(_TAG_RE.sub("", content[pos:om.start()]))
+        if gap_text and words:
+            words[-1]["text"] += gap_text
+        pos = after
+        bg = in_bg or (_tt_role(attrs) == "x-bg")
+        b = _tc_to_ms(_begin_attr(attrs))
+        # e (end слова) держится твином базы (_ttml_words): ttml_to_lrc его — cm:lsearch:0029
+        em = _END_RE.search(attrs)
+        e = _tc_to_ms(em.group(1)) if em else None
+        if _SPAN_OPEN_RE.search(inner):
+            sub = _collect_words(inner, bg)
+            direct = html.unescape(_TAG_RE.sub("", _text_outside_spans(inner))).strip()
+            if direct and b is not None:
+                sub.insert(0, {"b": b, "e": e, "text": direct, "bg": bg})
+            words.extend(sub)
+        else:
+            text = html.unescape(_TAG_RE.sub("", inner))
+            if not text:
+                continue
+            if b is not None:
+                words.append({"b": b, "e": e, "text": text, "bg": bg})
+            elif words:
+                words[-1]["text"] += text
+
+
+def parse_ttml(ttml: str) -> List[dict]:
+    lines: List[dict] = []
+    if not ttml or "<p" not in ttml:
+        return lines
+    for pm in _P_RE.finditer(ttml):
+        attrs, inner = pm.group(1), pm.group(2)
+        bm = _BEGIN_RE.search(attrs)
+        words = _collect_words(inner, False)
+        if not words:
+            continue
+        lines.append({"begin": _tc_to_ms(bm.group(1)) if bm else None, "words": words})
+    return lines
+
+
+def ttml_to_lrc(ttml: str) -> str:
+    parsed = parse_ttml(ttml)
+    if not parsed:
+        return ""
+    out: List[str] = []
+    has_words = False
+    for ln in parsed:
+        main = [w for w in ln["words"] if not w.get("bg") and w.get("b") is not None]
+        bgs = [w for w in ln["words"] if w.get("bg") and w.get("b") is not None]
+        if main:
+            has_words = True
+            start = ln["begin"] if ln["begin"] is not None else main[0]["b"]
+            out.append("[%s]%s" % (_stamp_ms(start), "".join("<%s>%s" % (_stamp_ms(w["b"]), w["text"]) for w in main)))
+        if bgs:
+            has_words = True
+            out.append("[%s]%s" % (_stamp_ms(bgs[0]["b"]), "".join("<%s>%s" % (_stamp_ms(w["b"]), w["text"]) for w in bgs)))
+    if not has_words:
+        return ""
+    return "\n".join(out)
+
+
+# ---------- KuGou KRC parser (XOR + zlib) -----------------------------------
+
+_KRC_KEY = bytes([0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47,
+                  0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69])
+_KRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$")
+_KRC_TOK_RE = re.compile(r"<(\d+),(\d+),(\d+)>")
+_CREDIT_RE = re.compile(
+    r"(Lyrics?\s*by|Composer|Composed|Arranged|Produced|Written|Mixed|作词|作曲|编曲|作詞|"
+    r"^(?:词|曲|编曲|制作|混音|母带|吉他|贝斯|鼓|键盘|和声|录音|企划|统筹|监制|出品|OP|SP|Lyricist|Composer|Arranger|Producer|Mixed|Mastered|Guitar|Bass|Drums|Keyboards|Backing Vocal|Recording)\s*[:：])",
+    re.I
+)
+_HEADER_TITLE_ARTIST_RE = re.compile(r"^[^\-\–\—\:]+\s*[\-\–\—]\s*[^\-\–\—\:]+$")
+
+
+def _krc_decrypt_local(raw: bytes) -> str:
+    """Канонический фолбэк дешифратора KRC (текст обязан совпадать с базой
+    reg.krc_decrypt — гейт дрейфа tests/_test_krc_ttml_pipeline.py):
+    krc1-контейнер = 'krc1' + 4-байтная длина + payload, ключ циклится по
+    payload с его начала; порядок skips krc1 = (8, 12, 0, 4), голый = (0, 4)."""
+    if not raw:
+        return ""
+    skips = (8, 12, 0, 4) if raw[:4] == b"krc1" else (0, 4)
+    for skip in skips:
+        try:
+            out = bytes(b ^ _KRC_KEY[i % 16] for i, b in enumerate(raw[skip:]))
+            return zlib.decompress(out).decode("utf-8", errors="replace")
+        except Exception:
+            continue
+    return ""
+
+
+def krc_decrypt(raw: bytes) -> str:
+    # reg.krc_decrypt публикует база 0.27.50+; локальная копия — фолбэк для — cm:lsearch:0030
+    try:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "krc_decrypt", None) if reg is not None else None
+        if fn is not None:
+            out = fn(raw)
+            if isinstance(out, str):
+                return out
+    except Exception:
+        pass
+    return _krc_decrypt_local(raw)
+
+
+def krc_to_lrc(krc_text: str, keep_credits: bool = False) -> str:
+    out = []
+    for raw in (krc_text or "").split("\n"):
+        m = _KRC_LINE_RE.match(raw.strip())
+        if not m:
+            continue
+        line_start = int(m.group(1))
+        body = m.group(3)
+        tokens = []
+        matches = list(_KRC_TOK_RE.finditer(body))
+        for i, tm in enumerate(matches):
+            text_start = tm.end()
+            text_end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+            text = body[text_start:text_end]
+            if text == "":
+                continue
+            tokens.append((line_start + int(tm.group(1)), text))
+        if not tokens:
+            continue
+        plain = "".join(t for _, t in tokens).strip()
+        if not keep_credits:
+            if _CREDIT_RE.search(plain or "") and len(plain) < 100:
+                continue
+            if len(out) == 0 and line_start < 5000 and _HEADER_TITLE_ARTIST_RE.match(plain):
+                continue
+        out.append("[%s]%s" % (_stamp_ms(line_start),
+                               "".join("<%s>%s" % (_stamp_ms(st), t) for st, t in tokens)))
+    return "\n".join(out)
+
+
+def _krcs_candidate_ok(c: dict, title: str, artist: str, duration: float) -> bool:
+    name = safe_str(c.get("song") or c.get("songname") or c.get("name") or "")
+    singer = safe_str(c.get("singer") or c.get("singername") or "")
+    if not name and not singer:
+        return True
+    if name and title:
+        tsim, tconf = _title_match(title, name)
+        if tsim < 0.6 or tconf:
+            return False
+    if singer and artist:
+        if _artist_set_sim(artist, singer) < 0.3:
+            return False
+    cd = float_safe(c.get("duration"), 0.0)
+    if cd > 1000:
+        cd = cd / 1000.0
+    if duration > 0 and cd > 0 and abs(cd - duration) > 15:
+        return False
+    return True
+
+
+# ---------- Local Providers: BiniLyrics, KuGou, Unison, NetEase --------------
+
+_binilyrics_cooldown_until = 0.0
+_binilyrics_cooldown_lock = threading.Lock()
+
+
+def _pick_scored_candidate(track, items: List[Dict[str, Any]], *,
+                           id_key: str,
+                           get_title: Callable[[Dict[str, Any]], Any],
+                           get_artist: Callable[[Dict[str, Any]], Any],
+                           get_dur: Optional[Callable[[Dict[str, Any]], Any]] = None,
+                           min_title: float = 0.65,
+                           min_artist: float = 0.35,
+                           sync_bonus: Optional[Callable[[Dict[str, Any]], float]] = None
+                           ) -> Optional[Dict[str, Any]]:
+    """0.5.7: ОБЩИЙ выбор кандидата для локальных источников.
+
+    До 0.5.7 одинаковый скоринг был скопирован трижды -- в BiniLyrics,
+    KuGou и Unison (метод _pick_candidate в каждом классе). Копии отличались
+    только именами полей ответа и двумя порогами, и расходились между собой:
+    у KuGou было 0.60/0.30 против 0.65/0.35 у остальных, плюс Unison
+    накручивал бонус за слоговую синхронизацию. Здесь поведение явное и
+    одинаковое для всех, а отличия передаются параметрами.
+
+    Гейты: title >= min_title и без version-конфликта, artist >= min_artist,
+    |dur| <= 15 с. Скор: t_sim*40 + a_sim*30 + бонус за длительность."""
+    target_title = normalize_key(getattr(track, "title", ""))
+    target_artist = normalize_key(getattr(track, "artist", ""))
+    target_dur = float_safe(getattr(track, "duration", 0.0), 0.0)
+    want_title = getattr(track, "title", "") or ""
+    want_artist = getattr(track, "artist", "") or ""
+    best_item = None
+    best_score = -9999.0
+    for it in items:
+        if not isinstance(it, dict) or not it.get(id_key):
+            continue
+        it_title = safe_str(get_title(it))
+        it_artist = safe_str(get_artist(it))
+        it_dur = float_safe(get_dur(it) if get_dur else it.get("duration"), 0.0)
+        t_sim, t_conflict = _title_match(want_title, it_title)
+        a_sim = _artist_set_sim(want_artist, it_artist) if target_artist else 0.5
+        if (target_title and t_sim < min_title) or t_conflict:
+            continue
+        if target_artist and it_artist and a_sim < min_artist:
+            continue
+        if target_dur > 0 and it_dur > 0 and abs(target_dur - it_dur) > 15:
+            continue
+        score = t_sim * 40.0 + a_sim * 30.0
+        if sync_bonus:
+            score += sync_bonus(it)
+        if target_dur > 0 and it_dur > 0:
+            score += max(0.0, 20.0 - abs(target_dur - it_dur) * 2.0)
+        if score > best_score:
+            best_score = score
+            best_item = it
+    return best_item
+
+
+def _unison_sync_bonus(it: Dict[str, Any]) -> float:
+    """Unison отдаёт слоговые метки (richsync/ttml) и построчные (linesync/lrc):
+    за слоговые даём заметный перевес, за построчные -- небольшой."""
+    sync = (it.get("syncType") or "").lower()
+    fmt = (it.get("format") or "").lower()
+    if sync == "richsync" or fmt == "ttml":
+        return 25.0
+    if sync == "linesync" or fmt == "lrc":
+        return 10.0
+    return 0.0
+
+
+class BiniLyricsProvider:
+    """Apple Music word/syllable-level TTML через lrc.red (база 30M+ треков)."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+        self.headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0",
+            "Accept": "application/json",
+        }
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        global _binilyrics_cooldown_until
+        if time.time() < _binilyrics_cooldown_until:
+            return None
+        title = safe_str(getattr(track, "title", "")).strip()
+        artist = safe_str(getattr(track, "artist", "")).strip()
+        query = safe_str(getattr(track, "query", "")).strip()
+        if not title and not query:
+            return None
+        q = f"{artist} {title}".strip() if (artist and title) else (query or title)
+        try:
+            r = _http_get(
+                "https://lrc.red/search.json",
+                params={"q": q},
+                headers=self.headers,
+                timeout=(3.0, NETWORK_TIMEOUT),
+            )
+        except Exception as e:
+            _lsy("binilyrics", "search failed: " + str(e))
+            return None
+        if r.status_code == 429:
+            with _binilyrics_cooldown_lock:
+                _binilyrics_cooldown_until = time.time() + 180.0
+            return None
+        if r.status_code != 200:
+            return None
+        try:
+            data = r.json()
+        except Exception:
+            return None
+        hits = data.get("hits") if isinstance(data, dict) else None
+        if not isinstance(hits, list) or not hits:
+            return None
+
+        best = self._pick_candidate(track, hits)
+        if not best:
+            return None
+        isrc = best.get("isrc")
+        if not isrc:
+            return None
+        matched_title = safe_str(best.get("title")) or title
+        matched_artist = safe_str(best.get("artist")) or artist
+
+        ttml_url = f"https://lrc.red/s/{isrc}.ttml"
+        try:
+            r2 = _http_get(
+                ttml_url,
+                headers={"User-Agent": self.headers["User-Agent"], "Accept": "application/xml, text/xml, */*"},
+                timeout=(3.0, NETWORK_TIMEOUT),
+            )
+        except Exception as e:
+            _lsy("binilyrics", "fetch ttml failed: " + str(e))
+            return None
+        if r2.status_code != 200 or not r2.text:
+            return None
+
+        lrc = ttml_to_lrc(r2.text)
+        if not lrc:
+            return None
+        _lsy("binilyrics", "hit: {} | {} (word-synced)".format(matched_title, matched_artist))
+        return {
+            "synced_text": lrc,
+            "plain_text": None,
+            "source": "BiniLyrics",
+            "source_url": ttml_url,
+            "matched_title": matched_title,
+            "matched_artist": matched_artist,
+            # 0.5.1: сырой TTML для нативного инжеста базы (0.26.13+):
+            # длительности слов, концы строк, агенты-голоса, x-bg.
+            "raw": r2.text,
+            "raw_format": "ttml",
+        }
+
+    def _pick_candidate(self, track, hits: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        # 0.5.7: скоринг вынесен в общий _pick_scored_candidate
+        return _pick_scored_candidate(
+            track, hits, id_key="isrc",
+            get_title=lambda h: h.get("title"),
+            get_artist=lambda h: h.get("artist"),
+            min_title=0.65, min_artist=0.35)
+
+
+class KuGouLyricsProvider:
+    """KuGou (酷狗) KRC пословное караоке (pure Python расшифровка KRC XOR+zlib)."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+        self.headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0"}
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        title = safe_str(getattr(track, "title", "")).strip()
+        artist = safe_str(getattr(track, "artist", "")).strip()
+        query = safe_str(getattr(track, "query", "")).strip()
+        if not title and not query:
+            return None
+        q = f"{title} {artist}".strip() if (title and artist) else (query or title)
+        try:
+            r = _http_get(
+                "http://mobilecdn.kugou.com/api/v3/search/song",
+                params={"keyword": q, "page": 1, "pagesize": 10},
+                headers=self.headers,
+                timeout=(3.0, NETWORK_TIMEOUT),
+            )
+            info = ((r.json().get("data") or {}).get("info") or []) if r.status_code == 200 else []
+        except Exception as e:
+            _lsy("kugou", "search failed: " + str(e))
+            return None
+        if not info and title and q != title:
+            try:
+                r2 = _http_get(
+                    "http://mobilecdn.kugou.com/api/v3/search/song",
+                    params={"keyword": title, "page": 1, "pagesize": 10},
+                    headers=self.headers,
+                    timeout=(3.0, NETWORK_TIMEOUT),
+                )
+                info = ((r2.json().get("data") or {}).get("info") or []) if r2.status_code == 200 else []
+            except Exception:
+                pass
+        if not info:
+            return None
+
+        best = self._pick_candidate(track, info)
+        if not best:
+            return None
+
+        h = best.get("hash")
+        matched_title = safe_str(best.get("songname") or best.get("name")) or title
+        matched_artist = safe_str(best.get("singername") or best.get("singer")) or artist
+        dur_ms = int(float_safe(best.get("duration"), 0.0) * 1000)
+
+        try:
+            rk2 = _http_get(
+                "http://krcs.kugou.com/search",
+                params={
+                    "ver": 1, "man": "yes", "client": "mobi",
+                    "keyword": matched_title,
+                    "duration": dur_ms,
+                    "hash": h,
+                },
+                headers=self.headers,
+                timeout=(3.0, NETWORK_TIMEOUT),
+            )
+            cands = (rk2.json().get("candidates") or []) if rk2.status_code == 200 else []
+        except Exception as e:
+            _lsy("kugou", "krcs search failed: " + str(e))
+            return None
+
+        dur_sec = float_safe(getattr(track, "duration", 0.0), 0.0)
+        for c in cands[:5]:
+            if not isinstance(c, dict) or not c.get("id") or not c.get("accesskey"):
+                continue
+            if not _krcs_candidate_ok(c, title, artist, dur_sec):
+                continue
+            cid, akey = c.get("id"), c.get("accesskey")
+            try:
+                rk3 = _http_get(
+                    "http://lyrics.kugou.com/download",
+                    params={"ver": 1, "client": "pc", "id": cid, "accesskey": akey, "fmt": "krc", "charset": "utf8"},
+                    headers=self.headers,
+                    timeout=(3.0, NETWORK_TIMEOUT),
+                )
+                raw_b64 = (rk3.json().get("content") or "") if rk3.status_code == 200 else ""
+            except Exception:
+                raw_b64 = ""
+            if not raw_b64:
+                continue
+            try:
+                blob = base64.b64decode(raw_b64)
+                text = krc_decrypt(blob)
+                lrc = krc_to_lrc(text)
+            except Exception as e:
+                _lsy("kugou", "krc decode failed: " + str(e))
+                lrc = ""
+            if lrc and "<" in lrc:
+                _lsy("kugou", "hit: {} | {} (word-synced)".format(matched_title, matched_artist))
+                return {
+                    "synced_text": lrc,
+                    "plain_text": None,
+                    "source": "KuGou",
+                    "source_url": None,
+                    "matched_title": matched_title,
+                    "matched_artist": matched_artist,
+                    # 0.5.1: сырой KRC для нативного инжеста базы (0.26.13+):
+                    # конец строки, бэк-конвенция скобок -- без потерь elrc.
+                    "raw": text,
+                    "raw_format": "krc",
+                }
+        return None
+
+    def _pick_candidate(self, track, songs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        # 0.5.7: скоринг общий; у KuGou пороги были мягче (0.60/0.30 против — cm:lsearch:0018
+        return _pick_scored_candidate(
+            track, songs, id_key="hash",
+            get_title=lambda s: s.get("songname") or s.get("name"),
+            get_artist=lambda s: s.get("singername") or s.get("singer"),
+            min_title=0.60, min_artist=0.30)
+
+
+_unison_cooldown_until = 0.0
+_unison_cooldown_lock = threading.Lock()
+
+
+class UnisonLyricsProvider:
+    """Unison (BetterLyrics crowdsourced) пословный караоке TTML."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+        self.headers = {
+            "User-Agent": "LyricFy/1.1 (+https://unison.boidu.dev; non-commercial)",
+            "Accept": "application/json",
+        }
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        global _unison_cooldown_until
+        if time.time() < _unison_cooldown_until:
+            return None
+        title = safe_str(getattr(track, "title", "")).strip()
+        artist = safe_str(getattr(track, "artist", "")).strip()
+        if not title and not getattr(track, "query", ""):
+            return None
+        dur = float_safe(getattr(track, "duration", 0.0), 0.0)
+
+        # 1. Exact lookup
+        if title and artist:
+            res = self._lookup_exact(title, artist, dur)
+            if res:
+                return res
+
+        # 2. Search fallback
+        q = f"{title} {artist}".strip() if (title and artist) else safe_str(getattr(track, "query", title))
+        return self._search_fallback(track, q)
+
+    def _lookup_exact(self, title: str, artist: str, duration: float) -> Optional[Dict[str, Any]]:
+        params = {"song": title, "artist": artist}
+        if duration > 0:
+            params["duration"] = int(round(duration))
+        try:
+            r = _http_get("https://unison.boidu.dev/lyrics", params=params, headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+        except Exception:
+            return None
+        if r.status_code == 429:
+            with _unison_cooldown_lock:
+                _unison_cooldown_until = time.time() + 120.0
+            return None
+        if r.status_code == 404 and "duration" in params:
+            try:
+                r = _http_get("https://unison.boidu.dev/lyrics", params={"song": title, "artist": artist}, headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+            except Exception:
+                return None
+        if r.status_code == 200:
+            try:
+                data = (r.json() or {}).get("data") or {}
+                return self._parse_unison_data(data, title, artist)
+            except Exception:
+                pass
+        return None
+
+    def _search_fallback(self, track, query: str) -> Optional[Dict[str, Any]]:
+        try:
+            r = _http_get("https://unison.boidu.dev/lyrics/search", params={"q": query}, headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+        except Exception:
+            return None
+        if r.status_code == 429:
+            with _unison_cooldown_lock:
+                _unison_cooldown_until = time.time() + 120.0
+            return None
+        if r.status_code != 200:
+            return None
+        try:
+            candidates = (r.json() or {}).get("data") or []
+        except Exception:
+            candidates = []
+        if not isinstance(candidates, list) or not candidates:
+            return None
+
+        best = self._pick_candidate(track, candidates)
+        if not best or not best.get("id"):
+            return None
+        item_id = best.get("id")
+        try:
+            r2 = _http_get(f"https://unison.boidu.dev/lyrics/{item_id}", headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+        except Exception:
+            return None
+        if r2.status_code != 200:
+            return None
+        try:
+            data = (r2.json() or {}).get("data") or {}
+            m_title = safe_str(best.get("song")) or getattr(track, "title", "")
+            m_artist = safe_str(best.get("artist")) or getattr(track, "artist", "")
+            return self._parse_unison_data(data, m_title, m_artist, item_id=item_id)
+        except Exception:
+            return None
+
+    def _pick_candidate(self, track, items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        # 0.5.7: скоринг общий; слоговые метки Unison получают перевес.
+        return _pick_scored_candidate(
+            track, items, id_key="id",
+            get_title=lambda it: it.get("song"),
+            get_artist=lambda it: it.get("artist"),
+            min_title=0.65, min_artist=0.35,
+            sync_bonus=_unison_sync_bonus)
+
+    def _parse_unison_data(self, data: Dict[str, Any], default_title: str, default_artist: str, item_id: Any = None) -> Optional[Dict[str, Any]]:
+        if data.get("hidden"):
+            return None
+        body = safe_str(data.get("lyrics"))
+        if not body.strip():
+            return None
+        fmt = safe_str(data.get("format")).lower()
+        sync_type = safe_str(data.get("syncType")).lower()
+        if fmt == "ttml":
+            lrc = ttml_to_lrc(body)
+        elif fmt == "lrc" or sync_type in ("richsync", "linesync"):
+            lrc = body
+        else:
+            lrc = ""
+        matched_title = safe_str(data.get("song")) or default_title
+        matched_artist = safe_str(data.get("artist")) or default_artist
+        source_url = f"https://unison.boidu.dev/lyrics/{item_id}" if item_id else "https://unison.boidu.dev"
+        if lrc:
+            _lsy("unison", "hit: {} | {} (synced)".format(matched_title, matched_artist))
+            result = {
+                "synced_text": lrc,
+                "plain_text": None,
+                "source": "Unison",
+                "source_url": source_url,
+                "matched_title": matched_title,
+                "matched_artist": matched_artist,
+            }
+            # 0.5.1: сырой TTML -- база 0.26.13+ строит из него полную модель — cm:lsearch:0019
+            if fmt == "ttml":
+                result["raw"] = body
+                result["raw_format"] = "ttml"
+            return result
+        elif body.strip():
+            return {
+                "synced_text": None,
+                "plain_text": body,
+                "source": "Unison",
+                "source_url": source_url,
+                "matched_title": matched_title,
+                "matched_artist": matched_artist,
+            }
+        return None
+
+
+class NetEaseLyricsProvider:
+    """NetEase (163) облачный поиск текста (современный GET API без шифрования)."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+        self.headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        if not getattr(track, "query", "") and not getattr(track, "title", ""):
+            return None
+        try:
+            queries = []
+            if getattr(track, "query", ""):
+                queries.append(track.query)
+            clean_title = re.sub(r"\(.*?\)|\[.*?\]", "", getattr(track, "title", "")).strip()
+            if clean_title and clean_title != getattr(track, "title", ""):
+                queries.append(f"{getattr(track, 'artist', '')} {clean_title}".strip())
+
+            for q in queries:
+                search_url = "https://music.163.com/api/search/get"
+                params = {"s": q, "type": 1, "offset": 0, "limit": 5}
+                r = _http_get(search_url, params=params, headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+                if r.status_code != 200:
+                    continue
+                try:
+                    data = r.json()
+                except Exception:
+                    continue
+                result = data.get("result") if isinstance(data, dict) else None
+                songs = result.get("songs", []) if isinstance(result, dict) else []
+                if not songs:
+                    continue
+
+                def _song_score(song):
+                    t_sim, conflict = _title_match(getattr(track, "title", ""), safe_str(song.get("name")))
+                    a_str = ", ".join(a.get("name", "") for a in (song.get("artists") or []) if a.get("name"))
+                    a_sim = _artist_set_sim(getattr(track, "artist", ""), a_str)
+                    return (t_sim * 2.0 + a_sim - (0.5 if conflict else 0.0), t_sim, a_str)
+
+                # 0.5.5 (поле: Ooyy - Tei -> японская лирика одноимённой — cm:lsearch:0020
+                def _netease_candidate_ok(song):
+                    t_sim, t_conflict = _title_match(getattr(track, "title", ""), safe_str(song.get("name")))
+                    if safe_str(getattr(track, "title", "")) and (t_sim < 0.6 or t_conflict):
+                        return False
+                    a_str = ", ".join(a.get("name", "") for a in (song.get("artists") or []) if a.get("name"))
+                    if safe_str(getattr(track, "artist", "")) and a_str and \
+                            _artist_set_sim(getattr(track, "artist", ""), a_str) < 0.3:
+                        return False
+                    cd = float_safe(song.get("duration"), 0.0) / 1000.0
+                    td = float_safe(getattr(track, "duration", 0.0), 0.0)
+                    if td > 0 and cd > 0 and abs(cd - td) > 15:
+                        return False
+                    return True
+
+                scored = sorted(songs[:5], key=_song_score, reverse=True)
+
+                for best_song in scored[:2]:
+                    if not _netease_candidate_ok(best_song):
+                        continue
+                    song_id = best_song.get("id")
+                    matched_title = best_song.get("name", "")
+                    matched_artist = _song_score(best_song)[2] or (best_song.get("artists") or [{}])[0].get("name", "")
+
+                    lyric_url = "https://music.163.com/api/song/lyric"
+                    lr = _http_get(lyric_url, params={"id": song_id, "lv": 1, "kv": 1, "tv": -1}, headers=self.headers, timeout=(3.0, NETWORK_TIMEOUT))
+                    if lr.status_code != 200:
+                        continue
+                    try:
+                        lrc_text = (lr.json().get("lrc") or {}).get("lyric", "")
+                    except Exception:
+                        lrc_text = ""
+
+                    if lrc_text:
+                        _lsy("netease", "hit: {} | {}".format(matched_title, matched_artist))
+                        return {
+                            "synced_text": lrc_text,
+                            "plain_text": None,
+                            "source": "NetEase",
+                            "source_url": None,
+                            "matched_title": matched_title,
+                            "matched_artist": matched_artist,
+                        }
+        except Exception as e:
+            _lsy("netease", "failed: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+        return None
+
+
+# ---------- server provider (переехал из LFy VPS 1.5.1 -> сюда, 0.2.0) -------
+
+_server_dead_until = 0.0
+_server_dead_lock = threading.Lock()
+
+
+def _server_dead() -> bool:
+    return time.time() < _server_dead_until
+
+
+def _note_server_failure(e: Exception) -> None:
+    global _server_dead_until
+    with _server_dead_lock:
+        _server_dead_until = time.time() + SERVER_DEAD_COOLDOWN_SEC
+    _lsy("net", "server search failed ({}), cooling down {}s: {}".format(
+        type(e).__name__, int(SERVER_DEAD_COOLDOWN_SEC), e))
+
+
+def _note_server_success() -> None:
+    global _server_dead_until
+    with _server_dead_lock:
+        _server_dead_until = 0.0
+
+
+class ServerSearchProvider:
+    """VPS-сервер (vps_search_server): GET /search. На сервере своя агрегация
+    line-level (LRCLIB/NetEase со строгим матчингом и гейтом качества
+    содержимого) + word-уровень (QQ QRC / Kugou KRC / Musixmatch richsync /
+    Unison / BetterLyrics TTML / NetEase YRC) с нативной "model". Ответ
+    проходит насквозь: база сама берёт model с высшим приоритетом."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        base_url = server_url()
+        if base_url is None:
+            if not _vps_plugin_present():
+                _lsy("search", "server off: LFy VPS не установлен (связь с сервером живёт там)")
+            return None
+        if _server_dead():
+            _lsy("search", "server skip (cooldown after network failure)")
+            return None
+        try:
+            r = _http_get(
+                base_url + "/search",
+                params={
+                    "artist": safe_str(getattr(track, "artist", "")),
+                    "track": safe_str(getattr(track, "title", "")),
+                    "duration": float_safe(getattr(track, "duration", 0.0), 0.0),
+                },
+                timeout=VPS_SEARCH_TIMEOUT_SEC,
+            )
+        except Exception as e:
+            _note_server_failure(e)
+            return None
+        if r.status_code != 200:
+            _lsy("search", "server HTTP {}".format(r.status_code))
+            return None
+        try:
+            data = r.json()
+        except Exception as e:
+            _lsy("search", "server non-JSON response: " + str(e))
+            return None
+        if not isinstance(data, dict):
+            return None
+        if not (safe_str(data.get("synced_text")) or safe_str(data.get("plain_text"))
+                or isinstance(data.get("model"), dict)):
+            _lsy("search", "server miss")
+            return None
+        _note_server_success()
+        # метка пути для late-апгрейда и логов; база ключ игнорирует
+        data["_lfy_via_server"] = True
+        # 0.5.6: если сервер вернул word_synced_text со спанами слов, а synced_text строчный, — cm:lsearch:0021
+        w_synced = safe_str(data.get("word_synced_text"))
+        s_synced = safe_str(data.get("synced_text"))
+        if w_synced and "<" in w_synced and "<" not in s_synced:
+            data["synced_text_line"] = s_synced
+            data["synced_text"] = w_synced
+        _lsy("search", "server hit, source={} (word={})".format(
+            safe_str(data.get("source"), "?"), _is_word_result(data)))
+        return data
+
+
+# ---------- race orchestration (0.2.0) --------------------------------------
+
+_RACE_LOCK = threading.Lock()
+_RACES: Dict[str, Dict[str, Any]] = {}      # нормализованный трек -> состояние гонки
+_RACES_MAX = 4
+
+
+def _race_key(track) -> str:
+    return normalize_key(getattr(track, "artist", ""), getattr(track, "title", "")) or \
+        normalize_key(safe_str(getattr(track, "query", "")))
+
+
+def _provider_of_result(data: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Какой источник вернул этот dict (для late-апгрейда): серверные ответы
+    помечены _lfy_via_server; локальные -- по полю source."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("_lfy_via_server"):
+        return "server"
+    src = safe_str(data.get("source")).lower()
+    if "kugou" in src:
+        return "kugou"
+    if "binilyrics" in src or "lrc.red" in src:
+        return "binilyrics"
+    if "unison" in src:
+        return "unison"
+    if "lrclib" in src:
+        return "lrclib"
+    if "netease" in src:
+        return "netease"
+    if "genius" in src:
+        return "genius"
+    return None
+
+
+def _is_pseudo_word(res: Optional[Dict[str, Any]]) -> bool:
+    """0.5.7: ПСЕВДО-караоке -- метки слов, СИНТЕЗИРОВАННЫЕ из таймингов строк
+    (сервер их ставит, когда пословный поиск не успел). Это не настоящая
+    пословная лирика: за ней нет источника меток, и она не должна считаться
+    полноценным word-результатом ни в скоринге гонки, ни в апгрейде.
+
+    В 0.5.6 word_source не читался вообще, а детектор смотрел только на '<' в
+    тексте. Поэтому псевдо-караоке считалось настоящим караоке: правило «нельзя
+    понижать word -> line» блокировало позднюю замену на реальные метки, а база
+    (решающая по «текст распарсился») не запускала ретрай. Итог -- трек с
+    настоящей караоке на источниках залипал на псевдо-метках (замер: 92 трека
+    из 604 имели пословные метки на источниках и ни одного не получили)."""
+    if not isinstance(res, dict):
+        return False
+    ws = safe_str(res.get("word_source")).lower()
+    if not ws:
+        return False
+    return ws.startswith("generated:") or ws == "unavailable"
+
+
+def _is_word_result(res: Optional[Dict[str, Any]]) -> bool:
+    """0.5.6: единый детектор пословно/слогово синхронизированной лирики:
+    нативная model v2, сырые krc/ttml, word_synced_text или теги <mm:ss.xx>.
+    0.5.7: синтетика из строк (generated:*) сюда НЕ попадает."""
+    if not isinstance(res, dict):
+        return False
+    if _is_pseudo_word(res):
+        return False
+    model = res.get("model")
+    if isinstance(model, dict) and bool(model.get("lines")):
+        return True
+    if res.get("raw") and res.get("raw_format"):
+        return True
+    w_text = safe_str(res.get("word_synced_text"))
+    if w_text and "<" in w_text:
+        return True
+    synced = safe_str(res.get("synced_text"))
+    return bool(synced and "<" in synced)
+
+
+def is_search_incomplete(data: Optional[Dict[str, Any]]) -> bool:
+    """0.5.7: слот реестра is_search_incomplete.
+
+    True -- поиск НЕ завершён: телефон показал псевдо-караоке (метки слов,
+    склеенные из таймингов строк), а сервер признал, что НЕ ДОЖДАЛСЯ части
+    пословных источников. Тогда «меток нет» -- не вывод, а пробел, и поиск
+    надо повторить: база вызовет on_search_missed, аддон -- ретрай на
+    5/15/30/60/120/180 с, а сервер к тому моменту допишет в кэш настоящее.
+
+    False во всех остальных случаях, в том числе когда псевдо-караоке
+    показано, но источники исчерпаны (word_search_complete=True): повторять
+    бессмысленно, меток действительно нет ни на одном источнике."""
+    if not isinstance(data, dict):
+        return False
+    if not _is_pseudo_word(data):
+        return False
+    # Локальный ответ без вердикта сервера -- повтор не запускаем,
+    # иначе ретрай-шторм на каждой локальной находке.
+    if "word_search_complete" not in data:
+        return False
+    return not bool(data.get("word_search_complete"))
+
+
+class RaceSearch:
+    """Гонка источников по интерактивному приоритету.
+
+    ПАРАЛЛЕЛЬНЫЙ РЕЖИМ (search_parallel_race, дефолт): все источники
+    стартуют сразу; победитель -- самый приоритетный из уверенно ответивших
+    (conf >= HIGH_CONFIDENCE_THRESHOLD). Пока ответили только
+    низкоприоритетные, приоритетным даётся search_race_wait_sec секунд;
+    после -- отдаётся быстрый ответ, а зависший приоритетный (обычно сервер)
+    остаётся доступным слоту lyrics_late_provider (база 0.25.9+ заменит
+    показанный текст лучшим).
+
+    ПОСЛЕДОВАТЕЛЬНЫЙ РЕЖИМ (тумблер выкл): источники по порядку, первый
+    непустой ответ побеждает."""
+
+    def __init__(self, plugin: "Plugin"):
+        self.plugin = plugin
+        self.lrclib = LrclibLyricsProvider(plugin)
+        self.netease = NetEaseLyricsProvider(plugin)
+        self.kugou = KuGouLyricsProvider(plugin)
+        self.binilyrics = BiniLyricsProvider(plugin)
+        self.unison = UnisonLyricsProvider(plugin)
+        self.server = ServerSearchProvider(plugin)
+
+    def _provider_fn(self, name: str):
+        if name == "server":
+            return self.server.get_lyrics
+        if name == "kugou":
+            return self.kugou.get_lyrics
+        if name == "binilyrics":
+            return self.binilyrics.get_lyrics
+        if name == "unison":
+            return self.unison.get_lyrics
+        if name == "lrclib":
+            return self.lrclib.get_lyrics
+        if name == "netease":
+            return self.netease.get_lyrics
+        if name == "genius":
+            return _try_get_genius_lyrics
+        return None
+
+    def get_lyrics(self, track) -> "Optional[Dict[str, Any]]":
+        order = load_provider_order()
+        _lsy("search", "provider order: {} (race={})".format(
+            " -> ".join(order), _read_bool("search_parallel_race", DEFAULT_RACE_ENABLED)))
+        if not _read_bool("search_parallel_race", DEFAULT_RACE_ENABLED):
+            return self._sequential(track, order)
+        return self._race(track, order)
+
+    def _sequential(self, track, order: List[str]) -> "Optional[Dict[str, Any]]":
+        for name in order:
+            fn = self._provider_fn(name)
+            if fn is None:
+                continue
+            try:
+                result = fn(track)
+            except Exception as e:
+                _lsy(name, "crashed: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+                result = None
+            if result:
+                _lsy("search", "sequential winner: {} (conf={:.2f})".format(
+                    name, max(0.0, _match_confidence(track, result))))
+                return result
+        _lsy("search", "NO lyrics from any source for: " + safe_str(getattr(track, "query", None)))
+        return None
+
+    def _race(self, track, order: List[str]) -> "Optional[Dict[str, Any]]":
+        pool = ThreadPoolExecutor(max_workers=max(2, len(order)))
+        futs: Dict[str, Any] = {}
+        started = time.time()
+        for pos, name in enumerate(order):
+            fn = self._provider_fn(name)
+            if fn is None:
+                continue
+
+            def _job(fn=fn, name=name):
+                try:
+                    return fn(track)
+                except Exception as e:
+                    _lsy(name, "crashed: " + str(e) + " | " + traceback.format_exc().replace("\n", " | "))
+                    return None
+
+            futs[name] = pool.submit(_job)
+        race_state = {"order": list(order), "futs": dict(futs), "started": started,
+                      "track": track, "finished": {}, "consumed": set()}
+        with _RACE_LOCK:
+            _RACES[_race_key(track)] = race_state
+            while len(_RACES) > _RACES_MAX:
+                try:
+                    _RACES.pop(next(iter(_RACES)))
+                except Exception:
+                    break
+
+        try:
+            pending = set(futs.keys())
+            finished: Dict[str, Optional[Dict[str, Any]]] = race_state["finished"]
+            consumed: set = race_state["consumed"]
+            best_name, best_result, best_pos = None, None, len(order)
+            best_confident = False
+            first_hit_at: Optional[float] = None
+            wait_sec = max(0.0, min(20.0, _read_float("search_race_wait_sec_v2", DEFAULT_RACE_WAIT_SEC)))
+            deadline = started + RACE_TOTAL_DEADLINE_SEC
+
+            while pending and time.time() < deadline:
+                if best_name is not None and best_confident and best_result.get("synced_text"):
+                    higher_pending = [n for n in order[:best_pos] if n in pending]
+                    if not higher_pending or wait_sec <= 0.05:
+                        _lsy("search", "race: instant delivery of {} (synced=True, higher_pending={})".format(
+                            best_name, ", ".join(higher_pending) or "none"))
+                        break
+
+                done, _ = futures_wait([futs[n] for n in pending],
+                                       timeout=min(0.1, max(0.02, deadline - time.time())),
+                                       return_when=FIRST_COMPLETED)
+                for f in done:
+                    name = None
+                    for n in pending:
+                        if futs[n] is f:
+                            name = n
+                            break
+                    if name is None:
+                        continue
+                    pending.discard(name)
+                    try:
+                        finished[name] = f.result()
+                    except Exception as e:
+                        _lsy(name, "future crashed: " + str(e))
+                        finished[name] = None
+                    _lsy("search", "race: {} {} ({:.1f}s)".format(
+                        name, "hit" if finished[name] else "miss/none", time.time() - started))
+                # пересчёт лучшего: самый приоритетный из уверенных; если — cm:lsearch:0022
+                best_name, best_result, best_pos, best_confident = self._pick_best(
+                    track, order, finished)
+                if best_name is None:
+                    continue
+                if best_pos == 0:
+                    break
+                higher_pending = [n for n in order[:best_pos] if n in pending]
+                if not higher_pending:
+                    break
+                if best_confident and best_result.get("synced_text") and wait_sec <= 0.05:
+                    _lsy("search", "race: instant fast delivery for {} (server running in bg for late-upgrade)".format(best_name))
+                    break
+                if first_hit_at is None:
+                    first_hit_at = time.time()
+                if time.time() - first_hit_at >= wait_sec:
+                    _lsy("search", "race: wait for {} expired ({:.1f}s), returning {}".format(
+                        ", ".join(higher_pending), wait_sec, best_name))
+                    break
+            if best_name is not None:
+                consumed.add(best_name)
+                _lsy("search", "race winner: {} (confident={})".format(best_name, best_confident))
+                return best_result
+            _lsy("search", "NO lyrics from any source for: " + safe_str(getattr(track, "query", None)))
+            return None
+        finally:
+            # гонка не ждёт хвостов: потоки-дашники пула доработают сами
+            pool.shutdown(wait=False)
+
+    @staticmethod
+    def _pick_best(track, order: List[str], finished: Dict[str, Optional[Dict[str, Any]]]):
+        best_name, best_result = None, None
+        best_pos, best_confident = len(order), False
+        best_is_word = False
+        fallback_name, fallback_result, fallback_score = None, None, -99999.0
+        for name in order:
+            result = finished.get(name)
+            if not result:
+                continue
+            conf = _match_confidence(track, result)
+            synced = bool(result.get("synced_text") or (isinstance(result.get("model"), dict) and result["model"].get("lines")) or result.get("raw"))
+            is_word = _is_word_result(result)
+            score = conf + (0.60 if is_word else (0.25 if synced else 0.0))
+            if safe_str(result.get("source")).lower().startswith("genius"):
+                score -= 0.1
+            pos = order.index(name)
+            if conf >= HIGH_CONFIDENCE_THRESHOLD:
+                # Word-караоке приоритетнее обычного строчного синхрона;
+                # внутри одного тира решает порядок приоритета источников.
+                if is_word and not best_is_word:
+                    best_name, best_result, best_pos, best_confident, best_is_word = name, result, pos, True, True
+                elif is_word == best_is_word and pos < best_pos:
+                    best_name, best_result, best_pos, best_confident, best_is_word = name, result, pos, True, is_word
+            if score > fallback_score:
+                fallback_name, fallback_result, fallback_score = name, result, score
+        if best_name is not None:
+            return best_name, best_result, best_pos, best_confident
+        return fallback_name, fallback_result, len(order), False
+
+
+def lyrics_late_provider(track, delivered) -> "Optional[Dict[str, Any]]":
+    """Слот reg.lyrics_late_provider (база 0.25.9+): поздний апгрейд
+    параллельного режима. База зовёт ПОСЛЕ показа текста; возвращаем
+    результат приоритетного источника (на практике -- сервера или word-провайдера),
+    если он приоритетнее показанного и уверенно сматчен. None -- заменять
+    нечем (источник уже отработал/мимо/ниже приоритетом)."""
+
+    def _plugin():
+        return Plugin.get_instance()
+
+    plugin = _plugin()
+    if plugin is None:
+        return None
+    key = _race_key(track)
+    with _RACE_LOCK:
+        race = _RACES.get(key)
+    if not race:
+        _lsy("late", "no race in flight for '{}'".format(key))
+        return None
+
+    order: List[str] = race.get("order") or list(DEFAULT_PROVIDER_ORDER)
+    delivered_name = _provider_of_result(delivered)
+    delivered_is_word = _is_word_result(delivered)
+    delivered_pos = order.index(delivered_name) if (delivered_name and delivered_name in order) else len(order)
+    delivered_synced = safe_str(delivered.get("synced_text") if isinstance(delivered, dict) else "")
+
+    futs: Dict[str, Any] = race.get("futs") or {}
+    finished: Dict[str, Optional[Dict[str, Any]]] = race.setdefault("finished", {})
+    consumed: set = race.setdefault("consumed", set())
+    if delivered_name:
+        consumed.add(delivered_name)
+
+    def _is_upgrade(name: str, cand: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(cand, dict):
+            return False
+        if not (safe_str(cand.get("synced_text")) or safe_str(cand.get("plain_text"))
+                or isinstance(cand.get("model"), dict) or cand.get("raw")):
+            return False
+        conf = _match_confidence(track, cand)
+        if conf < HIGH_CONFIDENCE_THRESHOLD:
+            _lsy("late", "{} candidate rejected (conf {:.2f} < {:.2f})".format(name, conf, HIGH_CONFIDENCE_THRESHOLD))
+            return False
+        cand_is_word = _is_word_result(cand)
+        cand_pos = order.index(name) if name in order else len(order)
+        # 1) Пословное караоке всегда лучше строчного, независимо от порядка источников
+        if cand_is_word and not delivered_is_word:
+            return True
+        # 2) Нельзя понижать пословную лирику до строчной
+        if delivered_is_word and not cand_is_word:
+            return False
+        # 3) Внутри одного тира побеждает высший приоритет в order
+        if cand_pos >= delivered_pos:
+            return False
+        # 4) Не заменяем строчный синхрон идентичным текстом того же базового источника
+        cand_src = safe_str(cand.get("source")).lower()
+        deliv_src = safe_str(delivered.get("source")).lower() if isinstance(delivered, dict) else ""
+        if not cand_is_word and not delivered_is_word and cand_src and cand_src == deliv_src and \
+                delivered_synced and delivered_synced == safe_str(cand.get("synced_text")):
+            _lsy("late", "{} candidate source and text identical to delivered -- skipping redundant upgrade".format(name))
+            return False
+        return True
+
+    # 1. Забираем результаты всех фьючерсов, которые уже завершились к моменту вызова
+    for name, f in futs.items():
+        if name not in finished and f.done():
+            try:
+                finished[name] = f.result()
+            except Exception as e:
+                _lsy("late", "{} completed with error: {}".format(name, e))
+                finished[name] = None
+
+    # 2. Сначала проверяем УЖЕ готовые результаты (без задержек): — cm:lsearch:0023
+    for name in order:
+        if name in consumed:
+            continue
+        cand = finished.get(name)
+        if cand and _is_word_result(cand) and _is_upgrade(name, cand):
+            consumed.add(name)
+            _lsy("late", "upgrade (instant word): {} replaces {}".format(name, delivered_name or "delivered"))
+            return cand
+
+    # 2b. Готовый результат с более высоким приоритетом в порядке источников
+    for name in order[:delivered_pos]:
+        if name in consumed:
+            continue
+        cand = finished.get(name)
+        if cand and _is_upgrade(name, cand):
+            consumed.add(name)
+            _lsy("late", "upgrade (instant order): {} replaces {}".format(name, delivered_name or "delivered"))
+            return cand
+
+    # 3. Определяем фьючерсы, которые ещё в полёте и могут дать апгрейд: — cm:lsearch:0024
+    pending_futs: Dict[str, Any] = {}
+    for name in order:
+        if name in consumed:
+            continue
+        f = futs.get(name)
+        if f is None or f.done() or name in finished:
+            continue
+        cand_pos = order.index(name)
+        if not delivered_is_word or cand_pos < delivered_pos:
+            pending_futs[name] = f
+
+    if not pending_futs:
+        _lsy("late", "nothing pending better than {} -- no upgrade".format(delivered_name or "delivered"))
+        return None
+
+    # 4. Дожидаемся завершения источников в полёте в пределах бюджета времени
+    started = float(race.get("started", time.time()))
+    budget = max(0.0, LATE_UPGRADE_MAX_WAIT_SEC - (time.time() - started))
+    if budget <= 0.5:
+        return None
+
+    _lsy("late", "waiting up to {:.1f}s for pending: {}".format(
+        budget, ", ".join(pending_futs.keys())))
+
+    deadline = time.time() + budget
+    while pending_futs and time.time() < deadline:
+        wait_timeout = min(1.0, max(0.05, deadline - time.time()))
+        done, _ = futures_wait(list(pending_futs.values()), timeout=wait_timeout, return_when=FIRST_COMPLETED)
+        if not done:
+            continue
+        for f in done:
+            name = None
+            for n, fut in list(pending_futs.items()):
+                if fut is f:
+                    name = n
+                    del pending_futs[n]
+                    break
+            if name is None:
+                continue
+            try:
+                res = f.result()
+            except Exception as e:
+                _lsy("late", "{} wait failed: {}".format(name, e))
+                res = None
+            finished[name] = res
+            if res and _is_upgrade(name, res):
+                consumed.add(name)
+                _lsy("late", "upgrade: {} replaces {}".format(name, delivered_name or "delivered"))
+                return res
+
+    _lsy("late", "late wait expired without upgrade")
+    return None
+
+
+def search_track(track) -> "Optional[Dict[str, Any]]":
+    """Единственная функция, публикуемая как reg.lyrics_search_provider --
+    база зовёт её напрямую (синхронно, уже вне UI-потока). Нужен живой
+    инстанс Plugin для лога; берём собственный синглтон аддона через
+    Plugin.get_instance(), базе не нужно протаскивать его через слот."""
+    plugin = Plugin.get_instance()
+    if plugin is None:
+        _lsy("search", "no live Plugin instance -- returning None (addon reloading?)")
+        return None
+    _lsy("search", "search_track entered for: " + safe_str(getattr(track, "query", None)))
+    return RaceSearch(plugin).get_lyrics(track)
+
+
+# ---------- auto-retry (0.3.0) -----------------------------------------------
+
+_DASH_SPLIT_RE = re.compile(r"\s+[-\u2010-\u2015]\s+")
+
+_RETRY_LOCK = threading.Lock()
+_RETRY_EPOCH = 0   # новый промах вытесняет текущий цикл ретрая
+
+
+class _RetryVariantTrack:
+    """Обёртка-вариант запроса: утиная типизация TrackInfo (artist/title/
+    duration/query/query_fallback), которую читают все провайдеры гонки."""
+
+    def __init__(self, title: str, artist: str, duration: float, fallback: str = ""):
+        self.title = title
+        self.artist = artist
+        self.duration = duration
+        self.query_fallback = fallback
+
+    @property
+    def query(self) -> str:
+        if self.artist and self.title:
+            return f"{self.artist} {self.title}"
+        return self.title or self.query_fallback
+
+
+def _retry_variants(track) -> "List[_RetryVariantTrack]":
+    """Варианты запроса для авто-ретрая, по убыванию информативности.
+    «Как есть» -- ПОСЛЕДНИЙ: он помогает только при сетевой осечке/кулдауне
+    первого прохода (сетевой промах в кэш not_found не попадает), а при
+    настоящем промахе бессмыслен -- 7-суточный кэш сервера его съест.
+    Треки без автора ищутся вариантами «только название» и «Artist - Title»
+    по дефису: у серверного ответа matched_artist/matched_title -- каноничные,
+    они и есть оракул «кто исполнитель, а что название» (мета-строка базы
+    0.26.0 показывает именно их)."""
+    title = safe_str(getattr(track, "title", ""))
+    artist = safe_str(getattr(track, "artist", ""))
+    duration = float_safe(getattr(track, "duration", 0.0), 0.0)
+    fallback = safe_str(getattr(track, "query_fallback", ""))
+    variants: List[_RetryVariantTrack] = []
+    seen = set()
+
+    def _add(t: str, a: str) -> None:
+        if not t and not a:
+            return
+        key = (normalize_key(a), normalize_key(t))
+        if key in seen:
+            return
+        seen.add(key)
+        variants.append(_RetryVariantTrack(t, a, duration, fallback))
+
+    _add(title, "")                                    # только название
+    parts = _DASH_SPLIT_RE.split(title) if title else []
+    if len(parts) == 2 and all(p.strip() for p in parts):
+        _add(parts[1].strip(), parts[0].strip())       # «A - B» -> artist A, title B
+        _add(parts[0].strip(), parts[1].strip())       # и наоборот
+    if fallback:
+        _add(fallback, "")                             # имя файла / fallback-строка
+    _add(title, artist)                                # как есть -- последним
+    return variants
+
+
+def _retry_sleep(epoch: int, seconds: float) -> bool:
+    """Пауза цикла с проверкой вытеснения: новый промах (epoch++) или выгрузка
+    аддона мгновенно прекращают ожидание. False = цикл больше не актуален."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        with _RETRY_LOCK:
+            if epoch != _RETRY_EPOCH:
+                return False
+        time.sleep(0.5)
+    with _RETRY_LOCK:
+        return epoch == _RETRY_EPOCH
+
+
+def on_search_missed(track) -> None:
+    """Слот reg.on_search_missed (база 0.26.0+): полный промах поиска по треку
+    (кэш -> Избранное -> все источники -> сервер). Запускает фоновый цикл
+    авто-ретрая: до len(RETRY_DELAYS_SEC) попыток с растущими паузами, каждая --
+    ПОЛНАЯ цепочка поиска (search_track, все источники) с очередным вариантом
+    запроса. Успех возвращается базе через reg.apply_retry_result -- она сама
+    пишет кэш и перерисовывает открытый экран; никакие кнопки не нужны.
+    Цикл останавливается при успехе, вытеснении новым промахом или выгрузке
+    аддона; один активный цикл за раз (один поток)."""
+    global _RETRY_EPOCH
+    if not _read_bool("search_auto_retry_enabled", DEFAULT_AUTO_RETRY_ENABLED):
+        return
+    plugin = Plugin.get_instance()
+    if plugin is None:
+        return
+    with _RETRY_LOCK:
+        _RETRY_EPOCH += 1
+        epoch = _RETRY_EPOCH
+    try:
+        threading.Thread(target=_retry_worker, args=(plugin, track, epoch),
+                         name="LyricSearchRetry", daemon=True).start()
+    except Exception as e:
+        _lsy("retry", "thread did not start: " + str(e))
+
+
+def _retry_worker(plugin: "Plugin", track, epoch: int) -> None:
+    reg = sys.modules.get('_lyricfy_registry')
+    apply_fn = getattr(reg, "apply_retry_result", None) if reg is not None else None
+    if apply_fn is None:
+        _lsy("retry", "base has no apply_retry_result (needs LyricFy 0.26.0+) -- no retry")
+        return
+    cache_key = safe_str(getattr(track, "cache_key", ""))
+    duration = float_safe(getattr(track, "duration", 0.0), 0.0)
+    variants = _retry_variants(track)
+    if not variants:
+        return
+    _lsy("retry", "start: up to {} attempts, {} variants, for: {}".format(
+        len(RETRY_DELAYS_SEC), len(variants), safe_str(getattr(track, "query", None))))
+    for attempt, delay in enumerate(RETRY_DELAYS_SEC, start=1):
+        if not _retry_sleep(epoch, delay):
+            _lsy("retry", "superseded before attempt {}".format(attempt))
+            return
+        if Plugin.get_instance() is not plugin:
+            _lsy("retry", "addon reloaded -- stop")
+            return
+        variant = variants[(attempt - 1) % len(variants)]
+        try:
+            data = search_track(variant)
+        except Exception as e:
+            _lsy("retry", "attempt {} crashed: {}".format(attempt, e))
+            data = None
+        if data:
+            _lsy("retry", "HIT on attempt {} ('{}' / '{}')".format(
+                attempt, variant.artist, variant.title))
+            try:
+                apply_fn(cache_key, duration, data)
+            except Exception as e:
+                _lsy("retry", "apply_retry_result crashed: " + str(e))
+            return
+    _lsy("retry", "gave up after {} attempts".format(len(RETRY_DELAYS_SEC)))
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+# Канонический сниппет реестра (эталон — reference.md скилла
+# lyricfy-registry-contract): занятость overwrite, снятие set_none по `==`.
+
+_LFY_SLOTS = (
+    ("lyrics_search_provider", search_track, "overwrite", "set_none"),
+    # 0.2.0: поздний апгрейд параллельного режима; база 0.25.9+ зовёт — cm:lsearch:0025
+    ("lyrics_late_provider", lyrics_late_provider, "overwrite", "set_none"),
+    # 0.3.0: авто-ретрай поиска в фоне; база 0.26.0+ зовёт слот при полном — cm:lsearch:0026
+    ("on_search_missed", on_search_missed, "overwrite", "set_none"),
+    # 0.5.7: база 0.27.33+ спрашивает, завершён ли поиск, прежде чем — cm:lsearch:0027
+    ("is_search_incomplete", is_search_incomplete, "overwrite", "set_none"),
+)
+
+
+class Plugin(BasePlugin):
+    instance = None
+
+    @staticmethod
+    def get_instance() -> "Optional[Plugin]":
+        return Plugin.instance
+
+    def on_plugin_load(self) -> None:
+        Plugin.instance = self
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        Plugin.instance = None
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        import sys, types
+        if '_lyricfy_registry' not in sys.modules:
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy Lyric Search: registry API_VERSION={} is not the 1.0 this "
+                     "build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+        for key, own, guard, _unreg in _LFY_SLOTS:
+            cur = getattr(reg, key, None)
+            if guard != "overwrite" and cur is not None and cur is not own:
+                if guard == "abort":
+                    self.log("LFy Lyric Search: reg.{} занят -- не регистрируюсь.".format(key))
+                    return
+                self.log("LFy Lyric Search: reg.{} занят -- слот пропущен.".format(key))
+                continue
+            setattr(reg, key, own)
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+
+        self.log("LFy Lyric Search v{} registered with LyricFy registry "
+                 "(search + late-upgrade slots, API_VERSION={})".format(__version__, reg.API_VERSION))
+
+    def _unregister_from_lyricfy(self) -> None:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        for key, own, _guard, unreg in _LFY_SLOTS:
+            cur = getattr(reg, key, None)
+            if unreg == "identity":
+                hit = cur is own
+            elif unreg == "del":
+                hit = cur is not None
+            elif unreg in ("del_ver", "set_none"):
+                hit = cur == own
+            else:
+                hit = False
+            if not hit:
+                continue
+            if unreg == "set_none":
+                setattr(reg, key, None)
+            else:
+                try:
+                    delattr(reg, key)
+                except Exception:
+                    pass
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy Lyric Search unregistered from LyricFy registry")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()
+
+
+def _create_settings_items() -> "List[Any]":
+    try:
+        from ui.settings import Header, Divider, Input, Switch, Text
+    except Exception:
+        return []
+    import sys
+    reg = sys.modules.get('_lyricfy_registry')
+    found = reg is not None and getattr(reg, "lyrics_search_provider", None) is search_track
+    status = "LyricFy найден, автопоиск зарегистрирован." if found else \
+        "LyricFy не найден (не установлен или ещё не загрузился)."
+    order = load_provider_order()
+    order_str = " > ".join(PROVIDER_LABELS.get(p, p) for p in order)
+    items: List[Any] = [
+        Header(text="LFy Lyric Search"),
+        Text(text=status, icon="msg_info"),
+        Text(
+            text="Поиск: сервер (VPS) + KuGou + lrc.red + Unison + LRCLIB + NetEase + Genius. "
+                 "Параллельный режим: телефон показывает быстрый ответ, "
+                 "приоритетный источник (пословный караоке) заменяет текст, "
+                 "когда догонит (нужна LyricFy 0.25.9+).",
+            icon="msg_info",
+        ),
+        Text(text="Приоритет источников: " + order_str, icon="msg_forward"),
+    ]
+    # Интерактивный порядок: тап по источнику поднимает его выше (с первого — cm:lsearch:0028
+    for pos, pid in enumerate(order, start=1):
+        label = PROVIDER_LABELS.get(pid, pid)
+        if pid == "server":
+            hint = "серверный поиск + word-караоке"
+        elif pid == "kugou":
+            hint = "KuGou пословный караоке (KRC)"
+        elif pid == "binilyrics":
+            hint = "lrc.red пословный караоке (Apple TTML)"
+        elif pid == "unison":
+            hint = "Unison пословный караоке (TTML)"
+        elif pid == "lrclib":
+            hint = "умный локальный поиск, синхр."
+        elif pid == "netease":
+            hint = "локальный фолбэк, синхр."
+        else:
+            hint = "локальный фолбэк, без таймкодов"
+        items.append(Text(
+            text="{}. {} -- тап поднять ({})".format(pos, label, hint),
+            icon="msg_search",
+            on_click=_move_provider_up(pid),
+        ))
+    items.append(Divider())
+    items.append(Switch(
+        key="vps_search_enabled",
+        text="Поиск на сервере (VPS)",
+        default=DEFAULT_VPS_SEARCH_ENABLED,
+        subtext="Сервер (vps_search_server): LRCLIB + NetEase, word-караоке "
+                "(Unison/BetterLyrics/BiniLyrics/QQ/Musixmatch/Kugou/NetEase YRC), "
+                "кэш 7 суток и гейт качества лирики. Нужен установленный аддон "
+                "LFy VPS -- адрес сервера вводится на его странице настроек.",
+        icon="msg_search",
+    ))
+    items.append(Switch(
+        key="search_parallel_race",
+        text="Параллельный поиск (гонка источников)",
+        default=DEFAULT_RACE_ENABLED,
+        subtext="Все источники спрашиваются одновременно: побеждает самый "
+                "приоритетный из ответивших; быстрый ответ не ждёт медленных "
+                "дольше N секунд (см. ниже). Выкл -- источники опрашиваются "
+                "по порядку, первый непустой ответ побеждает.",
+        icon="msg_speed",
+    ))
+    items.append(Input(
+        key="search_race_wait_sec_v2",
+        text="Ждать приоритетнее, секунд",
+        default="0",
+        subtext="Сколько секунд быстрый ответ готов подождать источники "
+                "приоритетнее себя (дефолт 0 — показывать сразу, сервер догонит "
+                "в фоне через late-upgrade).",
+        icon="msg_timer",
+    ))
+    items.append(Switch(
+        key="search_auto_retry_enabled",
+        text="Авто-ретрай поиска в фоне",
+        default=DEFAULT_AUTO_RETRY_ENABLED,
+        subtext="Если текст не нашёлся — поиск сам повторяется в фоне: до "
+                "6 попыток за ~7 минут, каждая с другим вариантом запроса "
+                "(только название, автор из названия по дефису, имя файла, "
+                "как есть). Найденный текст подставляется на открытый экран "
+                "без нажатий (нужна LyricFy 0.26.0+). Тап по названию трека "
+                "на экране — принудительный повтор немедленно.",
+        icon="msg_retry",
+    ))
+    items.append(Divider())
+    items.append(Text(text="Экспортировать debug-лог Lyric Search (буфер обмена)",
+                      icon="msg_copy", on_click=_lsy_export_own_log))
+    return items

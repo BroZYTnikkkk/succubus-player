@@ -1,0 +1,1314 @@
+###################
+# LFy Diagnostics -- аддон диагностики LyricFy (0.4.1).
+# 1. Bulletin'ы ошибок: база зовёт reg.diagnostic_bulletin(tag, full) из _dbg; — cm:diagnostics:0034
+__id__ = "lfy_diagnostics"
+__name__ = "LFy Diagnostics"
+__description__ = ("Аддон LyricFy: диагностика в одном месте -- экранные "
+                   "уведомления об ошибках (debug_enabled), экспорт логов в "
+                   "буфер обмена отдельно по каждому аддону и по базе, "
+                   "тумблер фильтрации того, какие логи каких плагинов и "
+                   "тегов транслируются на VPS-сервер.")
+__author__ = "@mrtwentis"
+__version__ = "0.4.1"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import sys
+import threading
+import time
+import traceback
+from typing import Any, Dict, List, Optional
+
+from base_plugin import BasePlugin
+
+try:
+    from ui.settings import Header, Divider, Input, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+# ---------- defaults: continuity с базой 0.23.17 и whitelist LFy VPS 1.4.x ----------
+
+DEFAULT_DEBUG_ENABLED = False          # ключ debug_enabled переехал из базы, значение сохраняется
+DEBUG_BULLETIN_COOLDOWN_SEC = 4.0      # тот же rate-limit, что был в базе
+
+# Известные плагины-источники (значения __name__ всех .plugin репо + база) — cm:diagnostics:0001
+KNOWN_SOURCES = (
+    "LyricFy",
+    "LFy AnimFeatures",
+    "LFy AutoSync",
+    "LFy Backing Vocal",
+    "LFy Diagnostics",
+    "LFy Gestures",
+    "LFy Importer",
+    "LFy Lyric Search",
+    "LFy OnlySweep",
+    "LFy Predict",
+    "LFy PredictLite",
+    "LFy Visual Features",
+    "LFy VPS",
+)
+
+# Все теги логов, встречающиеся в базе и аддонах (grep по _dbg/debug_log — cm:diagnostics:0002
+KNOWN_TAGS = (
+    # whitelist LFy VPS (дефолт ВКЛ)
+    "search", "tokenize", "net", "scripts",
+    "core", "trace", "spacing", "bg", "text", "scroll", "sync", "saved",
+    "predict", "cache", "vps", "startup", "startup-recheck", "sweep",
+    "diag",  # 0.2.0: детектор краша/фриза
+    # вне whitelist (дефолт ВЫКЛ)
+    "backvox", "gestures", "predict_syllables", "settings", "ui",
+    "word-highlight",
+    # 0.3.7: теги, которые раньше дропались ДО транспорта как неизвестные — cm:diagnostics:0026
+    "scrub", "mv-align", "lrclib", "late", "retry", "score", "kugou",
+    "binilyrics", "netease", "unison",
+)
+DEFAULT_TAG_UPLOAD = frozenset((
+    "search", "tokenize", "net", "scripts",
+    "core", "trace", "spacing", "bg", "text", "scroll", "sync", "saved",
+    "predict", "cache", "vps", "startup", "startup-recheck", "sweep",
+    "diag",
+))
+
+DEFAULT_UPLOAD_UNKNOWN_TAGS = False    # незнакомые теги молчат, как в whitelist-схеме
+
+
+def _registry():
+    try:
+        return sys.modules.get('_lyricfy_registry')
+    except Exception:
+        return None
+
+
+def _key_part(name: str) -> str:
+    # «LFy VPS» -> «LFy_VPS» для ключей настроек; то же преобразование при
+    # рендере и при проверке -- маппинг стабильный.
+    return "".join(c if c.isalnum() else "_" for c in str(name))
+
+
+def _base_reader() -> Optional[Any]:
+    # reg.get_base_setting публикуется базой 0.14.1+ (read-only, хранилище — cm:diagnostics:0003
+    fn = getattr(_registry(), "get_base_setting", None)
+    return fn if callable(fn) else None
+
+
+def _read_bool(key: str, default: bool) -> bool:
+    fn = _base_reader()
+    if fn is None:
+        return default
+    try:
+        value = fn(key, default)
+    except Exception:
+        return default
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "вкл")
+    return bool(value)
+
+
+# ---------- 1. bulletin (переехал из базы 0.23.18) ----------
+
+_bulletin_lock = threading.Lock()
+_bulletin_last_at: Dict[str, float] = {}
+
+
+def _diagnostic_bulletin(tag: str, full: str) -> None:
+    # Контракт reg.diagnostic_bulletin: база зовёт из _dbg с УЖЕ — cm:diagnostics:0004
+    try:
+        if not _read_bool("debug_enabled", DEFAULT_DEBUG_ENABLED):
+            return
+        now = time.time()
+        with _bulletin_lock:
+            last = _bulletin_last_at.get(tag, 0.0)
+            if now - last < DEBUG_BULLETIN_COOLDOWN_SEC:
+                return
+            _bulletin_last_at[tag] = now
+        from ui.bulletin import BulletinHelper
+        BulletinHelper.show_error(full[:180])
+    except Exception:
+        pass
+
+
+# ---------- 2. экспорт по источнику ----------
+
+def _known_sources_union() -> List[str]:
+    names = set(KNOWN_SOURCES)
+    try:
+        reg = _registry()
+        fn = getattr(reg, "debug_log_sources", None) if reg is not None else None
+        if callable(fn):
+            names.update(fn())
+    except Exception:
+        pass
+    return sorted(names)
+
+
+def _bulletin_message(text: str, success: bool = False) -> None:
+    try:
+        from ui.bulletin import BulletinHelper
+        if success:
+            BulletinHelper.show_success(text)
+        else:
+            BulletinHelper.show_error(text)
+    except Exception:
+        pass
+
+
+def _export_source(source: Optional[str]):
+    # source=None -> «все логи»; строка -> дамп только этого источника — cm:diagnostics:0005
+    def _handler(view) -> None:
+        reg = _registry()
+        fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+        if not callable(fn):
+            _bulletin_message("LyricFy не найден — экспорт лога недоступен")
+            return
+        try:
+            fn(view, source)
+        except Exception as e:
+            _bulletin_message("Экспорт лога не удался: " + str(e))
+    return _handler
+
+
+def _clear_buffer(view) -> None:
+    reg = _registry()
+    fn = getattr(reg, "diagnostic_clear", None) if reg is not None else None
+    if not callable(fn):
+        _bulletin_message("База не публикует diagnostic_clear (нужна LyricFy 0.23.18+)")
+        return
+    try:
+        fn()
+        _bulletin_message("Буфер логов очищен", success=True)
+    except Exception as e:
+        _bulletin_message("Очистка не удалась: " + str(e))
+
+
+# ---------- 3. фильтр трансляции (главное) ----------
+
+_saved_sink: Optional[Any] = None  # прежний reg.log_upload_sink (деградация/восстановление)
+
+
+def _diag_sink(tag: str, message: str, source: Optional[str] = None) -> None:
+    # Точка входа reg.log_upload_sink при загруженном аддоне: тумблеры — cm:diagnostics:0006
+    try:
+        src = source or "LyricFy"
+        if not _read_bool("diag_upload_src_" + _key_part(src), True):
+            return
+        if tag in KNOWN_TAGS:
+            if not _read_bool("diag_upload_tag_" + _key_part(tag),
+                              tag in DEFAULT_TAG_UPLOAD):
+                return
+        elif not _read_bool("diag_upload_unknown_tags", DEFAULT_UPLOAD_UNKNOWN_TAGS):
+            return
+        reg = _registry()
+        transport = getattr(reg, "vps_log_transport", None) if reg is not None else None
+        if callable(transport):
+            transport(tag, message, source)
+            return
+        # Старый LFy VPS (1.4.x, без транспорта) или VPS вообще отсутствует: — cm:diagnostics:0007
+        fallback = getattr(reg, "vps_default_sink", None) if reg is not None else None
+        if not callable(fallback):
+            fallback = _saved_sink
+        if callable(fallback):
+            fallback(tag, message, source)
+    except Exception:
+        pass
+
+
+# ---------- 5. полевой детектор краша/фриза (0.2.0) ----------
+
+ATTR_DEFAULT_ENABLED = True
+
+# Троттлинг: пер-ключ cooldown + глобальный min-interval. Детектор стоит на — cm:diagnostics:0008
+RPOST_COOLDOWN_SEC = 15.0     # одинаковые посты (fn+место) не чаще раза в 15с
+RRUN_COOLDOWN_SEC = 2.0       # старт одинаковых колбэков не чаще раза в 2с
+SLOW_RRUN_SEC = 0.15          # колбэк UI-потока дольше этого -- «R-run slow»
+MIN_LOG_INTERVAL_SEC = 0.25   # глобальный потолок линий детектора: 4/с
+STORE_MAX_KEYS = 64           # защита роста per-key хранилищ
+SAMPLER_INTERVAL_SEC = 1.0
+STUCK_SAMPLES = 3             # 3 одинаковых сэмпла подряд == ~3с застревания
+STUCK_COOLDOWN_SEC = 60.0     # один и тот же стек не чаще раза в минуту
+STACK_MAX_LEN = 900           # предел строки стека (инвариант канала VPS)
+
+_attrib_lock = threading.Lock()
+_attrib_last_log = 0.0
+_rpost_last: Dict[Any, float] = {}
+_rrun_last: Dict[Any, float] = {}
+_stuck_last: Dict[str, float] = {}
+
+_orig_run_on_ui_thread: Optional[Any] = None
+_rout_status = "не установлен"
+
+_attrib_enabled_cache = [0.0, ATTR_DEFAULT_ENABLED]
+
+_hb_last_at = 0.0
+_hb_started = time.time()
+HEARTBEAT_SEC = 600.0            # 0.3.1: 10-минутный пульс канала
+SAMPLER_WATCHDOG_SEC = 15.0      # 0.3.4: как часто сторож смотрит на пульс
+SAMPLER_STALE_SEC = 45.0         # 0.3.4: старше этого -- сэмплер мёртв/завис
+_watchdog_thread: Optional[threading.Thread] = None
+_watchdog_stop: Optional[threading.Event] = None
+_sampler_beat = 0.0              # время последней успешной итерации сэмплера
+_unloading = False              # 0.3.5: после выгрузки аддона потоки НЕ воскрешаются
+
+_sampler_sig: Optional[str] = None      # 0.3.3: состояние сэмплера вынесено
+_sampler_count = 0                      # в модуль (итерация стала функцией)
+_jsig: Optional[str] = None             # 0.4.0: stuck-java -- Java-стек главного потока
+_jcount = 0
+_ui_ident: Optional[int] = None         # 0.4.1: python-ident реального UI-потока
+_sampler_thread: Optional[threading.Thread] = None
+_sampler_stop: Optional[threading.Event] = None
+_rhook_stop: Optional[threading.Event] = None
+
+try:
+    # 0.4.0: proxy для Choreographer.FrameCallback (PIT-01: отдельный try --
+    # неизвестный импорт не роняет всю строку импорта)
+    from java import dynamic_proxy
+except Exception:
+    dynamic_proxy = None
+
+
+def _attrib_enabled() -> bool:
+    # Горячий путь (_hooked зовёт на каждый пост) -- кэш тумблера на 5с,
+    # чтобы не ходить в хранилище базы на каждый вызов.
+    now = time.time()
+    if now - _attrib_enabled_cache[0] > 5.0:
+        _attrib_enabled_cache[0] = now
+        _attrib_enabled_cache[1] = _read_bool("diag_attribution_enabled",
+                                              ATTR_DEFAULT_ENABLED)
+    return _attrib_enabled_cache[1]
+
+
+def _diag_log(message: str, force: bool = False) -> None:
+    # Единственная точка эмиссии детектора: общий debug-буфер базы, тег — cm:diagnostics:0009
+    global _attrib_last_log
+    try:
+        now = time.time()
+        with _attrib_lock:
+            if not force and now - _attrib_last_log < MIN_LOG_INTERVAL_SEC:
+                return
+            _attrib_last_log = now
+        reg = _registry()
+        fn = getattr(reg, "debug_log", None)
+        if callable(fn):
+            fn("diag", message, __name__)
+    except Exception:
+        pass
+
+
+def _throttled_log(store: Dict[Any, float], key: Any, cooldown: float,
+                   message: str, force: bool = False) -> None:
+    try:
+        now = time.time()
+        with _attrib_lock:
+            if len(store) > STORE_MAX_KEYS:
+                store.clear()
+            last = store.get(key, 0.0)
+            if now - last < cooldown:
+                return
+            store[key] = now
+        _diag_log(message, force=force)
+    except Exception:
+        pass
+
+
+def _fn_name(fn: Any) -> str:
+    try:
+        lbl = getattr(fn, "_lfy_label", None)
+        if lbl:
+            return str(lbl)[:80]
+        q = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None)
+        if q:
+            return str(q)[:80]
+        return "<{}>".format(type(fn).__name__)
+    except Exception:
+        return "<unknown>"
+
+
+def _caller_info() -> str:
+    # Место вызова run_on_ui_thread: ближайший кадр ВНЕ android_utils/самой — cm:diagnostics:0010
+    try:
+        stack = traceback.extract_stack()
+        skip = ("android_utils.py", "lfy_diagnostics.py",
+                "LFy_Diagnostics.plugin")
+        for fr in reversed(stack[:-1]):
+            fn_short = fr.filename.replace("\\", "/").split("/")[-1]
+            if fn_short in skip or fr.filename == "<string>":
+                continue
+            return "{}:{} {}".format(fn_short, fr.lineno, fr.name)
+        fr = stack[-2]
+        return "{}:{} {}".format(fr.filename.split("/")[-1].split("\\")[-1],
+                                 fr.lineno, fr.name)
+    except Exception:
+        return "<unknown>"
+
+
+def _caller_info_fast() -> str:
+    # 0.4.0: дешёвый вариант _caller_info -- walk по f_back до 6 кадров вместо — cm:diagnostics:0027
+    try:
+        f = sys._getframe(2)  # 0=эта функция, 1=_hooked, 2=вызвавший
+        skip = ("android_utils.py", "lfy_diagnostics.py",
+                "LFy_Diagnostics.plugin")
+        for _ in range(6):
+            if f is None:
+                break
+            fname = f.f_code.co_filename.replace("\\", "/").split("/")[-1]
+            if fname in skip or f.f_code.co_filename == "<string>":
+                f = f.f_back
+                continue
+            return "{}:{} {}".format(fname, f.f_lineno, f.f_code.co_name)
+        return "<unknown>"
+    except Exception:
+        return "<unknown>"
+
+
+def _attrib_run_wrapper(user_fn: Any, post_site: str) -> Any:
+    # Обёртка колбэка, уходящего на UI-поток: «R-run start» перед телом, — cm:diagnostics:0011
+    name = _fn_name(user_fn)
+    first_key = ("first", name)
+
+    def _run(*a, **k):
+        # Обёртка исполняется НА UI-потоке: первый запуск фиксирует его — cm:diagnostics:0035
+        global _ui_ident
+        if _ui_ident is None:
+            _ui_ident = threading.current_thread().ident
+        try:
+            now = time.time()
+            with _attrib_lock:
+                seen = _rrun_last.get(first_key, 0.0) > 0.0
+                if not seen:
+                    _rrun_last[first_key] = now
+            _throttled_log(_rrun_last, ("run", name), RRUN_COOLDOWN_SEC,
+                           "R-run start fn={} post={}".format(name, post_site),
+                           force=True)
+        except Exception:
+            pass
+        t0 = time.time()
+        try:
+            return user_fn(*a, **k)
+        finally:
+            try:
+                dt = time.time() - t0
+                if dt >= SLOW_RRUN_SEC:
+                    _diag_log("R-run slow fn={} dt={}ms".format(
+                        name, int(dt * 1000)), force=True)
+            except Exception:
+                pass
+
+    return _run
+
+
+def _install_rout_hook() -> str:
+    # Подмена android_utils.run_on_ui_thread. Идемпотентна (маркер на хуке), — cm:diagnostics:0012
+    global _orig_run_on_ui_thread, _rout_status
+    try:
+        import android_utils
+    except Exception as e:
+        return "import failed: " + str(e)[:60]
+    try:
+        current = getattr(android_utils, "run_on_ui_thread", None)
+        if current is None:
+            return "run_on_ui_thread не найден"
+        if getattr(current, "_lfy_attrib_hook", False):
+            return "уже установлен"
+        orig = current
+
+        def _hooked(fn, *a, **k):
+            try:
+                _heartbeat()   # 0.3.4: пульс не зависит от сэмплера
+                if _attrib_enabled() and callable(fn):
+                    name = _fn_name(fn)
+                    # 0.4.0: site через _caller_info_fast (f_back-walk вместо
+                    # полного extract_stack на каждый пост)
+                    site = _caller_info_fast()
+                    _throttled_log(_rpost_last, ("post", name, site),
+                                   RPOST_COOLDOWN_SEC,
+                                   "R-post fn={} from={}".format(name, site))
+                    fn = _attrib_run_wrapper(fn, site)
+            except Exception:
+                pass
+            return orig(fn, *a, **k)
+
+        _hooked._lfy_attrib_hook = True
+        android_utils.run_on_ui_thread = _hooked
+        _orig_run_on_ui_thread = orig
+        _rout_status = "установлен"
+        return "installed"
+    except Exception as e:
+        return "ошибка установки: " + str(e)[:60]
+
+
+def _uninstall_rout_hook() -> None:
+    global _orig_run_on_ui_thread, _rout_status
+    try:
+        if _orig_run_on_ui_thread is None:
+            return
+        import android_utils
+        if getattr(android_utils.run_on_ui_thread, "_lfy_attrib_hook", False):
+            android_utils.run_on_ui_thread = _orig_run_on_ui_thread
+    except Exception:
+        pass
+    _orig_run_on_ui_thread = None
+    _rout_status = "снят (выгрузка)"
+
+
+def _stack_compact(frame: Any, depth: int = 14) -> str:
+    try:
+        parts = traceback.extract_stack(frame)[:-1][-depth:]
+        out = " | ".join("{}:{} {}".format(
+            fr.filename.replace("\\", "/").split("/")[-1], fr.lineno, fr.name)
+            for fr in parts)
+        return out[:STACK_MAX_LEN]
+    except Exception as e:
+        return "<stack unavailable: {}>".format(str(e)[:40])
+
+
+def _stuck_step(prev_sig: Optional[str], count: int,
+                sig: Optional[str], stack_text: Optional[str],
+                now: float) -> "tuple":
+    # Чистая логика сэмплера (вынесена для песочницы): sig -- repr вершины — cm:diagnostics:0013
+    if sig is None:
+        return None, 0, None
+    if sig != prev_sig:
+        return sig, 1, None
+    count += 1
+    if count == STUCK_SAMPLES and stack_text is not None:
+        with _attrib_lock:
+            last = _stuck_last.get(sig, 0.0)
+            if now - last >= STUCK_COOLDOWN_SEC:
+                _stuck_last[sig] = now
+                return sig, count, "stuck-ui ~{}s: {}".format(
+                    STUCK_SAMPLES, stack_text)
+            return sig, count, None
+    if count % 30 == 0 and stack_text is not None:
+        with _attrib_lock:
+            last = _stuck_last.get(sig, 0.0)
+            if now - last >= STUCK_COOLDOWN_SEC:
+                _stuck_last[sig] = now
+                return sig, count, "stuck-ui still ~{}s: {}".format(
+                    count, stack_text)
+        return sig, count, None
+    return sig, count, None
+
+
+def _java_main_stack(limit: int = 14) -> str:
+    # 0.4.0: Java-стек главного потока через Looper.getMainLooper().getThread() — cm:diagnostics:0028
+    try:
+        from android.os import Looper
+        th = Looper.getMainLooper().getThread()
+        frames = th.getStackTrace()
+        parts = []
+        for i, fr in enumerate(frames):
+            if i >= limit:
+                break
+            parts.append("{}.{}".format(fr.getClassName(), fr.getMethodName()))
+        return " | ".join(parts)
+    except Exception:
+        return ""
+
+
+def _dump_py_frames() -> None:
+    # 0.4.1: держатель лока, на котором мёртв main, -- питон-тред, НЕВИДИМЫЙ — cm:diagnostics:0036
+    try:
+        import sys as _sys
+        frames = _sys._current_frames()
+        names: Dict[int, str] = {}
+        try:
+            for t in threading.enumerate():
+                names[t.ident] = ("MAIN " if t.ident == _ui_ident else "") + \
+                    str(getattr(t, "name", "?")) + ("*" if t.daemon else "")
+        except Exception:
+            pass
+        emitted = 0
+        for ident, fr in frames.items():
+            if fr is None or not emitted < 26:
+                continue
+            chain = []
+            g = fr
+            d = 0
+            while g is not None and d < (12 if ident == _ui_ident else 6):
+                try:
+                    fname = str(g.f_code.co_filename).rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+                    chain.append("{}:{} in {}".format(fname, g.f_lineno, g.f_code.co_name))
+                except Exception:
+                    chain.append("<???>")
+                g = g.f_back
+                d += 1
+            if not chain:
+                continue
+            emitted += 1
+            _diag_log("PY-FRAMES {}: {}".format(names.get(ident, "tid-{}".format(ident))[:48],
+                                                " <- ".join(chain)), force=True)
+    except Exception:
+        pass
+
+
+def _sampler_java() -> None:
+    # 0.4.0: stuck-java -- 3 одинаковых НЕПУСТЫХ Java-стека главного потока — cm:diagnostics:0029
+    global _jsig, _jcount
+    try:
+        if not _attrib_enabled():
+            _jsig, _jcount = None, 0
+            return
+        text = _java_main_stack()
+        if not text:
+            _jsig, _jcount = None, 0
+            return
+        sig = text[:STACK_MAX_LEN]
+        if sig == _jsig:
+            _jcount += 1
+            if _jcount == 3:
+                _diag_log("stuck-java ~3s: {}".format(text[:STACK_MAX_LEN]))
+                _dump_py_frames()
+            elif _jcount > 3 and (_jcount % 60 == 0):
+                _diag_log("stuck-java still ~{}s: {}".format(_jcount, text[:STACK_MAX_LEN]))
+                _dump_py_frames()
+        else:
+            _jsig, _jcount = sig, 1
+    except Exception:
+        _jsig, _jcount = None, 0
+
+
+def _sampler_iteration() -> None:
+    global _sampler_beat
+    _sampler_beat = time.time()
+    # 0.3.3: обслуживание (крошки/хук-слотов/heartbeat/sink-watchdog) -- — cm:diagnostics:0014
+    try:
+        _crumb_maintenance()
+    except Exception:
+        pass
+    _sampler_sample()
+    _sampler_java()
+
+
+def _sampler_sample() -> None:
+    global _sampler_sig, _sampler_count
+    try:
+        if not _attrib_enabled():
+            _sampler_sig, _sampler_count = None, 0
+            return
+        tid = threading.main_thread().ident
+        frame = sys._current_frames().get(tid) if tid is not None else None
+        if frame is None:
+            _sampler_sig, _sampler_count = None, 0
+            return
+        stack = traceback.extract_stack(frame)[:-1]
+        if not stack:
+            _sampler_sig, _sampler_count = None, 0
+            return
+        top = stack[-4:]
+        sig = repr([(fr.filename, fr.lineno, fr.name) for fr in top])
+        text = _stack_compact(frame) if sig == _sampler_sig else None
+        _sampler_sig, _sampler_count, msg = _stuck_step(
+            _sampler_sig, _sampler_count, sig, text, time.time())
+        if msg:
+            _diag_log(msg)
+    except Exception:
+        _sampler_sig, _sampler_count = None, 0
+
+
+def _sampler_loop(stop: threading.Event) -> None:
+    while not stop.wait(SAMPLER_INTERVAL_SEC):
+        _sampler_iteration()
+
+
+def _ensure_sampler() -> None:
+    global _sampler_thread, _sampler_stop
+    if _unloading:
+        return
+    if _sampler_thread is not None and _sampler_thread.is_alive():
+        return
+    _sampler_stop = threading.Event()
+    t = threading.Thread(target=_sampler_loop, args=(_sampler_stop,),
+                         name="lfy-diag-sampler", daemon=True)
+    _sampler_thread = t
+    t.start()
+    try:
+        _start_watchdog()
+    except Exception:
+        pass
+
+
+def _watchdog_iteration() -> bool:
+    # 0.3.4: перезапуск сэмплера, если он умер ИЛИ завис. Поле 02.10 01:20: — cm:diagnostics:0015
+    global _sampler_beat
+    try:
+        if _unloading:
+            return False
+        t = _sampler_thread
+        alive = t is not None and t.is_alive()
+        stale = (time.time() - _sampler_beat) > SAMPLER_STALE_SEC
+        if alive and not stale:
+            return False
+        _stop_sampler()
+        _ensure_sampler()
+        _diag_log("sampler restarted (alive={} stale={})".format(alive, stale),
+                  force=True)
+        return True
+    except Exception:
+        return False
+
+
+def _watchdog_loop(stop: threading.Event) -> None:
+    while not stop.wait(SAMPLER_WATCHDOG_SEC):
+        _watchdog_iteration()
+
+
+# ---------- 0.4.0: Choreographer frame-gap (окно KF-10 15-85 мс) ----------
+# R-run slow ловит от 150 мс, stuck-сэмплер от ~3 c: разрыв IntendedVsync ->
+# HandleInputStart (15-85 мс, KF-10: «UI-поток даже не НАЧИНАЕТ кадр») не видит
+# НИКТО. FrameCallback на UI-потоке: dt между doFrame > FRAME_GAP_MS -- кадры
+# пропущены; в момент детекта -- Java-стек главного потока. Стоимость в
+# steady-state: ~1 JNI на кадр (repost) + питоновская арифметика; при
+# dt < порога -- НОЛЬ логов и стеков (наблюдатель не подмешивает работу в
+# измеряемый сценарий; аудит 08.11). Тумблер diag_frame_gap_enabled, деф ВКЛ.
+FRAME_GAP_MS = 30.0
+FRAME_GAP_LOG_COOLDOWN_SEC = 3.0
+_frame_gap_stop: Optional[threading.Event] = None
+_frame_gap_installed = False
+_frame_gap_last_ns = {"t": 0.0}
+_frame_gap_last_log = [0.0]
+
+
+def _frame_gap_enabled() -> bool:
+    try:
+        return _read_bool("diag_frame_gap_enabled", True)
+    except Exception:
+        return True
+
+
+def _install_frame_gap_hook() -> str:
+    # Вызвать С UI-потока (Choreographer привязан к Looper своего потока).
+    global _frame_gap_installed, _frame_gap_stop
+    if _frame_gap_installed:
+        return "уже установлен"
+    if dynamic_proxy is None:
+        return "dynamic_proxy недоступен"
+    try:
+        from android.view import Choreographer  # локальный import -- PIT-13
+    except Exception as e:
+        return "import failed: " + str(e)[:60]
+    if not _frame_gap_enabled():
+        return "выключен тумблером diag_frame_gap_enabled"
+
+    _frame_gap_stop = threading.Event()
+    _frame_gap_last_ns["t"] = 0.0
+
+    class _GapCallback(dynamic_proxy(Choreographer.FrameCallback)):
+        def doFrame(self, frame_time_ns, *args):
+            repost = True
+            try:
+                if _frame_gap_stop.is_set():
+                    repost = False  # цикл остановлен выгрузкой (PIT-15)
+            except Exception:
+                repost = False
+            try:
+                t_ms = float(frame_time_ns) / 1e6
+                last = _frame_gap_last_ns["t"]
+                _frame_gap_last_ns["t"] = t_ms
+                if last > 0.0:
+                    dt = t_ms - last
+                    if dt >= FRAME_GAP_MS and _attrib_enabled():
+                        now = time.time()
+                        with _attrib_lock:
+                            admitted = (now - _frame_gap_last_log[0]) >= FRAME_GAP_LOG_COOLDOWN_SEC
+                            if admitted:
+                                _frame_gap_last_log[0] = now
+                        if admitted:
+                            _diag_log("frame-gap dt={}ms java={}".format(
+                                int(dt), _java_main_stack(8) or "<no-java-stack>"))
+            except Exception:
+                pass
+            if repost:
+                try:
+                    Choreographer.getInstance().postFrameCallback(self)
+                except Exception:
+                    pass
+
+    try:
+        Choreographer.getInstance().postFrameCallback(_GapCallback())
+        _frame_gap_installed = True
+        _diag_log("frame-gap hook installed (threshold={}ms)".format(int(FRAME_GAP_MS)), force=True)
+        return "installed"
+    except Exception as e:
+        return "ошибка установки: " + str(e)[:60]
+
+
+def _stop_frame_gap_hook() -> None:
+    global _frame_gap_installed
+    try:
+        if _frame_gap_stop is not None:
+            _frame_gap_stop.set()
+    except Exception:
+        pass
+    _frame_gap_installed = False
+
+
+def _start_watchdog() -> None:
+    global _watchdog_thread, _watchdog_stop
+    if _watchdog_thread is not None and _watchdog_thread.is_alive():
+        return
+    _watchdog_stop = threading.Event()
+    t = threading.Thread(target=_watchdog_loop, args=(_watchdog_stop,),
+                         name="lfy-diag-watchdog", daemon=True)
+    _watchdog_thread = t
+    t.start()
+
+
+def _stop_sampler() -> None:
+    global _sampler_thread, _sampler_stop, _watchdog_thread, _watchdog_stop
+    if _sampler_stop is not None:
+        _sampler_stop.set()
+    if _watchdog_stop is not None:
+        _watchdog_stop.set()
+    _sampler_thread = None
+    _sampler_stop = None
+    _watchdog_thread = None
+    _watchdog_stop = None
+
+
+def _install_attrib_hook_with_retry(max_tries: int = 20) -> None:
+    # android_utils может быть ещё не импортируем в момент загрузки аддона — cm:diagnostics:0016
+    global _rhook_stop
+    _rhook_stop = threading.Event()
+    stop = _rhook_stop
+
+    def _retry() -> None:
+        for _ in range(max_tries):
+            if stop.is_set():
+                return
+            status = _install_rout_hook()
+            if status == "installed" or status == "уже установлен":
+                _diag_log("R-hook " + status, force=True)
+                return
+            if stop.wait(30.0):
+                return
+        _diag_log("R-hook не установлен: " + _rout_status, force=True)
+
+    threading.Thread(target=_retry, name="lfy-diag-rhook",
+                     daemon=True).start()
+
+
+# ---------- 6. крэш-маршрутизатор: хлебные крошки фаз (0.3.0) ----------
+
+CRUMB_FILE_LIMIT = 262144       # ротация: файл больше 256КБ обрезается при открытии
+CRUMB_UPLOAD_LINES = 120        # хвост прошлого процесса, выгружаемый при старте
+
+# 0.3.6: + _scroll_to_range / _animate_transition -- фаза смерти дважды подряд — cm:diagnostics:0017
+CRUMB_VIEWER_METHODS = (
+    "_sync_tick", "_check_track_changed", "_check_loading_timeout",
+    "_update_current_line", "_free_scroll_return_tick", "_show_lyrics",
+    "_scroll_to_range", "_animate_transition",
+)
+# Пер-кадровые слоты registry (вызываются из _update_current_line и кадрового — cm:diagnostics:0018
+CRUMB_REGISTRY_SLOTS = (
+    # LFy VF
+    "text_effects_strategy", "text_effects_transition",
+    # LFy AF
+    "line_transition_strategy", "line_disconnect_strategy",
+    "line_spacing_transition", "pre_transition_strategy",
+    "cancel_line_transition", "scroll_strategy", "word_fade_color_strategy",
+    # база
+    "row_alpha_override",
+    # Predict / PredictLite / Gestures / BackVox / OnlySweep
+    "word_highlight_strategy", "line_tap_strategy", "line_text_transform",
+    "sweep_line_strategy",
+)
+
+_crumb_fh: Optional[Any] = None
+_crumb_lock = threading.Lock()
+# 0.4.0: кольцевой буфер крошек (флашит поток сэмплера раз в 1 c).
+_crumb_ring: list = []
+CRUMB_RING_LIMIT = 2000  # при недоступном файле переполнение не съест память
+
+
+def _crumb_path() -> str:
+    # App-scoped external cache dir (как dir_path базы: без разрешений).
+    from java.io import File
+    from org.telegram.messenger import ApplicationLoader
+    d = File(ApplicationLoader.applicationContext.getExternalCacheDir(), __id__)
+    if not d.exists():
+        d.mkdirs()
+    return File(d, "crumb.log").getAbsolutePath()
+
+
+def _crumb_open() -> Optional[Any]:
+    global _crumb_fh
+    if _crumb_fh is not None and not _crumb_fh.closed:
+        return _crumb_fh
+    try:
+        path = _crumb_path()
+        try:
+            import os
+            if os.path.exists(path) and os.path.getsize(path) > CRUMB_FILE_LIMIT:
+                open(path, "w").close()  # ротация
+        except Exception:
+            pass
+        _crumb_fh = open(path, "a", buffering=1, encoding="utf-8",
+                         errors="replace")
+        return _crumb_fh
+    except Exception:
+        _crumb_fh = None
+        return None
+
+
+def _crumb_write(msg: str) -> None:
+    # 0.4.0: UI-поток делает ТОЛЬКО append в кольцевой буфер -- никакого — cm:diagnostics:0030
+    try:
+        try:
+            t = time.time()
+            stamp = time.strftime("%H:%M:%S") + ".%03d" % int((t % 1.0) * 1000.0)
+        except Exception:
+            stamp = time.strftime("%H:%M:%S")
+        with _crumb_lock:
+            if len(_crumb_ring) >= CRUMB_RING_LIMIT:
+                del _crumb_ring[0:len(_crumb_ring) - CRUMB_RING_LIMIT + 1]
+            _crumb_ring.append(stamp + " " + msg + "\n")
+    except Exception:
+        pass
+
+
+def _crumb_flush_once() -> int:
+    # 0.4.0: drain ring -> файл. Вызывается ТОЛЬКО из потока сэмплера — cm:diagnostics:0031
+    n = 0
+    try:
+        with _crumb_lock:
+            if not _crumb_ring:
+                return 0
+            pending = _crumb_ring[:]
+            del _crumb_ring[:]
+        fh = _crumb_open()
+        if fh is None:
+            with _crumb_lock:
+                _crumb_ring[:0] = pending
+            return 0
+        try:
+            fh.write("".join(pending))
+            fh.flush()
+            n = len(pending)
+        except Exception:
+            with _crumb_lock:
+                _crumb_ring[:0] = pending
+                if len(_crumb_ring) > CRUMB_RING_LIMIT:
+                    del _crumb_ring[CRUMB_RING_LIMIT:]
+        return n
+    except Exception:
+        return n
+
+
+def _crumb_upload_previous() -> int:
+    # При старте: хвост прошлого процесса -> VPS-канал (тег diag), ротация.
+    try:
+        import os
+        path = _crumb_path()
+        if not os.path.exists(path):
+            return 0
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        tail = lines[-CRUMB_UPLOAD_LINES:]
+        if tail:
+            _diag_log("prev-crumb begin ({} lines)".format(len(tail)),
+                      force=True)
+            for ln in tail:
+                _diag_log("prev-crumb " + ln.rstrip(), force=True)
+            _diag_log("prev-crumb end", force=True)
+        open(path, "w").close()
+        return len(tail)
+    except Exception:
+        return 0
+
+
+def _fn_label(fn: Any, name: str, prefix: str) -> str:
+    q = ""
+    try:
+        q = str(getattr(fn, "__qualname__", "") or getattr(fn, "__name__", ""))[:48]
+    except Exception:
+        pass
+    return "{}:{}({})".format(prefix, name, q)
+
+
+def _wrap_crumb(fn: Any, label: str) -> Any:
+    # Enter-крошка перед вызовом; поведение не меняется, исключения летят.
+    def _wrapped(*a, **k):
+        _crumb_write("enter " + label)
+        return fn(*a, **k)
+    _wrapped._lfy_crumb = True
+    _wrapped._lfy_label = label
+    _wrapped._lfy_orig = fn
+    return _wrapped
+
+
+def _hook_viewer(viewer: Any) -> bool:
+    # Instance-level обёртка методов тика живого viewer'а. Идемпотентно.
+    try:
+        if getattr(viewer, "_lfy_crumb_wrapped", False):
+            return False
+        hooked = 0
+        for name in CRUMB_VIEWER_METHODS:
+            fn = getattr(viewer, name, None)
+            if callable(fn) and not getattr(fn, "_lfy_crumb", False):
+                try:
+                    setattr(viewer, name,
+                            _wrap_crumb(fn, _fn_label(fn, name, "T")))
+                    hooked += 1
+                except Exception:
+                    pass
+        try:
+            viewer._lfy_crumb_wrapped = True
+        except Exception:
+            pass
+        if hooked:
+            _diag_log("crumb: viewer hooked ({} методов)".format(hooked),
+                      force=True)
+        return hooked > 0
+    except Exception:
+        return False
+
+
+def _hook_registry_slots() -> int:
+    # Обёртка пер-кадровых слотов registry. База резолвит слот на КАЖДЫЙ — cm:diagnostics:0020
+    reg = _registry()
+    if reg is None:
+        return 0
+    hooked = 0
+    for name in CRUMB_REGISTRY_SLOTS:
+        try:
+            fn = getattr(reg, name, None)
+            if callable(fn) and not getattr(fn, "_lfy_crumb", False):
+                wrapped = _wrap_crumb(fn, _fn_label(fn, name, "S"))
+                setattr(reg, name, wrapped)
+                hooked += 1
+        except Exception:
+            pass
+    return hooked
+
+
+def _unwrap_viewer(viewer: Any) -> None:
+    try:
+        for name in CRUMB_VIEWER_METHODS:
+            fn = getattr(viewer, name, None)
+            orig = getattr(fn, "_lfy_orig", None) if fn is not None else None
+            if orig is not None:
+                setattr(viewer, name, orig)
+        try:
+            viewer._lfy_crumb_wrapped = False
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _unwrap_registry_slots() -> None:
+    reg = _registry()
+    if reg is None:
+        return
+    for name in CRUMB_REGISTRY_SLOTS:
+        try:
+            fn = getattr(reg, name, None)
+            orig = getattr(fn, "_lfy_orig", None) if fn is not None else None
+            if orig is not None:
+                setattr(reg, name, orig)
+        except Exception:
+            pass
+
+
+def _sink_self_heal(reg: Any) -> None:
+    # 0.3.1: если слот фильтрации опустел (новый реестр после хот-апдейта — cm:diagnostics:0021
+    try:
+        if getattr(reg, "log_upload_sink", None) is not _diag_sink:
+            reg.log_upload_sink = _diag_sink
+            _diag_log("diag sink re-claimed", force=True)
+    except Exception:
+        pass
+
+
+def _heartbeat() -> None:
+    # 0.3.1: известная периодичность на сервере = «молчание» перестаёт быть — cm:diagnostics:0022
+    global _hb_last_at
+    try:
+        now = time.time()
+        if now - _hb_last_at < HEARTBEAT_SEC:
+            return
+        _hb_last_at = now
+        up = max(0, int(now - _hb_started))
+        _diag_log("heartbeat ok (uptime {}h{:02d}m)".format(
+            up // 3600, (up // 60) % 60), force=True)
+    except Exception:
+        pass
+
+
+def _crumb_maintenance() -> None:
+    # Раз в секунду из сэмплера: 0.4.0 -- ФЛАШ крошек из ring buffer — cm:diagnostics:0032
+    try:
+        _crumb_flush_once()
+    except Exception:
+        pass
+    try:
+        if not _attrib_enabled():
+            return
+        reg = _registry()
+        if reg is not None:
+            _sink_self_heal(reg)
+        _heartbeat()
+        fn = getattr(reg, "get_active_viewer", None) if reg is not None else None
+        viewer = fn() if callable(fn) else None
+        if viewer is not None:
+            _hook_viewer(viewer)
+        if _hook_registry_slots():
+            _diag_log("crumb: registry slots hooked", force=True)
+    except Exception:
+        pass
+
+
+# ---------- 4. страница настроек ----------
+
+def _transport_status() -> str:
+    reg = _registry()
+    if callable(getattr(reg, "vps_log_transport", None)):
+        return ("Транспорт LFy VPS найден — фильтр ниже применяется к "
+                "каждой строке перед отправкой.")
+    return ("Транспорт LFy VPS не найден (аддон не установлен или старее "
+            "1.5.0) — на сервер ничего не уходит.")
+
+
+def _create_settings_items() -> "List[Any]":
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    base_ok = _base_reader() is not None
+    if base_ok:
+        status = "LyricFy найден, настройки хранятся в базе."
+    else:
+        status = ("LyricFy не найден — пункты сохранятся, но применятся "
+                  "только после его загрузки.")
+    items: List[Any] = [
+        Header(text="LFy Diagnostics"),
+        Text(text=status, icon="msg_info"),
+        Divider(),
+        Header(text="Экран и экспорт"),
+        Switch(
+            key="debug_enabled",
+            text="Debug-уведомления на экране",
+            default=DEFAULT_DEBUG_ENABLED,
+            subtext=("Показывать ошибки всплывающим уведомлением (не чаще "
+                     "одного в 4с на тег). Ключ переехал из настроек базы — "
+                     "выставленное сохранено."),
+            icon="msg_info",
+        ),
+        Text(
+            text="Экспортировать ВСЕ логи (буфер обмена + файл)",
+            icon="msg_copy",
+            on_click=_export_source(None),
+        ),
+    ]
+    for name in _known_sources_union():
+        label = ("Экспорт лога: база (LyricFy)" if name == "LyricFy"
+                 else "Экспорт лога: " + name)
+        items.append(Text(text=label, icon="msg_copy",
+                          on_click=_export_source(name)))
+    items.append(Text(
+        text="Очистить буфер логов",
+        icon="msg_delete",
+        on_click=_clear_buffer,
+    ))
+    items.append(Divider())
+    items.append(Header(text="Полевой детектор краша (0.2.0)"))
+    items.append(Switch(
+        key="diag_attribution_enabled",
+        text="Трассировка UI-потока и стек-сэмплер",
+        default=ATTR_DEFAULT_ENABLED,
+        subtext=("Логирует посты/запуски run_on_ui_thread и застревания "
+                 "главного потока (тег diag, уходит на сервер). Помогает "
+                 "точно назвать виновник фризов/крашей. Нагрузка минимальна."),
+        icon="msg_info",
+    ))
+    items.append(Text(
+        text="Хук run_on_ui_thread: " + _rout_status,
+        icon="msg_info",
+    ))
+    items.append(Divider())
+    items.append(Header(text="Трансляция логов на сервер"))
+    items.append(Text(text=_transport_status(), icon="msg_forward"))
+    items.append(Switch(
+        key="client_log_upload_enabled",
+        text="Отправлять логи на сервер",
+        default=True,
+        subtext=("Мастер-тумблер LFy VPS (тот же ключ, что на его странице): "
+                 "фоновая отправка отфильтрованных логов в лог сервера. "
+                 "Текст лирики не отправляется."),
+        icon="msg_forward",
+    ))
+    items.append(Switch(
+        key="diag_upload_unknown_tags",
+        text="Прочие (незнакомые) теги",
+        default=DEFAULT_UPLOAD_UNKNOWN_TAGS,
+        subtext="Теги вне списка ниже — например, из будущих версий аддонов.",
+        icon="msg_forward",
+    ))
+    # По источнику: ВКЛ по умолчанию для всех (как без аддона).
+    for name in _known_sources_union():
+        label = ("Источник: база (LyricFy)" if name == "LyricFy"
+                 else "Источник: " + name)
+        items.append(Switch(
+            key="diag_upload_src_" + _key_part(name),
+            text=label,
+            default=True,
+            subtext="Отправлять логи этого плагина (перекрывает тумблеры тегов).",
+            icon="msg_forward",
+        ))
+    # По тегу: дефолт = старый whitelist VPS (паритет дефолтного поля).
+    for tag in KNOWN_TAGS:
+        items.append(Switch(
+            key="diag_upload_tag_" + _key_part(tag),
+            text="Тег: " + tag,
+            default=tag in DEFAULT_TAG_UPLOAD,
+            subtext=None,
+            icon="msg_forward",
+        ))
+    return items
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+
+class Plugin(BasePlugin):
+    instance = None
+
+    @staticmethod
+    def get_instance() -> "Optional[Plugin]":
+        return Plugin.instance
+
+    def on_plugin_load(self) -> None:
+        Plugin.instance = self
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        Plugin.instance = None
+        # 0.4.0: останавливаем frame-gap цикл (не перезаливается после set)
+        try:
+            _stop_frame_gap_hook()
+        except Exception:
+            pass
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        global _saved_sink, _unloading
+        _unloading = False   # 0.3.5: повторная загрузка снимает флаг выгрузки
+        if '_lyricfy_registry' not in sys.modules:
+            import types
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy Diagnostics: registry API_VERSION={} is not the 1.0 "
+                     "this build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+        # Точка фильтрации: запоминаем прежнего владельца (VPS whitelist-путь — cm:diagnostics:0023
+        current = getattr(reg, "log_upload_sink", None)
+        if current is not _diag_sink:
+            _saved_sink = current
+        reg.diagnostic_bulletin = _diagnostic_bulletin
+        reg.log_upload_sink = _diag_sink
+        reg.diagnostics_addon_version = __version__
+
+        # 0.4.0: Choreographer frame-gap hook -- на UI-потоке (Choreographer — cm:diagnostics:0033
+        try:
+            from android_utils import run_on_ui_thread as _rout_install
+            _rout_install(_install_frame_gap_hook)
+        except Exception:
+            pass
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+        self.log("LFy Diagnostics v{} registered (bulletin/log-upload filter/export)".format(__version__))
+        # 0.2.0: полевой детектор краша -- хук run_on_ui_thread (ретрай в — cm:diagnostics:0024
+        try:
+            _install_attrib_hook_with_retry()
+        except Exception:
+            pass
+        try:
+            _ensure_sampler()
+        except Exception:
+            pass
+        # 0.3.0: дочитать крошки прошлого процесса и выгрузить в канал
+        try:
+            n = _crumb_upload_previous()
+            if n:
+                self.log("LFy Diagnostics: uploaded {} prev-crumb lines".format(n))
+        except Exception:
+            pass
+
+    def _unregister_from_lyricfy(self) -> None:
+        global _saved_sink
+        # 0.2.0: сначала снять инструментацию детектора (хук + сэмплер),
+        # потом слоты registry.
+        global _unloading
+        _unloading = True          # 0.3.5: гонка сторожа с выгрузкой
+        try:
+            if _rhook_stop is not None:
+                _rhook_stop.set()
+        except Exception:
+            pass
+        try:
+            _stop_sampler()
+        except Exception:
+            pass
+        try:
+            _uninstall_rout_hook()
+        except Exception:
+            pass
+        try:
+            reg = sys.modules.get('_lyricfy_registry')
+            fn = getattr(reg, "get_active_viewer", None) if reg is not None else None
+            viewer = fn() if callable(fn) else None
+            if viewer is not None:
+                _unwrap_viewer(viewer)
+        except Exception:
+            pass
+        try:
+            _unwrap_registry_slots()
+        except Exception:
+            pass
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "diagnostic_bulletin", None) is _diagnostic_bulletin:
+            setattr(reg, "diagnostic_bulletin", None)
+        # Восстановление точки фильтрации: предпочесть vps_default_sink
+        # (живой LFy VPS), затем сохранённого прежнего владельца.
+        if getattr(reg, "log_upload_sink", None) is _diag_sink:
+            restore = getattr(reg, "vps_default_sink", None)
+            if not callable(restore):
+                restore = _saved_sink
+            if callable(restore):
+                setattr(reg, "log_upload_sink", restore)
+            else:
+                # 0.3.1: раньше здесь писался None -- слот оставался пустым — cm:diagnostics:0025
+                pass
+        if getattr(reg, "diagnostics_addon_version", None) is not None:
+            try:
+                del reg.diagnostics_addon_version
+            except Exception:
+                pass
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        _saved_sink = None
+        self.log("LFy Diagnostics unregistered from LyricFy registry")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()

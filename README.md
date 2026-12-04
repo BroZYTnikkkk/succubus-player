@@ -30,6 +30,7 @@ python build.py       # упаковывает всё в succubus_player.elyx
 - `java/src/sculpt/*.java` — свой DEX (визуализатор, стекло, Canvas, очередь); Python вызывает только статические
   методы (`sculpt_method("sculpt.X", "name")`), объекты этих классов в Python не держать.
 - Тексты: русская строка в коде через `tr("…")`, переводы в `sculpt/texts.py` (`UK`, `EN`).
+- Модули (LyricFy и другие, ставятся отдельно): `sculpt/modules/`, папка `modules/`, описание — `MODULES.md`.
 - Заметки: `REDESIGN.md` (дизайны, стекло, Canvas), `NIGHT.md` (журнал), `ROADMAP.md` (план и идеи).
 
 ## Ловушки Chaquopy

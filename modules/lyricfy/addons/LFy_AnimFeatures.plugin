@@ -1,0 +1,3825 @@
+###################
+# LFy AnimFeatures -- единая система анимаций LyricFy: поле морфа (непрерывный
+# морф строк, авто-скролл, «Мельница» для несинхронизированной лирики,
+# интеграция со свипом OnlySweep, слоты line_disconnect/line_align). Работает
+# только с установленной базой LyricFy; снимает анимационные слоты при
+# выгрузке, без LFyAF анимаций в аддонах и базе нет.
+#
+# 0.19.12: анимация глифа паузы ПОЛНОСТЬЮ в аддоне (перенос из ядра
+# 0.27.53, задача владельца «анимация глифа не привязана к остальной
+# анимации аддона»). AF ведёт таймлайн lit/hold/tail из РЕАЛЬНОГО
+# аудио-прогресса во ВСЕХ режимах яркости, включая «Без анимации» (раньше
+# в NONE глиф отдавался базовому рампу). Каноническая формула таймлайна --
+# _af_glyph_alphas (у ядра копия удалена). Ползунки загорания/угасания и
+# кривые переехали на страницу настроек AF; ключи хранилища базы прежние
+# (0.27.42) -- значения поля переживают апдейт. Ядро хранит только
+# мгновенное зеркало иконки и молчит при владении (флаг _af_glyph_idx).
+#
+# Полная история версий: CHANGELOG_AnimFeatures.md, FIELD_LOG.md.
+###################
+
+__id__ = "lfy_anim_futures"
+__name__ = "LFy AnimFeatures"
+__description__ = "Аддон LyricFy: единая система анимаций — непрерывное поле морфа (масштаб, непрозрачность, отступы, скролл едут одной кривой). Режим «Свип» доступен как опция (требует LFy_OnlySweep). 0.18.0: движок «Мельница» — умная прокрутка несинхронизированной лирики без таймингов. 0.19.9: фикс фриза прокрутки на synced — коммит отступов границы откладывается на время прокрутки пальцем и применяется на отпускании; пивот морфа кэшируется (запись только при смене выравнивания/строки).\nБез LyricFy бесполезен -- это только визуальный слой поверх него."
+__author__ = "@mrtwentis"
+__version__ = "0.19.12"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import math
+import time
+import traceback
+from typing import Any, Dict, List, Optional, Tuple
+
+from android.graphics import Color
+from android.view import View
+from android.widget import FrameLayout, TextView, ScrollView
+
+try:
+    from android.animation import ValueAnimator, ObjectAnimator, AnimatorSet, ArgbEvaluator, Animator
+    from android.view.animation import (
+        AccelerateDecelerateInterpolator, DecelerateInterpolator,
+        LinearInterpolator, Interpolator,
+    )
+    ANIMATOR_AVAILABLE = True
+except Exception:
+    ANIMATOR_AVAILABLE = False
+
+from base_plugin import BasePlugin
+from java import dynamic_proxy
+from java.lang import Integer
+
+try:
+    from ui.settings import Header, Divider, Input, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+try:
+    from ui.settings import Selector
+    SELECTOR_AVAILABLE = True
+except Exception:
+    SELECTOR_AVAILABLE = False
+
+try:
+    _ARGB_EVALUATOR = ArgbEvaluator() if ANIMATOR_AVAILABLE else None
+except Exception:
+    _ARGB_EVALUATOR = None
+
+COLOR_TEXT_ACTIVE = Color.WHITE
+INACTIVE_VIEW_ALPHA = 0.55
+
+BRIGHTNESS_MODE_FADE = 0
+BRIGHTNESS_MODE_SWEEP = 1
+BRIGHTNESS_MODE_NONE = 2
+BRIGHTNESS_MODE_LABELS = ["Плавное изменение", "Свип (посимвольная подсветка)", "Без анимации"]
+DEFAULT_BRIGHTNESS_MODE = BRIGHTNESS_MODE_FADE
+
+# 0.19.12: «дыхание» глифа pause-строки -- теперь ЦЕЛИКОМ здесь (ядро
+# 0.27.53 отдало таймлайн). 0 мс = авто (доля интервала строки). Ключи --
+# ХРАНИЛИЩА БАЗЫ (паттерн base-stored ключей, как word_fade_enabled):
+# существуют и без базы, значения переживают апдейт аддона.
+DEFAULT_PAUSE_GLYPH_LIT_MS = 0
+DEFAULT_PAUSE_GLYPH_DIM_MS = 0
+DEFAULT_PAUSE_GLYPH_LIT_CURVE = 0
+DEFAULT_PAUSE_GLYPH_DIM_CURVE = 0
+PAUSE_GLYPH_CURVE_LABELS = ["Свип (сглаженная)", "Линейная", "Разгон", "Затухание"]
+
+# ---------- Единая кривая морфа ----------
+MORPH_ANCHOR_CENTER = 0
+MORPH_ANCHOR_START = 1
+MORPH_ANCHOR_LABELS = ["Центр строки (через границу)", "Начало строки (в момент смены)"]
+DEFAULT_MORPH_ANCHOR = MORPH_ANCHOR_CENTER
+DEFAULT_MORPH_HOLD_PCT = 30
+MORPH_HOLD_PCT_MIN = 0
+MORPH_HOLD_PCT_MAX = 90
+
+# ---------- AF sync offset ----------
+DEFAULT_MORPH_SYNC_OFFSET_MODE = 0
+DEFAULT_MORPH_SYNC_OFFSET_VALUE = 0.0
+MORPH_SYNC_OFFSET_MODE_LABELS = ["Выкл", "Поверх базового", "Вместо базового"]
+
+# ---------- Кривая окна скролла/компенсации ----------
+SCROLL_CURVE_LINEAR = 0
+SCROLL_CURVE_SINE = 1
+SCROLL_CURVE_SMOOTHSTEP = 2
+SCROLL_CURVE_QUAD = 3
+SCROLL_CURVE_CUBIC = 4
+SCROLL_CURVE_QUART = 5
+SCROLL_CURVE_CIRC = 6
+SCROLL_CURVE_LABELS = [
+    "Линейная", "Синус (плавно)", "Smoothstep (резче к краям)",
+    "Квадратичная (ease-in-out)", "Кубическая (ease-in-out)",
+    "Квартическая (ease-in-out, резче)", "Циркулярная (ease-in-out, самая резкая)",
+]
+DEFAULT_SCROLL_CURVE_MODE = SCROLL_CURVE_SINE
+
+# ---------- Стили скролла ----------
+# 0.15.0: кинетический стиль СОХРАНЁН (решение владельца: работает адекватно
+# с релиза, морф-скролл не ломает). Его ObjectAnimator/DecelerateInterpolator
+# не тронуты; изменилась только компенсация отступов под него (см. шапку).
+SLIDE_DURATION_CHOICES_MS = [800, 1500, 2500]
+DEFAULT_SLIDE_DURATION_INDEX = 1
+SCROLL_DECELERATE_FACTOR = 2.6
+
+SCROLL_STYLE_KINETIC = 0
+SCROLL_STYLE_MORPH_BOUNDARY = 1
+SCROLL_STYLE_NONE = 2
+# 0.18.0: стиль 3 «Псевдо-синх (непрерывный)» УДАЛЁН. Умная прокрутка — cm:anim:0001
+SCROLL_STYLE_LABELS = [
+    "Кинетический (импульс)",
+    "Морф (единое окно)",
+    "Без прокрутки (диагностика)",
+]
+DEFAULT_SCROLL_STYLE = SCROLL_STYLE_KINETIC
+
+# ---------- 0.15.0: единое окно перехода ----------
+_AF_LATE_WINDOW_SEC = 0.05    # мин. хвост позднего сегмента скролла/коммита
+_AF_CATCHUP_HALF_SEC = 0.125  # H fallback-окна прокрутки вне границ (0.15.2)
+_AF_FLICK_GUARD_PX = 40             # разладка scrollY vs команда -> флик юзера
+_AF_COMMIT_LEAD_SEC = 0.25          # коммит плана чуть ДО окна (u<0: движения нет)
+_AF_CFG_TTL_SEC = 0.25              # снимок настроек живёт 250 мс
+_AF_WF_MIN_INTERVAL_SEC = 0.032     # потолок рефреша word fade ~30 Гц (0.15.5)
+_AF_WF_MAX_INTERVAL_SEC = 0.12      # верхняя граница саморегуляции (0.15.9)
+_AF_WF_COST_MULT = 3.0              # интервал >= 3 x стоимость вызова (0.15.9)
+DEFAULT_FADE_OUT_MS = 350           # длительность fade-out на стыке строк (0.15.6)
+DEFAULT_WORD_CHAR_RAMP = True       # посимвольный разгон токена (0.15.6)
+DEFAULT_WORD_CHAR_RAMP_PCT = 60     # % окна токена на фейд ОДНОГО символа (0.15.8)
+
+
+DEFAULT_SWEEP_MS = 350
+_MORPH_WINDOW_BACK = 8
+_MORPH_WINDOW_FWD = 14
+_FRAME_STALL_SEC = 0.3
+_SEEK_RESET_WINDOW_SEC = 0.7
+_AF_CATCHUP_MIN_SEC = 0.15   # пол длительности catch-up входа (0.16.3)
+
+
+# ---------- ARGB packing helpers ----------
+
+def _af_argb_bytes(color_int: int) -> Tuple[int, int, int, int]:
+    c = int(color_int) & 0xFFFFFFFF
+    a = (c >> 24) & 0xFF
+    r = (c >> 16) & 0xFF
+    g = (c >> 8) & 0xFF
+    b = c & 0xFF
+    return a, r, g, b
+
+
+def _af_safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def _af_setting_bool(plugin, key, default):
+    try:
+        v = plugin.get_setting(key, default)
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on")
+        return bool(v)
+    except Exception:
+        return default
+
+
+def _af_setting_float(plugin, key, default, mn, mx):
+    try:
+        v = float(plugin.get_setting(key, default))
+        return max(mn, min(mx, v))
+    except Exception:
+        return default
+
+
+# ---------- Settings getters ----------
+
+def _af_brightness_mode(viewer):
+    # 0.15.4: из снимка _af_cfg (раньше -- JNI-чтение на каждый вызов, в т.ч.
+    # несколько раз за кадр)
+    return _af_cfg(viewer)["brightness"]
+
+
+def _af_cfg(viewer) -> Dict[str, Any]:
+    """0.15.0: ЕДИНЫЙ снимок настроек поля (обновляется раз в 250 мс: на кадр
+    приходятся десятки обращений, каждое — JNI-чтение настроек). 0.15.4: в
+    снимок сведены ВСЕ настройки, читавшиеся на каждый кадр мимо кэша --
+    brightness_mode, word_fade_enabled, af_sync_offset_mode/value и
+    _backing_vocal_alpha() (верхняя точка alpha бэк-строки; старая база без
+    метода -> 1.0)."""
+    now = time.time()
+    c = getattr(viewer, "_af_cfg_cache", None)
+    if c is not None and (now - c["_ts"]) < _AF_CFG_TTL_SEC:
+        return c
+    plugin = getattr(viewer, "plugin", None)
+    try:
+        hold = int(_af_setting_float(plugin, "af_asymmetric_hold_pct", DEFAULT_MORPH_HOLD_PCT,
+                                     MORPH_HOLD_PCT_MIN, MORPH_HOLD_PCT_MAX))
+    except Exception:
+        hold = DEFAULT_MORPH_HOLD_PCT
+    try:
+        anchor = int(viewer._setting_int("af_morph_anchor", DEFAULT_MORPH_ANCHOR, 0, len(MORPH_ANCHOR_LABELS) - 1))
+    except Exception:
+        anchor = DEFAULT_MORPH_ANCHOR
+    try:
+        curve = int(viewer._setting_int("scroll_curve_mode", DEFAULT_SCROLL_CURVE_MODE, 0, 6))
+    except Exception:
+        curve = DEFAULT_SCROLL_CURVE_MODE
+    try:
+        style = int(viewer._setting_int("af_scroll_style", DEFAULT_SCROLL_STYLE, 0, len(SCROLL_STYLE_LABELS) - 1))
+        # 0.18.0: сохранённый стиль 3 («Псевдо-синх») больше не существует -- — cm:anim:0002
+        if style == 3:
+            style = SCROLL_STYLE_KINETIC
+    except Exception:
+        style = DEFAULT_SCROLL_STYLE
+    try:
+        slide = int(viewer._setting_int("slide_duration_ms_raw",
+                                        SLIDE_DURATION_CHOICES_MS[DEFAULT_SLIDE_DURATION_INDEX], 300, 4000))
+    except Exception:
+        slide = SLIDE_DURATION_CHOICES_MS[DEFAULT_SLIDE_DURATION_INDEX]
+    decel = _af_setting_float(plugin, "scroll_decelerate_factor", SCROLL_DECELERATE_FACTOR, 0.5, 5.0)
+    try:
+        brightness = int(viewer._setting_int("brightness_mode", DEFAULT_BRIGHTNESS_MODE,
+                                             0, len(BRIGHTNESS_MODE_LABELS) - 1))
+    except Exception:
+        brightness = DEFAULT_BRIGHTNESS_MODE
+    wf = _af_setting_bool(plugin, "word_fade_enabled", DEFAULT_WORD_FADE_ENABLED)
+    try:
+        so_mode = int(viewer._setting_int("af_sync_offset_mode", DEFAULT_MORPH_SYNC_OFFSET_MODE, 0, 2))
+    except Exception:
+        so_mode = DEFAULT_MORPH_SYNC_OFFSET_MODE
+    so_val = _af_setting_float(plugin, "af_sync_offset_value", DEFAULT_MORPH_SYNC_OFFSET_VALUE, -5.0, 5.0)
+    try:
+        ba = float(viewer._backing_vocal_alpha())
+    except Exception:
+        ba = 1.0
+    fo = _af_setting_float(plugin, "fade_out_duration_ms", DEFAULT_FADE_OUT_MS, 100, 2000)
+    # 0.19.7: настройки мельницы + ключи пивота строки (выравнивание базы,
+    # тумблер дуэтов) -- раньше читались на КАЖДЫЙ кадр / каждую строку
+    try:
+        w_mode = int(viewer._setting_int("wheel_mode", DEFAULT_WHEEL_MODE, 0,
+                                         len(WHEEL_MODE_LABELS) - 1))
+    except Exception:
+        w_mode = DEFAULT_WHEEL_MODE
+    try:
+        w_radius = int(viewer._setting_int("wheel_radius_pct", DEFAULT_WHEEL_RADIUS_PCT, 50, 800))
+    except Exception:
+        w_radius = DEFAULT_WHEEL_RADIUS_PCT
+    try:
+        w_drift = int(viewer._setting_int("wheel_drift_pct", DEFAULT_WHEEL_DRIFT_PCT, 5, 100))
+    except Exception:
+        w_drift = DEFAULT_WHEEL_DRIFT_PCT
+    try:
+        align = int(viewer._lyric_align())
+    except Exception:
+        align = None
+    duet = _af_setting_bool(plugin, "duet_align_enabled", True)
+    # 0.19.10: ключи глифа паузы + цвет неактивной строки в снимке. Раньше
+    # читались на КАЖДЫЙ кадр паузной строки (_af_glyph_alphas): 5 get_setting
+    # + _inactive_text_color() ~ 8-9 JNI/кадр мимо готового снапшота (аудит
+    # render-addons 08.11, P1-4).
+    try:
+        g_pct = int(viewer._setting_int("sweep_out_start_pct", 60, 0, 95))
+    except Exception:
+        g_pct = 60
+    # 0.19.10: ВСЕ ключи глифа читаются тем же путём, что и раньше —
+    # viewer._setting_int (lit/dim/кривые читались не через plugin-хранилище).
+    try:
+        g_lit = int(viewer._setting_int("pause_glyph_lit_ms", 0, 0, 8000))
+    except Exception:
+        g_lit = 0
+    try:
+        g_dim = int(viewer._setting_int("pause_glyph_dim_ms", 0, 0, 8000))
+    except Exception:
+        g_dim = 0
+    try:
+        g_lit_c = int(viewer._setting_int("pause_glyph_lit_curve", 0, 0, 3))
+    except Exception:
+        g_lit_c = 0
+    try:
+        g_dim_c = int(viewer._setting_int("pause_glyph_dim_curve", 0, 0, 3))
+    except Exception:
+        g_dim_c = 0
+    try:
+        g_dim_col = int(viewer._inactive_text_color())
+    except Exception:
+        g_dim_col = None
+    c = {"_ts": now, "hold": hold,
+         "anchor": anchor, "curve": curve, "style": style, "slide": slide, "decel": decel,
+         "brightness": brightness, "wf": wf, "so_mode": so_mode, "so_val": so_val, "ba": ba,
+         "fo": fo, "w_mode": w_mode, "w_radius": w_radius, "w_drift": w_drift,
+         "pivot_key": (align, duet),
+         "g_pct": g_pct, "g_lit": g_lit, "g_dim": g_dim,
+         "g_lit_c": g_lit_c, "g_dim_c": g_dim_c, "g_dim_col": g_dim_col}
+    try:
+        viewer._af_cfg_cache = c
+    except Exception:
+        pass
+    return c
+
+
+def _af_slide_duration_ms(viewer):
+    return _af_cfg(viewer)["slide"]
+
+
+def _af_scroll_decelerate_factor(viewer):
+    return _af_cfg(viewer)["decel"]
+
+
+def _af_scroll_style(viewer):
+    return _af_cfg(viewer)["style"]
+
+
+def _af_morph_anchor(viewer):
+    return _af_cfg(viewer)["anchor"]
+
+
+def _af_morph_hold_pct(viewer):
+    return _af_cfg(viewer)["hold"]
+
+
+def _af_scroll_curve_mode(viewer) -> int:
+    return _af_cfg(viewer)["curve"]
+
+
+def _af_sync_offset_mode(viewer):
+    return _af_cfg(viewer)["so_mode"]
+
+
+def _af_sync_offset_value(viewer):
+    return _af_cfg(viewer)["so_val"]
+
+
+def _af_sweep_duration_from_interval_ms(viewer, line_index: int) -> int:
+    try:
+        t_cur = viewer.line_times[line_index] if 0 <= line_index < len(viewer.line_times) else None
+        if t_cur is None:
+            return DEFAULT_SWEEP_MS
+
+        search_from = line_index + 1
+        chain_starts = getattr(viewer, "_chain_group_start", None)
+        if chain_starts is not None and 0 <= line_index < len(chain_starts):
+            my_group_start = chain_starts[line_index]
+            j = line_index + 1
+            while j < len(chain_starts) and chain_starts[j] == my_group_start:
+                j += 1
+            search_from = j
+
+        t_next = None
+        for j in range(search_from, len(viewer.line_times)):
+            tv = viewer.line_times[j]
+            if tv is not None:
+                t_next = float(tv)
+                break
+        if t_next is None:
+            t_next = float(t_cur) + 5.0
+        group_end_delta_ms = (t_next - float(t_cur)) * 1000.0
+
+        try:
+            primary_idx = search_from - 1
+            if primary_idx > line_index:
+                tie_earlier = getattr(viewer, "_chain_tie_earlier", None)
+                is_exempt = tie_earlier is not None and all(
+                    k < len(tie_earlier) and tie_earlier[k] for k in range(line_index, primary_idx)
+                )
+                if not is_exempt:
+                    join_until = getattr(viewer, "_line_join_until", None)
+                    until = join_until.get(line_index) if isinstance(join_until, dict) else None
+                    if until is not None:
+                        group_end_delta_ms = min(group_end_delta_ms, (float(until) - float(t_cur)) * 1000.0)
+        except Exception:
+            pass
+
+        return int(max(100.0, min(8000.0, group_end_delta_ms)))
+    except Exception:
+        return DEFAULT_SWEEP_MS
+
+
+def _af_sweep_hook():
+    import sys
+    reg = sys.modules.get('_lyricfy_registry')
+    return getattr(reg, "sweep_line_strategy", None) if reg is not None else None
+
+
+def _af_active_dimmed_color(viewer, line_index):
+    try:
+        if not viewer._word_highlight_enabled():
+            return None
+    except Exception:
+        return None
+    try:
+        spans = (viewer._word_highlight_spans or {}).get(line_index)
+    except Exception:
+        return None
+    try:
+        dimmed = viewer._active_line_uses_dimmed_base(spans)
+    except Exception:
+        dimmed = bool(spans)
+    if not dimmed:
+        return None
+    try:
+        return int(viewer._word_highlight_upcoming_color())
+    except Exception:
+        return None
+
+
+def _get_target_color(viewer, is_active: bool, is_backing: bool = False, line_index: int = None) -> int:
+    try:
+        color = int(viewer._line_target_state(is_active, is_backing)[1])
+    except Exception:
+        color = int(COLOR_TEXT_ACTIVE)
+    if is_active and line_index is not None:
+        dimmed = _af_active_dimmed_color(viewer, line_index)
+        if dimmed is not None:
+            color = dimmed
+    return color
+
+
+def _get_target_scale(viewer, is_active: bool, is_backing: bool = False,
+                      distance: Optional[int] = None) -> float:
+    try:
+        try:
+            return float(viewer._line_target_state(is_active, is_backing, distance)[0])
+        except TypeError:
+            return float(viewer._line_target_state(is_active, is_backing)[0])
+    except Exception:
+        return 1.0
+
+
+def _af_lerp_color(fc: int, tc: int, t: float) -> int:
+    t = max(0.0, min(1.0, float(t)))
+    if _ARGB_EVALUATOR is not None:
+        try:
+            return int(_ARGB_EVALUATOR.evaluate(t, Integer(fc), Integer(tc)))
+        except Exception:
+            pass
+    fa, fr, fg, fb = _af_argb_bytes(fc)
+    ta, tr, tg, tb = _af_argb_bytes(tc)
+    return Color.argb(
+        max(0, min(255, int(fa + (ta - fa) * t))),
+        max(0, min(255, int(fr + (tr - fr) * t))),
+        max(0, min(255, int(fg + (tg - fg) * t))),
+        max(0, min(255, int(fb + (tb - fb) * t))),
+    )
+
+
+# ---------- Плавное проявление слов (0.15.1; 0.15.2 -- окно фейда) ----------
+
+DEFAULT_WORD_FADE_ENABLED = True
+# 0.15.2 (поле «Yes, and?»): окно фейда слова -- НЕ весь зазор до следующей — cm:anim:0003
+WORD_FADE_MAX_SEC = 0.6
+WORD_FADE_MIN_SEC = 0.12
+
+
+def _af_word_fade_enabled(viewer) -> bool:
+    # 0.15.4: из снимка _af_cfg (зовётся на каждый кадр и на каждый тик базы)
+    try:
+        return bool(_af_cfg(viewer)["wf"])
+    except Exception:
+        return DEFAULT_WORD_FADE_ENABLED
+
+
+def _af_word_fade_window(viewer, spans, times, i: int, row_end) -> Tuple[float, float]:
+    """Окно фейда слова i (0.15.2/0.15.3): min(зазор до следующей метки, dur
+    слова из нативной модели, WORD_FADE_MAX_SEC) с полом WORD_FADE_MIN_SEC.
+    Общий для стратегии цветов И кадрового гейта (0.15.4): гейт обязан
+    вычислять «слово в середине фейда» той же формулой, что и рендер."""
+    t = times[i]
+    t_end = None
+    for j in range(i + 1, len(times)):
+        if times[j] > t + 1e-6:
+            t_end = times[j]
+            break
+    if t_end is None:
+        if row_end is not None and row_end > t + 1e-6:
+            t_end = row_end
+        else:
+            t_end = t + 1.0
+    window = t_end - t
+    try:
+        dur = float(spans[i].get("dur") or 0.0)
+    except Exception:
+        dur = 0.0
+    if dur > 0.0:
+        window = min(window, dur)
+    window = min(window, WORD_FADE_MAX_SEC)
+    window = max(window, WORD_FADE_MIN_SEC)
+    return t, t + window
+
+
+def _af_word_char_ramp_enabled(viewer) -> bool:
+    try:
+        return _af_setting_bool(viewer.plugin, "word_char_ramp_enabled",
+                                DEFAULT_WORD_CHAR_RAMP)
+    except Exception:
+        return DEFAULT_WORD_CHAR_RAMP
+
+
+def _af_word_char_ramp_pct(viewer) -> float:
+    try:
+        return _af_setting_float(viewer.plugin, "word_char_ramp_pct",
+                                 DEFAULT_WORD_CHAR_RAMP_PCT, 5, 100)
+    except Exception:
+        return float(DEFAULT_WORD_CHAR_RAMP_PCT)
+
+
+def _af_char_ramp_colors(sp, t: float, t_end: float, progress: float,
+                         upcoming_color: int, active_color: int,
+                         ramp_pct: float, mode=None):
+    """Посимвольный разгон токена (0.15.6; 0.15.8 -- окна ПЕРЕКРЫВАЮТСЯ):
+    ramp_pct = длина фейда КАЖДОГО символа в % окна токена W; старты
+    символов равномерно делят остаток: шаг = (W - d)/(n - 1), первый символ
+    стартует в t, последний заканчивается ровно в t_end. 100 -- все символы
+    разом (равномерный фейд токена), 5 -- почти по очереди. Символ идёт по
+    кривой mode (scroll_curve_mode), как равномерный фейд; mode=None --
+    линейно. Возвращает dict {"char_colors": [...]} для базы 0.25.10+ или
+    None (однобуквенный токен / нет окна -- равномерный цвет токена).
+    Крайние значения (0 и 1) -- без JNI-lerp: считаются только символы в
+    середине фейда."""
+    try:
+        s0 = int(sp.get("start_char", 0))
+        e0 = int(sp.get("end_char", 0))
+    except Exception:
+        return None
+    n = e0 - s0
+    if n <= 1:
+        return None
+    win = float(t_end) - float(t)
+    if win <= 0.0:
+        return None
+    d = win * max(5.0, min(100.0, float(ramp_pct))) / 100.0
+    if d <= 0.0:
+        return None
+    step = (win - d) / float(n - 1)
+    colors = []
+    for k in range(n):
+        u = (progress - (t + step * k)) / d
+        if u <= 0.0:
+            colors.append(upcoming_color)
+        elif u >= 1.0:
+            colors.append(active_color)
+        else:
+            v = _af_window_shape(u, mode) if mode is not None else u
+            colors.append(_af_lerp_color(upcoming_color, active_color, v))
+    return {"char_colors": colors}
+
+
+# ---- 0.15.8: уход строки в цвете слов -----------------------------------
+
+def _af_fall_text_factor(viewer, line_index, progress):
+    """Доля ухода строки (0..1) в момент прогресса слов `progress` -- ТЕМ ЖЕ
+    профилем _af_g на ТОМ ЖЕ окне (_af_fall_window), что ведёт row
+    (v = R x (1 - F)). None -- не «Плавное изменение» / уход ещё не начался.
+    После окна -- 1.0 (пока строка ещё в цепочке базы: спаны неактивного
+    цвета, ровно как после срыва)."""
+    try:
+        if _af_brightness_mode(viewer) != BRIGHTNESS_MODE_FADE:
+            return None
+        fw = _af_fall_window(viewer, int(line_index))
+        if fw is None:
+            return None
+        p = _af_morph_progress(viewer, float(progress))
+        if p <= fw[0]:
+            return None
+        return _af_g(viewer, _af_win_u(p, fw))
+    except Exception:
+        return None
+
+
+def _af_fall_mix(color, inactive, f):
+    if f >= 1.0:
+        return inactive
+    return _af_lerp_color(int(color), inactive, f)
+
+
+def _af_blend_fall_colors(viewer, colors, f):
+    """Смешать цвета спанов с неактивным цветом на долю ухода f."""
+    if f is None or f <= 0.0:
+        return colors
+    try:
+        inactive = int(_get_target_color(viewer, False, False))
+    except Exception:
+        return colors
+    out = []
+    for c in colors:
+        try:
+            if isinstance(c, dict):
+                cc = c.get("char_colors")
+                if cc:
+                    out.append({"char_colors": [_af_fall_mix(x, inactive, f) for x in cc]})
+                else:
+                    out.append(c)
+            else:
+                out.append(_af_fall_mix(c, inactive, f))
+        except Exception:
+            out.append(c)
+    return out
+
+
+def _af_fall_text_hot(viewer, p_eff: float) -> bool:
+    """Хоть один член активной цепочки сейчас ВНУТРИ окна ухода -- цвета
+    спанов меняются, нужен кадровый рефреш слов."""
+    try:
+        p = _af_morph_progress(viewer, float(p_eff))
+        idx = int(getattr(viewer, "current_index", 0) or 0)
+        try:
+            members = viewer._active_chain_indices(idx) or [idx]
+        except Exception:
+            members = [idx]
+        for mi in members:
+            fw = _af_fall_window(viewer, int(mi))
+            if fw is not None and fw[0] < p < fw[1]:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _af_word_fade_color_strategy(viewer, spans, progress, upcoming_color,
+                                 active_color, line_index):
+    """Слот word_fade_color_strategy (база 0.25.6+): анимация непрозрачности
+    пословных меток. Слово плавно проявляется (lerp приглушённый -> активный,
+    единая кривая scroll_curve_mode) от своей метки до метки следующего
+    слова; последнее слово строки -- до конца жизни строки (row span).
+    Возвращает список цветов ПО ИНДЕКСАМ spans (включая вырожденные) либо
+    None = мгновенный снап базы.
+    0.15.6: слот активен ТОЛЬКО в режиме яркости «Плавное изменение» --
+    тумблер стал «Токенизацией» и в режиме «Свип» управляет свипом (ось
+    OnlySweep), в «Без анимации» ничего. Посимвольный разгон токена
+    (word_char_ramp_enabled): для токена в середине фейда возвращается dict
+    с char_colors (база 0.25.10+ красит по символу); старая база (без флага
+    viewer._word_fade_char_ramp) получает равномерный цвет токена.
+    0.15.8: в окне ухода строки (_af_fall_text_factor) цвета спанов идут к
+    неактивному цвету тем же профилем, что row -- единый источник цвета
+    вместо белых спанов базы поверх гаснущей row. Работает и при выключенной
+    токенизации (тогда вне ухода -- None, мгновенный снап базы).
+    ВАЖНО: при включённом тумблере стратегия возвращает цвета ВСЕГДА (без
+    быстрого пути None на "нет середины фейда"): на границе progress == t
+    мгновенный снап базы считает слово reached (белый), а фейд -- v=0
+    (приглушённый); отдача None в этот миг давала бы однотиковый скачок."""
+    if not spans:
+        return None
+    try:
+        bm = _af_brightness_mode(viewer)
+        if bm == BRIGHTNESS_MODE_SWEEP:
+            return [upcoming_color] * len(spans)
+        if bm != BRIGHTNESS_MODE_FADE:
+            return None
+    except Exception:
+        return None
+    tok = _af_word_fade_enabled(viewer)
+    fall = _af_fall_text_factor(viewer, line_index, progress)
+    if not tok and fall is None:
+        return None
+    if not tok:
+        # токенизация выключена, но строка уходит: слова уже спеты (белые)
+        return _af_blend_fall_colors(viewer, [active_color] * len(spans), fall)
+    times = []
+    for sp in spans:
+        try:
+            times.append(float(sp.get("time") or 0.0))
+        except Exception:
+            times.append(0.0)
+    row_end = None
+    try:
+        rspan = _af_row_span(viewer, int(line_index))
+        if rspan is not None:
+            row_end = rspan[1]
+    except Exception:
+        row_end = None
+    mode = _af_scroll_curve_mode(viewer)
+    ramp_on = _af_word_char_ramp_enabled(viewer) and getattr(
+        viewer, "_word_fade_char_ramp", False)
+    ramp_pct = _af_word_char_ramp_pct(viewer)
+    n = len(times)
+    colors = []
+    for i in range(n):
+        t, t_end = _af_word_fade_window(viewer, spans, times, i, row_end)
+        if progress <= t:
+            colors.append(upcoming_color)
+        elif progress >= t_end:
+            colors.append(active_color)
+        else:
+            if ramp_on:
+                ramp = _af_char_ramp_colors(spans[i], t, t_end, progress,
+                                            upcoming_color, active_color, ramp_pct, mode)
+                if ramp is not None:
+                    colors.append(ramp)
+                    continue
+            v = _af_window_shape((progress - t) / (t_end - t), mode)
+            colors.append(_af_lerp_color(upcoming_color, active_color, v))
+    if fall is not None:
+        colors = _af_blend_fall_colors(viewer, colors, fall)
+    return colors
+
+
+def _af_word_fade_any_mid(viewer, progress: float) -> bool:
+    """0.15.4: True, если хоть одно слово АКТИВНОЙ ЦЕПОЧКИ сейчас в середине
+    фейда (0 < v < 1). Формула окна -- та же, что в рендере
+    (_af_word_fade_window). Нет данных о спанах (старая база / не словарь) ->
+    True (не рискуем: рефреш как раньше)."""
+    spans_map = getattr(viewer, "_word_highlight_spans", None)
+    if not isinstance(spans_map, dict):
+        return True
+    try:
+        idx = int(getattr(viewer, "current_index", 0) or 0)
+        members = viewer._active_chain_indices(idx) or [idx]
+    except Exception:
+        members = [int(getattr(viewer, "current_index", 0) or 0)]
+    for mi in members:
+        spans = None
+        try:
+            spans = spans_map.get(mi)
+        except Exception:
+            spans = None
+        if not spans:
+            continue
+        times = []
+        for sp in spans:
+            try:
+                times.append(float(sp.get("time") or 0.0))
+            except Exception:
+                times.append(0.0)
+        if not times:
+            continue
+        row_end = None
+        try:
+            rspan = _af_row_span(viewer, int(mi))
+            if rspan is not None:
+                row_end = rspan[1]
+        except Exception:
+            row_end = None
+        # окно открыто только у последнего слова с t <= progress (окна слов
+        # не пересекаются: window <= зазор до следующей метки)
+        cur = -1
+        for j, t in enumerate(times):
+            if t <= progress:
+                cur = j
+        if cur < 0:
+            continue
+        t, t_end = _af_word_fade_window(viewer, spans, times, cur, row_end)
+        if t < progress < t_end:
+            return True
+    return False
+
+
+def _af_wf_note(viewer, dt: float) -> None:
+    """0.15.9: стоимость рефреша слов (сек): скользящее среднее для
+    саморегуляции интервала + счётчики для перф-строки."""
+    try:
+        old = float(getattr(viewer, "_af_wf_cost", 0.0) or 0.0)
+        viewer._af_wf_cost = dt if old <= 0.0 else (0.7 * old + 0.3 * dt)
+    except Exception:
+        pass
+
+
+def _af_word_fade_tick(viewer, p_eff=None) -> None:
+    """Рефреш пословной подсветки на частоте кадров поля. База тикает слова
+    с шагом SYNC_INTERVAL_SEC (50 мс) -- фейд на ней ступенчатый; здесь
+    вызывается ТОТ ЖЕ метод базы (_update_word_highlight), он идемпотентен:
+    оба писателя считают одни и те же цвета из одного прогресса, так что
+    в кадр всегда попадает запись с самым свежим прогрессом.
+    0.15.4 ГЕЙТ: _update_word_highlight -- пересборка SpannableString +
+    setSpan + setText в Java, на каждый кадр это давало просадку FPS.
+    Теперь рефреш только когда: (а) слово в середине фейда, (б) жив
+    ghost/overlap-караоке (они тоже тикают внутри этого вызова), (в) прошёл
+    кадр был фейд -- один финальный кадр (флаг _af_word_fade_hot). Вне
+    фейдов ноль вызовов базы: цвета константны, 50-мс тик базы продолжает
+    красить сам. В режиме яркости «Без анимации» рефреш не нужен (фейд
+    отключён)."""
+    try:
+        # 0.15.6: рефреш слов -- только «Плавное изменение»: тумблер стал — cm:anim:0004
+        if _af_brightness_mode(viewer) != BRIGHTNESS_MODE_FADE:
+            return
+        # 0.15.8: тумблер «Токенизация» гасит только фейд слов; окно ухода
+        # строки (цвета спанов к неактивному) тикает и без него.
+        tok = _af_word_fade_enabled(viewer)
+        if getattr(viewer, "_update_word_highlight", None) is None:
+            return
+        views = getattr(viewer, "line_views", None)
+        if views is None:
+            return
+        if p_eff is None:
+            try:
+                p_eff = float(viewer._effective_progress())
+            except Exception:
+                p_eff = 0.0
+        hot = False
+        if tok:
+            hot = _af_word_fade_any_mid(viewer, float(p_eff))
+            if not hot:
+                try:
+                    if getattr(viewer, "_highlight_ghost", None):
+                        hot = True
+                except Exception:
+                    pass
+            if not hot:
+                try:
+                    if getattr(viewer, "_overlap_singing", None):
+                        hot = True
+                except Exception:
+                    pass
+        if not hot:
+            hot = _af_fall_text_hot(viewer, float(p_eff))
+        if hot:
+            # 0.15.5: потолок ~30 Гц -- пересборка SpannableString в Java — cm:anim:0005
+            now = time.time()
+            # 0.15.9: интервал растёт с ценой самого вызова (тяжёлые строки --
+            # десятки спанов), дешёвые остаются на ~30 Гц
+            try:
+                cost = float(getattr(viewer, "_af_wf_cost", 0.0) or 0.0)
+            except Exception:
+                cost = 0.0
+            gap = max(_AF_WF_MIN_INTERVAL_SEC,
+                      min(_AF_WF_MAX_INTERVAL_SEC, _AF_WF_COST_MULT * cost))
+            if now - float(getattr(viewer, "_af_wf_last", 0.0) or 0.0) >= gap:
+                viewer._af_wf_last = now
+                viewer._af_word_fade_hot = True
+                _t0 = time.perf_counter()
+                viewer._update_word_highlight(
+                    int(getattr(viewer, "current_index", 0) or 0), views)
+                _af_wf_note(viewer, time.perf_counter() - _t0)
+        elif getattr(viewer, "_af_word_fade_hot", False):
+            viewer._af_word_fade_hot = False
+            viewer._update_word_highlight(
+                int(getattr(viewer, "current_index", 0) or 0), views)
+    except Exception:
+        pass
+
+
+# ЕДИНОЕ ПОЛЕ МОРФА — cm:anim:0006
+def _af_span_end_scan(viewer, start_idx: int, t_min: float) -> Optional[float]:
+    try:
+        times = viewer.line_times
+        for j in range(start_idx + 1, len(times)):
+            if times[j] is None:
+                continue
+            tv = float(times[j])
+            if tv > t_min + 1e-6:
+                return tv
+        return None
+    except Exception:
+        return None
+
+
+def _af_row_span(viewer, i: int):
+    try:
+        cache = getattr(viewer, "_af_span_cache", None)
+        times = viewer.line_times
+        joins = getattr(viewer, "_line_join_until", None)
+        if not isinstance(joins, dict):
+            joins = None
+        # 0.15.4/0.15.6: в подпись валидности сведены ВСЕ настройки, от — cm:anim:0007
+        cfg = _af_cfg(viewer)
+        sig = (cfg["hold"], cfg["anchor"], cfg["brightness"], cfg["fo"])
+        if (cache is None or cache.get("_n") != len(times)
+                or cache.get("_joins") is not joins
+                or cache.get("_sig") != sig):
+            cache = {"_n": len(times), "_joins": joins, "_sig": sig}
+            viewer._af_span_cache = cache
+        if i in cache:
+            return cache[i]
+        if not (0 <= i < len(times)) or times[i] is None:
+            cache[i] = None
+            return None
+        t_start = float(times[i])
+        t_end = _af_span_end_scan(viewer, i, t_start)
+        if t_end is None:
+            t_end = t_start + 5.0
+        try:
+            tie_earlier = getattr(viewer, "_chain_tie_earlier", None)
+            k = i
+            while tie_earlier is not None and 0 <= k < len(tie_earlier) and tie_earlier[k]:
+                k += 1
+            if k > i:
+                k_t = float(times[k]) if 0 <= k < len(times) and times[k] is not None else t_start
+                g_end = _af_span_end_scan(viewer, k, k_t)
+                if g_end is not None:
+                    t_end = max(t_end, g_end)
+                ju_k = joins.get(k) if joins else None
+                if ju_k is not None and float(ju_k) > t_start:
+                    t_end = max(t_end, float(ju_k))
+            ju = joins.get(i) if joins else None
+            if ju is not None and float(ju) > t_start:
+                t_end = max(t_end, float(ju))
+        except Exception:
+            pass
+        if t_end <= t_start:
+            t_end = t_start + 5.0
+        span = (t_start, t_end)
+        cache[i] = span
+        return span
+    except Exception:
+        return None
+
+
+# ---- 0.15.0: ЕДИНОЕ ОКНО ГРАНИЦЫ ------------------------------------------
+# Граница b = строка (группа), которая ВХОДИТ в момент T = start(b); её же
+# окно ведёт УХОД предыдущей строки, глайд соседей, компенсацию отступов и
+# скролл. Окно = (t_open, t_close); u = (p - t_open)/(t_close - t_open);
+# профиль = _af_g(u). Больше НИГДЕ окна не считаются иначе.
+
+def _af_half_transition(viewer, t0: float, t1: float) -> float:
+    """Полудлительность перехода H (сек) из длительности строки [t0, t1]:
+    (100-hold)/200 от неё. 0.15.2: клампы transition_min/max удалены (решение
+    владельца) -- длину перехода регулирует ТОЛЬКО af_asymmetric_hold_pct;
+    оставлен числовой пол от вырожденных строк (D=0 / hold=100)."""
+    c = _af_cfg(viewer)
+    h = max(0.0, float(t1) - float(t0)) * (100.0 - c["hold"]) / 200.0
+    return max(0.001, h)
+
+
+def _af_window_at(viewer, T: float, H: float):
+    """Окно вокруг события в момент T: «Центр» [T-H, T+H], «Начало» [T, T+2H]."""
+    if _af_cfg(viewer)["anchor"] == MORPH_ANCHOR_START:
+        return (T, T + 2.0 * H)
+    return (T - H, T + H)
+
+
+def _af_win_u(p: float, win) -> float:
+    return (p - win[0]) / max(1e-6, win[1] - win[0])
+
+
+def _af_g(viewer, u: float) -> float:
+    """ЕДИНЫЙ профиль перехода: масштаб, прозрачность, цвет, компенсация
+    отступов и скролл читают ТОЛЬКО его. «Начало» = ease-out половина кривой."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    c = _af_cfg(viewer)
+    if c["anchor"] == MORPH_ANCHOR_START:
+        return 2.0 * _af_window_shape(0.5 + 0.5 * u, c["curve"]) - 1.0
+    return _af_window_shape(u, c["curve"])
+
+
+def _af_prev_timed_index(viewer, i: int) -> Optional[int]:
+    try:
+        times = viewer.line_times
+        for j in range(min(int(i), len(times)) - 1, -1, -1):
+            if times[j] is not None:
+                return j
+    except Exception:
+        pass
+    return None
+
+
+def _af_group_start(viewer, b: int) -> int:
+    """Первый член tie-цепочки, к которой относится b (сами члены делят T и D)."""
+    try:
+        te = getattr(viewer, "_chain_tie_earlier", None)
+        s = int(b)
+        while te is not None and s > 0 and (s - 1) < len(te) and te[s - 1]:
+            s -= 1
+        return s
+    except Exception:
+        return b
+
+
+def _af_boundary_half(viewer, b: int) -> Optional[float]:
+    """H границы b: из длительности группы b, но не длиннее жизни строки,
+    которая на этой границе УХОДИТ (окно не должно вылезать за плато соседа —
+    иначе у короткой строки между длинными не бывает полного состояния).
+    0.15.4: кэш («bh», b) в _af_span_cache -- считалась заново на каждый кадр
+    для каждой строки морф-цикла и глайда."""
+    span = _af_row_span(viewer, b)
+    if span is None:
+        return None
+    cache = getattr(viewer, "_af_span_cache", None)
+    key = ("bh", b)
+    if cache is not None and key in cache:
+        return cache[key]
+    gs = _af_group_start(viewer, b)
+    gspan = _af_row_span(viewer, gs) or span
+    H = _af_half_transition(viewer, gspan[0], gspan[1])
+    pv = _af_prev_timed_index(viewer, gs)
+    if pv is not None:
+        pspan = _af_row_span(viewer, pv)
+        if pspan is not None and abs(pspan[1] - gspan[0]) < 0.02:
+            H = min(H, _af_half_transition(viewer, pspan[0], pspan[1]))
+    if cache is not None:
+        cache[key] = H
+    return H
+
+
+def _af_boundary_window(viewer, b: int):
+    """(t_open, t_close) границы b или None. 0.15.4: кэш («bw», b)."""
+    span = _af_row_span(viewer, b)
+    if span is None:
+        return None
+    cache = getattr(viewer, "_af_span_cache", None)
+    key = ("bw", b)
+    if cache is not None and key in cache:
+        return cache[key]
+    H = _af_boundary_half(viewer, b)
+    if H is None:
+        return None
+    w = _af_window_at(viewer, span[0], H)
+    if cache is not None:
+        cache[key] = w
+    return w
+
+
+def _af_fall_boundary(viewer, i: int) -> Optional[int]:
+    """Граница, чьё окно ведёт УХОД строки i: первая размеченная строка
+    j > i со стартом >= конца жизни i (обычно ровно следующая)."""
+    span = _af_row_span(viewer, i)
+    if span is None:
+        return None
+    cache = getattr(viewer, "_af_span_cache", None)
+    key = ("fb", i)
+    if cache is not None and key in cache:
+        return cache[key]
+    res = None
+    try:
+        times = viewer.line_times
+        t1 = span[1]
+        for j in range(i + 1, len(times)):
+            if times[j] is not None and float(times[j]) >= t1 - 1e-6:
+                res = j
+                break
+    except Exception:
+        res = None
+    if cache is not None:
+        cache[key] = res
+    return res
+
+
+def _af_vocal_end(viewer, i: int, span) -> float:
+    """Конец ВОКАЛА строки (0.15.7): максимум по ВСЕМ спанам (0.15.8; раньше
+    -- последний в списке) из t+dur (нативная модель) либо, без dur, конца
+    окна фейда слова (~0.6 c после метки); спанов нет -- конец слота строки
+    (старое поведение стыка)."""
+    try:
+        spans = (getattr(viewer, "_word_highlight_spans", None) or {}).get(i)
+    except Exception:
+        spans = None
+    if not spans:
+        return span[1]
+    try:
+        times = [float(sp.get("time") or 0.0) for sp in spans]
+    except Exception:
+        return span[1]
+    ve = None
+    for k, sp in enumerate(spans):
+        try:
+            dur = float(sp.get("dur") or 0.0)
+        except Exception:
+            dur = 0.0
+        if dur > 0.0:
+            e = times[k] + dur
+        else:
+            try:
+                e = _af_word_fade_window(viewer, spans, times, k, span[1])[1]
+            except Exception:
+                e = span[1]
+        if ve is None or e > ve:
+            ve = e
+    if ve is None:
+        return span[1]
+    return max(ve, span[0])
+
+
+def _af_fadeout_override(viewer, i: int, span):
+    """0.15.7: окно ухода строки = [конец_вокала, +fade_out_duration_ms] --
+    ВСЕГДА (и при паузе: строка не висит залитой до следующей, гаснет после
+    своего вокала). 0.15.8: только «Плавное изменение» -- у свипа fade-out
+    обратный свип OnlySweep, в «Без анимации» нет ни фейда слов, ни слота
+    цветов (row-полустояние при белых спанах базы было бы рассинхроном) --
+    там прежнее окно границы. 0.15.6 эвристика «есть пауза -> прежнее окно
+    границы» удалена: давала «одни строки гаснут, другие висят» и провал
+    яркости на стыке (спад не был комплементарен въезду следующей)."""
+    try:
+        if _af_brightness_mode(viewer) != BRIGHTNESS_MODE_FADE:
+            return None
+        ve = _af_vocal_end(viewer, i, span)
+        dur = float(_af_cfg(viewer)["fo"]) / 1000.0
+        return (ve, ve + max(0.05, dur))
+    except Exception:
+        return None
+
+
+def _af_fall_window(viewer, i: int):
+    """Окно ухода строки i: центр = конец её жизни, H = H границы-приёмника
+    (тот же, что у въезда следующей строки). У последней строки — свой H.
+    0.15.6: стык без паузы -> fade-out сразу по окончанию строки
+    (_af_fadeout_override). 0.15.4: кэш («fw», i) -- считалась на каждый
+    кадр для каждой строки."""
+    span = _af_row_span(viewer, i)
+    if span is None:
+        return None
+    cache = getattr(viewer, "_af_span_cache", None)
+    key = ("fw", i)
+    if cache is not None and key in cache:
+        return cache[key]
+    fo = _af_fadeout_override(viewer, i, span)
+    if fo is not None:
+        if cache is not None:
+            cache[key] = fo
+        return fo
+    fb = _af_fall_boundary(viewer, i)
+    H = _af_boundary_half(viewer, fb) if fb is not None else None
+    if H is None:
+        H = _af_half_transition(viewer, span[0], span[1])
+    w = _af_window_at(viewer, span[1], H)
+    if cache is not None:
+        cache[key] = w
+    return w
+
+
+def _af_window_shape(u: float, mode: int = SCROLL_CURVE_SINE) -> float:
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    if mode == SCROLL_CURVE_LINEAR:
+        return float(u)
+    if mode == SCROLL_CURVE_SMOOTHSTEP:
+        return float(u) * float(u) * (3.0 - 2.0 * float(u))
+    if mode == SCROLL_CURVE_QUAD:
+        u = float(u)
+        if u < 0.5:
+            return 2.0 * u * u
+        m = -2.0 * u + 2.0
+        return 1.0 - (m * m) / 2.0
+    if mode == SCROLL_CURVE_CUBIC:
+        u = float(u)
+        if u < 0.5:
+            return 4.0 * u * u * u
+        m = -2.0 * u + 2.0
+        return 1.0 - (m * m * m) / 2.0
+    if mode == SCROLL_CURVE_QUART:
+        u = float(u)
+        if u < 0.5:
+            return 8.0 * u * u * u * u
+        m = -2.0 * u + 2.0
+        return 1.0 - (m * m * m * m) / 2.0
+    if mode == SCROLL_CURVE_CIRC:
+        u = float(u)
+        if u < 0.5:
+            return (1.0 - math.sqrt(max(0.0, 1.0 - (2.0 * u) ** 2))) / 2.0
+        m = -2.0 * u + 2.0
+        return (math.sqrt(max(0.0, 1.0 - m * m)) + 1.0) / 2.0
+    return (1.0 - math.cos(math.pi * u)) / 2.0
+
+
+# ---- 0.16.3: catch-up вход «поздней» активации -----------------------------
+# Строка, ставшая активной, когда прогресс УЖЕ за окном её перехода (открытие
+# экрана посреди трека, тап-сик, скраб): прогресс-окно морфа не анимирует её
+# (v=1.0 сразу). Стратегия перехода записывает clock-запись; значение морфа
+# строки = min(прогресс-значение, clock-рампа 0->1 по _af_g) -- строка
+# проезжает свой ОБЫЧНЫЙ вход (длительность = ширина окна границы) независимо
+# от прогресса. Запись самозачищается на u>=1 и в _af_morph_reset (seek).
+
+def _af_catchup_record(viewer, i: int, p: float) -> None:
+    """Записать catch-up вход строки i, если её активация «поздняя» (морф по
+    прогрессу уже 1.0 в момент перехода). Натуральная активация (прогресс в
+    окне, v<1) -- записей не создаёт, поле ведёт её как раньше."""
+    if i is None or i < 0:
+        return
+    try:
+        if _af_is_meta_index(viewer, i):
+            return
+        if _af_morph_value(viewer, i, p) < 1.0 - 1e-3:
+            return
+        win = _af_boundary_window(viewer, i)
+        if win is None:
+            return
+        dur = max(_AF_CATCHUP_MIN_SEC, win[1] - win[0])
+        cu = getattr(viewer, "_af_catchup", None)
+        if cu is None:
+            cu = {}
+            viewer._af_catchup = cu
+        cu[i] = (time.perf_counter(), dur)
+    except Exception:
+        pass
+
+
+def _af_catchup_apply(viewer, i: int, v: float) -> float:
+    """min(v, clock-рампа): пока жива запись catch-up, строка едет по времени
+    от момента активации, а не по прогрессу. На u>=1 запись снимается."""
+    try:
+        cu = getattr(viewer, "_af_catchup", None)
+        if not cu:
+            return v
+        e = cu.get(i)
+        if e is None:
+            return v
+        t0, dur = e
+        u = (time.perf_counter() - t0) / max(1e-3, dur)
+        if u >= 1.0:
+            try:
+                del cu[i]
+            except Exception:
+                pass
+            return v
+        cv = _af_g(viewer, u)
+        return cv if cv < v else v
+    except Exception:
+        return v
+
+
+def _af_sweep_start_offset_ms(viewer, line_index: int) -> float:
+    """0.16.3: fast-forward свипа при «поздней» активации (открытие экрана
+    посреди строки). Возвращает уже-пропетое время строки в мс; <= 250 мс --
+    обычный старт с нуля. OnlySweep 0.5.25+ принимает start_elapsed_ms;
+    старый даёт TypeError у вызова -> повтор без kwarg.
+    0.18.6: использует _af_morph_progress (с af_sync_offset) вместо
+    _effective_progress напрямую -- морф и sweep теперь синхронизированы
+    одним прогрессом."""
+    try:
+        if line_index is None or line_index < 0:
+            return 0.0
+        times = viewer.line_times
+        if not times or line_index >= len(times) or times[line_index] is None:
+            return 0.0
+        p_raw = float(viewer._effective_progress())
+        p_adj = _af_morph_progress(viewer, p_raw)
+        off = (p_adj - float(times[line_index])) * 1000.0
+        return off if off > 250.0 else 0.0
+    except Exception:
+        return 0.0
+
+
+
+def _af_morph_value(viewer, i: int, p: float, hold_pct=None, anchor=None) -> Optional[float]:
+    """Значение морфа строки i в момент p: подъём(окно её границы) x
+    (1 - спад(окно границы-приёмника)). Непрерывно при любом наложении окон.
+    0.16.3: поверх прогресс-значения живёт catch-up «поздней» активации --
+    min(прогресс, clock-рампа), см. _af_catchup_record.
+    hold_pct/anchor — устаревшие аргументы (читаются из настроек)."""
+    ro = _af_boundary_window(viewer, i)
+    if ro is None:
+        return None
+    R = _af_g(viewer, _af_win_u(p, ro))
+    if R <= 0.0:
+        return 0.0
+    fw = _af_fall_window(viewer, i)
+    if fw is None:
+        v = R
+    else:
+        F = _af_g(viewer, _af_win_u(p, fw))
+        v = R * (1.0 - F)
+    return _af_catchup_apply(viewer, i, v)
+
+
+def _af_morph_progress(viewer, p_effective: float) -> float:
+    mode = _af_sync_offset_mode(viewer)
+    if mode == 0:
+        return p_effective
+    off = _af_sync_offset_value(viewer)
+    if mode == 1:
+        return p_effective + off
+    try:
+        base_off = float(viewer._sync_offset_sec())
+    except Exception:
+        base_off = 0.0
+    return p_effective - base_off + off
+
+
+def _af_morph_active_chain(viewer, active_index: int):
+    try:
+        chain = viewer._active_chain_indices(active_index) or [active_index]
+    except Exception:
+        chain = [active_index]
+    return chain[0], chain[-1]
+
+
+def _af_morph_current_index(viewer, p: float) -> int:
+    try:
+        n = len(viewer.line_times)
+    except Exception:
+        return 0
+    if n == 0:
+        return 0
+    i = max(0, min(n - 1, int(getattr(viewer, "_af_active_hint", 0) or 0)))
+    while i > 0:
+        span = _af_row_span(viewer, i)
+        if span is None:
+            i -= 1
+            continue
+        if p < span[0]:
+            i -= 1
+        else:
+            break
+    while i < n - 1:
+        nspan = _af_row_span(viewer, i + 1)
+        if nspan is None:
+            i += 1
+            continue
+        if p >= nspan[0]:
+            i += 1
+        else:
+            break
+    viewer._af_active_hint = i
+    return i
+
+
+def _af_recent_seek(viewer) -> bool:
+    try:
+        return (time.time() - float(getattr(viewer, "_last_seek_at", 0) or 0)) < _SEEK_RESET_WINDOW_SEC
+    except Exception:
+        return False
+
+
+def _af_morph_reset(viewer) -> None:
+    try:
+        sp = getattr(viewer, "_af_sp", None)
+        if sp:
+            rows = viewer.line_rows
+            for i in list(sp.get("rows") or ()):
+                row = rows[i] if 0 <= i < len(rows) else None
+                if row is not None:
+                    row.setTranslationY(0.0)
+    except Exception:
+        pass
+    for attr, val in (("_af_sp", None), ("_af_morph_scroll", None),
+                      ("_af_spans_reset", set()), ("_af_morph_cache", {}),
+                      ("_af_target_cache", None), ("_af_seg_anchor", {}),
+                      ("_af_span_cache", None), ("_af_sweep_row", -1),
+                      ("_af_catchup", None), ("_af_wheel", None),
+                      ("_af_wheel_vis", {}), ("_af_wheel_gov", None),
+                      ("_af_wheel_profile", None), ("_af_wheel_geo", None),
+                      ("_af_wheel_anch", None), ("_af_wheel_pivot", None),
+                      ("_af_wheel_y_prev", None)):
+        try:
+            setattr(viewer, attr, val)
+        except Exception:
+            pass
+
+
+def _af_target_states(viewer, active_index: int, color_mode: int) -> Dict[Any, Any]:
+    tc = getattr(viewer, "_af_target_cache", None)
+    if tc is not None and tc.get("_active") == active_index and tc.get("_cm") == color_mode:
+        return tc
+    tc = {"_active": active_index, "_cm": color_mode}
+    viewer._af_target_cache = tc
+    return tc
+
+
+def _af_target_entry(viewer, tc: Dict[Any, Any], i: int, d: int, is_backing: bool,
+                     color_mode: int):
+    key = (i, d, is_backing)
+    ent = tc.get(key)
+    if ent is not None:
+        return ent
+    inactive_scale = _get_target_scale(viewer, False, is_backing, d)
+    active_scale = _get_target_scale(viewer, True, is_backing)
+    inactive_color = _get_target_color(viewer, False, is_backing)
+    if color_mode in (BRIGHTNESS_MODE_FADE, BRIGHTNESS_MODE_NONE):
+        active_color = _get_target_color(viewer, True, is_backing, i)
+    else:
+        active_color = None
+    ent = (inactive_scale, active_scale, inactive_color, active_color)
+    tc[key] = ent
+    return ent
+
+
+def _af_baseline_scale(viewer, tc, color_mode: int, i: int, glide, cur_chain,
+                       is_backing: bool = False):
+    """НЕАКТИВНАЯ (базовая) шкала строки i в момент p — функция ТОЛЬКО p:
+    e(d(c0)) + Σ_k (e(d(c_k)) − e(d(c_{k−1})))·g_k по границам «в полёте»
+    (см. _af_glide_state); для членов цепочки дистанция зажата >=1.
+    Строка в переходе (0<v<1) едет от этой базы к активному размеру, поэтому
+    подъём/спад и глайд не рвутся даже при внахлёст идущих окнах (раньше
+    «якорь сегмента» фиксировал базу на старте и рвал её при наложении).
+    0.16.1: is_backing прокидывается в _af_target_entry (контракт базы 0.26.1+),
+    чтобы бэк-строка при активации не просаживалась в обычный gradient-decay.
+    Возвращает (масштаб, последняя запись цели — для цвета)."""
+    if glide is not None:
+        c0, steps = glide
+        e_cur = _af_target_entry(viewer, tc, i, max(1, _af_dist(i, c0)), is_backing, color_mode)
+        scale = e_cur[0]
+        for g, ch in steps:
+            e_k = _af_target_entry(viewer, tc, i, max(1, _af_dist(i, ch)), is_backing, color_mode)
+            scale += (e_k[0] - e_cur[0]) * g
+            e_cur = e_k
+        return scale, e_cur
+    e_cur = _af_target_entry(viewer, tc, i, max(1, _af_dist(i, cur_chain)), is_backing, color_mode)
+    return e_cur[0], e_cur
+
+
+def _af_morph_pivot(viewer, row, i: int) -> None:
+    """Пивот базы для морфа (0.19.9): зависит только от выравнивания строки
+    и её размера -- пишется при их смене, а не при каждой записи масштаба.
+    На переходе кэш-ключ строки (scale/alpha/color) меняется покадрово, и
+    без кэша пивот базы звался на строку каждый кадр: 2 геттера + чтение
+    настройки + резолв выравнивания + 2 сеттера. Образец -- кэш колеса
+    (0.19.7, _af_wheel_pivot). Сброс: смена списка строк, коммит отступов
+    (_af_commit_margins), TTL 0.5 с от создания кэша -- страховка от редких
+    ненаблюдаемых изменений размеров."""
+    rows = getattr(viewer, "line_rows", None)
+    now = time.time()
+    pc = getattr(viewer, "_af_morph_pivot", None)
+    if not isinstance(pc, dict) or pc.get("_rows") is not rows or now - pc.get("_ts", 0.0) > 0.5:
+        pc = {"_rows": rows, "_ts": now}
+        viewer._af_morph_pivot = pc
+    voices = getattr(viewer, "_line_voice", None)
+    try:
+        cfg_key = _af_cfg(viewer).get("pivot_key")
+    except Exception:
+        cfg_key = None
+    old = pc.get(i)
+    if old is not None and old[0] == cfg_key and old[1] is voices and old[2] is row:
+        return
+    pc[i] = (cfg_key, voices, row)
+    try:
+        try:
+            viewer._apply_scale_pivot(row, i)
+        except TypeError:
+            viewer._apply_scale_pivot(row)
+    except Exception:
+        pass
+
+
+def _af_morph_apply_row(viewer, row, view, i: int, v: float, entry, color_mode: int,
+                        cache: Dict[int, Any], anchor_scale: Optional[float] = None,
+                        is_backing: bool = False) -> None:
+    inactive_scale, active_scale, inactive_color, active_color = entry
+    if anchor_scale is not None:
+        inactive_scale = anchor_scale
+    scale = inactive_scale + (active_scale - inactive_scale) * v
+    # 0.15.4 (пакет LFyAF, A1): верхняя точка alpha бэк-строки -- — cm:anim:0008
+    top_alpha = 1.0
+    if is_backing:
+        try:
+            ba = float(_af_cfg(viewer)["ba"])
+            if 0.0 < ba < 1.0:
+                top_alpha = ba
+        except Exception:
+            top_alpha = 1.0
+    if color_mode == BRIGHTNESS_MODE_FADE:
+        alpha = INACTIVE_VIEW_ALPHA + (top_alpha - INACTIVE_VIEW_ALPHA) * v
+        color = _af_lerp_color(inactive_color, active_color, v)
+    elif color_mode == BRIGHTNESS_MODE_NONE:
+        if v >= 0.5:
+            alpha = top_alpha
+            color = active_color
+        else:
+            alpha = INACTIVE_VIEW_ALPHA
+            color = inactive_color
+    else:
+        # BRIGHTNESS_MODE_SWEEP: — cm:anim:0009
+        sweep_row = getattr(viewer, "_af_sweep_row", -1)
+        sweep_dir = getattr(viewer, "_af_sweep_direction", 1)  # дефолт вперёд
+        if i == sweep_row:
+            # Строка под свипом: row.alpha обязана быть 1.0 (или ba для бэка), — cm:anim:0010
+            alpha = top_alpha
+            color = None
+        elif v >= 0.5:
+            # Bright только если строка ПОЗАДИ sweep по направлению (уже пройдена) — cm:anim:0011
+            already_swept = (
+                (sweep_dir >= 0 and i < sweep_row) or
+                (sweep_dir < 0 and i > sweep_row)
+            )
+            if already_swept:
+                alpha = top_alpha
+                color = None
+            else:
+                alpha = INACTIVE_VIEW_ALPHA
+                color = inactive_color
+        else:
+            alpha = INACTIVE_VIEW_ALPHA
+            color = inactive_color
+    key = (round(scale, 4), None if alpha is None else round(alpha, 4),
+           None if color is None else int(color))
+    if cache.get(i) == key:
+        return
+    cache[i] = key
+    try:
+        # 0.19.4 (поле: бэк/дуэт-строки масштабируются к глобальному — cm:anim:0012
+        # 0.19.9: пивот через кэш _af_morph_pivot -- запись только при смене
+        viewer._af_morph_pivot(row, i)
+    except Exception:
+        pass
+    try:
+        row.setScaleX(scale)
+        row.setScaleY(scale)
+    except Exception:
+        pass
+    if alpha is not None:
+        try:
+            row.setAlpha(alpha)
+        except Exception:
+            pass
+    if color is not None and view is not None:
+        try:
+            view.setTextColor(color)
+        except Exception:
+            pass
+
+
+def _af_dist(i: int, chain) -> int:
+    cf, cl = chain
+    return cf - i if i < cf else (i - cl if i > cl else 0)
+
+
+def _af_glide_state(viewer, p: float, active_index: int, chain_first: int, chain_last: int):
+    """ГЛАЙД дальних строк как СУПЕРПОЗИЦИЯ всех границ «в полёте»:
+    scale = e(d(c0)) + Σ_k (e(d(c_k)) − e(d(c_{k−1})))·g_k,
+    где c0 — цепочка последней ЗАВЕРШЁННОЙ границы, k — границы, чьё окно
+    сейчас открыто (у коротких строк их бывает две-три внахлёст). Функция
+    p и не зависит от того, какая строка «активна» — смена активной строки
+    в середине окна больше не рвёт glide (0.14.11 переключал источник g и
+    рвал его на половину шага). None = ни одна граница не в полёте."""
+    try:
+        n = len(viewer.line_times)
+        lo = max(0, active_index - 3)
+        hi = min(n, active_index + 5)
+        wins = []
+        for j in range(lo, hi):
+            w = _af_boundary_window(viewer, j)
+            if w is not None:
+                wins.append((j, w[0], w[1]))
+        inflight = [(j, o, c) for (j, o, c) in wins if o <= p < c]
+        if not inflight:
+            return None
+        first_if = inflight[0][0]
+        done = [j for (j, o, c) in wins if c <= p and j < first_if]
+        if done:
+            c0 = _af_morph_active_chain(viewer, max(done))
+        else:
+            pv = _af_prev_timed_index(viewer, _af_group_start(viewer, first_if))
+            c0 = _af_morph_active_chain(viewer, pv) if pv is not None else                 _af_morph_active_chain(viewer, first_if)
+        steps = []
+        for (j, o, c) in inflight:
+            steps.append((_af_g(viewer, _af_win_u(p, (o, c))), _af_morph_active_chain(viewer, j)))
+        return (c0, steps)
+    except Exception:
+        return None
+
+
+def _af_falling_entry(viewer, tc, i: int, entry, is_backing: bool, p: float):
+    """0.15.8: строка В УХОДЕ (p уже за началом её окна ухода) едет от
+    ОБЫЧНОГО активного цвета (белый): к концу вокала все слова спеты и
+    горят белым, а «активная» цель строки с word-спанами -- ПРИГЛУШЁННЫЙ цвет
+    (белый принадлежит спанам). Без подмены на срыве спанов белый падал в
+    приглушённый (скачок вниз) и только потом гас."""
+    try:
+        fw = _af_fall_window(viewer, i)
+        if fw is None or p < fw[0]:
+            return entry
+        key = ("fe", i, is_backing)
+        ent = tc.get(key)
+        if ent is None:
+            ent = (entry[0], entry[1], entry[2], _get_target_color(viewer, True, is_backing))
+            tc[key] = ent
+        return ent
+    except Exception:
+        return entry
+
+
+def _af_dirty_set(viewer, rows):
+    """0.15.9: индексы строк, записанных полем НЕ в базовом состоянии (v > 0).
+    Привязан к текущему списку строк (новый трек -- новый список -- пустое
+    множество)."""
+    d = getattr(viewer, "_af_dirty", None)
+    if d is None or d[0] is not rows:
+        d = (rows, set())
+        try:
+            viewer._af_dirty = d
+        except Exception:
+            pass
+    return d[1]
+
+
+def _af_is_meta_index(viewer, i: int) -> bool:
+    """0.16.0: мета-строка базы 0.26.0 («Название + Автор») -- статичный блок
+    заголовка: поле морфа её НЕ ведёт (ни масштаб, ни альфа, ни цвет). База
+    ставит её в финальное состояние при сборке (scale 1.0, alpha 1.0, белый),
+    все движки базы её тоже пропускают. Guarded: старая база без флага -> False."""
+    try:
+        meta = getattr(viewer, "_line_meta", None)
+        return bool(meta) and 0 <= i < len(meta) and bool(meta[i])
+    except Exception:
+        return False
+
+
+def _af_morph_apply(viewer, p: float, active_index: int) -> None:
+    try:
+        rows = viewer.line_rows
+        views = getattr(viewer, "line_views", None)
+    except Exception:
+        return
+    if not rows:
+        return
+    n = len(rows)
+    color_mode = _af_brightness_mode(viewer)
+    chain_first, chain_last = _af_morph_active_chain(viewer, active_index)
+    tc = _af_target_states(viewer, active_index, color_mode)
+    cache = getattr(viewer, "_af_morph_cache", None)
+    if cache is None or cache.get("_n") != len(rows):
+        cache = {"_n": len(rows)}
+        viewer._af_morph_cache = cache
+
+    glide = _af_glide_state(viewer, p, active_index, chain_first, chain_last)
+
+    lo = max(0, active_index - _MORPH_WINDOW_BACK)
+    hi = min(n, active_index + _MORPH_WINDOW_FWD)
+    # 0.15.9: строки, вышедшие из окна не в базе (прыжок/скраб), дожимаются
+    dirty = _af_dirty_set(viewer, rows)
+    idxs = list(range(lo, hi))
+    if dirty:
+        idxs.extend(k for k in list(dirty) if not (lo <= k < hi) and 0 <= k < n)
+    for i in idxs:
+        row = rows[i]
+        if row is None:
+            dirty.discard(i)
+            continue
+        if _af_is_meta_index(viewer, i):
+            # 0.16.0: мета-строка («Название + Автор») вне поля морфа -- она
+            # статична по контракту фичи; в dirty её держать нечему.
+            dirty.discard(i)
+            continue
+        v = _af_morph_value(viewer, i, p)
+        if v is None:
+            dirty.discard(i)
+            continue
+        if v > 1e-6:
+            dirty.add(i)
+        else:
+            dirty.discard(i)
+        view = views[i] if views is not None and 0 <= i < len(views) else None
+        # (0.17.0 «бочка»-множитель удалён в 0.18.0 вместе с понятием — cm:anim:0013
+        if view is not None and v < 1.0 - 1e-6:
+            try:
+                reset_set = getattr(viewer, "_af_spans_reset", None)
+                if reset_set is None:
+                    reset_set = set()
+                    viewer._af_spans_reset = reset_set
+                if chain_first <= i <= chain_last:
+                    reset_set.discard(i)
+                elif i not in reset_set:
+                    reset_set.add(i)
+                    viewer._reset_word_highlight_text(view, i)
+            except Exception:
+                pass
+
+        if v <= 1e-6:
+            bk_key_0 = ("bk", i)
+            is_backing_0 = tc.get(bk_key_0)
+            if is_backing_0 is None:
+                try:
+                    is_backing_0 = bool(viewer._is_backing_index(i))
+                except Exception:
+                    is_backing_0 = False
+                tc[bk_key_0] = is_backing_0
+            scale, e_cur = _af_baseline_scale(viewer, tc, color_mode, i, glide,
+                                              (chain_first, chain_last), is_backing=is_backing_0)
+            if color_mode in (BRIGHTNESS_MODE_FADE, BRIGHTNESS_MODE_NONE):
+                key = (round(scale, 4), round(INACTIVE_VIEW_ALPHA, 4),
+                       None if e_cur[2] is None else int(e_cur[2]))
+            elif color_mode == BRIGHTNESS_MODE_SWEEP and i == getattr(viewer, "_af_sweep_row", -1):
+                key = (round(scale, 4), 1.0)
+            elif color_mode == BRIGHTNESS_MODE_SWEEP:
+                key = (round(scale, 4), round(INACTIVE_VIEW_ALPHA, 4),
+                       None if e_cur[2] is None else int(e_cur[2]))
+            else:
+                key = (round(scale, 4),)
+            if cache.get(i) == key:
+                continue
+            cache[i] = key
+            try:
+                # 0.19.4: индекс i для корректного пивота по выравниванию строки
+                # 0.19.9: пивот через кэш _af_morph_pivot -- запись только при смене
+                viewer._af_morph_pivot(row, i)
+            except Exception:
+                pass
+            try:
+                row.setScaleX(scale)
+                row.setScaleY(scale)
+            except Exception:
+                pass
+            if color_mode in (BRIGHTNESS_MODE_FADE, BRIGHTNESS_MODE_NONE) or (
+                    color_mode == BRIGHTNESS_MODE_SWEEP
+                    and i != getattr(viewer, "_af_sweep_row", -1)):
+                try:
+                    row.setAlpha(INACTIVE_VIEW_ALPHA)
+                except Exception:
+                    pass
+                if view is not None and e_cur[2] is not None:
+                    try:
+                        view.setTextColor(e_cur[2])
+                    except Exception:
+                        pass
+            continue
+
+        # 0.15.4 (пакет LFyAF, A1): is_backing определяется для КАЖДОЙ строки — cm:anim:0014
+        is_backing = False
+        if v > 1e-6:
+            bk_key = ("bk", i)
+            is_backing = tc.get(bk_key)
+            if is_backing is None:
+                try:
+                    is_backing = bool(viewer._is_backing_index(i))
+                except Exception:
+                    is_backing = False
+                tc[bk_key] = is_backing
+        d = _af_dist(i, (chain_first, chain_last))
+        entry = _af_target_entry(viewer, tc, i, d, is_backing, color_mode)
+        if color_mode == BRIGHTNESS_MODE_FADE:
+            entry = _af_falling_entry(viewer, tc, i, entry, is_backing, p)
+        if v >= 1.0 - 1e-6:
+            anchor_scale = None
+        else:
+            anchor_scale = _af_baseline_scale(viewer, tc, color_mode, i, glide,
+                                              (chain_first, chain_last), is_backing=is_backing)[0]
+        _af_morph_apply_row(viewer, row, view, i, v, entry, color_mode, cache,
+                            anchor_scale=anchor_scale, is_backing=is_backing)
+
+
+def _af_any_motion(viewer, p: float, active_index: int) -> bool:
+    try:
+        n = len(viewer.line_rows)
+    except Exception:
+        return False
+    lo = max(0, active_index - _MORPH_WINDOW_BACK)
+    hi = min(n, active_index + _MORPH_WINDOW_FWD)
+    for i in range(lo, hi):
+        v = _af_morph_value(viewer, i, p)
+        if v is not None and 1e-3 < v < 1.0 - 1e-3:
+            return True
+    sp = getattr(viewer, "_af_sp", None)
+    if sp and sp.get("states"):
+        return True
+    if getattr(viewer, "_af_morph_scroll", None) is not None:
+        return True
+    return False
+
+
+# ---------- Отступы и скролл-таргеты ----------
+
+def _af_next_timed_index(viewer, i: int) -> Optional[int]:
+    try:
+        times = viewer.line_times
+        for j in range(i + 1, len(times)):
+            if times[j] is not None:
+                return j
+        return None
+    except Exception:
+        return None
+
+
+def _af_free_scroll_active(viewer) -> bool:
+    """0.14.11: режим свободной прокрутки базы (LyricFy 0.25.0+) открыт --
+    вьюпорт принадлежит владельцу: AF не ведёт скролл, глотает авто-таргеты
+    и не открывает морф-окна. Guarded: старая база без хелпера -> False."""
+    try:
+        fn = getattr(viewer, "_free_scroll_pause", None)
+        if fn is not None and fn():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _af_scrub_active(viewer) -> bool:
+    """0.17.1 (совместимость с LFy Gestures 1.3.0): идёт перемотка зажатием
+    активной строки с единым масштабом (viewer._scrub_active, ставит/снимает
+    Gestures на входе/выходе скраба). Масштаб/цвет/отступы на время скраба
+    принадлежат Gestures (все ряды анимированы к масштабу 1.0), AF-поле
+    молчит; авто-скролл ведёт базовый путь (_af_scroll_strategy -> False).
+    Guarded: нет флага/старый Gestures -> False."""
+    try:
+        return bool(getattr(viewer, "_scrub_active", False))
+    except Exception:
+        return False
+
+
+def _af_calc_chain_scroll_target(viewer, chain_first: int, chain_last: int,
+                                 shifts=None) -> Optional[int]:
+    """Целевой scrollY для центрирования цепочки [chain_first..chain_last].
+    shifts — арифметическая поправка на ещё не выполненный layout после
+    коммита марджинов В ЭТОМ ЖЕ тике (shift = поз_старая - поз_новая, знак и
+    формула как в базовом _scroll_to_range: top/bottom каждой границы
+    цепочки уезжают на свой shift)."""
+    try:
+        if viewer is None or viewer.scroll is None:
+            return None
+        rows = getattr(viewer, "line_rows", None)
+        if not rows:
+            return None
+        if not (0 <= chain_first < len(rows) and 0 <= chain_last < len(rows)):
+            return None
+        tr = rows[chain_first]
+        br = rows[chain_last]
+        if tr is None or br is None:
+            return None
+        sm = shifts or {}
+        top = int(tr.getTop()) - int(sm.get(int(chain_first), 0))
+        bottom = int(br.getTop()) + int(br.getHeight()) - int(sm.get(int(chain_last), 0))
+        try:
+            upd = getattr(viewer, "_update_scroll_paddings", None)
+            if upd is not None:
+                upd()
+        except Exception:
+            pass
+        sh = int(viewer.scroll.getHeight())
+        pt = int(viewer.scroll.getPaddingTop())
+        if sh <= 0 or bottom <= top:
+            return None
+        mid = (top + bottom) / 2.0
+        center_y = sh / 2.0
+        try:
+            cy = viewer._scroll_screen_center_y()
+            if cy is not None:
+                center_y = float(cy)
+        except Exception:
+            pass
+        return max(0, int(mid - center_y + pt))
+    except Exception:
+        return None
+
+
+# ---- компенсация отступов: АДДИТИВНЫЙ список окон -------------------------
+
+def _af_sp(viewer) -> Dict[str, Any]:
+    sp = getattr(viewer, "_af_sp", None)
+    if sp is None:
+        sp = {"states": [], "rows": set(), "done": None}
+        try:
+            viewer._af_sp = sp
+        except Exception:
+            pass
+    return sp
+
+
+def _af_sp_apply(viewer, sp: Dict[str, Any], p: float) -> None:
+    """translationY каждой строки = СУММА shift·(1-g(u)) по всем едущим окнам.
+    Новое окно не обнуляет остаток старого (раньше stale-ветка делала snap)."""
+    rows = viewer.line_rows
+    total: Dict[int, float] = {}
+    alive = []
+    for st in sp["states"]:
+        u = _af_win_u(p, (st["t_open"], st["t_close"]))
+        if u >= 1.0:
+            continue
+        g = _af_g(viewer, u)
+        alive.append(st)
+        for i, sh in st["shifts"].items():
+            total[i] = total.get(i, 0.0) + float(sh) * (1.0 - g)
+    sp["states"] = alive
+    touched = set()
+    for i, ty in total.items():
+        row = rows[i] if 0 <= i < len(rows) else None
+        if row is None:
+            continue
+        try:
+            row.setTranslationY(float(ty))
+        except Exception:
+            pass
+        touched.add(i)
+    for i in list(sp["rows"] - touched):
+        row = rows[i] if 0 <= i < len(rows) else None
+        if row is not None:
+            try:
+                row.setTranslationY(0.0)
+            except Exception:
+                pass
+    sp["rows"] = touched
+
+
+def _af_commit_margins(viewer, changes, plan=None) -> None:
+    rows = viewer.line_rows
+    for ch in changes:
+        idx = int(ch.get("index", -1))
+        if not (0 <= idx < len(rows)) or rows[idx] is None:
+            continue
+        lp = rows[idx].getLayoutParams()
+        if lp is not None:
+            lp.setMargins(0, int(ch["top_to_px"]), 0, int(ch["bottom_to_px"]))
+            rows[idx].setLayoutParams(lp)
+    container = getattr(viewer, "lines_container", None)
+    if container is not None:
+        container.requestLayout()
+    if plan is not None:
+        viewer._applied_margins = plan
+    # 0.19.9: размеры/позиции строк могли измениться -- кэш пивота морфа сбрасывается
+    try:
+        viewer._af_morph_pivot = None
+    except Exception:
+        pass
+
+
+# ---- скролл: СУПЕРПОЗИЦИЯ окон границ (каждое — на своём окне и кривой) ----
+# y(p) = base + Σ d_k · g(u_k). Новая граница ДОБАВЛЯЕТ сегмент (её окно,
+# свой Δ до новой цели), а не заменяет едущий: у коротких строк окна
+# соседних границ идут внахлёст, и «замена» тормозила скролл в ноль и
+# переоткрывала его позже. Позиция и скорость непрерывны; каждый сегмент
+# синхронен со ЕГО окном границы (как аддитивная компенсация отступов).
+
+def _af_scroll_end(pend: dict) -> float:
+    return max([float(sg["c"]) for sg in pend.get("segs", [])] or [0.0])
+
+
+def _af_scroll_add(viewer, pend: dict, delta: int, p: float, t_open: float, t_close: float) -> None:
+    """Добавить сегмент Δ на окно [t_open, t_close]. Позднее открытие (p уже
+    внутри окна) — сегмент стартует «сейчас» с нулевой скоростью и финиширует
+    в t_close (не короче _AF_LATE_WINDOW_SEC): без рывка скорости."""
+    if not delta:
+        return
+    if t_close <= t_open:
+        t_close = t_open + 1e-3
+    if p > t_open:
+        t_open = p
+        t_close = max(t_close, p + _AF_LATE_WINDOW_SEC)
+    pend["segs"].append({"d": int(delta), "o": float(t_open), "c": float(t_close)})
+    pend["final"] = int(pend["final"]) + int(delta)
+
+
+def _af_scroll_open(viewer, target: int, p: float, t_open: float, t_close: float) -> None:
+    """Прокрутка к target в ОБЩЕМ окне границы (проактивный путь и catch-up)."""
+    y_cur = int(viewer.scroll.getScrollY())
+    pend = getattr(viewer, "_af_morph_scroll", None)
+    if pend is not None and p >= _af_scroll_end(pend):
+        pend = None                        # доехавшее/зависшее окно — начинаем заново
+    if pend is None:
+        if p >= t_close:
+            viewer._af_morph_scroll = None
+            if y_cur != int(target):
+                viewer.scroll.scrollTo(0, int(target))
+            return
+        pend = {"base": y_cur, "final": y_cur, "segs": [], "last_y": y_cur, "last_p": p}
+        viewer._af_morph_scroll = pend
+    _af_scroll_add(viewer, pend, int(target) - int(pend["final"]), p, t_open, t_close)
+
+
+def _af_scroll_retarget(viewer, pend: dict, target: int, p: float) -> None:
+    """Уточнение цели (вызов базы): разница добавляется мягким сегментом от
+    «сейчас» до конца едущих окон — позиция не прыгает, финиш синхронен."""
+    delta = int(target) - int(pend["final"])
+    if abs(delta) <= 2:
+        return
+    _af_scroll_add(viewer, pend, delta, p, p, max(_af_scroll_end(pend), p))
+
+
+def _af_open_boundary_scroll(viewer, chain_first: int, chain_last: int, shifts,
+                             p: float, t_open: float, t_close: float) -> None:
+    # кинетика скроллит по вызову базы, NONE не скроллит: проактивное окно -- только у морфа
+    if _af_scroll_style(viewer) != SCROLL_STYLE_MORPH_BOUNDARY or _af_free_scroll_active(viewer):
+        return
+    try:
+        target = _af_calc_chain_scroll_target(viewer, chain_first, chain_last, shifts)
+        if target is None:
+            return
+        try:
+            if viewer.scroll_animator is not None:
+                viewer.scroll_animator.cancel()
+                viewer.scroll_animator = None
+        except Exception:
+            pass
+        _af_scroll_open(viewer, int(target), p, t_open, t_close)
+    except Exception:
+        pass
+
+
+def _af_scroll_catchup_window(viewer, p: float):
+    """Окно для прокрутки, которую база просит ВНЕ проактивного пути (первая
+    строка, рецентр после сжатия цепочки, позднее открытие): окно границы,
+    содержащее p, иначе окно обычной длины (2H текущей строки) от «сейчас»."""
+    try:
+        times = viewer.line_times
+        n = len(times)
+        cur = max(0, min(n - 1, int(getattr(viewer, "current_index", 0) or 0)))
+        for i in range(cur, min(n, cur + 5)):
+            w = _af_boundary_window(viewer, i)
+            if w is not None and w[0] <= p < w[1]:
+                return w
+        span = _af_row_span(viewer, cur)
+        H = _af_half_transition(viewer, span[0], span[1]) if span else _AF_CATCHUP_HALF_SEC
+        return (p, p + 2.0 * H)
+    except Exception:
+        return (p, p + 2.0 * _AF_CATCHUP_HALF_SEC)
+
+
+def _af_morph_scroll_tick(viewer, p: float) -> None:
+    # 0.14.11: свободная прокрутка базы -- поле не ведёт вьюпорт, окно гаснет
+    if _af_free_scroll_active(viewer):
+        viewer._af_morph_scroll = None
+        return
+    pend = getattr(viewer, "_af_morph_scroll", None)
+    if not pend:
+        return
+    try:
+        y_cur = int(viewer.scroll.getScrollY())
+        # 0.14.9 флик-гард: scrollY разошёлся с командой прошлого кадра > 40px
+        # -- вьюпорт перехватил пользователь; поле уступает.
+        if abs(y_cur - int(pend.get("last_y", y_cur))) > _AF_FLICK_GUARD_PX:
+            viewer._af_morph_scroll = None
+            return
+        end = _af_scroll_end(pend)
+        # ре-анкор после паузы/stall (прогресс скакнул вперёд > 0.2 c): один — cm:anim:0015
+        if p - float(pend.get("last_p", p)) > 0.2:
+            if p >= end:
+                viewer.scroll.scrollTo(0, int(pend["final"]))
+                viewer._af_morph_scroll = None
+                return
+            pend["base"] = y_cur
+            pend["segs"] = [{"d": int(pend["final"]) - y_cur, "o": float(p), "c": float(end)}]
+            pend["last_y"] = y_cur
+        y = float(pend["base"])
+        alive = []
+        for sg in pend["segs"]:
+            u = _af_win_u(p, (sg["o"], sg["c"]))
+            if u >= 1.0:
+                pend["base"] = int(pend["base"]) + int(sg["d"])   # доехавший сегмент сворачиваем
+                y += sg["d"]
+                continue
+            alive.append(sg)
+            y += sg["d"] * _af_g(viewer, u)
+        pend["segs"] = alive
+        if not alive:
+            viewer.scroll.scrollTo(0, int(pend["final"]))
+            viewer._af_morph_scroll = None
+            return
+        viewer.scroll.scrollTo(0, int(y))
+        pend["last_y"] = int(y)
+        pend["last_p"] = p
+    except Exception:
+        try:
+            viewer._af_morph_scroll = None
+        except Exception:
+            pass
+
+
+# ---- ОДИН проактивный коммит границы: отступы + скролл на одном окне -------
+
+def _af_boundary_commit(viewer, sp: Dict[str, Any], upcoming: int,
+                        t_open: float, t_close: float, p: float) -> None:
+    """ОДИН коммит границы: план отступов + shift-окно компенсации + скролл.
+    0.19.9: вынесен из _af_boundary_tick, чтобы откладывать на время пальца
+    (релайаут колонки под пальцем = подлёг прокрутки, поле 08.11)."""
+    sp["done"] = upcoming
+    try:
+        chain = viewer._active_chain_indices(upcoming) or [upcoming]
+    except Exception:
+        chain = [upcoming]
+    diff = None
+    try:
+        diff = viewer._spacing_diff_for_chain(chain[0], chain[-1])
+    except Exception:
+        diff = None
+    shifts_nz: Dict[int, int] = {}
+    n_changes = 0
+    if diff:
+        changes, shifts, plan = diff
+        n_changes = len(changes)
+        try:
+            _af_commit_margins(viewer, changes, plan)
+        except Exception as e:
+            try:
+                viewer._dbg("spacing", "morph spacing commit failed: " + str(e))
+            except Exception:
+                pass
+        if n_changes <= 64:
+            shifts_nz = {int(i): int(s) for i, s in (shifts or {}).items() if s}
+        if shifts_nz:
+            # ПОЗДНИЙ коммит (окно уже открыто — короткие строки: upcoming — cm:anim:0016
+            so, sc = t_open, t_close
+            if p > so:
+                so = p
+                sc = max(t_close, p + _AF_LATE_WINDOW_SEC)
+            sp["states"].append({"key": upcoming, "shifts": shifts_nz,
+                                 "t_open": so, "t_close": sc})
+            try:
+                _af_sp_apply(viewer, sp, p)
+            except Exception:
+                pass
+    _af_open_boundary_scroll(viewer, chain[0], chain[-1], shifts_nz, p, t_open, t_close)
+    try:
+        sc = getattr(viewer, "_af_morph_scroll", None)
+        viewer._dbg("spacing", "AF win b={} [{:.2f},{:.2f}] 2H={:.2f} chg={} shifts={} scroll={}".format(
+            upcoming, t_open, t_close, t_close - t_open, n_changes, len(shifts_nz),
+            "{}->{}".format(sc["base"], sc["final"]) if sc else "-"))
+    except Exception:
+        pass
+
+
+def _af_boundary_tick(viewer, p: float, upcoming: Optional[int]) -> None:
+    sp = _af_sp(viewer)
+    try:
+        _af_sp_apply(viewer, sp, p)
+    except Exception:
+        pass
+    # 0.19.9 (поле 08.11): отложенный коммит применяется на отпускании.
+    # План-дифф ядра считается от _applied_margins, так что пропущенная
+    # граница не теряется: её сдвиги войдут в дифф следующего коммита.
+    pend = getattr(viewer, "_af_boundary_defer", None)
+    if pend is not None:
+        try:
+            viewer._af_boundary_defer = None
+            if not _af_free_scroll_active(viewer):
+                up2 = int(pend[0])
+                w2 = _af_boundary_window(viewer, up2)
+                if w2 is not None and sp.get("done") != up2:
+                    _af_boundary_commit(viewer, sp, up2, w2[0], w2[1], p)
+        except Exception:
+            try:
+                viewer._af_boundary_defer = None
+            except Exception:
+                pass
+    if upcoming is None or upcoming < 0 or sp.get("done") == upcoming:
+        return
+    w = _af_boundary_window(viewer, upcoming)
+    if w is None:
+        return
+    t_open, t_close = w
+    if p < t_open - _AF_COMMIT_LEAD_SEC:
+        return
+    # 0.19.9 (поле 08.11): коммит отступов = setLayoutParams по строкам +
+    # requestLayout контейнера -- релайаут колонки ПОД ПАЛЬЦЕМ, тот самый
+    # подлёг прокрутки (частота границ строк = частота подлёгов владельца).
+    # Палец ведёт вьюпорт -- коммит откладывается до отпускания (см. выше).
+    if _af_free_scroll_active(viewer):
+        viewer._af_boundary_defer = (int(upcoming), p)
+        return
+    _af_boundary_commit(viewer, sp, upcoming, t_open, t_close, p)
+
+
+def _af_line_spacing_transition(controller, changes, shifts) -> bool:
+    """Реактивный слот базы (первая строка, рецентр после сжатия цепочки,
+    промах проактивного коммита). Марджины коммитятся сразу; компенсация —
+    ещё одно АДДИТИВНОЕ окно, финиширующее вместе с окном текущей границы."""
+    if not ANIMATOR_AVAILABLE or not changes:
+        return False
+    try:
+        rows = controller.line_rows
+        if not rows:
+            return False
+        _af_commit_margins(controller, changes)
+        # защита от сломанного .lrc: сотни строк -- мгновенно, без per-frame
+        if len(changes) > 64:
+            _af_ensure_frame_loop(controller)
+            return True
+        shifts_nz = {int(i): int(s) for i, s in (shifts or {}).items() if s}
+        try:
+            p = _af_morph_progress(controller, _af_progress(controller))
+        except Exception:
+            p = 0.0
+        active = _af_morph_current_index(controller, p)
+        span = _af_row_span(controller, active)
+        w = _af_boundary_window(controller, active)
+        if w is not None and p < w[1]:
+            t_close = w[1]
+        else:
+            H = _af_half_transition(controller, span[0], span[1]) if span else 0.3
+            t_close = p + 2.0 * H
+        sp = _af_sp(controller)
+        if shifts_nz:
+            st_new = {"key": ("slot",), "shifts": shifts_nz, "t_open": p, "t_close": t_close}
+            sp["states"].append(st_new)
+            try:
+                _af_sp_apply(controller, sp, p)
+            except Exception:
+                pass
+        _af_ensure_frame_loop(controller)
+        return True
+    except Exception:
+        return False
+
+
+def _af_stop_frame_loop(viewer) -> None:
+    try:
+        anim = getattr(viewer, "_af_frame_animator", None)
+        if anim is not None:
+            viewer._af_frame_animator = None
+            try:
+                anim.cancel()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        # 0.15.5: роняем и сильные ссылки на прокси/аниматор -- после cancel — cm:anim:0017
+        viewer._af_frame_refs = None
+    except Exception:
+        pass
+    try:
+        viewer._af_frame_stall = None
+    except Exception:
+        pass
+
+
+def _af_viewer_detached(viewer) -> bool:
+    """0.15.5: строки экрана оторваны от окна? Утечка: бесконечный кадровый
+    цикл продолжал работать после закрытия экрана лирики (прогресс игрока
+    идёт -- stall не наступает), удерживая весь граф viewer'а через
+    AnimationHandler: один закреплённый viewer на каждое открытие трека ->
+    рост памяти сессию -> GC-шторм -> слайдшоу (перезапуск лечил)."""
+    rows = getattr(viewer, "line_rows", None)
+    if not rows:
+        return False
+    row = None
+    for r in rows[:4]:
+        if r is not None:
+            row = r
+            break
+    if row is None:
+        return False
+    try:
+        return not row.isAttachedToWindow()
+    except Exception:
+        return False
+
+
+def _af_glyph_view(viewer, line_index: int):
+    """0.19.5: ImageView глифа pause-строки (♪) -- тот же хелпер, что зеркалит
+    база. Мягкий getattr: старая база без иконок -> None (глифа нет, тик no-op)."""
+    finder = getattr(viewer, "_pause_icon_view_for", None)
+    if finder is None:
+        return None
+    try:
+        return finder(line_index)
+    except Exception:
+        return None
+
+
+def _af_glyph_curve(kind, t):
+    """0.19.5: кривая рампа глифа (те же четыре, что на странице LyricFy):
+    0 = свип (smoothstep), 1 = линейная, 2 = разгон (t^2), 3 = затухание."""
+    try:
+        t = max(0.0, min(1.0, float(t)))
+        kind = int(kind)
+    except Exception:
+        return t * t * (3.0 - 2.0 * t)
+    if kind == 1:
+        return t
+    if kind == 2:
+        return t * t
+    if kind == 3:
+        return 1.0 - (1.0 - t) * (1.0 - t)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _af_glyph_alphas(viewer, line_index: int, p_eff: float):
+    """0.19.5: альфа глифа из РЕАЛЬНОГО аудио-прогресса строки -- тот же
+    источник времени, что у свипа OnlySweep, поэтому фронт глифа совпадает с
+    фронтом строки. Тайминг: интервал pause-строки до следующей ненулевой
+    метки (clamp 100..8000 мс); авто-режим -- как у свипа: зажигание (1-pct)%
+    интервала, удержание, хвост от pct% до конца; `pct` = sweep_out_start_pct
+    (ключ хранилища базы, дефолт 60). Ручные ползунки pause_glyph_lit_ms /
+    pause_glyph_dim_ms (0 = авто) и кривые pause_glyph_lit_curve /
+    pause_glyph_dim_curve перекрывают авто. Возвращает (alpha, active):
+    alpha None -> строка не светится сейчас (не трогаем глиф).
+
+    0.19.12: это ЕДИНСТВЕННАЯ каноническая формула таймлайна глифа --
+    копия ядра (`_pause_icon_schedule`, рампы зеркала) удалена в 0.27.53
+    (перенос анимации глифа в аддон). Ползунки/кривые -- на странице
+    настроек этого аддона, ключи хранилища базы прежние."""
+    try:
+        times = getattr(viewer, "line_times", None) or []
+        if not (0 <= line_index < len(times)) or times[line_index] is None:
+            return None, False
+        t_cur = float(times[line_index])
+        t_next = None
+        for j in range(line_index + 1, len(times)):
+            if times[j] is not None:
+                t_next = float(times[j])
+                break
+        if t_next is None:
+            t_next = t_cur + 5.0
+        base_ms = max(100.0, min(8000.0, (t_next - t_cur) * 1000.0))
+        elapsed = (float(p_eff) - t_cur) * 1000.0
+
+        # 0.19.10: ключи глифа из снимка _af_cfg (TTL 250 мс) — раньше 5
+        # get_setting + _inactive_text_color() на КАЖДЫЙ кадр паузной строки
+        # (~8-9 JNI/кадр мимо готового снапшота; аудит 08.11, P1-4).
+        cfg = _af_cfg(viewer)
+        pct = float(cfg["g_pct"])
+        lit_ms = float(cfg["g_lit"])
+        dim_ms = float(cfg["g_dim"])
+        lit_curve = int(cfg["g_lit_c"])
+        dim_curve = int(cfg["g_dim_c"])
+        auto_ms = max(60.0, base_ms * (1.0 - pct / 100.0))
+        if lit_ms <= 0:
+            lit_ms = auto_ms
+        if dim_ms <= 0:
+            dim_ms = auto_ms
+        dim_start = max(lit_ms, base_ms - dim_ms)
+        tail_ms = max(0.0, base_ms - dim_start)
+
+        dim_col = cfg["g_dim_col"]
+        dim_a = ((int(dim_col) >> 24) & 0xFF) if dim_col is not None else 0x46
+        full_a = 255
+
+        # строка ещё не началась или уже кончилась -- глиф не в фазе
+        if elapsed < 0.0 or elapsed >= base_ms:
+            return int(max(0, min(255, dim_a))), False
+        if elapsed < lit_ms:
+            k = _af_glyph_curve(lit_curve, elapsed / float(lit_ms))
+            alpha = int(round(dim_a + (full_a - dim_a) * k))
+        elif elapsed < dim_start:
+            alpha = full_a
+        elif tail_ms > 0:
+            k = _af_glyph_curve(dim_curve, (elapsed - dim_start) / float(tail_ms))
+            alpha = int(round(full_a + (dim_a - full_a) * k))
+        else:
+            alpha = int(dim_a)
+        return int(max(0, min(255, alpha))), True
+    except Exception:
+        return None, False
+
+
+
+
+def _af_glyph_release(viewer, idx: int) -> None:
+    """0.19.8: AF отпускает глиф строки idx. Дим-альфу пишет сам AF, а не
+    зеркало базы: кэш-гейт `_mirror_write` скипает запись, когда арбг в кэше
+    уже равен дим-таргету, и зажжённый (skip/seek) глиф завис бы ярким на
+    неактивной строке. view-альфу не трогаем: она уже 1.0 (пин владельца),
+    при несовпадении кэша база запишет свою при первом проходе."""
+    try:
+        iv = _af_glyph_view(viewer, int(idx))
+        d = iv.getDrawable() if iv is not None else None
+        if d is not None:
+            try:
+                dim_a = (int(viewer._inactive_text_color()) >> 24) & 0xFF
+            except Exception:
+                dim_a = 0x46
+            d.setAlpha(int(max(0, min(255, dim_a))))
+    except Exception:
+        pass
+
+
+def _af_glyph_tick(viewer, p_eff: float, active_index: int) -> None:
+    """0.19.5: ГЛИФ ПАУЗЫ ВЕДЁТ AF (репорт владельца: «надо править LFyAF»).
+    AF -- владелец режима яркости и единственный, у кого есть покадровый цикл
+    ВО ВСЕХ режимах (FADE/SWEEP/NONE), поэтому глиф ведётся здесь, а не в
+    OnlySweep (тот работает только в SWEEP и в FADE не зовётся вовсе) и не в
+    базе (ей тайминг только известен, но вести его она должна лишь когда
+    аниматора нет). Альфа -- из реального прогресса строки, фронт совпадает с
+    фронтом OnlySweep. Флаг `_af_glyph_idx` говорит базе: глиф ведёт аддон,
+    базовое зеркало обязано молчать (LyricFy 0.27.43+).
+
+    0.19.8, КОРЕНЬ «глиф резко исчезает и не зажигается» (поле 0.19.5-0.19.7;
+    дамп AF-glyph-diag 27.10/04.11: dalpha=0, valpha=0.031=8/255): яркость
+    глифа живёт в альфе DRAWABLE (канал `_mirror_write` базы), view-альфа
+    на неё УМНОЖАЕТСЯ -- запись расчёта только в view-альфу при затемнённом
+    базой drawable глиф не поднимала никогда. Теперь расчёт lit/hold/tail
+    пишется в drawable (d.setAlpha, тот же канал, что у базы), view-альфа
+    на смене владельца пинится в 1.0, при потере владения AF сам догашивает
+    drawable (`_af_glyph_release`).
+
+    0.19.12, перенос анимации глифа в аддон (ядро 0.27.53): ведём глиф во
+    ВСЕХ режимах яркости, включая NONE -- раньше в NONE владение
+    отпускалось и «дыхание» вёл базовый рамп (копия формулы, дрейфовавшая
+    с _af_glyph_alphas). Ядро рамп удалило; без AF глиф переключается
+    мгновенно зеркалом базы, с AF -- единым таймлайном канала drawable."""
+    try:
+        try:
+            old = getattr(viewer, "_af_glyph_idx", None)
+        except Exception:
+            old = None
+        if old is not None and old != active_index:
+            # владение ушло (смена строки/skip) -- гасим и отпускаем
+            _af_glyph_release(viewer, int(old))
+            try:
+                viewer._af_glyph_idx = None
+            except Exception:
+                pass
+        pause = getattr(viewer, "_line_pause", None)
+        if not pause or active_index is None or active_index < 0:
+            return
+        if not (0 <= active_index < len(pause)) or not pause[active_index]:
+            return
+        iv = _af_glyph_view(viewer, active_index)
+        if iv is None:
+            return
+        alpha, _in_phase = _af_glyph_alphas(viewer, active_index, p_eff)
+        if alpha is None:
+            return
+        try:
+            d = iv.getDrawable()
+        except Exception:
+            d = None
+        if d is None:
+            # drawable недоступен -- владение НЕ публикуем: база останется
+            # заглушенной, а писать яркость будет некому
+            return
+        first = True
+        try:
+            first = getattr(viewer, "_af_glyph_idx", None) != int(active_index)
+            viewer._af_glyph_idx = int(active_index)
+        except Exception:
+            pass
+        if first:
+            # сброс собственного множителя прошлой итерации: view-альфа
+            # обязана быть 1.0, пока канал AF -- drawable
+            try:
+                iv.setAlpha(1.0)
+            except Exception:
+                pass
+        try:
+            d.setAlpha(int(alpha))
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+def _af_frame_tick(viewer) -> None:
+    # 0.15.5: экран закрыт (view оторваны от окна) -- останавливаем цикл ДО — cm:anim:0018
+    if _af_viewer_detached(viewer):
+        _af_stop_frame_loop(viewer)
+        return
+    # 0.17.1: скраб Gestures с единым масштабом -- поле молчит целиком — cm:anim:0019
+    if _af_scrub_active(viewer):
+        # 0.19.3: на время скраба позицию ведёт Gestures; кэш прогресса
+        # устаревает -- на выходе якорь ставится заново
+        _af_progress_reset(viewer)
+        return
+    _t0 = time.perf_counter()
+    try:
+        p_eff = _af_progress(viewer)
+    except Exception:
+        return
+    try:
+        p = _af_morph_progress(viewer, p_eff)
+        now = time.time()
+        st = getattr(viewer, "_af_frame_stall", None)
+        if st is not None and abs(p_eff - st[0]) < 1e-4:
+            # 0.18.0: на экране с мельницей цикл не глушим (пауза трека -- — cm:anim:0020
+            if now - st[1] > _FRAME_STALL_SEC and not _af_wheel_governed(viewer):
+                _af_stop_frame_loop(viewer)
+                return
+        else:
+            viewer._af_frame_stall = (p_eff, now)
+        active = _af_morph_current_index(viewer, p)
+        _af_morph_apply(viewer, p, active)
+        # 0.19.5: глиф ♪ ведётся AF в этом же цикле (все режимы яркости)
+        _af_glyph_tick(viewer, p_eff, active)
+        _af_word_fade_tick(viewer, p_eff=p_eff)
+        try:
+            _, chain_last = _af_morph_active_chain(viewer, active)
+            upcoming = _af_next_timed_index(viewer, chain_last)
+        except Exception:
+            upcoming = None
+        _af_boundary_tick(viewer, p, upcoming)
+        _af_morph_scroll_tick(viewer, p)
+        _af_wheel_tick(viewer, p_eff)  # 0.18.0: мельница (умная прокрутка)
+    except Exception:
+        try:
+            errs = getattr(viewer, "_af_frame_errors", 0) + 1
+            viewer._af_frame_errors = errs
+            if errs > 30:
+                viewer._af_frame_errors = 0
+                _af_stop_frame_loop(viewer)
+        except Exception:
+            pass
+    finally:
+        pass
+
+
+# 0.19.3: частота опроса прогресса в кадровом цикле. Поле: «состояние — cm:anim:0021
+_AF_PROG_POLL_SEC = 0.25
+# скачок прогресса больше этого (с) между опросами = seek/перемотка, а не — cm:anim:0022
+_AF_PROG_SEEK_JUMP_SEC = 0.6
+
+
+def _af_progress(viewer) -> float:
+    """Прогресс для КАДРОВЫХ мест (морф, скролл, мельница, sweep).
+    Ошибка/отсутствие -- как у сырого чтения (0.0). Сырое чтение сохранено
+    для событийных мест (смена строки, старт цикла) -- там важна точность,
+    а не частота."""
+    st = getattr(viewer, "_af_prog_cache", None)
+    if st is None:
+        try:
+            raw = float(viewer._effective_progress())
+        except Exception:
+            return 0.0
+        try:
+            viewer._af_prog_cache = {"p": raw, "t": time.time(), "rate": 0.0}
+        except Exception:
+            return raw
+        return raw
+    now = time.time()
+    try:
+        dt = now - float(st["t"])
+        if dt < _AF_PROG_POLL_SEC:
+            # между опросами: экстраполяция по часам с последней скоростью
+            rate = float(st["rate"] or 0.0)
+            return float(st["p"]) + (dt * rate if rate > 0.0 else 0.0)
+        raw = float(viewer._effective_progress())
+        prev = float(st["p"])
+        step = raw - prev
+        if step < -0.05 or step > _AF_PROG_SEEK_JUMP_SEC:
+            # seek/перемотка/смена трека: якорь переставляем, скорость не
+            # выводим -- следующий опрос её уточнит
+            st["rate"] = 0.0
+        else:
+            st["rate"] = 1.0 if step > 0.02 else 0.0
+        st["p"] = raw
+        st["t"] = now
+        return raw
+    except Exception:
+        try:
+            return float(st["p"])
+        except Exception:
+            return 0.0
+
+
+def _af_progress_reset(viewer) -> None:
+    """Сброс кэша прогресса: смена трека, seek, скраб -- сырой якорь
+    должен быть снят, иначе экстраполяция ошибётся на новой дорожке."""
+    try:
+        viewer._af_prog_cache = None
+    except Exception:
+        pass
+
+
+def _af_ensure_frame_loop(viewer) -> None:
+    if not ANIMATOR_AVAILABLE:
+        return
+    try:
+        anim = getattr(viewer, "_af_frame_animator", None)
+        if anim is not None:
+            try:
+                if anim.isRunning():
+                    return
+            except Exception:
+                return
+            try:
+                anim.start()
+                return
+            except Exception:
+                pass
+    except Exception:
+        return
+    try:
+        animator = ValueAnimator.ofFloat(0.0, 1.0)
+        animator.setDuration(1000)
+        animator.setRepeatCount(ValueAnimator.INFINITE)
+        try:
+            animator.setInterpolator(LinearInterpolator())
+        except Exception:
+            pass
+        try:
+            # 0.15.5 defensive: прежний аниматор, чей start() провалился, — cm:anim:0023
+            anim = getattr(viewer, "_af_frame_animator", None)
+            if anim is not None:
+                anim.cancel()
+        except Exception:
+            pass
+        viewer_self = viewer
+
+        class _FrameListener(dynamic_proxy(ValueAnimator.AnimatorUpdateListener)):
+            def onAnimationUpdate(self, anim2, *args):
+                _af_frame_tick(viewer_self)
+
+        upd = _FrameListener()
+        animator.addUpdateListener(upd)
+        viewer._af_frame_refs = [upd, animator]
+        animator.start()
+        viewer._af_frame_animator = animator
+        viewer._af_frame_errors = 0
+    except Exception:
+        try:
+            viewer._af_frame_animator = None
+        except Exception:
+            pass
+
+
+# ---------- Реестровые точки входа ----------
+
+def _af_cancel_line_transition(viewer, line_index: int, view=None, is_active: bool = False,
+                                is_backing: bool = False) -> None:
+    if _af_recent_seek(viewer):
+        _af_morph_reset(viewer)
+    # 0.18.1: мета-строка («Название + Автор», база 0.26.0+) рестайлится — cm:anim:0024
+    if _af_is_meta_index(viewer, line_index):
+        return
+    if view is None:
+        return
+    try:
+        paint = view.getPaint()
+        if paint is not None:
+            paint.setShader(None)
+            if is_active:
+                paint.setAlpha(255)
+            else:
+                try:
+                    paint.setAlpha(int(viewer._inactive_alpha()))
+                except Exception:
+                    paint.setAlpha(255)
+
+        try:
+            plain_text = _af_safe_str(view.getText())
+            if is_active:
+                resting_color = _af_active_dimmed_color(viewer, line_index)
+                if resting_color is None:
+                    resting_color = int(COLOR_TEXT_ACTIVE)
+            else:
+                resting_color = int(viewer._inactive_text_color())
+            view.setText(plain_text)
+            view.setTextColor(resting_color)
+        except Exception:
+            pass
+
+        view.invalidate()
+    except Exception:
+        pass
+
+
+def _af_line_transition_strategy(viewer, old_row, old_view, old_index,
+                                  new_row, new_view, new_index, is_backing: bool = False) -> bool:
+    brightness_mode = _af_brightness_mode(viewer)
+    shared_base_ms = _af_sweep_duration_from_interval_ms(viewer, new_index) if new_index >= 0 else None
+    # 0.17.2: мета-строка (база 0.26.0+) может быть new_index в интро (база — cm:anim:0025
+    new_is_meta = _af_is_meta_index(viewer, new_index)
+    old_is_meta = _af_is_meta_index(viewer, old_index)
+
+    if brightness_mode == BRIGHTNESS_MODE_SWEEP and not new_is_meta:
+        try:
+            viewer._af_sweep_row = int(new_index)
+        except Exception:
+            pass
+        if new_index >= 0 and old_index >= 0 and new_index < old_index:
+            sweep_direction = -1
+        else:
+            sweep_direction = 1
+        try:
+            viewer._af_sweep_direction = sweep_direction
+        except Exception:
+            pass
+        if new_row is not None and new_view is not None:
+            sweep_fn = _af_sweep_hook()
+            if sweep_fn is not None:
+                try:
+                    # 0.15.4 (пакет LFyAF, B1): is_backing прокидывается в — cm:anim:0026
+                    try:
+                        sweep_fn(viewer, new_row, new_view, new_index,
+                                 direction=sweep_direction, shared_base_ms=shared_base_ms,
+                                 is_backing=is_backing,
+                                 start_elapsed_ms=_af_sweep_start_offset_ms(viewer, new_index))
+                    except TypeError:
+                        try:
+                            sweep_fn(viewer, new_row, new_view, new_index,
+                                     direction=sweep_direction, shared_base_ms=shared_base_ms,
+                                     is_backing=is_backing)
+                        except TypeError:
+                            sweep_fn(viewer, new_row, new_view, new_index,
+                                     direction=sweep_direction, shared_base_ms=shared_base_ms)
+                except Exception as e:
+                    viewer._dbg("sweep", "LFy_OnlySweep hook crashed: " + str(e))
+                    try:
+                        new_view.setTextColor(_get_target_color(viewer, True, is_backing, new_index))
+                    except Exception:
+                        pass
+            else:
+                try:
+                    new_view.setTextColor(_get_target_color(viewer, True, is_backing, new_index))
+                except Exception:
+                    pass
+
+    try:
+        import sys as _sys
+        reg_lf = _sys.modules.get('_lyricfy_registry')
+        shadow_fn = getattr(reg_lf, "text_effects_transition", None) if reg_lf is not None else None
+        if shadow_fn is not None:
+            shadow_duration = int(max(100, min(600, shared_base_ms if shared_base_ms else 320)))
+            if not new_is_meta and new_row is not None and new_view is not None:
+                shadow_fn(viewer, new_view, new_index, True, shadow_duration)
+            if not old_is_meta and old_row is not None and old_view is not None:
+                shadow_fn(viewer, old_view, old_index, False, shadow_duration)
+    except Exception:
+        pass
+
+    try:
+        viewer._af_morph_cache = {}
+        times = viewer.line_times
+        if times and 0 <= new_index < len(times) and times[new_index] is not None:
+            p = _af_morph_progress(viewer, _af_progress(viewer))
+        else:
+            p = _af_morph_progress(viewer, 0.0)
+        # 0.16.3: «поздняя» активация (открытие экрана / тап-сик -- база 0.26.5+ — cm:anim:0027
+        _af_catchup_record(viewer, new_index, p)
+        _af_morph_apply(viewer, p, new_index)
+    except Exception as e:
+        viewer._dbg("core", "morph pass on transition failed: " + str(e))
+
+    _af_ensure_frame_loop(viewer)
+    return True
+
+
+def _af_pre_transition_strategy(viewer, index: int, upcoming: int,
+                                remaining_ms: int, duration_ms: int):
+    if not ANIMATOR_AVAILABLE:
+        return None
+    try:
+        if not getattr(viewer, "_af_version_marker_sent", False):
+            viewer._af_version_marker_sent = True
+            try:
+                viewer._dbg("core", "AF v{} field-active".format(__version__))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        viewer._af_morph_cache = {}
+    except Exception:
+        pass
+    _af_ensure_frame_loop(viewer)
+    return None
+
+
+def _af_line_disconnect_strategy(viewer, row, view, i: int) -> bool:
+    """Слот line_disconnect_strategy (0.14.0): плавный уход члена цепочки.
+    Вместо мгновенного snap базы строка мягко затухает в непрерывном поле."""
+    if not ANIMATOR_AVAILABLE:
+        return False
+    try:
+        mode = _af_brightness_mode(viewer)
+        if mode == BRIGHTNESS_MODE_NONE:
+            return False
+        _af_ensure_frame_loop(viewer)
+        return True
+    except Exception:
+        return False
+
+
+# ---------- 0.18.0: «Мельница» -- движок умной прокрутки ----------
+
+# Терминология владельца: «активной строки» здесь НЕТ. Есть СТРОКА В ФОКУСЕ
+# (ближайшая к экрану по глубине) и ПРЕДПОЛОЖИТЕЛЬНАЯ ОБЛАСТЬ ЧТЕНИЯ (зона
+# экрана, где фокус). Движок живёт ТОЛЬКО на несинхронизированной лирике:
+# для неё это метод по умолчанию и единственный; synced-стили на такие экраны
+# не действуют. Источник движения -- профиль фокуса (start/end-окна строк +
+# min_sound от LFy PredictLite через reg.pseudo_focus_profile_provider).
+
+WHEEL_MODE_MILL = 0    # пропорции сохранены, масштаб по глубине
+WHEEL_MODE_BARREL = 1  # + искажение пропорций (вертикальное сжатие)
+WHEEL_MODE_FLAT = 2    # без трансформа колеса, движение по профилю
+WHEEL_MODE_LABELS = ["Мельница (пропорции)", "Бочка (искажение)", "Плоско"]
+DEFAULT_WHEEL_MODE = WHEEL_MODE_MILL
+# «Размер мельницы/бочки» -- ключевой параметр владельца: радиус колеса в % — cm:anim:0028
+DEFAULT_WHEEL_RADIUS_PCT = 150
+
+_WHEEL_TAU_SEC = 0.6        # P-контроллер скорости: desired_v = err / tau
+_WHEEL_THETA_MAX = 1.45     # ~83 градуса -- дальше проекция не идёт
+_WHEEL_SQUASH_MIN = 0.35    # пол вертикального сжатия «бочки»
+_WHEEL_DIM_MAX = 0.65       # глубина затемнения (по глубине z, не по экрану)
+_WHEEL_DIM_REACH = 1.2      # θ (рад), на котором затемнение выходит в пол
+_WHEEL_VIEW_DIST_R = 2.0    # дистанция взгляда в радиусах барабана (перспектива)
+# 0.18.5 (поле, «постоянно останавливается»): доля «равномерной» скорости, с — cm:anim:0029
+DEFAULT_WHEEL_DRIFT_PCT = 35
+# зазор между окнами меньше этого -- строки «слиплись»: весь проезд дистанции — cm:anim:0030
+_WHEEL_GAP_MIN_SEC = 0.15
+
+
+def _af_wheel_mode(viewer) -> int:
+    # 0.19.7: из снимка _af_cfg (раньше -- JNI-чтение настроек на каждый кадр)
+    try:
+        return int(_af_cfg(viewer)["w_mode"])
+    except Exception:
+        return DEFAULT_WHEEL_MODE
+
+
+def _af_wheel_radius_px(viewer, sh: float) -> float:
+    try:
+        pct = int(_af_cfg(viewer)["w_radius"])
+    except Exception:
+        pct = DEFAULT_WHEEL_RADIUS_PCT
+    return max(0.05, sh * pct / 100.0)
+
+
+def _af_wheel_governed(viewer) -> bool:
+    """Профиль фокуса для этого экрана есть (кэш 0.5 c -- provider валиден
+    и читает store, на каждый кадр его дёргать нельзя)."""
+    now = time.time()
+    c = getattr(viewer, "_af_wheel_gov", None)
+    if c is not None and now - c[0] < 0.5:
+        return c[1]
+    prof = None
+    try:
+        import sys as _sys
+        reg = _sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "pseudo_focus_profile_provider", None) if reg is not None else None
+        if fn is not None:
+            prof = fn(viewer)
+    except Exception:
+        prof = None
+    ok = isinstance(prof, dict)
+    viewer._af_wheel_gov = (now, ok)
+    if ok:
+        viewer._af_wheel_profile = prof
+    return ok
+
+
+def _af_wheel_anchors(viewer, prof: dict, ys: list):
+    """Якоря фокуса [(t0, t1, y)]: вокальные окна из профиля + B7 --
+    минимальное время фокуса строки (n_sounds x min_sound) + «правило 800 мс»
+    (0.19.0): минимум активности строки = max(LINE_MIN_ACTIVITY_SEC реестра,
+    ...), НО привилегия полного Predict (min_activity_sec в профиле) разрешает
+    короче 0.8 (правило мин. времени звука важнее). Монотонность обхода:
+    окна не перекрываются (перехлёст сжимается к следующему)."""
+    starts = prof.get("starts") or []
+    ends = prof.get("ends") or []
+    sounds = prof.get("sounds") or []
+    try:
+        min_sound = float(prof.get("min_sound"))
+    except Exception:
+        min_sound = 0.3
+    if not (0.05 <= min_sound <= 1.0):
+        min_sound = 0.3
+    # 0.19.0 «правило 800 мс»: авторитет расписания -- Predict (окна профиля — cm:anim:0031
+    min_activity = 0.8
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        v = getattr(reg, "line_min_activity_sec", None) if reg is not None else None
+        if v is not None and float(v) > 0:
+            min_activity = float(v)
+    except Exception:
+        pass
+    try:
+        ma_prof = float(prof.get("min_activity_sec"))
+        if 0.05 <= ma_prof <= min_activity:
+            min_activity = ma_prof  # привилегия полного Predict
+    except Exception:
+        pass
+    anchors = []
+    prev_t1 = None
+    for i, s_raw in enumerate(starts):
+        try:
+            s = float(s_raw)
+        except Exception:
+            continue  # мета/пауза/пустая -- не поёт, якоря нет
+        if i >= len(ys) or ys[i] is None:
+            continue
+        e = None
+        if i < len(ends):
+            try:
+                e = float(ends[i])
+            except Exception:
+                e = None
+        if e is None or e < s:
+            e = s
+        n_s = 0
+        if i < len(sounds):
+            try:
+                n_s = int(sounds[i])
+            except Exception:
+                n_s = 0
+        # B7: строка не проходит через фокус быстрее минимума звука;
+        # «правило 800 мс»: и быстрее минимума активности
+        t1 = max(e, s + n_s * min_sound, s + min_activity)
+        if prev_t1 is not None and s < prev_t1:
+            s = prev_t1
+            t1 = max(t1, s)
+        prev_t1 = t1
+        anchors.append((s, t1, ys[i]))
+    return anchors
+
+
+def _af_wheel_drift_share(viewer) -> float:
+    """Доля «равномерной» скорости, с которой цель дрейфует внутри окна
+    строки (настройка wheel_drift_pct, 0.18.5)."""
+    try:
+        pct = int(_af_cfg(viewer)["w_drift"])
+    except Exception:
+        pct = DEFAULT_WHEEL_DRIFT_PCT
+    return pct / 100.0
+
+
+def _af_wheel_focus_y(anchors, t: float, drift: float = 0.35):
+    """Позиция контента (px), которая должна стоять в области чтения в
+    момент t. 0.18.5 (поле, «постоянно останавливается»): цель дрейфует
+    НЕПРЕРЫВНО сквозь весь спан [s_k, s_k+1] -- внутри окна строки фокус
+    медленно уходит от центра (доля drift от равномерной скорости: строка
+    остаётся читаемой, барабан крутится), в зазоре добирает остаток
+    быстрее. Скорость цели не ноль нигде между якорями; до первого якоря
+    стоим на первой строке, после последнего окна -- на последней.
+    Слипшиеся окна (зазор < _WHEEL_GAP_MIN_SEC) проезжают дистанцию
+    целиком внутри окна, иначе зазору пришлось бы покрывать остаток
+    мгновенным рывком скорости."""
+    if not anchors:
+        return None
+    s0, e0, y0 = anchors[0]
+    if t <= s0:
+        return y0
+    d = min(1.0, max(0.0, float(drift)))
+    for k in range(len(anchors) - 1):
+        s, e, y = anchors[k]
+        ns, ne, ny = anchors[k + 1]
+        if s <= t < ns:
+            span = ns - s
+            # доля дистанции, проезжаемая за время окна: fw*drift держит
+            # скорость окна = drift x (равномерная скорость спана)
+            if ns - e < _WHEEL_GAP_MIN_SEC:
+                sig = 1.0
+            else:
+                sig = (e - s) / max(1e-6, span) * d
+            if t < e:
+                u = sig * (t - s) / max(1e-6, e - s)
+            else:
+                u = sig + (1.0 - sig) * (t - e) / (ns - e)
+            u = min(1.0, max(0.0, u))
+            return y + (ny - y) * u
+    return anchors[-1][2]
+
+
+# 0.19.7 (поле 17.10, «фризит при прокрутке»): геометрия строк меняется только
+# на layout, а читалась 5 JNI на строку каждый кадр. Снимок пересобирается,
+# когда меняется размер контейнера строк (перенос текста, смена шрифта,
+# поворот) или раз в этот срок -- страховка от раскладки без смены размера.
+_AF_WHEEL_GEO_TTL_SEC = 0.5
+
+
+def _af_wheel_geometry(viewer, rows) -> Optional[dict]:
+    """Снимок геометрии строк: центр по Y в координатах контейнера (без
+    паддинга скролла -- он читается каждый кадр), высота, ширина, attach.
+    Один проход 4N JNI на пересборку вместо 5N на каждый кадр."""
+    now = time.time()
+    sig = None
+    try:
+        cont = getattr(viewer, "lines_container", None)
+        if cont is not None:
+            sig = (int(cont.getHeight()), int(cont.getWidth()))
+    except Exception:
+        sig = None
+    g = getattr(viewer, "_af_wheel_geo", None)
+    if (isinstance(g, dict) and g["rows"] is rows and g["n"] == len(rows)
+            and sig is not None and g["sig"] == sig
+            and now - g["t"] < _AF_WHEEL_GEO_TTL_SEC):
+        return g
+    yc: list = []
+    hs: list = []
+    ws: list = []
+    for row in rows:
+        try:
+            if not row.isAttachedToWindow():
+                yc.append(None)
+                hs.append(0.0)
+                ws.append(0.0)
+                continue
+            h = float(row.getHeight())
+            yc.append(float(row.getTop()) + h * 0.5)
+            hs.append(h)
+        except Exception:
+            yc.append(None)
+            hs.append(0.0)
+            ws.append(0.0)
+            continue
+        try:
+            # ширина нужна только ключу пивота -- её сбой геометрию не роняет
+            ws.append(float(row.getWidth()))
+        except Exception:
+            ws.append(0.0)
+    ver = (g["ver"] + 1) if isinstance(g, dict) else 1
+    g = {"rows": rows, "n": len(rows), "sig": sig, "t": now, "ver": ver,
+         "yc": yc, "h": hs, "w": ws}
+    viewer._af_wheel_geo = g
+    return g
+
+
+def _af_wheel_anchors_cached(viewer, prof: dict, geo: dict, pt: float):
+    """Якоря зависят от профиля, геометрии и паддинга -- пересчёт только при
+    их смене (раньше O(N) Python + чтение реестра на каждый кадр)."""
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        ma = getattr(reg, "line_min_activity_sec", None) if reg is not None else None
+    except Exception:
+        ma = None
+    c = getattr(viewer, "_af_wheel_anch", None)
+    if (c is not None and c[0] is prof and c[1] == geo["ver"] and c[2] == pt
+            and c[3] == ma):
+        return c[4]
+    ys = [None if y is None else pt + y for y in geo["yc"]]
+    anchors = _af_wheel_anchors(viewer, prof, ys)
+    viewer._af_wheel_anch = (prof, geo["ver"], pt, ma, anchors)
+    return anchors
+
+
+def _af_wheel_tick(viewer, p_eff: float) -> None:
+    """Кадровый тик мельницы: движение вьюпорта (интегратор с ограниченным
+    ускорением -- телепортов и реверса НЕТ, B1) + трансформ колеса
+    (масштаб/сдвиг/подсветка по глубине). Плоский режим -- движение без
+    трансформа. Ручная свободная прокрутка движение не воюет: интегратор
+    ждёт, трансформ продолжает работать (колесо крутится пальцем).
+    0.19.7: геометрия/якоря/настройки из снимков, трансформ пишется только
+    строкам в окне прокрутки (см. _af_wheel_transforms)."""
+    scroll = getattr(viewer, "scroll", None)
+    rows = getattr(viewer, "line_rows", None)
+    if scroll is None or not rows:
+        return
+    try:
+        if getattr(viewer, "has_synced", False):
+            _af_wheel_reset(viewer)
+            return
+        if not _af_wheel_governed(viewer):
+            _af_wheel_reset(viewer)
+            return
+    except Exception:
+        return
+    prof = getattr(viewer, "_af_wheel_profile", None)
+    if not isinstance(prof, dict):
+        return
+    try:
+        sh = float(scroll.getHeight())
+    except Exception:
+        sh = 0.0
+    if sh <= 0:
+        return
+    try:
+        pt = float(scroll.getPaddingTop())
+    except Exception:
+        pt = 0.0
+    cy = sh / 2.0
+    R = _af_wheel_radius_px(viewer, sh)
+    mode = _af_wheel_mode(viewer)
+
+    geo = _af_wheel_geometry(viewer, rows)
+    if geo is None:
+        return
+    anchors = _af_wheel_anchors_cached(viewer, prof, geo, pt)
+    if not anchors:
+        _af_wheel_reset(viewer)
+        return
+
+    try:
+        y_cur = int(scroll.getScrollY())
+    except Exception:
+        y_cur = 0
+    # --- движение ---
+    if not _af_free_scroll_active(viewer):
+        # 0.18.1 ХОТФИКС (поле, «OverDrive»): p_eff -- УЖЕ СЕКУНДЫ — cm:anim:0032
+        try:
+            p_wheel = _af_morph_progress(viewer, float(p_eff))
+        except Exception:
+            p_wheel = float(p_eff)
+        y_focus = _af_wheel_focus_y(anchors, max(0.0, p_wheel),
+                                    _af_wheel_drift_share(viewer))
+        if y_focus is not None:
+            now = time.time()
+            st = getattr(viewer, "_af_wheel", None)
+            if not isinstance(st, dict):
+                st = {"v": 0.0, "t": now}
+            viewer._af_wheel = st
+            dt = max(0.001, min(0.1, now - float(st.get("t", now))))
+            st["t"] = now
+            target = int(y_focus - cy)
+            err = target - y_cur
+            v = float(st.get("v", 0.0))
+            if err > 1:
+                # ускорение ограничено, скорость тоже -- доезд без рывков;
+                # большой err догоняем за ~1 с (максимум err px/с)
+                desired = min(err / _WHEEL_TAU_SEC, max(sh * 0.9, float(err)))
+                a_max = max(sh * 2.0, desired / 0.5)
+                dv = max(-a_max * dt, min(a_max * dt, desired - v))
+                v = max(0.0, v + dv)
+            else:
+                # у цели -- замираем; уехали вперёд (err < 0) -- гасим
+                # скорость до нуля и ЖДЁМ: реверс запрещён (B1)
+                v = max(0.0, v - max(sh * 4.0, abs(v) / 0.3) * dt)
+                if err < -1:
+                    v = 0.0
+            st["v"] = v
+            step = v * dt
+            if v > 0.0 and step < 1.0:
+                step = 1.0  # scrollY целочисленный: гарантированный хвост
+            if step >= 1.0:
+                y_new = min(y_cur + int(step), max(y_cur, target))
+                if y_new > y_cur:
+                    try:
+                        scroll.scrollTo(0, y_new)
+                        y_cur = y_new
+                    except Exception:
+                        pass
+
+    # --- трансформ колеса + подсветка фокуса ---
+    _af_wheel_transforms(viewer, rows, geo, y_cur, pt, mode, R, cy, sh)
+
+
+def _af_wheel_pivot(viewer, row, i: int, geo: dict) -> None:
+    """Пивот базы зависит только от размера строки и её выравнивания --
+    пишется при их смене, а не при каждом сдвиге трансформа (0.19.7: был
+    вызов на строку за кадр, внутри -- чтение настройки и O(N)-резолв
+    дуэта MoreVoices)."""
+    try:
+        cfg_key = _af_cfg(viewer).get("pivot_key")
+    except Exception:
+        cfg_key = None
+    key = (geo["w"][i], geo["h"][i], cfg_key)
+    voices = getattr(viewer, "_line_voice", None)
+    pc = getattr(viewer, "_af_wheel_pivot", None)
+    if not isinstance(pc, dict):
+        pc = {}
+        viewer._af_wheel_pivot = pc
+    old = pc.get(i)
+    if old is not None and old[0] == key and old[1] is voices:
+        return
+    pc[i] = (key, voices)
+    try:
+        try:
+            viewer._apply_scale_pivot(row, i)
+        except TypeError:
+            viewer._apply_scale_pivot(row)
+    except Exception:
+        pass
+
+
+def _af_wheel_transforms(viewer, rows, geo: dict, y_cur: int, pt: float, mode: int,
+                         R: float, cy: float, sh: float) -> None:
+    """3D-симуляция барабана (0.18.3, «по буферу глубины» -- требование
+    владельца). Ось барабана ГОРИЗОНТАЛЬНА (вдоль строк); строки лежат НА
+    ЕГО ПОВЕРХНОСТИ, каждая параллельна оси. Строка на угле θ от фронтальной
+    точки (θ = d/R, d -- линейная дистанция центра строки от области чтения):
+      y3d = R·sin(θ)          -- высота на поверхности барабана
+      z   = R·(1−cos θ)       -- ГЛУБИНА (за фронтальной плоскостью)
+      s   = D/(D+z)           -- перспективный масштаб, D = k·R (дистанция
+                                 взгляда; k = _WHEEL_VIEW_DIST_R)
+      y'  = y3d·s             -- проецированная вертикаль (перспективное
+                                 деление по глубине: у фронта линейно, к
+                                 краям сгущается)
+    МЕЛЬНИЦА: пропорции сохранены (sx = sy = s), сдвига по X НЕТ (строка
+    параллельна оси -- горизонтально не движется). БОЧКА: та же проекция +
+    искажение пропорций поверхности sy = s·cos θ (ширина сохраняется, высота
+    спадает -- поверхность уходит от зрителя). Затемнение -- ПО ГЛУБИНЕ
+    (чем глубже строка, тем темнее), не по экранной дистанции.
+    0.19.7 (перф): строка, которая вне окна прокрутки и по новому, и по уже
+    записанному трансформу, не трогается -- её пиксели не видны ни сейчас,
+    ни после записи. Запас окна = высота строки + удвоенный сдвиг scrollY
+    за кадр (флинг доезжает в draw-проходе ПОСЛЕ тика). tx у барабана
+    всегда 0 -- пишется только при смене."""
+    cache = getattr(viewer, "_af_wheel_vis", None)
+    if not isinstance(cache, dict) or getattr(viewer, "_af_wheel_vis_rows", None) is not rows:
+        # новый экран (список строк пересобран) -- записанное принадлежало
+        # старым View: кэш по индексу больше не описывает состояние строк
+        cache = {}
+        viewer._af_wheel_pivot = None
+        viewer._af_wheel_vis_rows = rows
+    viewer._af_wheel_vis = cache
+    y_prev = getattr(viewer, "_af_wheel_y_prev", None)
+    viewer._af_wheel_y_prev = y_cur
+    dy = abs(y_cur - y_prev) if isinstance(y_prev, int) else 0
+    half = sh / 2.0
+    yc_l = geo["yc"]
+    h_l = geo["h"]
+    for i, row in enumerate(rows):
+        yc = yc_l[i] if i < len(yc_l) else None
+        if yc is None or row is None:
+            continue
+        y = pt + yc - y_cur
+        # 0.18.4: мета-строка («Название + Автор», база 0.26.0+) вне барабана: — cm:anim:0033
+        if _af_is_meta_index(viewer, i):
+            if cache.pop(i, None) is not None:
+                try:
+                    row.setScaleX(1.0)
+                    row.setScaleY(1.0)
+                    row.setAlpha(1.0)
+                    row.setTranslationY(0.0)
+                    row.setTranslationX(0.0)
+                except Exception:
+                    pass
+            continue
+        d = y - cy
+        theta_s = d / R
+        if theta_s > _WHEEL_THETA_MAX:
+            theta_s = _WHEEL_THETA_MAX
+        elif theta_s < -_WHEEL_THETA_MAX:
+            theta_s = -_WHEEL_THETA_MAX
+        sin_t = math.sin(theta_s)
+        cos_t = math.cos(theta_s)
+        # глубина и перспектива (cos чётен -- знак θ не влияет на s/z)
+        s = _WHEEL_VIEW_DIST_R / (_WHEEL_VIEW_DIST_R + 1.0 - cos_t)
+        ty = R * sin_t * s - d          # проецированная вертикаль минус линейная
+        tx = 0.0                        # строка параллельна оси -- по X не едет
+        if mode == WHEEL_MODE_MILL:
+            sx = sy = s
+        elif mode == WHEEL_MODE_BARREL:
+            sx = s
+            sy = max(_WHEEL_SQUASH_MIN, s * cos_t)
+        else:
+            sx = sy = 1.0
+            ty = 0.0
+        # затемнение по глубине: (1−cos θ) монотонен по θ
+        u_dim = min(1.0, abs(theta_s) / _WHEEL_DIM_REACH)
+        alpha = 1.0 - _WHEEL_DIM_MAX * u_dim
+        old = cache.get(i)
+        h = h_l[i]
+        reach = half + h * 0.5 * max(1.0, sy) + h + 2.0 * dy
+        if old is not None and abs(d + ty) >= reach:
+            # новая позиция вне окна; старая (записанная) -- тоже?
+            if abs(d + old[5]) >= half + h * 0.5 * max(1.0, old[6]) + h + 2.0 * dy:
+                continue
+        key = (round(sx, 3), round(sy, 3), int(ty), int(tx), round(alpha, 2))
+        if old is not None and old[:5] == key:
+            continue
+        _af_wheel_pivot(viewer, row, i, geo)
+        try:
+            row.setScaleX(sx)
+            row.setScaleY(sy)
+            row.setTranslationY(ty)
+            if old is None or old[3] != key[3]:
+                row.setTranslationX(tx)
+            row.setAlpha(alpha)
+        except Exception:
+            continue
+        cache[i] = key + (ty, sy)
+    viewer._af_wheel_applied = True
+
+
+def _af_wheel_reset(viewer) -> None:
+    """Сброс трансформов, когда движок не управляет экраном (нет профиля,
+    synced-текст, экран перестроен). Однократно -- по флагу."""
+    if not getattr(viewer, "_af_wheel_applied", False):
+        return
+    for row in (getattr(viewer, "line_rows", None) or ()):
+        try:
+            row.setScaleX(1.0)
+            row.setScaleY(1.0)
+            row.setTranslationY(0.0)
+            row.setTranslationX(0.0)
+            row.setAlpha(1.0)
+        except Exception:
+            continue
+    viewer._af_wheel_applied = False
+    viewer._af_wheel_vis = {}
+    viewer._af_wheel = None
+    viewer._af_wheel_geo = None
+    viewer._af_wheel_anch = None
+    viewer._af_wheel_pivot = None
+    viewer._af_wheel_y_prev = None
+    viewer._af_wheel_vis_rows = None
+
+
+def pseudo_engine_attach(viewer) -> None:
+    """Слот реестра (база 0.26.8+, UI-поток, после сборки несинхронизированного
+    экрана): старт кадрового цикла мельницы. Небросковый, идемпотентный."""
+    try:
+        if viewer is None:
+            return
+        viewer._af_wheel_attach_ts = time.time()
+        _af_ensure_frame_loop(viewer)
+    except Exception:
+        pass
+
+
+def pseudo_engine_active(viewer) -> bool:
+    """Слот реестра (база 0.26.8+): мельница ведёт этот экран (нужна базе
+    для паддингов центрирования на plain-пути)."""
+    try:
+        if viewer is None or getattr(viewer, "has_synced", False):
+            return False
+        return _af_wheel_governed(viewer)
+    except Exception:
+        return False
+
+
+def _af_scroll_strategy(viewer, target: int) -> bool:
+    """Прокрутка к пикселю target (вызов базы).
+    0=Кинетический (импульс): ObjectAnimator с DecelerateInterpolator (как с
+      релиза, не тронут).
+    1=Морф (единое окно): скролл ведёт кадровый цикл AF по общему окну
+      границы; обычно окно уже открыто проактивно вместе с отступами, и
+      вызов базы лишь уточняет цель мягким сегментом.
+    2=Без прокрутки (диагностика): глотает ВСЕ авто-таргеты базы.
+    (0.18.0: стиль 3 «Псевдо-синх» удалён -- несинхронизированную лирику
+    ведёт отдельный движок «мельницы», _af_wheel_tick, минуя этот слот.)"""
+    if _af_scroll_style(viewer) == SCROLL_STYLE_NONE:
+        try:
+            if viewer.scroll_animator is not None:
+                viewer.scroll_animator.cancel()
+                viewer.scroll_animator = None
+        except Exception:
+            pass
+        viewer._af_morph_scroll = None
+        return True
+    # 0.17.1: скраб Gestures с единым масштабом -- авто-таргеты базы НЕ — cm:anim:0034
+    if _af_scrub_active(viewer):
+        try:
+            viewer._af_morph_scroll = None
+        except Exception:
+            pass
+        return False
+    if not ANIMATOR_AVAILABLE:
+        return False
+    try:
+        # 0.14.11: свободная прокрутка базы -- авто-таргеты глотаются
+        if _af_free_scroll_active(viewer):
+            try:
+                if viewer.scroll_animator is not None:
+                    viewer.scroll_animator.cancel()
+                    viewer.scroll_animator = None
+            except Exception:
+                pass
+            viewer._af_morph_scroll = None
+            return True
+        style = _af_scroll_style(viewer)
+        try:
+            # 0.19.3: scroll_strategy зовётся на каждом тике базы (20 Гц) -- — cm:anim:0035
+            p = _af_morph_progress(viewer, _af_progress(viewer))
+        except Exception:
+            p = 0.0
+
+        # 1. Кинетический стиль (дефолт)
+        if style == SCROLL_STYLE_KINETIC:
+            try:
+                if viewer.scroll_animator is not None:
+                    viewer.scroll_animator.cancel()
+                    viewer.scroll_animator = None
+            except Exception:
+                pass
+            viewer._af_morph_scroll = None
+            cur = int(viewer.scroll.getScrollY())
+            if cur == int(target):
+                return True
+            dur = _af_slide_duration_ms(viewer)
+            factor = _af_scroll_decelerate_factor(viewer)
+            a = ObjectAnimator.ofInt(viewer.scroll, "scrollY", cur, int(target))
+            a.setDuration(dur)
+            a.setInterpolator(DecelerateInterpolator(factor))
+            a.start()
+            viewer.scroll_animator = a
+            _af_ensure_frame_loop(viewer)
+            return True
+
+        # (0.18.0: стиль 3 «Псевдо-синх» удалён -- несинхронизированная — cm:anim:0036
+        try:
+            if viewer.scroll_animator is not None:
+                viewer.scroll_animator.cancel()
+                viewer.scroll_animator = None
+        except Exception:
+            pass
+        pend = getattr(viewer, "_af_morph_scroll", None)
+        if pend is not None and p < _af_scroll_end(pend):
+            _af_scroll_retarget(viewer, pend, int(target), p)
+            _af_ensure_frame_loop(viewer)
+            return True
+        w = _af_scroll_catchup_window(viewer, p)
+        _af_scroll_open(viewer, int(target), p, w[0], w[1])
+        _af_ensure_frame_loop(viewer)
+        return True
+    except Exception as e:
+        try:
+            viewer._dbg("scroll", "scroll_strategy failed, fallback to kinetic: " + str(e))
+        except Exception:
+            pass
+        try:
+            cur = viewer.scroll.getScrollY()
+            dur = _af_slide_duration_ms(viewer)
+            a = ObjectAnimator.ofInt(viewer.scroll, "scrollY", cur, int(target))
+            a.setDuration(dur)
+            a.setInterpolator(DecelerateInterpolator(_af_scroll_decelerate_factor(viewer)))
+            a.start()
+            viewer.scroll_animator = a
+            return True
+        except Exception:
+            return False
+
+
+def _af_create_settings_items():
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    items = []
+
+    items.extend([
+        Divider(),
+        Header(text="Изменение яркости строки (свип-эффект)"),
+    ])
+
+    if SELECTOR_AVAILABLE:
+        items.append(Selector(
+            key="brightness_mode",
+            text="Режим изменения яркости",
+            default=DEFAULT_BRIGHTNESS_MODE,
+            items=BRIGHTNESS_MODE_LABELS,
+            icon="msg_speed",
+        ))
+    else:
+        items.append(Input(
+            key="brightness_mode",
+            text="Режим яркости (0-2)",
+            default=str(DEFAULT_BRIGHTNESS_MODE),
+            subtext="0=Плавное изменение, 1=Свип (посимвольная подсветка), 2=Без анимации.",
+            icon="msg_speed",
+        ))
+
+    items.append(Text(
+        text="Режим «Свип» требует отдельно установленного и загруженного аддона LFy_OnlySweep — "
+             "его собственные настройки появятся отдельным блоком на этом экране, если он есть. "
+             "Без него «Свип» откатывается на мгновенную смену цвета.",
+        icon="msg_info",
+    ))
+
+    items.extend([
+        Divider(),
+        Header(text="Единая анимация (морф)"),
+    ])
+    if SELECTOR_AVAILABLE:
+        items.append(Selector(
+            key="af_morph_anchor",
+            text="Якорь морфа",
+            default=DEFAULT_MORPH_ANCHOR,
+            items=MORPH_ANCHOR_LABELS,
+            icon="msg_timer",
+        ))
+    else:
+        items.append(Input(
+            key="af_morph_anchor",
+            text="Якорь морфа (0-1)",
+            default=str(DEFAULT_MORPH_ANCHOR),
+            subtext="0=Центр строки (непрерывно через границу, смена — точка пиковой скорости), "
+                    "1=Начало строки (переход стартует в момент смены тайминга, ожидание — после).",
+            icon="msg_timer",
+        ))
+    items.append(Text(
+        text="Масштаб, непрозрачность и отступы едут ОДНОЙ непрерывной кривой. "
+             "«Центр строки»: в момент активации строка на полпути и движется быстрее всего, "
+             "смена строки — не событие. «Начало строки»: переход начинается ровно в момент "
+             "смены тайминга быстрым въездом и длится (100−X)% строки, ожидание — после "
+             "анимации; смещение синхронизации здесь влияет сильнее всего.",
+        icon="msg_info",
+    ))
+    items.append(Input(
+        key="af_asymmetric_hold_pct",
+        text="Ожидание в полной фазе (%)",
+        default=str(DEFAULT_MORPH_HOLD_PCT),
+        subtext="0–90% ОТ ПОЛНОГО ВРЕМЕНИ СТРОКИ. «Центр»: пауза в середине строки. "
+                "«Начало»: ожидание после завершения анимации входа.",
+        icon="msg_timer",
+    ))
+
+    # 0.19.12: «дыхание» глифа pause-строки ведёт AF во всех режимах яркости;
+    # секция переехала с базы (0.27.53); ключи -- ХРАНИЛИЩА БАЗЫ, значения
+    # полей сохраняются.
+    items.extend([
+        Divider(),
+        Header(text="Глиф паузы (♪)"),
+    ])
+    items.append(Input(
+        key="pause_glyph_lit_ms",
+        text="Загорание глифа, мс",
+        default=str(DEFAULT_PAUSE_GLYPH_LIT_MS),
+        subtext=("0 = авто (синхронно со свипом: доля интервала строки, "
+                 "управляется «Стартом затухающего хвоста» в настройках "
+                 "LFy OnlySweep) или 60–8000 мс вручную. Кривая — ниже."),
+        icon="msg_timer",
+    ))
+    items.append(Input(
+        key="pause_glyph_dim_ms",
+        text="Угасание глифа, мс",
+        default=str(DEFAULT_PAUSE_GLYPH_DIM_MS),
+        subtext=("0 = авто (то же окно, что у зажигания: хвост от «Старта "
+                 "затухающего хвоста» до конца интервала строки) или "
+                 "60–8000 мс вручную. Действует и на гашение при уходе строки."),
+        icon="msg_timer",
+    ))
+    if SELECTOR_AVAILABLE:
+        items.append(Selector(
+            key="pause_glyph_lit_curve",
+            text="Кривая загорания",
+            default=DEFAULT_PAUSE_GLYPH_LIT_CURVE,
+            items=PAUSE_GLYPH_CURVE_LABELS,
+            icon="msg_speed",
+        ))
+        items.append(Selector(
+            key="pause_glyph_dim_curve",
+            text="Кривая угасания",
+            default=DEFAULT_PAUSE_GLYPH_DIM_CURVE,
+            items=PAUSE_GLYPH_CURVE_LABELS,
+            icon="msg_speed",
+        ))
+    else:
+        items.append(Input(
+            key="pause_glyph_lit_curve",
+            text="Кривая загорания (0-3)",
+            default=str(DEFAULT_PAUSE_GLYPH_LIT_CURVE),
+            subtext="0=свип (сглаженная), 1=линейная, 2=разгон, 3=затухание.",
+            icon="msg_speed",
+        ))
+        items.append(Input(
+            key="pause_glyph_dim_curve",
+            text="Кривая угасания (0-3)",
+            default=str(DEFAULT_PAUSE_GLYPH_DIM_CURVE),
+            subtext="0=свип (сглаженная), 1=линейная, 2=разгон, 3=затухание.",
+            icon="msg_speed",
+        ))
+    items.append(Text(
+        text="Таймлайн глифа ведёт AnimFeatures во всех режимах яркости: "
+             "разгорелся → держится → плавно гаснет в хвосте интервала "
+             "строки. Раньше ползунки жили на странице LyricFy — их "
+             "значения сохранились.",
+        icon="msg_info",
+    ))
+
+    items.extend([
+        Divider(),
+        Header(text="Токенизация"),
+    ])
+    items.append(Switch(
+        key="word_fade_enabled",
+        text="Токенизация (анимация по словам)",
+        default=DEFAULT_WORD_FADE_ENABLED,
+        subtext="Анимация идёт по токенам (словам), а не по строкам. «Плавное "
+                "изменение»: слово плавно проявляется от своей метки до "
+                "следующей. «Свип»: свип следует за таймингами слов. "
+                "«Без анимации»: не действует. Требует LyricFy 0.25.6+.",
+        icon="msg_speed",
+    ))
+    items.append(Switch(
+        key="word_char_ramp_enabled",
+        text="Посимвольный разгон токена",
+        default=DEFAULT_WORD_CHAR_RAMP,
+        subtext="Внутри токена символы загораются цепочкой слева направо, "
+                "окна соседних символов перекрываются (плавная волна, а не "
+                "мгновенная очередь). Только для «Плавного изменения» при "
+                "включённой токенизации. Требует LyricFy 0.25.10+, иначе "
+                "токен горит равномерно.",
+        icon="msg_speed",
+    ))
+    items.append(Input(
+        key="word_char_ramp_pct",
+        text="Проявление символа (% времени токена)",
+        default=str(DEFAULT_WORD_CHAR_RAMP_PCT),
+        subtext="5–100%. За какую долю окна токена загорается каждый символ; "
+                "остаток уходит на сдвиг цепочки. Больше — мягче и "
+                "перекрытие сильнее (100 — весь токен разом), меньше — "
+                "цепочка резче.",
+        icon="msg_timer",
+    ))
+    items.append(Input(
+        key="fade_out_duration_ms",
+        text="Затухание на стыке строк (мс)",
+        default=str(DEFAULT_FADE_OUT_MS),
+        subtext="100–2000 мс. «Плавное изменение»: уход в неактивное состояние "
+                "начинается по окончании вокала строки (в том числе при "
+                "паузе) и длится указанное время. Свип использует обратный "
+                "свип.",
+        icon="msg_timer",
+    ))
+
+    items.extend([
+        Divider(),
+        Header(text="Смещение синхронизации анимаций"),
+        Text(
+            text="Сдвигает ось времени ТОЛЬКО анимаций (поля морфа), не трогая пословные метки "
+                 "и подсветку слов. «Поверх базового» прибавляет смещение к смещению LyricFy, "
+                 "«Вместо базового» заменяет его для анимаций.",
+            icon="msg_info",
+        ),
+    ])
+    if SELECTOR_AVAILABLE:
+        items.append(Selector(
+            key="af_sync_offset_mode",
+            text="Режим смещения анимаций",
+            default=DEFAULT_MORPH_SYNC_OFFSET_MODE,
+            items=MORPH_SYNC_OFFSET_MODE_LABELS,
+            icon="msg_timer",
+        ))
+    else:
+        items.append(Input(
+            key="af_sync_offset_mode",
+            text="Режим смещения (0-2)",
+            default=str(DEFAULT_MORPH_SYNC_OFFSET_MODE),
+            subtext="0=Выкл, 1=Поверх базового (overlay), 2=Вместо базового (replace).",
+            icon="msg_timer",
+        ))
+    items.append(Input(
+        key="af_sync_offset_value",
+        text="Смещение времени анимаций (с)",
+        default=str(DEFAULT_MORPH_SYNC_OFFSET_VALUE),
+        subtext="−5.0…+5.0 с. Положительное — анимации спешат (переключают строки раньше), "
+                "отрицательное — запаздывают. На подсветку и смену строк LyricFy НЕ влияет.",
+        icon="msg_timer",
+    ))
+
+    items.extend([
+        Divider(),
+        Header(text="Единое окно перехода и прокрутка"),
+    ])
+    items.append(Text(
+        text="Масштаб, прозрачность и отступы едут В ОДНОМ окне и по ОДНОЙ кривой: длительность "
+             "перехода задаётся «Ожиданием в полной фазе» — чем меньше ожидание, тем длиннее "
+             "переход. Кинетическая прокрутка живёт по своему времени скольжения; отступы под "
+             "неё подстраиваются сами.",
+        icon="msg_info",
+    ))
+    if SELECTOR_AVAILABLE:
+        items.append(Selector(
+            key="af_scroll_style",
+            text="Стиль прокрутки (синхронизированная лирика)",
+            default=DEFAULT_SCROLL_STYLE,
+            items=SCROLL_STYLE_LABELS,
+            icon="msg_timer",
+        ))
+        items.append(Selector(
+            key="wheel_mode",
+            text="Умная прокрутка без таймингов: визуал",
+            default=DEFAULT_WHEEL_MODE,
+            items=WHEEL_MODE_LABELS,
+            icon="msg_timer",
+        ))
+        items.append(Selector(
+            key="scroll_curve_mode",
+            text="Кривая анимации (масштаб/прозрачность/отступы/морф-скролл; кроме свипа и кинетики)",
+            default=DEFAULT_SCROLL_CURVE_MODE,
+            items=SCROLL_CURVE_LABELS,
+            icon="msg_speed",
+        ))
+    else:
+        items.append(Input(
+            key="af_scroll_style",
+            text="Стиль прокрутки (0-2)",
+            default=str(DEFAULT_SCROLL_STYLE),
+            subtext="0=кинетический, 1=морф (единое окно), 2=без прокрутки (диагностика).",
+            icon="msg_timer",
+        ))
+        items.append(Input(
+            key="wheel_mode",
+            text="Визуал умной прокрутки (0-2)",
+            default=str(DEFAULT_WHEEL_MODE),
+            subtext="0=мельница (пропорции), 1=бочка (искажение), 2=плоско. "
+                    "Для несинхронизированной лирики.",
+            icon="msg_timer",
+        ))
+        items.append(Input(
+            key="scroll_curve_mode",
+            text="Кривая анимации (0-6)",
+            default=str(DEFAULT_SCROLL_CURVE_MODE),
+            subtext="0=Линейная, 1=Синус (плавно), 2=Smoothstep, 3=Квадратичная, "
+                    "4=Кубическая, 5=Квартическая, 6=Циркулярная (резче всех). "
+                    "Общая для масштаба, прозрачности, отступов и морф-скролла; свип и кинетика не читают.",
+            icon="msg_speed",
+        ))
+    items.extend([
+        Input(
+            key="slide_duration_ms_raw",
+            text="Время скольжения прокрутки (мс)",
+            default=str(SLIDE_DURATION_CHOICES_MS[DEFAULT_SLIDE_DURATION_INDEX]),
+            subtext="300–4000 мс. Только для кинетического стиля: резкий разгон в начале, "
+                    "затем долгий плавный докат.",
+            icon="msg_timer",
+        ),
+        Input(
+            key="scroll_decelerate_factor",
+            text="Резкость замедления прокрутки",
+            default=str(SCROLL_DECELERATE_FACTOR),
+            subtext="0.5–5.0. Только для кинетического стиля.",
+            icon="msg_timer",
+        ),
+    ])
+    items.append(Input(
+        key="scroll_offset_sec",
+        text="Смещение времени прокрутки (с)",
+        default="0.0",
+        subtext="−5.0…+5.0 с. Базовое смещение времени прокрутки: положительное — прокрутка "
+                "начинается раньше границы строки. Рекомендуется 0.",
+        icon="msg_timer",
+    ))
+    items.append(Input(
+        key="wheel_radius_pct",
+        text="Размер мельницы, % высоты экрана",
+        default=str(DEFAULT_WHEEL_RADIUS_PCT),
+        subtext="50–800. Радиус колеса умной прокрутки: меньше — сильнее спад масштаба "
+                "и больше строк по краям; больше — колесо «плосче». Ключевой параметр "
+                "мельницы/бочки (плоский режим не читает).",
+        icon="msg_timer",
+    ))
+    items.append(Input(
+        key="wheel_drift_pct",
+        text="Дрейф колеса во время строки, %",
+        default=str(DEFAULT_WHEEL_DRIFT_PCT),
+        subtext="5–100. Доля скорости, с которой колесо крутится, пока строка поёт: "
+                "мало — почти замирает у центра и едет рывками между строк; 35 — "
+                "медленный непрерывный дрейф (рекомендуется); 100 — равномерный "
+                "конвейер без перемены скорости. Плоский режим тоже читает.",
+        icon="msg_speed",
+    ))
+    return items
+
+
+# ---------- Plugin lifecycle ----------
+
+class Plugin(BasePlugin):
+    def on_plugin_load(self) -> None:
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        # 0.19.10: выгрузка гасит кадровый цикл и владение глифом на ЖИВОМ
+        # экране (reg.get_active_viewer). Раньше INFINITE-аниматор продолжал
+        # тикать после выгрузки: глиф оставался «owned» (зеркало базы молчит),
+        # при перезагрузке аддона стартовал второй цикл (аудит 08.11, P2;
+        # PIT-15). release сам догасивает drawable (канал 0.19.8).
+        import sys
+        try:
+            reg = sys.modules.get('_lyricfy_registry')
+            get_v = getattr(reg, "get_active_viewer", None)
+            viewer = get_v() if callable(get_v) else None
+        except Exception:
+            viewer = None
+        if viewer is not None:
+            try:
+                idx = getattr(viewer, "_af_glyph_idx", None)
+                if idx is not None:
+                    _af_glyph_release(viewer, int(idx))
+            except Exception as e:
+                self.log("unload: glyph release failed: " + str(e))
+            try:
+                viewer._af_glyph_idx = None
+            except Exception:
+                pass
+            _af_stop_frame_loop(viewer)
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        import sys, types
+        if '_lyricfy_registry' not in sys.modules:
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy AnimFeatures: registry API_VERSION={} is not 1.0 -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+
+        reg.line_transition_strategy = _af_line_transition_strategy
+        reg.scroll_strategy = _af_scroll_strategy
+        reg.cancel_line_transition = _af_cancel_line_transition
+        reg.pre_transition_strategy = _af_pre_transition_strategy
+        reg.line_spacing_transition = _af_line_spacing_transition
+        reg.line_disconnect_strategy = _af_line_disconnect_strategy
+        reg.word_fade_color_strategy = _af_word_fade_color_strategy
+        # 0.18.0: движок умной прокрутки («мельница»)
+        reg.pseudo_engine_attach = pseudo_engine_attach
+        reg.pseudo_engine_active = pseudo_engine_active
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _af_create_settings_items
+                       for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _af_create_settings_items,
+            })
+
+        self.log("LFy AnimFeatures v{} registered with LyricFy registry (API_VERSION={})".format(__version__, reg.API_VERSION))
+
+    def _unregister_from_lyricfy(self) -> None:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "line_transition_strategy", None) is _af_line_transition_strategy:
+            reg.line_transition_strategy = None
+        if getattr(reg, "scroll_strategy", None) is _af_scroll_strategy:
+            reg.scroll_strategy = None
+        if getattr(reg, "cancel_line_transition", None) is _af_cancel_line_transition:
+            reg.cancel_line_transition = None
+        if getattr(reg, "pre_transition_strategy", None) is _af_pre_transition_strategy:
+            reg.pre_transition_strategy = None
+        if getattr(reg, "line_spacing_transition", None) is _af_line_spacing_transition:
+            reg.line_spacing_transition = None
+        if getattr(reg, "line_disconnect_strategy", None) is _af_line_disconnect_strategy:
+            reg.line_disconnect_strategy = None
+        if getattr(reg, "word_fade_color_strategy", None) is _af_word_fade_color_strategy:
+            reg.word_fade_color_strategy = None
+        if getattr(reg, "pseudo_engine_attach", None) is pseudo_engine_attach:
+            reg.pseudo_engine_attach = None
+        if getattr(reg, "pseudo_engine_active", None) is pseudo_engine_active:
+            reg.pseudo_engine_active = None
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _af_create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy AnimFeatures unregistered from LyricFy registry")
+
+    def create_settings(self) -> List[Any]:
+        if not SETTINGS_UI_AVAILABLE:
+            return []
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        found = reg is not None and getattr(reg, "line_transition_strategy", None) is _af_line_transition_strategy
+        status = "LyricFy найден, анимации активны." if found else \
+            "LyricFy не найден (не установлен или ещё не загрузился) -- анимации не применяются, " \
+            "база работает мгновенным snap."
+        items: List[Any] = [
+            Header(text="LFy AnimFeatures"),
+            Text(text=status, icon="msg_info"),
+            Text(text="Настройки анимаций -- в разделе настроек LyricFy.", icon="msg_info"),
+        ]
+        export_fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+        if export_fn is not None:
+            items.append(Divider())
+            items.append(Text(
+                text="Экспортировать debug-лог (буфер обмена)",
+                icon="msg_copy",
+                on_click=lambda view: self._on_export_debug_log_click(view, export_fn),
+            ))
+        return items
+
+    def _on_export_debug_log_click(self, view, export_fn) -> None:
+        try:
+            export_fn(view)
+        except Exception as e:
+            self.log("LFy AnimFeatures: export_debug_log failed: " + str(e))

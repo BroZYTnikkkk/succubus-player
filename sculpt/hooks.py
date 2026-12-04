@@ -7,7 +7,7 @@ from java import jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
-from .common import CHECKS, ID_OPEN_SETTINGS, RHYTHM_TAP, _dp, _log
+from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, RHYTHM_TAP, _dp, _log
 from . import link_stream, profiler
 from .music import local_path
 
@@ -772,7 +772,15 @@ class PlaylistHook(_Hook):
 
 
 class ModeHook(_Hook):
-    """MusicPlayerSheet.setMode(mode, animated): the queue is a tab now, so the tabs follow the mode."""
+    """MusicPlayerSheet.setMode(mode, animated): the queue is a tab now, so the tabs follow the mode. With a lyrics
+    module chosen (Settings -> Lyrics -> Экран текста), the lyrics mode opens that module's viewer instead."""
+
+    def before_hooked_method(self, param):
+        try:
+            if int(param.args[0]) == MODE_LYRICS and self.plugin.open_lyrics_module():
+                param.setResult(None)
+        except Exception as e:
+            self.fail(e)
 
     def after_hooked_method(self, param):
         try:

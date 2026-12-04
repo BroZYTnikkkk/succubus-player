@@ -1,0 +1,956 @@
+###################
+# LFy AutoSync — направление: генерация таймингов для НЕСИНХРОНИЗИРОВАННОГО текста
+# песни (обычный текст без LRC-таймкодов) на основе трека и самого текста.
+#
+# Отдельный плагин, подключается к базовому LyricFy ТОЛЬКО через shared-registry в
+# sys.modules['_lyricfy_registry'] (тот же механизм, что у LFy Anim Features) — не
+# импортирует LyricFy напрямую и не падает, если LyricFy не установлен или ещё не
+# загрузился.
+#
+# ЧЕСТНО ПРО ТЕКУЩЕЕ СОСТОЯНИЕ (важно прочитать перед тем как строить сверху):
+# 1. LyricFy (на момент 0.10.5) этот хук ЕЩЁ НЕ ВЫЗЫВАЕТ. Реестр его примет и
+#    сохранит (get-or-create, как у остальных), но ничего в базе на него пока не
+#    смотрит — это осознанно, чтобы не завязывать базу на ещё не проверенный на
+#    практике контракт. Когда появится рабочая реализация, вызов в LyricFy
+#    добавляется отдельным маленьким патчем, не здесь.
+# 2. Сама генерация ниже — TIER 0: честная, реально работающая, но МАКСИМАЛЬНО
+#    грубая оценка без какого-либо анализа звука — просто распределяет строки
+#    по известной длительности трека пропорционально длине строки в символах.
+#    Не угадывает паузы, проигрыши, темп — это заведомо не то же самое, что
+#    "распознавание речи" в названии направления, а стартовая точка, которую есть
+#    что улучшать. Ничего не звучит honest, если врать про большее.
+# 3. Куда расти дальше (НЕ реализовано, см. комментарии у _generate_line_timings):
+#    - TIER 1: реальный аудио-сигнал через android.media.MediaExtractor/MediaCodec
+#      (Java-интероп, НЕ запрещённое компилированное Python-расширение — это
+#      системные Android-классы) + лёгкая эвристика (например, детекция пауз по
+#      огибающей громкости). Существенный объём работы, нужен реальный девайс-тест.
+#    - TIER 2: удалённый STT/forced-alignment API через requests (сеть разрешена
+#      без ограничений) — требует выбора конкретного сервиса, ключа API в
+#      настройках, и осознанного компромисса — аудио уходит с устройства.
+#    Компилированные расширения (numpy/torch/onnxruntime и т.п.) в этой сборке
+#    Chaquopy запрещены — локальный ML-инференс поверх Python НЕ вариант.
+#
+# Текущая версия (0.8.1): AudioRecord.stop/release в _record_pcm разведены по
+# try/except внутри finally (release выполняется ВСЕГДА -- раньше бросок stop()
+# оставлял нативный рекордер утёкшим); watchdog-таймаут 45 c на ОБЕ speech-
+# сессии (номер сессии + честный вызов _on_done(None, "timeout: ..."), destroy
+# на UI-потоке -- раньше зависший recognizer блокировал оба эксперимента
+# навсегда); комментарий слота sync_generation_strategy приведён к реальной
+# сигнатуре (2 аргумента; слот зарезервирован, ядром не потребляется).
+# Аудит small-addons 08.11. История 0.7.0 и ранее -- CHANGELOG_AutoSync.md.
+#
+# 0.7.0: MIC_SETTLE_DELAY_SEC -- гипотеза «аудио не осело», обоснование — cm:autosync:0013
+__id__ = "lfy_auto_sync"
+__name__ = "LFy AutoSync"
+__description__ = "Аддон-заготовка LyricFy: направление — автогенерация таймингов для текста без LRC-синхронизации, на основе трека и самого текста.\nБез LyricFy бесполезен -- это только источник данных для него.\n\nТекущая реализация — грубая оценка по длине строки (без анализа звука), см. комментарии в начале файла про TIER 0/1/2. Эксперимент A (микрофон, пословный тайминг через SpeechRecognizer) подтверждён на устройстве. Эксперимент B (файл вместо микрофона) добавлен в 0.3.0, не подтверждён."
+__author__ = "@mrtwentis"
+__version__ = "0.8.1"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+from typing import Any, Dict, List, Optional
+import threading
+import struct
+import time
+
+from base_plugin import BasePlugin
+
+try:
+    from ui.settings import Header, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+try:
+    from ui.bulletin import BulletinHelper
+    BULLETIN_AVAILABLE = True
+except Exception:
+    BULLETIN_AVAILABLE = False
+
+# Отдельный try/except от settings-импортов выше -- падение здесь не должно — cm:autosync:0001
+try:
+    import json
+    import os
+    from java import dynamic_proxy
+    from android.speech import SpeechRecognizer, RecognizerIntent, RecognitionListener
+    from android.content import Intent
+    from android.content.pm import PackageManager
+    from android_utils import run_on_ui_thread
+    from org.telegram.messenger import ApplicationLoader
+    from java.io import File
+    SPEECH_EXPERIMENT_AVAILABLE = True
+    _SPEECH_IMPORT_ERROR = None
+except Exception as _speech_import_exc:
+    SPEECH_EXPERIMENT_AVAILABLE = False
+    _SPEECH_IMPORT_ERROR = str(_speech_import_exc)
+
+# Отдельный try/except от Эксперимента A -- это НОВЫЕ API (AudioRecord, — cm:autosync:0002
+try:
+    from java import jarray, jbyte, jint
+    from android.media import AudioRecord, AudioFormat, MediaRecorder
+    from android.os import ParcelFileDescriptor
+    SPEECH_EXPERIMENT_B_AVAILABLE = True
+    _SPEECH_B_IMPORT_ERROR = None
+except Exception as _speech_b_import_exc:
+    SPEECH_EXPERIMENT_B_AVAILABLE = False
+    _SPEECH_B_IMPORT_ERROR = str(_speech_b_import_exc)
+
+# Отдельный try/except -- экспорт в буфер обмена не часть ни A, ни B, — cm:autosync:0003
+try:
+    from android.content import ClipData
+    CLIPBOARD_EXPORT_AVAILABLE = True
+    _CLIPBOARD_IMPORT_ERROR = None
+except Exception as _clipboard_import_exc:
+    CLIPBOARD_EXPORT_AVAILABLE = False
+    _CLIPBOARD_IMPORT_ERROR = str(_clipboard_import_exc)
+
+CLIPBOARD_SERVICE = "clipboard"  # Context.CLIPBOARD_SERVICE -- стабильная строка,
+                                    # не тащим отдельный импорт Context ради одной константы
+
+
+# ---------- TIER 0: character-length-weighted distribution, no audio analysis ----------
+
+def _generate_line_timings(track_duration_sec: float, plain_lines: List[str]) -> List[Optional[float]]:
+    """Возвращает список той же длины, что plain_lines: times[i] — оценочное
+    время начала (сек) для plain_lines[i], либо None, если оценить не вышло.
+
+    ЧТО ДЕЛАЕТ СЕЙЧАС: распределяет строки по всей длительности трека
+    пропорционально длине строки в символах (более длинная строка — предположительно
+    дольше поётся). Первая строка стартует с 0.0, ничего не резервирует под
+    инструментальное вступление — это первое, что стоит улучшить, если начинать
+    отсюда.
+
+    ЧЕГО НЕ ДЕЛАЕТ (осознанно, не гадаю за реальный анализ):
+    - не смотрит в сам аудиофайл вообще — TIER 1 (MediaExtractor/MediaCodec +
+      эвристика по огибающей громкости) должен появиться здесь как альтернативная
+      ветка, не переписывая эту функцию с нуля
+    - не обращается ни к какому внешнему сервису — TIER 2 (STT/forced-alignment
+      по сети через requests) вообще отдельный, гораздо более точный путь, но
+      требует решения про конкретный сервис и приватность (аудио уходит с
+      устройства), это не мой выбор за тебя
+    """
+    n = len(plain_lines)
+    if n == 0 or track_duration_sec <= 0:
+        return [None] * n
+    weights = [max(1, len(line.strip())) for line in plain_lines]
+    total_weight = float(sum(weights))
+    times: List[Optional[float]] = []
+    t = 0.0
+    for w in weights:
+        times.append(round(t, 2))
+        t += track_duration_sec * (w / total_weight)
+    return times
+
+
+# ---------- ЭКСПЕРИМЕНТ A (0.2.0): android.speech.SpeechRecognizer, пословный тайминг ----------
+#
+# Отвечает на задачу из Android_SpeechRecognizer.md. Микрофон, НЕ трек -- файл
+# вместо микрофона -- это Эксперимент B ниже, отдельный шаг.
+#
+# ПОДТВЕРЖДЕНО НА УСТРОЙСТВЕ ПОЛЬЗОВАТЕЛЯ (0.2.0, реальный прогон, не гипотеза):
+# package visibility не блокирует резолв RecognitionService из плагина
+# Telegram, RECORD_AUDIO выдан, on-device движок есть и работает,
+# dynamic_proxy-колбэки не падают, RECOGNITION_PARTS реально населяется живыми
+# пословными таймингами (интервалы между словами неравномерные -- "What" 0мс,
+# "you" 2940мс, "want" 3360мс в одном из прогонов -- не заглушка/нули).
+
+RECORD_AUDIO_PERMISSION = "android.permission.RECORD_AUDIO"
+RECORD_SECONDS_B = 10  # с запасом -- живой тест A у пользователя занял ~10.5с
+RECORDING_SAMPLE_RATE = 16000  # тот самый формат, для которого сторонние источники
+                                 # подтверждали работу EXTRA_AUDIO_SOURCE: 16kHz 16-bit mono PCM
+MIC_SETTLE_DELAY_SEC = 1.0  # гипотеза «аудио не осело», история/обоснование — cm:autosync:0013
+_WAV_FILENAME = "experiment_b_recording.wav"
+_PCM_FILENAME = "experiment_b_recording.pcm"
+
+# Состояние последнего запуска -- модульный уровень: Chaquopy-модуль переживает — cm:autosync:0004
+_last_status = "ещё не запускался"
+_last_result: Optional[List[Dict[str, Any]]] = None
+_last_error: Optional[str] = None
+_running = False  # общий на A и B -- одновременно не должны трогать микрофон
+
+_last_status_b = "ещё не запускался"
+_last_result_b: Optional[List[Dict[str, Any]]] = None
+_last_error_b: Optional[str] = None
+
+# 0.8.1: страховка от «recognizer молчит». Номер сессии растёт при каждом — cm:autosync:0014
+SPEECH_TIMEOUT_S = 45.0
+_speech_session = 0
+
+
+def _speech_arm_timeout(on_done, label: str, debug_extra=None) -> None:
+    global _speech_session
+    _speech_session += 1
+    sess = _speech_session
+
+    def _guard():
+        if sess == _speech_session and _running:
+            dbg = {"timeout_sec": SPEECH_TIMEOUT_S}
+            if debug_extra:
+                dbg.update(debug_extra)
+            on_done(None, "timeout: recognizer молчит {} c".format(int(SPEECH_TIMEOUT_S)), dbg)
+
+    try:
+        run_on_ui_thread(_guard, int(SPEECH_TIMEOUT_S * 1000))
+    except Exception as e:
+        _plugin_log("[{}] watchdog schedule failed: {}".format(label, e))
+
+
+def _plugin_cache_dir() -> str:
+    d = File(ApplicationLoader.applicationContext.getExternalCacheDir(), __id__)
+    if not d.exists():
+        d.mkdirs()
+    return d.getAbsolutePath()
+
+
+def _results_file_path() -> str:
+    return os.path.join(_plugin_cache_dir(), "speech_experiment_last_result.json")
+
+
+def _results_file_path_b() -> str:
+    return os.path.join(_plugin_cache_dir(), "speech_experiment_b_last_result.json")
+
+
+def _recording_wav_path() -> str:
+    return os.path.join(_plugin_cache_dir(), _WAV_FILENAME)
+
+
+def _recording_pcm_path() -> str:
+    return os.path.join(_plugin_cache_dir(), _PCM_FILENAME)
+
+
+def _save_result_to(parts: List[Dict[str, Any]], path: str) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(parts, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass  # файл -- удобство посмотреть результат руками, не критичная часть
+
+
+def _save_result(parts: List[Dict[str, Any]]) -> None:
+    _save_result_to(parts, _results_file_path())
+
+
+def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int, channels: int, bits_per_sample: int) -> bytes:
+    """Чистый Python, без Android -- единственная часть этого файла, которую
+    реально можно было протестировать не заглушкой, а по-настоящему (round-trip
+    через штатный модуль wave). Нужна только для сохранения .wav для
+    прослушивания -- распознавателю скармливается СЫРОЙ .pcm без этого заголовка,
+    т.к. формат уже описывается companion-экстрами EXTRA_AUDIO_SOURCE_*."""
+    byte_rate = sample_rate * channels * bits_per_sample // 8
+    block_align = channels * bits_per_sample // 8
+    data_size = len(pcm_bytes)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + data_size, b"WAVE",
+        b"fmt ", 16, 1, channels, sample_rate, byte_rate, block_align, bits_per_sample,
+        b"data", data_size,
+    )
+    return header + pcm_bytes
+
+
+if SPEECH_EXPERIMENT_AVAILABLE:
+
+    class _SpeechExperimentListener(dynamic_proxy(RecognitionListener)):
+        """Слушатель на один запуск эксперимента (не переиспользуется).
+        С 0.4.0 -- трассирует RMS и тайминги событий, чтобы отличить
+        "распознаватель реально читает файл" от "слушает пустоту/мимо"."""
+
+        def __init__(self, on_done, label="?"):
+            super().__init__()
+            self._on_done = on_done
+            self._label = label
+            self._done = False
+            self._t0 = time.time()
+            self._events: List[List[Any]] = []
+            self._rms_trace: List[List[Any]] = []
+
+        def _elapsed_ms(self) -> int:
+            return int((time.time() - self._t0) * 1000)
+
+        def _log_event(self, name: str) -> None:
+            ms = self._elapsed_ms()
+            self._events.append([name, ms])
+            _plugin_log("[{}] {} @ {}ms".format(self._label, name, ms))
+
+        def _finish(self, result=None, error=None):
+            if self._done:
+                return
+            self._done = True
+            if self._rms_trace:
+                values = [v for _, v in self._rms_trace]
+                _plugin_log("[{}] rms_trace: {} записей, диапазон {:.2f}..{:.2f}".format(
+                    self._label, len(values), min(values), max(values)
+                ))
+            debug = {"events": self._events, "rms_trace": self._rms_trace}
+            self._on_done(result, error, debug)
+
+        def onReadyForSpeech(self, params, *args):
+            self._log_event("onReadyForSpeech")
+
+        def onBeginningOfSpeech(self, *args):
+            self._log_event("onBeginningOfSpeech")
+
+        def onRmsChanged(self, rmsdB, *args):
+            try:
+                self._rms_trace.append([self._elapsed_ms(), round(float(rmsdB), 2)])
+            except Exception:
+                pass
+
+        def onBufferReceived(self, buffer, *args):
+            pass
+
+        def onEndOfSpeech(self, *args):
+            self._log_event("onEndOfSpeech")
+
+        def onPartialResults(self, partialResults, *args):
+            pass
+
+        def onEvent(self, eventType, params, *args):
+            pass
+
+        def onError(self, error, *args):
+            self._log_event("onError")
+            self._finish(error=int(error))
+
+        def onResults(self, results, *args):
+            self._log_event("onResults")
+            parts_key = getattr(SpeechRecognizer, "RECOGNITION_PARTS", None)
+            out: List[Dict[str, Any]] = []
+            if parts_key:
+                try:
+                    parts = results.getParcelableArrayList(parts_key)
+                    if parts:
+                        for i in range(parts.size()):
+                            p = parts.get(i)
+                            out.append({
+                                "text": str(p.getRawText()),
+                                "time_ms": int(p.getTimestampMillis()),
+                            })
+                except Exception as e:
+                    self._finish(error="чтение RECOGNITION_PARTS упало: " + str(e))
+                    return
+            else:
+                # EXTRA_REQUEST_WORD_TIMING/RECOGNITION_PARTS нет в этой сборке — cm:autosync:0005
+                try:
+                    strings = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    if strings and strings.size() > 0:
+                        out.append({"text": str(strings.get(0)), "time_ms": None})
+                except Exception:
+                    pass
+            self._finish(result=out)
+
+
+def _debug_log_path() -> str:
+    return os.path.join(_plugin_cache_dir(), "autosync_debug.log")
+
+
+def _clear_debug_log() -> None:
+    try:
+        with open(_debug_log_path(), "w", encoding="utf-8") as f:
+            f.write("")
+    except Exception:
+        pass
+
+
+def _read_file_safe(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except Exception as e:
+        return "(нет файла или не читается: {})".format(e)
+
+
+def _export_diagnostics_text() -> str:
+    return "\n".join([
+        "=== LFy AutoSync diagnostic export ===",
+        "Экспортировано: " + time.strftime("%Y-%m-%d %H:%M:%S"),
+        "Версия аддона: " + __version__,
+        "",
+        "--- Эксперимент A: последний результат ({}) ---".format(_results_file_path()),
+        _read_file_safe(_results_file_path()),
+        "",
+        "--- Эксперимент B: последний результат ({}) ---".format(_results_file_path_b()),
+        _read_file_safe(_results_file_path_b()),
+        "",
+        "--- Debug-лог ({}) ---".format(_debug_log_path()),
+        _read_file_safe(_debug_log_path()),
+    ])
+
+
+def _export_diagnostics_file_path() -> str:
+    return os.path.join(_plugin_cache_dir(), "full_export.txt")
+
+
+def _on_export_diagnostics_click(view) -> None:
+    text = _export_diagnostics_text()
+
+    # Файл -- запасной путь на случай, если буфер обмена подведёт; пишем — cm:autosync:0006
+    try:
+        with open(_export_diagnostics_file_path(), "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception as e:
+        _plugin_log("Экспорт: не удалось записать full_export.txt: " + str(e))
+
+    if not CLIPBOARD_EXPORT_AVAILABLE:
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_error(
+                "Буфер обмена недоступен ({}), но файл сохранён: {}".format(
+                    _CLIPBOARD_IMPORT_ERROR, _export_diagnostics_file_path()
+                )
+            )
+        return
+
+    try:
+        ctx = ApplicationLoader.applicationContext
+        clipboard = ctx.getSystemService(CLIPBOARD_SERVICE)
+        clip = ClipData.newPlainText("LFy AutoSync diagnostics", text)
+        clipboard.setPrimaryClip(clip)
+        _plugin_log("Экспорт диагностики в буфер обмена: {} символов".format(len(text)))
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_success("Скопировано в буфер обмена ({} симв.)".format(len(text)))
+    except Exception as e:
+        _plugin_log("Экспорт в буфер обмена упал: " + str(e))
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_error(
+                "Не удалось скопировать ({}), но файл сохранён: {}".format(e, _export_diagnostics_file_path())
+            )
+
+
+def _plugin_log(message: str) -> None:
+    """Plugin.instance может быть None (например, вызов в необычный момент
+    жизненного цикла) -- тогда просто не логируем через self.log, а не падаем.
+
+    С 0.6.0 -- дополнительно пишет в СВОЙ файл (autosync_debug.log в кэше
+    плагина), изолированный от logcat-шума LyricFy и остальных аддонов, тем же
+    способом, каким уже читаются JSON-результаты (пользователь просто
+    прикладывает файл). Append-only, без ротации -- сознательно просто:
+    это инструмент для активной сессии отладки, не постоянная фича, чистится
+    отдельной кнопкой в настройках. Пишется с главного потока внутри колбэков
+    распознавателя -- маленькие дозаписи, но честно: это дисковый I/O на UI-
+    потоке, не идеально, приемлемо для debug-инструмента."""
+    p = Plugin.instance
+    if p is not None:
+        try:
+            p.log(message)
+        except Exception:
+            pass
+    else:
+        print("[LFy AutoSync] " + message)
+    try:
+        line = "[{}] {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), message)
+        with open(_debug_log_path(), "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def _run_speech_experiment() -> None:
+    global _running, _last_status, _last_result, _last_error
+
+    if not SPEECH_EXPERIMENT_AVAILABLE:
+        _last_status = "недоступно: " + str(_SPEECH_IMPORT_ERROR)
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_error("SpeechRecognizer недоступен: " + str(_SPEECH_IMPORT_ERROR))
+        return
+
+    if _running:
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_info("Эксперимент уже идёт")
+        return
+
+    def _go():
+        global _running, _last_status, _last_result, _last_error
+        ctx = ApplicationLoader.applicationContext
+        try:
+            granted = ctx.checkSelfPermission(RECORD_AUDIO_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        except Exception as e:
+            granted = False
+            _plugin_log("LFy AutoSync speech experiment: permission check failed: " + str(e))
+
+        if not granted:
+            _last_status = "нет RECORD_AUDIO"
+            if BULLETIN_AVAILABLE:
+                BulletinHelper.show_error(
+                    "Нет разрешения на микрофон. У Telegram оно обычно уже есть "
+                    "(голосовые сообщения) -- проверь вручную в системных настройках "
+                    "приложения; программного запроса разрешения этот эксперимент "
+                    "не делает, подтверждённого способа сделать это из плагина я не нашёл."
+                )
+            return
+
+        _running = True
+        _last_status = "идёт распознавание…"
+
+        def _on_done(result, error, debug):
+            global _running, _last_status, _last_result, _last_error
+            _running = False
+            try:
+                recognizer.destroy()
+            except Exception:
+                pass
+            if error is not None:
+                _last_error = str(error)
+                _last_status = "ошибка: " + str(error)
+                _plugin_log("LFy AutoSync speech experiment error: " + str(error))
+                _save_result_to({"words": None, "error": str(error), "debug": debug}, _results_file_path())
+                if BULLETIN_AVAILABLE:
+                    BulletinHelper.show_error("Эксперимент завершился ошибкой: " + str(error))
+                return
+            _last_result = result
+            _last_error = None
+            _last_status = "готово, слов: {}".format(len(result))
+            _save_result_to({"words": result, "error": None, "debug": debug}, _results_file_path())
+            _plugin_log("LFy AutoSync speech experiment result: " + json.dumps(result, ensure_ascii=False))
+            if BULLETIN_AVAILABLE:
+                preview = ", ".join(
+                    "{}@{}мс".format(p["text"], p["time_ms"]) for p in result[:5]
+                ) if result else "(пусто)"
+                BulletinHelper.show_success("Слов: {}. {}".format(len(result), preview))
+
+        try:
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            recognizer.setRecognitionListener(_SpeechExperimentListener(_on_done, label="A"))
+            _plugin_log("[A] recognizer создан, слушатель установлен")
+
+            intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            word_timing_extra = getattr(RecognizerIntent, "EXTRA_REQUEST_WORD_TIMING", None)
+            if word_timing_extra:
+                intent.putExtra(word_timing_extra, True)
+            else:
+                _plugin_log("LFy AutoSync speech experiment: EXTRA_REQUEST_WORD_TIMING "
+                           "не найден в этой сборке SDK -- получим текст без таймингов")
+            _plugin_log("[A] startListening()")
+            recognizer.startListening(intent)
+            _speech_arm_timeout(_on_done, "A")
+        except Exception as e:
+            _running = False
+            _last_status = "не удалось запустить: " + str(e)
+            _plugin_log("LFy AutoSync speech experiment failed to start: " + str(e))
+            if BULLETIN_AVAILABLE:
+                BulletinHelper.show_error("Не удалось запустить распознавание: " + str(e))
+
+    # SpeechRecognizer -- методы только с главного потока (подтверждено доками), — cm:autosync:0007
+    run_on_ui_thread(_go)
+
+
+# ---------- ЭКСПЕРИМЕНТ B (0.3.0): тот же путь, но звук из файла ----------
+#
+# Записываем сами (не трек) -- сначала доказываем механизм "файл вместо
+# микрофона" на файле, который полностью контролируем, потом уже думаем про
+# путь к реальному треку в Telegram (отдельная, независимая задача).
+#
+# НЕ ПОДТВЕРЖДЕНО (специфично для B, то, что уже закрыто в A, здесь не повторяю):
+# - точные имена RecognizerIntent.EXTRA_AUDIO_SOURCE и companion-экстр
+#   (_CHANNEL_COUNT/_ENCODING/_SAMPLING_RATE)
+# - резолвится ли intent.putExtra(key, pfd) в нужную Java-перегрузку
+#   (ParcelFileDescriptor -- Parcelable, должно быть однозначно, но не проверено)
+# - AudioRecord.read() в Chaquopy -- буфер собирается поэлементно с "& 0xFF"
+#   (Java byte знаковый, PCM должен быть беззнаковым по байтам) нарочно
+#   медленно, но не полагаясь на неподтверждённую семантику среза jarray
+
+if SPEECH_EXPERIMENT_AVAILABLE and SPEECH_EXPERIMENT_B_AVAILABLE:
+
+    def _record_pcm(seconds: int) -> bytes:
+        """Блокирующая запись. Вызывать ТОЛЬКО из фонового потока -- в отличие
+        от SpeechRecognizer, здесь как раз обратное требование (не с UI)."""
+        min_buf = AudioRecord.getMinBufferSize(
+            RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        if min_buf <= 0:
+            raise RuntimeError(
+                "AudioRecord.getMinBufferSize вернул {} -- формат не поддержан устройством".format(min_buf)
+            )
+
+        recorder = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            RECORDING_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            min_buf * 4,
+        )
+        if recorder.getState() != AudioRecord.STATE_INITIALIZED:
+            recorder.release()
+            raise RuntimeError("AudioRecord не инициализировался (getState() != STATE_INITIALIZED)")
+
+        chunks = bytearray()
+        target_bytes = RECORDING_SAMPLE_RATE * 2 * seconds  # 16 бит = 2 байта/сэмпл, моно
+        buf = jarray(jbyte)(min_buf)
+        try:
+            recorder.startRecording()
+            while len(chunks) < target_bytes:
+                n = recorder.read(buf, 0, min_buf)
+                if n > 0:
+                    for i in range(n):
+                        chunks.append(buf[i] & 0xFF)  # Java byte знаковый -- маскируем явно
+                elif n < 0:
+                    raise RuntimeError("AudioRecord.read() вернул код ошибки {}".format(n))
+        finally:
+            # 0.8.1: stop() может бросить (например, если RecordingState уже — cm:autosync:0015
+            try:
+                recorder.stop()
+            except Exception:
+                pass
+            try:
+                recorder.release()
+            except Exception:
+                pass
+        return bytes(chunks)
+
+    def _save_recording_files(pcm: bytes):
+        wav_path = _recording_wav_path()
+        pcm_path = _recording_pcm_path()
+        with open(wav_path, "wb") as f:
+            f.write(_pcm_to_wav_bytes(pcm, RECORDING_SAMPLE_RATE, 1, 16))
+        with open(pcm_path, "wb") as f:
+            f.write(pcm)
+        return wav_path, pcm_path
+
+    def _feed_file_to_recognizer(pcm_path: str) -> None:
+        """Вызывать с главного потока -- SpeechRecognizer этого требует."""
+        global _running, _last_status_b, _last_result_b, _last_error_b
+
+        setup_debug: Dict[str, Any] = {
+            "pcm_file_size_bytes": os.path.getsize(pcm_path) if os.path.exists(pcm_path) else None,
+        }
+
+        try:
+            pfd = ParcelFileDescriptor.open(File(pcm_path), ParcelFileDescriptor.MODE_READ_ONLY)
+        except Exception as e:
+            _running = False
+            _last_status_b = "не удалось открыть файл: " + str(e)
+            _last_error_b = str(e)
+            _plugin_log("Experiment B: ParcelFileDescriptor.open failed: " + str(e))
+            _save_result_to({"words": None, "error": str(e), "debug": setup_debug}, _results_file_path_b())
+            if BULLETIN_AVAILABLE:
+                BulletinHelper.show_error("Не удалось открыть записанный файл: " + str(e))
+            return
+
+        def _on_done(result, error, debug):
+            global _running, _last_status_b, _last_result_b, _last_error_b
+            _running = False
+            try:
+                recognizer.destroy()
+            except Exception:
+                pass
+
+            full_debug = dict(setup_debug)
+            full_debug.update(debug)
+
+            if error is not None:
+                _last_error_b = str(error)
+                _last_status_b = "ошибка: " + str(error)
+                _plugin_log("Experiment B recognition error: " + str(error))
+                _save_result_to({"words": None, "error": str(error), "debug": full_debug}, _results_file_path_b())
+                if BULLETIN_AVAILABLE:
+                    BulletinHelper.show_error("Распознавание файла завершилось ошибкой: " + str(error))
+                return
+            _last_result_b = result
+            _last_error_b = None
+            _last_status_b = "готово, слов: {}".format(len(result))
+            _save_result_to({"words": result, "error": None, "debug": full_debug}, _results_file_path_b())
+            _plugin_log("Experiment B result: " + json.dumps(result, ensure_ascii=False))
+            if BULLETIN_AVAILABLE:
+                preview = ", ".join(
+                    "{}@{}мс".format(p["text"], p["time_ms"]) for p in result[:8]
+                ) if result else "(пусто)"
+                BulletinHelper.show_success("Из файла: {} слов. {}".format(len(result), preview))
+
+        try:
+            ctx = ApplicationLoader.applicationContext
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            recognizer.setRecognitionListener(_SpeechExperimentListener(_on_done, label="B"))
+
+            intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+
+            word_timing_extra = getattr(RecognizerIntent, "EXTRA_REQUEST_WORD_TIMING", None)
+            setup_debug["word_timing_extra_found"] = bool(word_timing_extra)
+            if word_timing_extra:
+                intent.putExtra(word_timing_extra, True)
+
+            audio_source_extra = getattr(RecognizerIntent, "EXTRA_AUDIO_SOURCE", None)
+            setup_debug["audio_source_extra_found"] = bool(audio_source_extra)
+            if not audio_source_extra:
+                raise RuntimeError(
+                    "EXTRA_AUDIO_SOURCE не найден в этой сборке SDK -- самой фичи нет, не только тайминга"
+                )
+            intent.putExtra(audio_source_extra, pfd)
+
+            ch_extra = getattr(RecognizerIntent, "EXTRA_AUDIO_SOURCE_CHANNEL_COUNT", None)
+            enc_extra = getattr(RecognizerIntent, "EXTRA_AUDIO_SOURCE_ENCODING", None)
+            rate_extra = getattr(RecognizerIntent, "EXTRA_AUDIO_SOURCE_SAMPLING_RATE", None)
+            setup_debug["channel_count_extra_found"] = bool(ch_extra)
+            setup_debug["encoding_extra_found"] = bool(enc_extra)
+            setup_debug["sampling_rate_extra_found"] = bool(rate_extra)
+            setup_debug["encoding_pcm_16bit_value"] = int(AudioFormat.ENCODING_PCM_16BIT)
+
+            # Явная jint() -- голый Python int в putExtra может резолвиться Chaquopy — cm:autosync:0008
+            if ch_extra:
+                intent.putExtra(ch_extra, jint(1))
+            if enc_extra:
+                intent.putExtra(enc_extra, jint(AudioFormat.ENCODING_PCM_16BIT))
+            if rate_extra:
+                intent.putExtra(rate_extra, jint(RECORDING_SAMPLE_RATE))
+            if not (ch_extra and enc_extra and rate_extra):
+                _plugin_log(
+                    "Experiment B: не все EXTRA_AUDIO_SOURCE_* companion-экстры нашлись -- "
+                    "формат PCM может быть распознан неверно"
+                )
+
+            # Readback -- решающая проверка, а не догадка: если то, что мы только что — cm:autosync:0009
+            try:
+                setup_debug["channel_count_readback"] = (
+                    intent.getIntExtra(ch_extra, -999) if ch_extra else None
+                )
+                setup_debug["encoding_readback"] = (
+                    intent.getIntExtra(enc_extra, -999) if enc_extra else None
+                )
+                setup_debug["sampling_rate_readback"] = (
+                    intent.getIntExtra(rate_extra, -999) if rate_extra else None
+                )
+            except Exception as e:
+                setup_debug["readback_error"] = str(e)
+
+
+            _last_status_b = "распознаю из файла…"
+            _plugin_log("[B] startListening(), setup_debug={}".format(json.dumps(setup_debug, ensure_ascii=False)))
+            recognizer.startListening(intent)
+            _speech_arm_timeout(_on_done, "B", dict(setup_debug))
+        except Exception as e:
+            _running = False
+            _last_status_b = "не удалось запустить: " + str(e)
+            _last_error_b = str(e)
+            _plugin_log("Experiment B failed to start: " + str(e))
+            _save_result_to({"words": None, "error": str(e), "debug": setup_debug}, _results_file_path_b())
+            if BULLETIN_AVAILABLE:
+                BulletinHelper.show_error("Не удалось запустить распознавание файла: " + str(e))
+
+
+def _run_experiment_b() -> None:
+    global _running, _last_status_b, _last_error_b
+
+    if not (SPEECH_EXPERIMENT_AVAILABLE and SPEECH_EXPERIMENT_B_AVAILABLE):
+        reason = _SPEECH_IMPORT_ERROR if not SPEECH_EXPERIMENT_AVAILABLE else _SPEECH_B_IMPORT_ERROR
+        _last_status_b = "недоступно: " + str(reason)
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_error("Эксперимент B недоступен: " + str(reason))
+        return
+
+    if _running:
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_info("Что-то уже идёт (A или B) -- дождись завершения")
+        return
+
+    def _go():
+        global _running, _last_status_b, _last_error_b
+        ctx = ApplicationLoader.applicationContext
+        try:
+            granted = ctx.checkSelfPermission(RECORD_AUDIO_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        except Exception as e:
+            granted = False
+            _plugin_log("Experiment B: permission check failed: " + str(e))
+
+        if not granted:
+            _last_status_b = "нет RECORD_AUDIO"
+            _plugin_log("[B] нет RECORD_AUDIO, остановка")
+            if BULLETIN_AVAILABLE:
+                BulletinHelper.show_error("Нет разрешения на микрофон (нужен для тестовой записи).")
+            return
+
+        _running = True
+        _last_status_b = "запись {} сек…".format(RECORD_SECONDS_B)
+        _plugin_log("[B] разрешение есть, начинаю запись {} сек".format(RECORD_SECONDS_B))
+        if BULLETIN_AVAILABLE:
+            BulletinHelper.show_info("Запись {} сек начинается -- говори сейчас".format(RECORD_SECONDS_B))
+
+        def _record_and_feed():
+            global _running, _last_status_b, _last_error_b
+            try:
+                pcm = _record_pcm(RECORD_SECONDS_B)
+                _plugin_log("[B] запись закончена, {} байт".format(len(pcm)))
+            except Exception as e:
+                _running = False
+                _last_status_b = "ошибка записи: " + str(e)
+                _last_error_b = str(e)
+                _plugin_log("[B] запись упала: " + str(e))
+                if BULLETIN_AVAILABLE:
+                    run_on_ui_thread(lambda: BulletinHelper.show_error("Запись не удалась: " + str(e)))
+                return
+
+            try:
+                wav_path, pcm_path = _save_recording_files(pcm)
+                _plugin_log("[B] файлы сохранены: {} / {}".format(wav_path, pcm_path))
+            except Exception as e:
+                _running = False
+                _last_status_b = "ошибка сохранения файла: " + str(e)
+                _last_error_b = str(e)
+                _plugin_log("[B] сохранение файла упало: " + str(e))
+                if BULLETIN_AVAILABLE:
+                    run_on_ui_thread(lambda: BulletinHelper.show_error("Не удалось сохранить файл: " + str(e)))
+                return
+
+            _last_status_b = "скармливаю файл распознавателю…"
+            # Гипотеза (см. HANDOFF/чат) -- микрофон, только что освобождённый — cm:autosync:0010
+            _plugin_log("[B] пауза {}с перед стартом распознавателя (settle delay)".format(MIC_SETTLE_DELAY_SEC))
+            time.sleep(MIC_SETTLE_DELAY_SEC)
+            _plugin_log("[B] передаю на главный поток для _feed_file_to_recognizer")
+            run_on_ui_thread(lambda p=pcm_path: _feed_file_to_recognizer(p))
+
+
+        threading.Thread(target=_record_and_feed, daemon=True).start()
+
+    run_on_ui_thread(_go)
+
+
+# ---------- settings screen content (used both standalone and as LyricFy's addon sub-page) ----------
+
+def _on_clear_debug_log_click(view) -> None:
+    _clear_debug_log()
+    if BULLETIN_AVAILABLE:
+        BulletinHelper.show_info("Debug-лог очищен")
+
+
+def _create_settings_items() -> List[Any]:
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    import sys
+    reg = sys.modules.get('_lyricfy_registry')
+    found = reg is not None and getattr(reg, "sync_generation_strategy", None) is _generate_line_timings
+    status = "LyricFy найден, генератор зарегистрирован." if found else \
+        "LyricFy не найден (не установлен или ещё не загрузился)."
+    items: List[Any] = [
+        Header(text="LFy AutoSync"),
+        Text(text=status, icon="msg_info"),
+        Text(
+            text="LyricFy пока НЕ вызывает этот генератор -- это только заготовка "
+                 "под направление (см. комментарии в начале файла плагина). Текущая "
+                 "оценка таймингов -- грубая, по длине строки в символах, без "
+                 "анализа звука.",
+            icon="msg_info",
+        ),
+    ]
+
+    items.append(Header(text="Эксперимент: SpeechRecognizer"))
+    if SPEECH_EXPERIMENT_AVAILABLE:
+        items.append(Text(text="Статус: " + _last_status, icon="msg_info"))
+        items.append(Text(
+            text="Запустить эксперимент (микрофон, on-device, ~5-10 сек речи)",
+            icon="msg_retry",
+            on_click=lambda view: _run_speech_experiment(),
+        ))
+        if _last_result is not None:
+            items.append(Text(text="JSON сохранён: " + _results_file_path(), icon="msg_info"))
+        if _last_error:
+            items.append(Text(text="Последняя ошибка: " + _last_error, icon="msg_info"))
+    else:
+        items.append(Text(
+            text="Недоступно на этой сборке: " + str(_SPEECH_IMPORT_ERROR),
+            icon="msg_info",
+        ))
+
+    items.append(Header(text="Эксперимент B: файл вместо микрофона"))
+    if SPEECH_EXPERIMENT_AVAILABLE and SPEECH_EXPERIMENT_B_AVAILABLE:
+        items.append(Text(text="Статус: " + _last_status_b, icon="msg_info"))
+        items.append(Text(
+            text="Записать {} сек и скормить файлом (EXTRA_AUDIO_SOURCE)".format(RECORD_SECONDS_B),
+            icon="msg_retry",
+            on_click=lambda view: _run_experiment_b(),
+        ))
+        if _last_result_b is not None:
+            items.append(Text(text="JSON: " + _results_file_path_b(), icon="msg_info"))
+            items.append(Text(text="WAV для прослушивания: " + _recording_wav_path(), icon="msg_info"))
+        if _last_error_b:
+            items.append(Text(text="Последняя ошибка B: " + _last_error_b, icon="msg_info"))
+    else:
+        reason = _SPEECH_IMPORT_ERROR if not SPEECH_EXPERIMENT_AVAILABLE else _SPEECH_B_IMPORT_ERROR
+        items.append(Text(text="Недоступно на этой сборке: " + str(reason), icon="msg_info"))
+
+    if SPEECH_EXPERIMENT_AVAILABLE:
+        items.append(Header(text="Debug-лог (изолирован от LyricFy/других аддонов)"))
+        items.append(Text(
+            text="Скопировать диагностику в буфер обмена (лог + оба результата)",
+            icon="msg_copy",
+            on_click=_on_export_diagnostics_click,
+        ))
+        items.append(Text(text="Файл: " + _debug_log_path(), icon="msg_info"))
+        items.append(Text(
+            text="Очистить debug-лог",
+            icon="msg_clear_cache",
+            on_click=_on_clear_debug_log_click,
+        ))
+
+    return items
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+
+class Plugin(BasePlugin):
+    # Тот же паттерн, что уже подтверждён рабочим в самой базе (LyricFy.plugin): — cm:autosync:0011
+    instance: Optional["Plugin"] = None
+
+    def on_plugin_load(self) -> None:
+        Plugin.instance = self
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        self._unregister_from_lyricfy()
+        if Plugin.instance is self:
+            Plugin.instance = None
+
+    def _register_with_lyricfy(self) -> None:
+        import sys, types
+        if '_lyricfy_registry' not in sys.modules:
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy AutoSync: registry API_VERSION={} is not the 1.0 this build "
+                      "speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+
+        # Контракт: sync_generation_strategy(track_duration_sec: float, — cm:autosync:0012
+        # plain_lines: List[str]) -> List[Optional[float]]  (0.8.1: комментарий
+        # приведён к реальной сигнатуре -- раньше описывал 4 аргумента, которых
+        # нет; слот зарезервирован, ядром пока не потребляется, см. шапку и
+        # reference.md registry-контракта)
+        reg.sync_generation_strategy = _generate_line_timings
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                       for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+
+        self.log("LFy AutoSync v{} registered with LyricFy registry (API_VERSION={}) "
+                  "-- reminder: sync_generation_strategy is not yet consumed by LyricFy "
+                  "itself, see file header.".format(__version__, reg.API_VERSION))
+
+    def _unregister_from_lyricfy(self) -> None:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "sync_generation_strategy", None) is _generate_line_timings:
+            reg.sync_generation_strategy = None
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy AutoSync unregistered from LyricFy registry")
+
+    def create_settings(self) -> List[Any]:
+        return _create_settings_items()

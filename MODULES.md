@@ -1,0 +1,81 @@
+# Модули Суккуб плеера
+
+Модуль — часть плеера, которая ставится, обновляется и удаляется отдельно от него. Базовый набор лежит в этом
+репозитории (`modules/`), плеер берёт его отсюда; любой может собрать свой модуль и прислать его файлом `.sbm` в чат.
+
+## Откуда плеер их берёт
+
+- **Каталог**: `modules/index.json` в ветке `main` этого репозитория, по адресу
+  `https://raw.githubusercontent.com/BroZYTnikkkk/succubus-player/main/modules/index.json`. Каждый файл модуля
+  скачивается отдельно и сверяется с `sha256` из каталога. **Репозиторий должен быть публичным**, иначе телефоны
+  получат 404.
+- **Файл из чата**: `.sbm` (zip той же папки). В меню сообщения с файлом — «Установить модуль плеера», плеер
+  спрашивает подтверждение.
+- Установленное лежит в `filesDir/sculpt_data/modules/<id>/` на телефоне. Вкл/выкл — настройка `modules_enabled`.
+- Экран: Настройки плеера → «Модули» (установленные, переключатели, обновление, удаление, каталог).
+
+## Как устроен модуль
+
+Папка `modules/<id>/` с файлом `module.json`:
+
+```json
+{
+  "id": "my_module",                 // a-z, 0-9, _ ; совпадает с именем папки
+  "name": "Мой модуль",
+  "version": "1.0.0",
+  "description": "Что делает",
+  "authors": ["@me"],
+  "min_player": "0.58.0",            // необязательно
+  "plugins": ["main.plugin"],        // необязательно: обычные плагины exteraGram, по порядку
+  "entry": "succubus.py"             // необязательно: setup(api) / teardown()
+}
+```
+
+Нужно хотя бы одно из `plugins` или `entry`.
+
+### plugins: обычный .plugin внутри модуля
+
+Файл плагина exteraGram (класс-наследник `BasePlugin`) запускается как есть: `sculpt/modules/compat.py` подсовывает
+ему свой `base_plugin.BasePlugin`. Работают `get_setting`/`set_setting` (под `__id__` плагина — настройки отдельно
+установленного плагина переходят сами), `log`, `hook_method`/`hook_all_methods`/`hook_all_constructors`, частичные
+хуки, `add_menu_item`/`remove_menu_item`. При выключении модуля все хуки и пункты меню снимаются, вызывается
+`on_plugin_unload`. **Не работают** хуки запросов и сообщений (`add_hook`, `add_on_send_message_hook` и т. п.) — им
+нужен отдельный плагин в приложении. Экран настроек плагина (`create_settings`) плеер пока не показывает.
+
+### entry: модуль для плеера
+
+```python
+def setup(api):
+    api.log("hello")
+    api.provide("lyrics_viewer", open_my_lyrics)   # то, что плеер умеет брать у модулей
+    value = api.get("key", 0); api.set("key", 1)   # настройки модуля
+    api.hook_method(method, MyHook())              # снимается при выключении
+    player = api.player()                          # открытый плеер или None
+
+def teardown():
+    pass
+```
+
+Что плеер берёт у модулей (`api.provide`):
+
+| Имя | Что это | Где используется |
+|---|---|---|
+| `lyrics_viewer` | функция без аргументов, открывает экран текста | кнопка текста в плеере при «Экран текста: LyricFy» |
+
+## Выпуск
+
+```
+python modules/build_index.py   # пересчитывает modules/index.json и собирает dist/<id>.sbm
+```
+
+Закоммитить `modules/` (вместе с `index.json`) и запушить в `main` — телефоны увидят новую версию в «Модулях».
+`dist/` в git не идёт: `.sbm` оттуда отправляют в чат. Файлы модулей хранятся байт в байт (`.gitattributes`:
+`modules/** -text`), иначе `sha256` не сойдутся.
+
+## Базовый набор
+
+- **LyricFy** (`modules/lyricfy`) — Project 20s: @mrtwentis, @Beefba, @whyfantiq. Ядро 0.27.57 и аддоны VPS, Lyric
+  Search, Importer, Predict, MoreVoices, Anim Features, Visual Features, OnlySweep, Gestures, AutoSync, Diagnostics.
+  PredictLite не грузится: он и Predict пишут в один слот, Predict — его полная версия. Работает со своим сервером
+  (поиск, токенизация, скрипты, журналы Diagnostics). Отдельно установленные плагины LyricFy надо выключить.
+- Дальше: части Mornye (скачивание, управление с ПК).

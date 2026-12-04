@@ -1,0 +1,1443 @@
+###################
+# LFy OnlySweep — реализация "Свип" (посимвольная караоке-подсветка) для LyricFy.
+# Подключается к LFy AnimFeatures (НЕ к LyricFy напрямую) через shared-registry
+# в sys.modules['_lyricfy_registry'] — публикует reg.sweep_line_strategy.
+#
+# 0.5.38: (а) кэш overlay-вьюх переехал с module-global на viewer, эпоха
+# экрана -- по row.getParent(): пересборка экрана умирает ВЕСЬ кэш старого
+# экрана (глобал держал row-деревья закрытых экранов между треками -- утечка
+# view; аудит 08.11, P1-2). (б) Старт свипа строки ЯВНО отменяет прежний
+# аниматор этой строки (PIT-09: seek внутри окна -- два аниматора пишут
+# клип/шейдер одних overlay-вью). (в) Мёртвый параметр max_reveal_frac
+# удалён из _sw_line_band/_sw_apply_clip_frame (никем не читался: тест
+# передавал, функция игнорировала). Глиф паузы (♪) ведёт LFyAF (решение
+# 0.5.37): в FADE OnlySweep не зовётся вовсе, вызовы глифа убраны из аддона.
+###################
+
+__id__ = "lfy_only_sweep"
+__name__ = "LFy OnlySweep"
+__description__ = "Аддон LyricFy: реализация режима «Свип» (посимвольная караоке-подсветка активной строки). Бесполезен без LFy AnimFeatures -- сам по себе не подключается к LyricFy, только к LFyAF. 0.5.35: раздельные кривые свипа, вокальная кривая с замедлением в центре и EaseOut перед паузой."
+__author__ = "@mrtwentis"
+__version__ = "0.5.38"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+
+import math
+import time
+import traceback
+from typing import Any, Dict, List, Optional, Tuple
+
+from android.graphics import Color, Rect, LinearGradient, Shader
+from android.widget import TextView, FrameLayout
+from android.util import TypedValue
+
+try:
+    from android.animation import ValueAnimator, Animator
+    from android.view.animation import LinearInterpolator, Interpolator
+    ANIMATOR_AVAILABLE = True
+except Exception:
+    ANIMATOR_AVAILABLE = False
+
+from base_plugin import BasePlugin
+from java import dynamic_proxy
+
+# Отдельный try (не в общую строку с dynamic_proxy -- pitfall #2): если бы — cm:onlysweep:0001
+try:
+    from java import jarray, jint, jfloat
+    _GRAD_ARRAYS_OK = True
+except Exception:
+    _GRAD_ARRAYS_OK = False
+
+# 0.5.27: ретрай свипа до готовности layout'а -- отдельный try (pitfall #2).
+try:
+    from java.lang import Runnable
+    _RUNNABLE_AVAILABLE = True
+except Exception:
+    Runnable = None
+    _RUNNABLE_AVAILABLE = False
+
+class _PureInterpolator:
+    def __init__(self, fn):
+        self._fn = fn
+    def getInterpolation(self, t: float) -> float:
+        try:
+            t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else float(t))
+            return float(self._fn(t))
+        except Exception:
+            return t
+
+_SW_CURVE_LABELS = ["Circular", "Quad", "Cubic", "Quart", "Expo", "Sine", "Linear"]
+_SW_WORD_CURVE_LABELS = ["Vocal", "Linear", "Smoothstep", "EaseOut", "Inherit"]
+
+_CIRCULAR_OUT = _PureInterpolator(lambda t: math.sqrt(max(0.0, 1.0 - (t - 1.0) ** 2)))
+_CIRCULAR_IN = _PureInterpolator(lambda t: 1.0 - math.sqrt(max(0.0, 1.0 - t * t)))
+
+if ANIMATOR_AVAILABLE:
+    try:
+        class _CircularEaseOutInterpolator(dynamic_proxy(Interpolator)):
+            def getInterpolation(self, t: float) -> float:
+                t -= 1.0
+                val = 1.0 - t * t
+                return math.sqrt(val) if val > 0.0 else 0.0
+
+        class _CircularEaseInInterpolator(dynamic_proxy(Interpolator)):
+            def getInterpolation(self, t: float) -> float:
+                val = 1.0 - t * t
+                return 1.0 - math.sqrt(val) if val > 0.0 else 1.0
+
+        _CIRCULAR_OUT = _CircularEaseOutInterpolator()
+        _CIRCULAR_IN = _CircularEaseInInterpolator()
+    except Exception:
+        pass
+
+# 0.5.35: восстановлены все 7 классических кривых Роберта Пеннера для строк — cm:onlysweep:0002
+_SW_CURVES_OUT = [
+    _CIRCULAR_OUT,
+    _PureInterpolator(lambda t: 1.0 - (1.0 - t) ** 2),
+    _PureInterpolator(lambda t: 1.0 - (1.0 - t) ** 3),
+    _PureInterpolator(lambda t: 1.0 - (1.0 - t) ** 4),
+    _PureInterpolator(lambda t: 1.0 if t >= 1.0 else (1.0 - math.pow(2.0, -10.0 * t)) / (1.0 - math.pow(2.0, -10.0))),
+    _PureInterpolator(lambda t: math.sin(t * (math.pi / 2.0))),
+    _PureInterpolator(lambda t: t),
+]
+
+_SW_CURVES_IN = [
+    _CIRCULAR_IN,
+    _PureInterpolator(lambda t: t * t),
+    _PureInterpolator(lambda t: t ** 3),
+    _PureInterpolator(lambda t: t ** 4),
+    _PureInterpolator(lambda t: 0.0 if t <= 0.0 else (math.pow(2.0, 10.0 * (t - 1.0)) - math.pow(2.0, -10.0)) / (1.0 - math.pow(2.0, -10.0))),
+    _PureInterpolator(lambda t: 1.0 - math.cos(t * (math.pi / 2.0))),
+    _PureInterpolator(lambda t: t),
+]
+
+try:
+    from ui.settings import Header, Divider, Input, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+COLOR_TEXT_ACTIVE = Color.WHITE
+
+# 0.5.13: было 2 стопа [0,1] -- чистая линейная альфа. Линейный переход — cm:onlysweep:0003
+_SW_RAMP_STOP_COUNT = 9
+
+# Ширина мягкой зоны не больше этой доли ширины визуальной строки: на коротких — cm:onlysweep:0004
+_SW_WIDTH_MAX_SPAN_FRAC = 0.5
+
+
+def _sw_smootherstep(t: float) -> float:
+    """Ken Perlin smootherstep. В отличие от линейной t и даже обычного
+    smoothstep (3t^2-2t^3), у неё нулевая И 1я, И 2я производная на t=0/t=1 --
+    убирает излом скорости изменения альфы на границах зоны, который давала
+    плоская линейная интерполяция между двумя стопами (0.5.13)."""
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+def _sw_band_profile(d0: float, u: float, w: float) -> Optional[List[Tuple[float, float]]]:
+    """Профиль альфы «полосы» в координате пути p (px вдоль направления чтения):
+    ноль в d0 (хвост), плавный рост до 1 на [d0, d0+w], плато, плавный спад до
+    0 на [u-w, u]. alpha(p) = min(smootherstep((p-d0)/w), smootherstep((u-p)/w))
+    -- если полоса уже 2w, зоны перекрываются и пик ниже 1 (хвост догнал
+    фронт), min даёт непрерывный горб без разрывов. Возвращает точки (p, alpha)
+    по возрастанию p от d0 до u (обе крайние -- alpha 0), либо None (w<=0.5 /
+    вырожденная полоса -- рисуем жёстким клипом без шейдера)."""
+    if w <= 0.5 or u - d0 <= 1e-3:
+        return None
+    n = _SW_RAMP_STOP_COUNT
+    denom = float(n - 1)
+    xs = []
+    for k in range(n):
+        f = k / denom
+        xs.append(d0 + w * f)
+        xs.append(u - w + w * f)
+    xs.sort()
+    pts: List[Tuple[float, float]] = []
+    last = None
+    for x in xs:
+        if x < d0 or x > u:
+            continue
+        if last is not None and x - last < 1e-3:
+            continue
+        a = min(_sw_smootherstep((x - d0) / w), _sw_smootherstep((u - x) / w))
+        pts.append((x, a))
+        last = x
+    if not pts or pts[0][0] > d0 + 1e-3:
+        pts.insert(0, (d0, 0.0))
+    else:
+        pts[0] = (d0, 0.0)
+    if pts[-1][0] < u - 1e-3:
+        pts.append((u, 0.0))
+    else:
+        pts[-1] = (u, 0.0)
+    return pts
+
+
+def _sw_band_stops(pts: List[Tuple[float, float]], d0: float, u: float) -> Tuple[List[int], List[float]]:
+    """(ARGB знаковые int32, позиции 0..1) для LinearGradient по точкам профиля.
+    RGB белый (COLOR_TEXT_ACTIVE), меняется только альфа. Паковка (a<<24)|rgb в
+    Python бесзнаковая до 4294967295, Java int знаковый -- приводим вручную
+    (0.5.14: иначе любой стоп с альфой >=128 валил jarray(jint))."""
+    rng = u - d0
+    rgb = int(COLOR_TEXT_ACTIVE) & 0x00FFFFFF
+    colors: List[int] = []
+    positions: List[float] = []
+    for x, a in pts:
+        ai = int(round(255.0 * a))
+        ai = 0 if ai < 0 else (255 if ai > 255 else ai)
+        packed = (ai << 24) | rgb
+        if packed >= 0x80000000:
+            packed -= 0x100000000
+        colors.append(packed)
+        pos = (x - d0) / rng if rng > 0.0 else 0.0
+        positions.append(0.0 if pos < 0.0 else (1.0 if pos > 1.0 else pos))
+    return colors, positions
+
+
+def _sw_band_shader(pts: List[Tuple[float, float]], d0: float, u: float,
+                    x0: float, x1: float) -> Shader:
+    """Один LinearGradient на всю полосу: x0 -- координата d0, x1 -- координата
+    u в системе шейдера (для RTL x0 > x1 -- градиент просто идёт влево).
+    Единственный подтверждённо рабочий путь на этой сборке Chaquopy --
+    перегрузка int[]/float[] (pitfall #11). CLAMP: вне полосы цвет крайних
+    стопов, у обоих альфа 0 -- текст вне полосы невидим."""
+    colors_l, pos_l = _sw_band_stops(pts, d0, u)
+    colors = jarray(jint)(colors_l)
+    positions = jarray(jfloat)(pos_l)
+    return LinearGradient(x0, 0.0, x1, 0.0, colors, positions, Shader.TileMode.CLAMP)
+
+
+DEFAULT_SWEEP_MS = 350
+DEFAULT_SWEEP_OUT_START_PCT = 60
+DEFAULT_SWEEP_IN_FINISH_EARLY_PCT = 10
+DEFAULT_SWEEP_GRADIENT_MAX_DP = 40
+DEFAULT_SWEEP_GRADIENT_ENABLED = False
+# 0.5.27: ретрай свипа до готовности layout'а (см. шапку)
+_SW_LAYOUT_RETRY_MAX = 20        # ~0.5 c (шаг 24 мс) на первый layout-проход
+_SW_LAYOUT_RETRY_DELAY_MS = 24
+# 0.5.17: фронт высветления следует за word-спанами (0.5.18: источник -- — cm:onlysweep:0005
+DEFAULT_SWEEP_REVERSE_TOKENS = True
+
+KEY_SWEEP_GRADIENT_MAX_DP = "sweep_gradient_max_dp"
+
+# 0.5.12: тестовая настройка -- какая кривая easing применяется к ОБОИМ краям — cm:onlysweep:0006
+DEFAULT_SWEEP_CURVE_INDEX = 0
+KEY_SWEEP_CURVE_INDEX = "sweep_curve_index"
+
+# 0.5.35: отдельная настройка кривой для пословной синхронизации / Predict — cm:onlysweep:0007
+DEFAULT_SWEEP_WORD_CURVE_INDEX = 0
+KEY_SWEEP_WORD_CURVE_INDEX = "sweep_word_curve_index"
+
+class _SwPt(tuple):
+    def __new__(cls, u, f, pause_after=False):
+        obj = super().__new__(cls, (float(u), float(f)))
+        obj.pause_after = bool(pause_after)
+        return obj
+
+
+def _sw_vocal_connected(t: float, k: float = 0.75) -> float:
+    """0.5.35: вокальная кривая для связных слогов/слов:
+    Минимальная скорость в центре звука (удержание гласной, v=1-k),
+    максимальная скорость на стыках (быстрый проход согласных, v=1+k).
+    Скорость на выходе слова строго равна скорости на входе следующего (1+k),
+    обеспечивая непрерывное гармоничное движение без спотыканий."""
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return t + (k / (2.0 * math.pi)) * math.sin(2.0 * math.pi * t)
+
+
+def _sw_vocal_pause(t: float, k: float = 0.75) -> float:
+    """0.5.35: вокальная кривая перед вокальной паузой (или концом строки):
+    Быстрый старт на согласных (v=1+k), плавное замедление к концу слова (v=1-k),
+    мягко подводящее границу свипа к вокальной паузе."""
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return t + (k / math.pi) * math.sin(math.pi * t)
+
+INACTIVE_ROW_ALPHA_FALLBACK = 0.55
+
+
+def _sw_safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def _sw_setting_bool(plugin, key: str, default: bool) -> bool:
+    try:
+        v = plugin.get_setting(key, default)
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on")
+        return bool(v)
+    except Exception:
+        return default
+
+
+def _sw_fold_row_alpha(color: int, row_alpha: float) -> int:
+    c = int(color) & 0xFFFFFFFF
+    a = (c >> 24) & 0xFF
+    r = (c >> 16) & 0xFF
+    g = (c >> 8) & 0xFF
+    b = c & 0xFF
+    folded_a = max(0, min(255, int(round(a * row_alpha))))
+    return Color.argb(folded_a, r, g, b)
+
+
+def _sw_out_start_pct(viewer):
+    return viewer._setting_int("sweep_out_start_pct", DEFAULT_SWEEP_OUT_START_PCT, 0, 95)
+
+def _sw_in_finish_early_pct(viewer):
+    return viewer._setting_int("sweep_in_finish_early_pct", DEFAULT_SWEEP_IN_FINISH_EARLY_PCT, 0, 95)
+
+def _sw_curve_index(viewer):
+    # Индекс в _SW_CURVE_LABELS/_SW_CURVES_OUT/_SW_CURVES_IN. Клэмп по — cm:onlysweep:0008
+    mx = max(0, len(_SW_CURVE_LABELS) - 1)
+    return viewer._setting_int(KEY_SWEEP_CURVE_INDEX, DEFAULT_SWEEP_CURVE_INDEX, 0, mx)
+
+def _sw_word_curve_index(viewer):
+    mx = max(0, len(_SW_WORD_CURVE_LABELS) - 1)
+    return viewer._setting_int(KEY_SWEEP_WORD_CURVE_INDEX, DEFAULT_SWEEP_WORD_CURVE_INDEX, 0, mx)
+
+def _sw_setting_int(viewer, key: str, default: int, mn: int, mx: int) -> int:
+    try:
+        return viewer._setting_int(key, default, mn, mx)
+    except Exception:
+        return default
+
+
+def _sw_dp_to_px(view, dp: float) -> float:
+    """Стандартный Android-способ (TypedValue.applyDimension), не SDK-специфика
+    -- в отличие от _setting_int/get_setting не требует подтверждения на
+    устройстве. Если у view почему-то недоступен context/resources -- честный
+    фоллбэк 1x (dp==px), не крашимся и не гадаем плотность экрана."""
+    try:
+        metrics = view.getContext().getResources().getDisplayMetrics()
+        return float(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, metrics))
+    except Exception:
+        return float(dp)
+
+
+def _sw_gradient_width_px(viewer, view) -> float:
+    """Ширина мягкой зоны градиента в PX: sweep_gradient_max_dp (0-200 dp) через
+    плотность экрана. 0.5.21: динамическая ширина и «мин.» удалены -- ширина
+    константна весь свип (ключ прежний, значение владельца сохраняется).
+    0.5.11: фиксированные dp, а не доля длины строки (иначе ширина плясала
+    от длины строки без связи со свипом)."""
+    hi_dp = _sw_setting_int(viewer, KEY_SWEEP_GRADIENT_MAX_DP, DEFAULT_SWEEP_GRADIENT_MAX_DP, 0, 200)
+    return _sw_dp_to_px(view, hi_dp)
+
+def _sw_gradient_enabled(viewer):
+    return _sw_setting_bool(viewer.plugin, "sweep_gradient_enabled", DEFAULT_SWEEP_GRADIENT_ENABLED)
+
+
+def _sw_duration_from_interval_ms(viewer, line_index: int) -> int:
+    try:
+        t_cur = viewer.line_times[line_index] if 0 <= line_index < len(viewer.line_times) else None
+        if t_cur is None:
+            return DEFAULT_SWEEP_MS
+        search_from = line_index + 1
+        chain_starts = getattr(viewer, "_chain_group_start", None)
+        if chain_starts is not None and 0 <= line_index < len(chain_starts):
+            my_group_start = chain_starts[line_index]
+            j = line_index + 1
+            while j < len(chain_starts) and chain_starts[j] == my_group_start:
+                j += 1
+            search_from = j
+        t_next = None
+        for j in range(search_from, len(viewer.line_times)):
+            tv = viewer.line_times[j]
+            if tv is not None:
+                t_next = float(tv)
+                break
+        if t_next is None:
+            t_next = float(t_cur) + 5.0
+        group_end_delta_ms = (t_next - float(t_cur)) * 1000.0
+        try:
+            primary_idx = search_from - 1
+            if primary_idx > line_index:
+                tie_earlier = getattr(viewer, "_chain_tie_earlier", None)
+                is_exempt = tie_earlier is not None and all(
+                    k < len(tie_earlier) and tie_earlier[k] for k in range(line_index, primary_idx)
+                )
+                if not is_exempt:
+                    # 0.5.8: порога line_merge_threshold_ms больше нет (база — cm:onlysweep:0009
+                    join_until = getattr(viewer, "_line_join_until", None)
+                    until = join_until.get(line_index) if isinstance(join_until, dict) else None
+                    if until is not None:
+                        group_end_delta_ms = min(group_end_delta_ms, (float(until) - float(t_cur)) * 1000.0)
+        except Exception:
+            pass
+        return int(max(100.0, min(8000.0, group_end_delta_ms)))
+    except Exception:
+        return DEFAULT_SWEEP_MS
+
+
+def _sw_timing_ms(viewer, line_index: int, is_active: bool, shared_base_ms: Optional[int] = None) -> Tuple[int, int]:
+    base_ms = shared_base_ms if shared_base_ms is not None else _sw_duration_from_interval_ms(viewer, line_index)
+    if is_active:
+        pct = _sw_in_finish_early_pct(viewer)
+        duration_ms = int(max(60.0, base_ms * (1.0 - pct / 100.0)))
+        return duration_ms, 0
+    else:
+        pct = _sw_out_start_pct(viewer)
+        delay_ms = int(base_ms * (pct / 100.0))
+        duration_ms = int(max(60.0, base_ms * (1.0 - pct / 100.0)))
+        return duration_ms, delay_ms
+
+
+# ---- 0.5.17: свып по словам (фронт следует за word-спанами) ----------------
+
+def _sw_tokenization_enabled(viewer) -> bool:
+    """0.5.18: источник истины -- тумблер «Токенизация» LFy AnimFeatures
+    (word_fade_enabled, base-stored, дефолт ВКЛ). Свой тумблер 0.5.17
+    удалён по решению владельца: свип подчиняется AF."""
+    return _sw_setting_bool(viewer.plugin, "word_fade_enabled", True)
+
+
+def _sw_reverse_tokens_enabled(viewer) -> bool:
+    return _sw_setting_bool(viewer.plugin, "sweep_reverse_with_tokens",
+                            DEFAULT_SWEEP_REVERSE_TOKENS)
+
+
+def _sw_dim_frac_with_tokens(word_pts, elapsed_ms: float, dim_delay_ms: float,
+                             total_ms: float, uniform_dim: float,
+                             token_reveal: float, reverse_uniform: bool,
+                             curve_out=None, sync_window_ms=None,
+                             word_curve_idx: Optional[int] = None) -> float:
+    """Позиция затухающего (обратного) края при токенизации.
+    reverse_uniform=True (0.5.19, деф): край повторяет РИТМ СЛОВ -- та же
+    кусочно-линейная карта, что у фронта высветления, сдвинутая на задержку
+    хвоста и растянутая до конца слота: в 1.0 приходит ровно к total.
+    0.5.29: карта искривляется тем же curve_out, что и фронт («та же карта»
+    остаётся той же -- иначе хвост отставал от нелинейного фронта).
+    0.5.30: sync_window_ms прокидывается в eval -- гейт кривой на коротких
+    слотах принимает ОДИНАКОВЫЕ решения у фронта и края (одна карта, один
+    масштаб). 0.5.18 дефицит-модель (равномерный путь минус отставание фронта)
+    удалена: равномерный ease-out убегает от токен-фронта, край замирал
+    в нуле почти до конца слота. reverse_uniform=False: прежнее сцепление
+    min(равномерный путь, фронт).
+    0.5.35: поддержка word_curve_idx (вокальная кривая)."""
+    if not reverse_uniform:
+        return max(0.0, min(uniform_dim, token_reveal))
+    rt = (float(elapsed_ms) - float(dim_delay_ms)) / max(
+        1.0, float(total_ms) - float(dim_delay_ms))
+    if rt < 0.0:
+        rt = 0.0
+    elif rt > 1.0:
+        rt = 1.0
+    return _sw_word_sync_eval(word_pts, rt, curve_out, sync_window_ms, word_curve_idx)
+
+
+def _sw_frame_fracs(elapsed_ms: float, reveal_duration_ms: float,
+                    dim_delay_ms: float, dim_duration_ms: float,
+                    total_ms: float, word_pts, reverse_uniform: bool,
+                    curve_out, curve_in, sync_window_ms=None,
+                    word_curve_idx: Optional[int] = None):
+    """(reveal_frac, dim_frac) строки в момент elapsed_ms -- ЕДИНАЯ математика
+    начального кадра и кадров аниматора (0.5.25; извлечено из листенера, чтобы
+    fast-forward start_elapsed_ms стартовал с той же формулы).
+    0.5.30: sync_window_ms -- реальный масштаб карты (мс на единицу u, см.
+    _sw_start_line_sweep) -- прокидывается в оба края (фронт и хвост), гейт
+    кривой на коротких слогах видит у них одинаковые слоты.
+    0.5.35: word_curve_idx -- выбор пословной кривой."""
+    if elapsed_ms <= 0.0:
+        reveal_frac = 0.0
+    elif elapsed_ms >= reveal_duration_ms:
+        reveal_frac = 1.0
+    else:
+        rt = elapsed_ms / max(1.0, float(reveal_duration_ms))
+        # 0.5.17: при word-sync скорость фронта задаётся — cm:onlysweep:0010
+        if word_pts is not None:
+            reveal_frac = _sw_word_sync_eval(word_pts, rt, curve_out,
+                                             sync_window_ms, word_curve_idx)
+        else:
+            reveal_frac = curve_out.getInterpolation(rt) if curve_out is not None else rt
+    if elapsed_ms <= dim_delay_ms:
+        dim_uniform = 0.0
+    elif elapsed_ms >= dim_delay_ms + dim_duration_ms:
+        dim_uniform = 1.0
+    else:
+        dt = (elapsed_ms - dim_delay_ms) / max(1.0, float(dim_duration_ms))
+        dim_uniform = curve_in.getInterpolation(dt) if curve_in is not None else dt
+    # 0.5.19: при токенизации затухающий край повторяет ритм — cm:onlysweep:0011
+    if word_pts is not None:
+        dim_frac = _sw_dim_frac_with_tokens(
+            word_pts, elapsed_ms, dim_delay_ms, total_ms,
+            dim_uniform, reveal_frac, reverse_uniform, curve_out,
+            sync_window_ms, word_curve_idx)
+    else:
+        dim_frac = dim_uniform
+    return reveal_frac, dim_frac
+
+
+def _sw_median(values: List[float], default: float) -> float:
+    vals = sorted(v for v in values if v > 0.0)
+    if not vals:
+        return default
+    return vals[len(vals) // 2]
+
+
+# 0.5.30: подчинение кривой Predict (поле 0.5.29: «за остановкой на каждом — cm:onlysweep:0012
+_SW_SYLLABLE_BRIDGE_SEC = 0.35
+_SW_CURVE_MIN_SLOT_SEC = 0.35
+_SW_CURVE_FULL_SLOT_SEC = 0.50
+
+
+def _sw_is_real_sync(viewer, line_index: int) -> bool:
+    """0.5.31: проверка, является ли строка носителем реальной слоговой/пословной
+    синхронизации (TTML, ELRC, Spotify, Apple Music, LRCLIB), а не эвристикой Predict.
+    При реальной синхронизации:
+    - вокал НЕ растягивается на паузу до следующей строки (scale <= 1.0);
+    - последний токен доводит строку до frac = 1.0 без доползания на паузе."""
+    if viewer is None or line_index < 0:
+        return False
+    try:
+        # 1. Прямой предикат viewer (для тестов/переопределений)
+        if hasattr(viewer, "_is_real_sync_line"):
+            return bool(viewer._is_real_sync_line(line_index))
+
+        # 2. Канонический источник: _line_schedule_src базы LyricFy (lines_for_display) — cm:onlysweep:0013
+        src = getattr(viewer, "_line_schedule_src", None)
+        if src is not None and isinstance(src, (list, tuple)):
+            if 0 <= line_index < len(src):
+                item = src[line_index]
+                if isinstance(item, dict):
+                    return bool(item.get("word_spans"))
+            return False
+
+        # 3. Predict / PredictLite: проверка _LAST_LINE_CONFIDENCE
+        for mod_name in ("LFy_Predict", "LFy_PredictLite"):
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                conf = getattr(mod, "_LAST_LINE_CONFIDENCE", None)
+                if isinstance(conf, dict) and line_index in conf:
+                    tier = conf[line_index].get("tier")
+                    if tier == "real":
+                        return True
+                    elif tier is not None:
+                        return False
+    except Exception:
+        pass
+    return False
+
+
+def _sw_word_sync_points(viewer, line_index: int, text_len: int,
+                         reveal_duration_ms: float, info: Optional[Dict[str, Any]] = None,
+                         is_real_sync: Optional[bool] = None):
+    """Опорные точки карты «доля времени высветления -> доля символов строки»
+    по word-спанам базы. None = word-sync недоступен/недостоверен -- вызывающий
+    живёт прежним равномерным фронтом (info["result"] -- причина).
+    Точки: (0,0) -> для каждого слова (u_start, frac_start) и при известном
+    конце ещё (u_end, frac_end) -> (1,1). u = (t - t0)/reveal_duration -- в
+    тех же координатах, что rt аниматора (t0 = старт строки).
+    0.5.22: конец последнего слова без dur ОЦЕНИВАЕТСЯ; отрезок пения всегда
+    масштабируется на [u_first .. 1]; недостоверные времена отбрасываются
+    (см. шапку файла). info -- необязательный dict для диагностики.
+    0.5.31: для реальной синхронизации вокал НЕ растягивается на межстрочную
+    паузу (scale <= 1.0), а последний токен доводит строку до frac = 1.0."""
+    def _out(result: str):
+        if info is not None:
+            info["result"] = result
+        return None
+
+    if not text_len or reveal_duration_ms <= 0:
+        return _out("reject:no-text-or-window")
+    try:
+        spans = (viewer._word_highlight_spans or {}).get(line_index)
+    except Exception:
+        spans = None
+    if not spans:
+        return _out("no-spans")
+    try:
+        times = viewer.line_times
+        t0 = float(times[line_index]) if 0 <= line_index < len(times) else None
+    except Exception:
+        t0 = None
+    if t0 is None:
+        return _out("reject:no-line-time")
+    total = float(reveal_duration_ms) / 1000.0
+
+    if is_real_sync is None:
+        is_real_sync = _sw_is_real_sync(viewer, line_index)
+
+    words: List[Tuple[float, float, int, int]] = []   # (t, dur, s, e); dur 0 = неизвестна
+    for sp in spans:
+        try:
+            s = max(0, min(text_len, int(sp.get("start_char", 0))))
+            e = max(s, min(text_len, int(sp.get("end_char", s))))
+            t = float(sp.get("time") or 0.0)
+            dur = float(sp.get("dur") or 0.0)
+        except Exception:
+            continue
+        if e <= s:
+            continue
+        words.append((t, dur if dur > 0.0 else 0.0, s, e))
+    if not words:
+        return _out("reject:no-usable-spans")
+    words.sort(key=lambda w: (w[0], w[2]))
+    n = len(words)
+
+    # конец слова: dur, если есть; у ПОСЛЕДНЕГО без dur -- оценка (медиана — cm:onlysweep:0014
+    gaps = [b[0] - a[0] for a, b in zip(words, words[1:])]
+    known = [w[1] for w in words if w[1] > 0.0]
+    ref = _sw_median(known if known else gaps, 0.35)
+    ref = 0.12 if ref < 0.12 else (1.5 if ref > 1.5 else ref)
+    ends: List[Optional[float]] = []
+    for i, w in enumerate(words):
+        if w[1] > 0.0:
+            ends.append(w[0] + w[1])
+        elif i == n - 1:
+            ends.append(w[0] + ref)
+        else:
+            ends.append(None)
+
+    u_start = [(w[0] - t0) / total for w in words]
+    u_end = [None if en is None else (en - t0) / total for en in ends]
+    first_raw = min(u_start)
+    last_raw = max([u for u in u_start] + [u for u in u_end if u is not None])
+    in_win = sum(1 for u in u_start if -0.05 <= u <= 1.05)
+    if info is not None:
+        info.update({"spans": len(spans), "words": n, "dur_known": len(known),
+                     "first_raw": first_raw, "last_raw": last_raw, "in_win": in_win})
+    if in_win < max(1, (n + 1) // 2):
+        return _out("reject:times-outside-window")
+    if first_raw > 0.85:
+        return _out("reject:first-word-too-late")
+    # все старты слипшиеся (<60 мс разброса при 2+ словах) -- тайминги-заглушка, — cm:onlysweep:0015
+    if n >= 2 and (max(w[0] for w in words) - min(w[0] for w in words)) < 0.06:
+        return _out("reject:degenerate-interval")
+    if last_raw - first_raw <= 1e-6:
+        return _out("reject:degenerate-interval")
+
+    anchor = first_raw if first_raw > 0.0 else 0.0
+    scale_raw = (1.0 - anchor) / (last_raw - first_raw)
+    # 0.5.31: для реальной синхронизации вокал не растягивается на паузу до — cm:onlysweep:0016
+    scale = min(1.0, scale_raw) if is_real_sync else scale_raw
+
+    def _m(u: float) -> float:
+        v = anchor + (u - first_raw) * scale
+        return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+
+    pts: List[Any] = [_SwPt(0.0, 0.0, False)]
+    word_starts: List[Tuple[float, float]] = []
+    for i, w in enumerate(words):
+        u_s = _m(u_start[i])
+        f_s = w[2] / float(text_len)
+        word_starts.append((u_s, f_s))
+        is_last = (i == n - 1)
+        has_pause_after = is_last or (
+            u_end[i] is not None and (i + 1 < n and words[i + 1][0] - ends[i] > _SW_SYLLABLE_BRIDGE_SEC)
+        )
+        if u_end[i] is None:
+            pts.append(_SwPt(u_s, f_s, has_pause_after))
+            continue
+        # 0.5.30: малый межслоговой зазор -- мостим, мёртвого плато нет.
+        if i + 1 < n and 0.0 < words[i + 1][0] - ends[i] <= _SW_SYLLABLE_BRIDGE_SEC:
+            pts.append(_SwPt(u_s, f_s, False))
+            continue
+        # 0.5.31/0.5.33: для последнего токена frac = 1.0 (завершение строки) — cm:onlysweep:0017
+        end_f = 1.0 if is_last else (w[3] / float(text_len))
+        u_e = _m(u_end[i])
+        pts.append(_SwPt(u_s, f_s, has_pause_after))
+        pts.append(_SwPt(u_e, end_f, False))
+        if i + 1 < n and words[i + 1][0] - ends[i] > _SW_SYLLABLE_BRIDGE_SEC:
+            u_next_s = _m(u_start[i + 1])
+            next_start_f = words[i + 1][2] / float(text_len)
+            if next_start_f > end_f and u_next_s > u_e + 1e-4:
+                dt = min(0.02, (u_next_s - u_e) * 0.1)
+                pts.append(_SwPt(u_e + dt, next_start_f, False))
+                if u_next_s - 1e-5 > u_e + dt:
+                    pts.append(_SwPt(u_next_s - 1e-5, next_start_f, False))
+    pts.append(_SwPt(1.0, 1.0, False))
+    # санитизация: u строго неубывает, frac не убывает (спаны бывают — cm:onlysweep:0018
+    pts.sort(key=lambda pt: (pt[0], pt[1]))
+    clean = [pts[0]]
+    for pt in pts[1:]:
+        u, f = pt[0], pt[1]
+        if u <= clean[-1][0]:
+            if f > clean[-1][1]:
+                p_after = getattr(pt, "pause_after", False) or getattr(clean[-1], "pause_after", False)
+                clean[-1] = _SwPt(clean[-1][0], f, p_after)
+            continue
+        if f < clean[-1][1]:
+            f = clean[-1][1]
+            pt = _SwPt(u, f, getattr(pt, "pause_after", False))
+        clean.append(pt)
+    if clean[-1][1] < 1.0:
+        clean.append(_SwPt(1.0, 1.0, False))
+    # однословная строка с целиком совпадающими точками -- прежнее поведение
+    if len(clean) <= 2:
+        return _out("reject:map-collapsed")
+    if info is not None:
+        info.update({"result": "ok", "anchor": anchor, "scale": scale, "k": len(clean),
+                     "is_real_sync": is_real_sync, "word_starts": word_starts})
+    return clean
+
+
+def _sw_slot_curve_weight(span: float, sync_window_ms: Optional[float]) -> float:
+    """0.5.30: вес кривой внутри слота карты -- по РЕАЛЬНОЙ длительности слота
+    в секундах. Слоги Predict коротки (80-180 мс): EaseOut успевает затормозить
+    в ноль внутри каждого слога -- свип «спотыкается» на каждом слоге. Короткий
+    слот (<= _SW_CURVE_MIN_SLOT_SEC) -- строго линейно; длинный протяжный
+    (>= _SW_CURVE_FULL_SLOT_SEC) -- полная кривая; между порогами вес нарастает
+    линейно (форма движения меняется плавно, без скачка на границе порога).
+    sync_window_ms -- реальных мс на единицу u ЭТОЙ карты. У растянутых карт
+    _sw_word_sync_points это reveal_ms/scale (длительность пения, а не окна
+    высветления: иначе растяжка раздувала короткие слоги и гейт их не видел).
+    None/<=0 -- прежнее поведение 0.5.29 (кривая в каждом слоте)."""
+    if sync_window_ms is None or sync_window_ms <= 0.0:
+        return 1.0
+    span_sec = span * float(sync_window_ms) / 1000.0
+    if span_sec <= _SW_CURVE_MIN_SLOT_SEC:
+        return 0.0
+    if span_sec >= _SW_CURVE_FULL_SLOT_SEC:
+        return 1.0
+    return (span_sec - _SW_CURVE_MIN_SLOT_SEC) / (
+        _SW_CURVE_FULL_SLOT_SEC - _SW_CURVE_MIN_SLOT_SEC)
+
+
+def _sw_word_sync_eval(pts, rt: float, curve_out=None,
+                       sync_window_ms=None, word_curve_idx: Optional[int] = None) -> float:
+    """Оценка карты word-sync в точке rt ∈ [0,1].
+    0.5.35: отдельная настройка пословной кривой word_curve_idx:
+    0 = Vocal (вокальный ритм: замедление в центре слога, перед паузой -- EaseOut)
+    1 = Linear (строго равномерно по словам/нотам)
+    2 = Smoothstep (мягкая S-образная)
+    3 = EaseOut (быстрый старт, плавное окончание)
+    4 = Inherit (наследование построчной кривой с подчинением Predict из 0.5.30)
+    None = fallback (4 если передан curve_out, иначе 1)."""
+    if rt <= 0.0:
+        return 0.0
+    if rt >= 1.0:
+        return 1.0
+    lo, hi = 0, len(pts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if pts[mid][0] <= rt:
+            lo = mid
+        else:
+            hi = mid
+    u0, f0 = pts[lo][0], pts[lo][1]
+    u1, f1 = pts[hi][0], pts[hi][1]
+    span = u1 - u0
+    if span <= 0.0:
+        return max(f0, f1)
+    t_local = (rt - u0) / span
+    t_local = 0.0 if t_local < 0.0 else (1.0 if t_local > 1.0 else t_local)
+
+    mode = word_curve_idx
+    if mode is None:
+        mode = 4 if curve_out is not None else 1
+
+    if mode == 0:  # Vocal
+        pause_after = getattr(pts[lo], "pause_after", False) or (hi == len(pts) - 1) or (
+            hi < len(pts) - 1 and abs(pts[hi + 1][1] - f1) < 1e-6
+        )
+        t_local = _sw_vocal_pause(t_local) if pause_after else _sw_vocal_connected(t_local)
+    elif mode == 1:  # Linear
+        pass
+    elif mode == 2:  # Smoothstep
+        t_local = _sw_smootherstep(t_local)
+    elif mode == 3:  # EaseOut
+        t_local = _sw_vocal_pause(t_local)
+    elif mode == 4:  # Inherit (legacy curve_out with slot gate)
+        if curve_out is not None:
+            w = _sw_slot_curve_weight(span, sync_window_ms)
+            if w > 0.0:
+                try:
+                    v = float(curve_out.getInterpolation(t_local))
+                    if v == v and 0.0 <= v <= 1.0:   # не NaN/вне [0,1] -- санитизация
+                        t_local += (v - t_local) * w
+                except Exception:
+                    pass
+    return f0 + (f1 - f0) * t_local
+
+
+def _sw_next_word_limit(word_starts: Optional[List[Tuple[float, float]]], rt: float) -> float:
+    """0.5.32: верхняя граница видимого фронта: стартовая доля символов
+    ближайшего будущего неспетого слова (u_start > rt). До наступления
+    тайминга следующего слова ни клип, ни градиент не должны залезать на него."""
+    if not word_starts:
+        return 1.0
+    for u_s, f_s in word_starts:
+        if u_s > rt + 1e-4:
+            return f_s
+    return 1.0
+
+
+def _sw_line_segments(view: TextView, text_len: int) -> List[Tuple[int, int]]:
+    try:
+        layout = view.getLayout()
+        if layout is None:
+            return [(0, text_len)]
+        line_count = layout.getLineCount()
+        if line_count <= 1:
+            return [(0, text_len)]
+        segments = []
+        for i in range(line_count):
+            start = layout.getLineStart(i)
+            end = layout.getLineEnd(i)
+            if end > start:
+                segments.append((start, min(end, text_len)))
+        return segments if segments else [(0, text_len)]
+    except Exception:
+        return [(0, text_len)]
+
+
+def _sw_line_rects_px(base_view: TextView, line_count: int) -> List[Tuple[float, float, float, float]]:
+    rects: List[Tuple[float, float, float, float]] = []
+    try:
+        layout = base_view.getLayout()
+        if layout is None:
+            return rects
+        pad_left = base_view.getCompoundPaddingLeft()
+        pad_top = base_view.getExtendedPaddingTop()
+        for i in range(min(line_count, layout.getLineCount())):
+            top = layout.getLineTop(i) + pad_top
+            bottom = layout.getLineBottom(i) + pad_top
+            left = layout.getLineLeft(i) + pad_left
+            right = layout.getLineRight(i) + pad_left
+            rects.append((float(left), float(top), float(right), float(bottom)))
+    except Exception:
+        pass
+    return rects
+
+
+def _sw_char_fracs(segments: List[Tuple[int, int]], text_len: int) -> List[Tuple[float, float]]:
+    if text_len <= 0:
+        return [(0.0, 1.0) for _ in segments]
+    return [(start / float(text_len), end / float(text_len)) for start, end in segments]
+
+
+def _sw_remap_frac(global_frac: float, cum_start: float, cum_end: float) -> float:
+    span = cum_end - cum_start
+    if span <= 0.0:
+        return 1.0 if global_frac >= cum_end else 0.0
+    if global_frac <= cum_start:
+        return 0.0
+    if global_frac >= cum_end:
+        return 1.0
+    return (global_frac - cum_start) / span
+
+
+def _sw_ensure_overlay_views(viewer, row: FrameLayout, base_view: TextView, line_index: int,
+                              line_count: int, views_per_line: int) -> List[List[TextView]]:
+    # 0.5.38: кэш ЖИВЁТ НА VIEWER, а не в module-global. Эпоха экрана --
+    # parent строки: при пересборке экрана (смена трека/пер-загрузка) у новых
+    # строк другой parent -> кэш старого экрана целиком умирает вместе с
+    # Python-ссылками на row-деревья закрытых экранов (аудит 08.11, P1-2).
+    cache = getattr(viewer, "_sw_overlays", None)
+    try:
+        parent = row.getParent()
+    except Exception:
+        parent = None
+    if cache is None or getattr(viewer, "_sw_overlays_parent", None) is not parent:
+        if cache:
+            cache.clear()
+        cache = {}
+        viewer._sw_overlays = cache
+        viewer._sw_overlays_parent = parent
+    cached = cache.get(line_index)
+    if (cached is not None and cached[0] is row and cached[2] == views_per_line
+            and len(cached[1]) >= line_count):
+        views_by_line = cached[1]
+    else:
+        if cached is not None:
+            for line_views in cached[1]:
+                for old in line_views:
+                    try:
+                        cached[0].removeView(old)
+                    except Exception:
+                        pass
+        views_by_line = []
+        try:
+            for _ in range(line_count):
+                line_views = []
+                for _ in range(views_per_line):
+                    ov = TextView(row.getContext())
+                    row.addView(ov, FrameLayout.LayoutParams(-1, -2))
+                    line_views.append(ov)
+                views_by_line.append(line_views)
+            cache[line_index] = (row, views_by_line, views_per_line)
+        except Exception:
+            return []
+
+    text = _sw_safe_str(base_view.getText())
+    for line_views in views_by_line:
+        for ov in line_views:
+            try:
+                ov.setBackgroundColor(Color.TRANSPARENT)
+                ov.setGravity(base_view.getGravity())
+                ov.setTextSize(TypedValue.COMPLEX_UNIT_PX, base_view.getTextSize())
+                ov.setTypeface(base_view.getTypeface())
+                ov.setIncludeFontPadding(base_view.getIncludeFontPadding())
+                ov.setPadding(base_view.getPaddingLeft(), base_view.getPaddingTop(),
+                               base_view.getPaddingRight(), base_view.getPaddingBottom())
+                ov.setText(text)
+                ov.setTextColor(int(COLOR_TEXT_ACTIVE))
+                ov.getPaint().setShader(None)
+                ov.setClipBounds(Rect(0, 0, 0, 0))
+            except Exception:
+                pass
+    return views_by_line
+
+
+def _sw_line_band(left: float, right: float, cum_start: float, cum_end: float,
+                  reveal_frac: float, dim_frac: float, width_px: float, direction: int):
+    """Геометрия полосы одной визуальной строки (чистая функция, без Android).
+    Возвращает None, если на строке ничего не видно, иначе кортеж
+    (x_lo, x_hi, xa, xb, d0, u, w, s_r, s_d):
+      x_lo..x_hi -- clip в координатах view (полоса ∩ строка);
+      xa, xb    -- координаты view точек пути d0 и u (для градиента);
+      d0, u     -- хвост и нос полосы в пути p (px вдоль направления чтения,
+                   p=0 -- начало строки, p=span -- конец);
+      w         -- фактическая ширина мягкой зоны (0 -- жёсткий клип);
+      s_r, s_d  -- локальный прогресс высветления и затухания строки.
+    0.5.34: гладкий въезд/выезд через smootherstep на краях строки (s_r>0.85 / s_d<0.15)
+    без ножниц Canvas. На промежуточных словах u строго равен span*s_r, что исключает
+    залезание градиента на будущее слово; hi_p и u совпадают, телепортация и мерцание устранены."""
+    span = right - left
+    if span <= 0.5:
+        return None
+    dim_actual = min(dim_frac, reveal_frac)
+    s_r = _sw_remap_frac(reveal_frac, cum_start, cum_end)
+    s_d = min(_sw_remap_frac(dim_actual, cum_start, cum_end), s_r)
+    w = min(width_px, span * _SW_WIDTH_MAX_SPAN_FRAC) if width_px > 0.5 else 0.0
+
+    exit_boost_r = w * _sw_smootherstep((s_r - 0.85) / 0.15) if (w > 0.0 and s_r > 0.85) else 0.0
+    exit_boost_d = w * _sw_smootherstep((0.15 - s_d) / 0.15) if (w > 0.0 and s_d < 0.15) else 0.0
+    u = span * s_r + exit_boost_r
+    d0 = span * s_d - exit_boost_d
+
+    lo_p = d0 if d0 > 0.0 else 0.0
+    hi_p = u if u < span else span
+
+    if hi_p - lo_p <= 0.0:
+        return None
+    if direction >= 0:
+        xa, xb = left + d0, left + u
+        x_lo, x_hi = left + lo_p, left + hi_p
+    else:
+        xa, xb = right - d0, right - u
+        x_lo, x_hi = right - hi_p, right - lo_p
+    return (x_lo, x_hi, xa, xb, d0, u, w, s_r, s_d)
+
+
+def _sw_hide_overlay(ov, dbg=None, i: int = 0) -> None:
+    try:
+        ov.getPaint().setShader(None)
+        ov.setClipBounds(Rect(0, 0, 0, 0))
+    except Exception as e:
+        if dbg is not None:
+            dbg("visual line {}: overlay hide failed: {}".format(i, e))
+
+
+def _sw_apply_clip_frame(views_by_line: List[List[TextView]],
+                          line_rects: List[Tuple[float, float, float, float]],
+                          line_char_fracs: List[Tuple[float, float]], direction: int,
+                          reveal_frac: float, dim_frac: float,
+                          width_px: float = 0.0, shader_dx: float = 0.0,
+                          dbg=None, diag: Optional[List[bool]] = None) -> None:
+    # 0.5.21: ОДИН оверлей на визуальную строку (views_by_line[i][0]) — cm:onlysweep:0019
+    n = min(len(views_by_line), len(line_rects), len(line_char_fracs))
+    for i in range(n):
+        line_views = views_by_line[i]
+        if not line_views:
+            continue
+        ov = line_views[0]
+        left, top, right, bottom = line_rects[i]
+        cum_start, cum_end = line_char_fracs[i]
+        band = _sw_line_band(left, right, cum_start, cum_end,
+                             reveal_frac, dim_frac, width_px, direction)
+
+        if i == 0 and diag and len(diag) > 0 and diag[0] and reveal_frac >= 0.5:
+            diag[0] = False
+            if dbg is not None:
+                if band is None:
+                    dbg("ramp diag MID (reveal>=0.5): visual-line0 hidden (reveal={:.2f} dim={:.2f})".format(
+                        reveal_frac, dim_frac))
+                else:
+                    dbg("ramp diag MID (reveal>=0.5): visual-line0 w_px={:.1f} d0={:.1f} u={:.1f} "
+                        "local_reveal={:.2f} local_dim={:.2f}".format(band[6], band[4], band[5], band[7], band[8]))
+
+        if band is None:
+            _sw_hide_overlay(ov, dbg, i)
+            continue
+
+        x_lo, x_hi, xa, xb, d0, u, w, _s_r, _s_d = band
+        try:
+            paint = ov.getPaint()
+            pts = _sw_band_profile(d0, u, w) if w > 0.5 else None
+            if pts is not None:
+                paint.setAlpha(255)
+                paint.setShader(_sw_band_shader(pts, d0, u, xa - shader_dx, xb - shader_dx))
+            else:
+                paint.setShader(None)
+            ov.setClipBounds(Rect(int(math.floor(x_lo)), int(top),
+                                   int(math.ceil(x_hi)), int(math.ceil(bottom))))
+        except Exception as e:
+            if dbg is not None:
+                dbg("visual line {}: band shader/clip failed: {}".format(i, e))
+    for i in range(n, len(views_by_line)):
+        for ov in views_by_line[i]:
+            _sw_hide_overlay(ov, dbg, i)
+
+
+def _sw_retry_after_layout(viewer, row, view: TextView, line_index: int,
+                           direction: int, shared_base_ms, is_backing: bool,
+                           start_elapsed_ms: float, attempt: int) -> bool:
+    """0.5.27: свип на ПЕРЕСБОРКЕ экрана (открытие окна, смена трека,
+    late-refresh) стартует до первого layout-прохода -- getLayout() None,
+    геометрии нет. Вместо мгновенного фоллбэка (свип на активной строке при
+    открытии умирал -- 5/5 в поле 23.09) короткий ретрай на UI-потоке:
+    интерфейсный Runnable (проверенная механика, pitfall #6) + postDelayed.
+    False -- ретраи исчерпаны/недоступны: вызывающий падает в instant."""
+    if not _RUNNABLE_AVAILABLE or attempt >= _SW_LAYOUT_RETRY_MAX:
+        return False
+    src = __name__
+    try:
+        viewer._dbg("sweep", "line={} layout not ready -- retry {}/{}".format(
+            line_index, attempt + 1, _SW_LAYOUT_RETRY_MAX), source=src)
+        viewer_self = viewer
+
+        class _RetryRunnable(dynamic_proxy(Runnable)):
+            def run(self, *args):
+                try:
+                    _sw_start_line_sweep(viewer_self, row, view, line_index,
+                                         direction, shared_base_ms=shared_base_ms,
+                                         is_backing=is_backing,
+                                         start_elapsed_ms=start_elapsed_ms,
+                                         _retry=attempt + 1)
+                except Exception as e:
+                    try:
+                        viewer_self._dbg("sweep", "retry run failed: " + str(e), source=src)
+                    except Exception:
+                        pass
+
+        view.postDelayed(_RetryRunnable(), _SW_LAYOUT_RETRY_DELAY_MS)
+        return True
+    except Exception as e:
+        try:
+            viewer._dbg("sweep", "retry schedule failed: " + str(e), source=src)
+        except Exception:
+            pass
+        return False
+
+
+def _sw_start_line_sweep(viewer, row, view: TextView, line_index: int,
+                          direction: int, shared_base_ms: Optional[int] = None,
+                          is_backing: bool = False,
+                          start_elapsed_ms: float = 0.0,
+                          _retry: int = 0) -> None:
+    # Все _dbg этого аддона идут с source=__name__ -- иначе строки падают в — cm:onlysweep:0020
+    src = __name__
+    seen_frame_errors = set()
+
+    def _dbg_frame(msg: str) -> None:
+        if msg in seen_frame_errors:
+            return
+        if len(seen_frame_errors) >= 8:
+            return
+        seen_frame_errors.add(msg)
+        viewer._dbg("sweep", msg, source=src)
+
+    if view is None or row is None:
+        viewer._dbg("sweep", "aborted: view or row is None, line={}".format(line_index), source=src)
+        return
+    # 0.5.28: мета-строка «Название + Автор» (база 0.26.0+) никогда не — cm:onlysweep:0021
+    try:
+        _meta_flags = getattr(viewer, "_line_meta", None)
+        if _meta_flags and 0 <= line_index < len(_meta_flags) and _meta_flags[line_index]:
+            viewer._dbg("sweep", "aborted: meta row (track header), line={}".format(line_index), source=src)
+            return
+    except Exception:
+        pass
+    if not ANIMATOR_AVAILABLE:
+        viewer._dbg("sweep", "aborted: ANIMATOR_AVAILABLE is False, line={}".format(line_index), source=src)
+        return
+    try:
+        text = _sw_safe_str(view.getText())
+        text_len = len(text)
+        if text_len <= 0:
+            viewer._dbg("sweep", "aborted: view.getText() is empty, line={}".format(line_index), source=src)
+            return
+
+        try:
+            inactive_color = int(viewer._inactive_text_color())
+        except Exception:
+            inactive_color = int(COLOR_TEXT_ACTIVE)
+        active_color = int(COLOR_TEXT_ACTIVE)
+
+        reveal_duration_ms, _reveal_delay_unused = _sw_timing_ms(viewer, line_index, True, shared_base_ms)
+        dim_duration_ms, dim_delay_ms = _sw_timing_ms(viewer, line_index, False, shared_base_ms)
+        total_ms = max(100, reveal_duration_ms, dim_delay_ms + dim_duration_ms)
+
+        # 0.5.25: fast-forward при «поздней» активации (LFyAF 0.16.3 передаёт — cm:onlysweep:0022
+        try:
+            _fresh_seek = (time.time() - float(getattr(viewer, "_last_seek_at", 0) or 0)) < 0.7
+        except Exception:
+            _fresh_seek = False
+        if _fresh_seek:
+            start_ms = 0
+        else:
+            try:
+                start_ms = int(max(0.0, min(float(start_elapsed_ms), total_ms - 60.0)))
+            except Exception:
+                start_ms = 0
+        run_ms = max(60, int(total_ms) - start_ms)
+
+        # 0.5.17: карта word-sync -- считаем ОДИН раз на свип (не на кадр) — cm:onlysweep:0023
+        word_pts = None
+        reverse_uniform = False
+        map_info: Dict[str, Any] = {}
+        tokenization_on = False
+        sync_window_ms = None
+        try:
+            tokenization_on = _sw_tokenization_enabled(viewer)
+            if tokenization_on:
+                word_pts = _sw_word_sync_points(viewer, line_index, text_len,
+                                                reveal_duration_ms, map_info)
+                reverse_uniform = _sw_reverse_tokens_enabled(viewer)
+        except Exception as e:
+            word_pts = None
+            reverse_uniform = False
+            map_info["result"] = "exception: {}".format(e)
+        if word_pts is not None:
+            viewer._dbg("sweep", "line={} word-sync reveal: {} point(s) over {}ms".format(
+                line_index, len(word_pts), int(reveal_duration_ms)), source=src)
+            # 0.5.30: реальный масштаб карты -- мс на единицу u. Карта — cm:onlysweep:0024
+            try:
+                _sc = float(map_info.get("scale", 1.0) or 1.0)
+                if _sc > 0.0:
+                    sync_window_ms = float(reveal_duration_ms) / _sc
+            except Exception:
+                sync_window_ms = None
+            # ВРЕМЕННАЯ диагностика 0.5.22/0.5.31: сырые u, масштаб, real_sync и сама карта.
+            viewer._dbg("sweep", "line={} word-sync map: words={} dur_known={} raw_u=[{:.2f}..{:.2f}] "
+                        "anchor={:.2f} scale={:.2f} real_sync={} sync={}ms pts={}".format(
+                            line_index, map_info.get("words"), map_info.get("dur_known"),
+                            map_info.get("first_raw", 0.0), map_info.get("last_raw", 0.0),
+                            map_info.get("anchor", 0.0), map_info.get("scale", 1.0),
+                            map_info.get("is_real_sync", False),
+                            "{:.0f}".format(sync_window_ms) if sync_window_ms else "-",
+                            " ".join("{:.2f}:{:.2f}".format(u, f) for u, f in word_pts[:24])), source=src)
+        else:
+            viewer._dbg("sweep", "line={} word-sync off: tokenization={} result={} words={} raw_u=[{}..{}]".format(
+                line_index, tokenization_on, map_info.get("result", "-"), map_info.get("words"),
+                "{:.2f}".format(map_info["first_raw"]) if "first_raw" in map_info else "-",
+                "{:.2f}".format(map_info["last_raw"]) if "last_raw" in map_info else "-"), source=src)
+
+        try:
+            unswept_color = _sw_fold_row_alpha(inactive_color, INACTIVE_ROW_ALPHA_FALLBACK)
+            view.setTextColor(unswept_color)
+        except Exception as e:
+            viewer._dbg("sweep", "setTextColor baseline failed (non-fatal): " + str(e), source=src)
+
+        # 0.5.16: свип обязан рисоваться на ПОЛНОСТЬЮ непрозрачной row — все — cm:onlysweep:0025
+        try:
+            _pin = 1.0
+            if is_backing:
+                try:
+                    _ba = float(viewer._backing_vocal_alpha())
+                    if 0.0 < _ba < 1.0:
+                        _pin = _ba
+                except Exception:
+                    _pin = 1.0
+            row.setAlpha(_pin)
+        except Exception as e:
+            viewer._dbg("sweep", "row.setAlpha pin failed (non-fatal): " + str(e), source=src)
+
+        segments = _sw_line_segments(view, text_len)
+        line_count = len(segments)
+        line_char_fracs = _sw_char_fracs(segments, text_len)
+        viewer._dbg("sweep", "line={} wrapped into {} visual line(s) [clip-based, sequential, extended-band gradient]".format(
+            line_index, line_count), source=src)
+
+        line_rects = _sw_line_rects_px(view, line_count)
+        if len(line_rects) != line_count:
+            # 0.5.27: layout ещё не готов (свип на пересборке экрана) --
+            # ретрай на UI-потоке вместо мгновенной смерти свипа.
+            if _sw_retry_after_layout(viewer, row, view, line_index, direction,
+                                      shared_base_ms, is_backing,
+                                      start_elapsed_ms, _retry):
+                return
+            viewer._dbg("sweep", "line={} geometry mismatch -- falling back to instant".format(line_index), source=src)
+            view.setTextColor(active_color)
+            return
+
+        gradient_on = _sw_gradient_enabled(viewer)
+        if gradient_on and not _GRAD_ARRAYS_OK:
+            viewer._dbg("sweep", "line={} gradient requested but jarray import unavailable -- plain sweep".format(line_index), source=src)
+            gradient_on = False
+        # 0.5.21: один оверлей на визуальную строку в обоих режимах (градиент
+        # вкл/выкл) -- разница только в шейдере.
+        views_per_line = 1
+        overlay_views = _sw_ensure_overlay_views(viewer, row, view, line_index, line_count, views_per_line)
+        if len(overlay_views) < line_count:
+            viewer._dbg("sweep", "line={} could not create enough overlay views -- falling back to instant".format(line_index), source=src)
+            view.setTextColor(active_color)
+            return
+
+        grad_w_px = _sw_gradient_width_px(viewer, view) if gradient_on else 0.0
+        try:
+            shader_dx = float(view.getCompoundPaddingLeft())
+        except Exception:
+            shader_dx = 0.0
+
+        viewer_self = viewer
+        # 0.5.12: кривая -- одна на весь свип, выбирается один раз при старте — cm:onlysweep:0026
+        curve_idx = _sw_curve_index(viewer) if ANIMATOR_AVAILABLE else 0
+        curve_out = _SW_CURVES_OUT[curve_idx] if 0 <= curve_idx < len(_SW_CURVES_OUT) else _CIRCULAR_OUT
+        curve_in = _SW_CURVES_IN[curve_idx] if 0 <= curve_idx < len(_SW_CURVES_IN) else _CIRCULAR_IN
+        word_curve_idx = _sw_word_curve_index(viewer)
+
+        # Одноэлементный список-флаг: MID-диагностика (один раз на свип, на — cm:onlysweep:0027
+        ramp_diag = [True]
+        viewer._dbg("sweep", "ramp diag START: visual-line0 w_px={:.1f} span={:.1f} shader_dx={:.1f} "
+                    "overlay_views={} gradient={} model=extended-band".format(
+                        grad_w_px, line_rects[0][2] - line_rects[0][0], shader_dx,
+                        len(overlay_views[0]) if overlay_views else 0, gradient_on), source=src)
+
+        word_starts = map_info.get("word_starts")
+
+        def _apply_frame(reveal_frac: float, dim_frac: float) -> None:
+            _sw_apply_clip_frame(overlay_views, line_rects, line_char_fracs, direction,
+                                  reveal_frac, dim_frac, grad_w_px, shader_dx,
+                                  dbg=_dbg_frame, diag=ramp_diag)
+            for line_views in overlay_views:
+                for ov in line_views:
+                    ov.invalidate()
+
+        # 0.5.25: начальный кадр по ТОЙ ЖЕ формуле, что и кадры аниматора — cm:onlysweep:0028
+        _init_reveal, _init_dim = _sw_frame_fracs(
+            start_ms, reveal_duration_ms, dim_delay_ms, dim_duration_ms,
+            total_ms, word_pts, reverse_uniform, curve_out, curve_in,
+            sync_window_ms, word_curve_idx=word_curve_idx)
+        _apply_frame(_init_reveal, _init_dim)
+        if start_ms > 0.0:
+            viewer._dbg("sweep", "line={} fast-forward: start at {:.0f}ms of {:.0f}ms".format(
+                line_index, start_ms, total_ms), source=src)
+
+        animator = ValueAnimator.ofFloat(0.0, 1.0)
+        animator.setDuration(run_ms)
+        animator.setInterpolator(LinearInterpolator())
+
+        class SweepFrameListener(dynamic_proxy(ValueAnimator.AnimatorUpdateListener)):
+            def onAnimationUpdate(self, anim):
+                try:
+                    t = float(anim.getAnimatedValue())
+                    # 0.5.25: elapsed = start + t*run -- при start=0 байт-в-байт — cm:onlysweep:0029
+                    elapsed_ms = start_ms + t * run_ms
+                    reveal_frac, dim_frac = _sw_frame_fracs(
+                        elapsed_ms, reveal_duration_ms, dim_delay_ms, dim_duration_ms,
+                        total_ms, word_pts, reverse_uniform, curve_out, curve_in,
+                        sync_window_ms, word_curve_idx=word_curve_idx)
+                    _apply_frame(reveal_frac, dim_frac)
+                except BaseException as e:
+                    # Дедуп через _dbg_frame: комментарий "(logged once)" раньше
+                    # был ложью -- ошибка мимо _apply_frame писалась каждый кадр.
+                    _dbg_frame("onAnimationUpdate crashed: " + str(e))
+
+        class SweepEndListener(dynamic_proxy(Animator.AnimatorListener)):
+            def onAnimationStart(self, anim, *args):
+                pass
+
+            def onAnimationCancel(self, anim, *args):
+                for line_views in overlay_views:
+                    for ov in line_views:
+                        try:
+                            ov.getPaint().setShader(None)
+                            ov.setClipBounds(Rect(0, 0, 0, 0))
+                            ov.invalidate()
+                        except Exception:
+                            pass
+
+
+            def onAnimationEnd(self, anim, *args):
+                try:
+                    # Финальный кадр ГАРАНТИРОВАННО: при пропуске кадров последний — cm:onlysweep:0030
+                    for line_views in overlay_views:
+                        for ov in line_views:
+                            ov.getPaint().setShader(None)
+                            ov.setClipBounds(Rect(0, 0, 0, 0))
+                            ov.invalidate()
+                except Exception:
+                    pass
+                if viewer_self._sweep_animators.get(line_index) is animator:
+                    viewer_self._sweep_animators.pop(line_index, None)
+                try:
+                    refs = getattr(viewer_self, "_sweep_listener_refs", None)
+                    if refs is not None:
+                        refs.pop(line_index, None)
+                except Exception:
+                    pass
+
+            def onAnimationRepeat(self, anim, *args):
+                pass
+
+        update_listener = SweepFrameListener()
+        end_listener = SweepEndListener()
+        animator.addUpdateListener(update_listener)
+        animator.addListener(end_listener)
+        # 0.5.38 (PIT-09): прежний аниматор ЭТОЙ строки явно отменяется. При
+        # seek внутри окна стартуют два аниматора на одни overlay-вью — клип/
+        # шейдер пишут двое, кадр мигает. cancel() триггерит onAnimationCancel
+        # прежнего — тот чистит шейдеры/клипы той же строки тем же кодом.
+        prev_animator = viewer._sweep_animators.get(line_index)
+        if prev_animator is not None and prev_animator is not animator:
+            try:
+                prev_animator.cancel()
+            except Exception:
+                pass
+        viewer._sweep_animators[line_index] = animator
+        # Keepalive: держим СИЛЬНЫЕ Python-ссылки на листенеры до конца анимации — cm:onlysweep:0031
+        try:
+            refs = getattr(viewer, "_sweep_listener_refs", None)
+            if refs is None:
+                refs = {}
+                viewer._sweep_listener_refs = refs
+            refs[line_index] = (update_listener, end_listener)
+        except Exception:
+            pass
+        animator.start()
+    except BaseException as e:
+        viewer._dbg("sweep", "_sw_start_line_sweep crashed, falling back to instant: " + str(e) + " | "
+                              + traceback.format_exc().replace("\n", " | "), source=__name__)
+        try:
+            plain = _sw_safe_str(view.getText())
+            view.setText(plain)
+            view.setTextColor(int(COLOR_TEXT_ACTIVE))
+        except Exception:
+            pass
+
+
+def _sw_export_own_log(view) -> None:
+    """Кнопка настроек: изолированный лог ЭТОГО аддона (reg.export_debug_log
+    фильтрует по source=__name__) в буфер обмена + файл. Без LyricFy в реестре
+    экспортировать некому -- честная плашка вместо тихого ничего."""
+    reg = None
+    try:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+    except Exception:
+        pass
+    fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+    if fn is None:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("LyricFy не найден -- экспорт лога недоступен")
+        except Exception:
+            pass
+        return
+    try:
+        fn(view, __name__)
+    except Exception as e:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("Экспорт лога не удался: " + str(e))
+        except Exception:
+            pass
+
+
+def _sw_create_settings_items() -> List[Any]:
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    return [
+        Header(text="Свип (посимвольная подсветка)"),
+        Text(text="Активируется через «Режим изменения яркости» → «Свип» в настройках LFy AnimFeatures.", icon="msg_info"),
+        Input(key="sweep_out_start_pct", text="Старт затухающего хвоста (%)", default=str(DEFAULT_SWEEP_OUT_START_PCT),
+              subtext="0–95%. Задержка (в % от времени строки) перед стартом затухающего края после высветляющего.",
+              icon="msg_timer"),
+        Input(key="sweep_in_finish_early_pct", text="Запас высветляющего края (%)", default=str(DEFAULT_SWEEP_IN_FINISH_EARLY_PCT),
+              subtext="0–95%. Доля времени строки, остающаяся после завершения высветления.", icon="msg_timer"),
+        Switch(key="sweep_reverse_with_tokens", text="Обратный свип при токенизации", default=DEFAULT_SWEEP_REVERSE_TOKENS,
+               subtext="При включённой токенизации затухающий край повторяет ритм слов (та же карта, что у фронта, с задержкой хвоста) и доезжает до конца строки ровно к концу слота. Выключено -- прежнее сцепление края с фронтом.",
+               icon="msg_speed"),
+        Switch(key="sweep_gradient_enabled", text="Мягкий градиент на краях свипа", default=DEFAULT_SWEEP_GRADIENT_ENABLED,
+               subtext="Мягкие края полосы свипа: один LinearGradient на строку. Зона постоянной ширины въезжает в строку слева и выезжает за правый край, на переносах не перезапускается.", icon="msg_speed"),
+        Input(key=KEY_SWEEP_GRADIENT_MAX_DP, text="Ширина градиента (dp)", default=str(DEFAULT_SWEEP_GRADIENT_MAX_DP),
+              subtext="0–200dp, фиксированный размер (не % от строки), постоянный весь свип. На коротких строках ужимается до половины ширины строки. 0 -- жёсткие края.",
+              icon="msg_speed"),
+        Input(key=KEY_SWEEP_CURVE_INDEX, text="Кривая свипа (построчная)", default=str(DEFAULT_SWEEP_CURVE_INDEX),
+              subtext="Число 0–{}: {}. Для строк без пословной синхронизации (0=Circular, 1=Quad, 2=Cubic, 3=Quart, 4=Expo, 5=Sine, 6=Linear).".format(
+                  len(_SW_CURVE_LABELS) - 1, ", ".join("{}={}".format(i, name) for i, name in enumerate(_SW_CURVE_LABELS))),
+              icon="msg_speed"),
+        Input(key=KEY_SWEEP_WORD_CURVE_INDEX, text="Кривая пословного свипа", default=str(DEFAULT_SWEEP_WORD_CURVE_INDEX),
+              subtext="Число 0–{}: {}. Для пословной лирики/Predict: 0=Vocal (замедление в центре звука, перед паузой -- EaseOut), 1=Linear (равномерно), 2=Smoothstep, 3=EaseOut, 4=Inherit (кривая строки).".format(
+                  len(_SW_WORD_CURVE_LABELS) - 1, ", ".join("{}={}".format(i, name) for i, name in enumerate(_SW_WORD_CURVE_LABELS))),
+              icon="msg_speed"),
+        Divider(),
+        Text(text="Экспортировать debug-лог OnlySweep (буфер обмена)", icon="msg_copy",
+             on_click=_sw_export_own_log),
+    ]
+
+
+class Plugin(BasePlugin):
+    def on_plugin_load(self) -> None:
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        import sys, types
+        if '_lyricfy_registry' not in sys.modules:
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy OnlySweep: registry API_VERSION mismatch -- not registering.")
+            return
+        reg.API_VERSION = "1.0"
+        reg.sweep_line_strategy = _sw_start_line_sweep
+        reg.sweep_addon_version = __version__
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _sw_create_settings_items for p in providers)
+        if not already:
+            providers.append({"name": __name__, "version": __version__, "provider": _sw_create_settings_items})
+        self.log("LFy OnlySweep v{} registered (ANIMATOR_AVAILABLE={})".format(__version__, ANIMATOR_AVAILABLE))
+
+    def _unregister_from_lyricfy(self) -> None:
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "sweep_line_strategy", None) is _sw_start_line_sweep:
+            reg.sweep_line_strategy = None
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _sw_create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy OnlySweep unregistered")
+
+    def create_settings(self) -> List[Any]:
+        if not SETTINGS_UI_AVAILABLE:
+            return []
+        import sys
+        reg = sys.modules.get('_lyricfy_registry')
+        lfyaf_present = reg is not None and getattr(reg, "line_transition_strategy", None) is not None
+        self_registered = reg is not None and getattr(reg, "sweep_line_strategy", None) is _sw_start_line_sweep
+        if lfyaf_present and self_registered:
+            status = "LFy AnimFeatures найден, «Свип» доступен как режим яркости."
+        elif not lfyaf_present:
+            status = "LFy AnimFeatures не найден -- этот аддон бесполезен без него."
+        else:
+            status = "Не удалось зарегистрироваться в общем registry (см. лог)."
+        return [
+            Header(text="LFy OnlySweep"),
+            Text(text=status, icon="msg_info"),
+            Divider(),
+            Text(text="Версия: {} бета (clip-based рендер, shader-градиент)".format(__version__), icon="msg_info"),
+        ]

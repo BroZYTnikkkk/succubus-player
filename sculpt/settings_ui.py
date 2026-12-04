@@ -82,6 +82,7 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_photo_settings", "msg_settings"), tr("Вид плеера"), owner.open_look)
         self.nav_row(player, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
         self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
+        self.nav_row(player, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
         self.switch_row(player, tr("Мини-плеер"),
                         tr("Полоса над нижней панелью во вкладках: что играет, пауза и следующая; нажатие открывает плеер."),
                         self.plugin.get_setting("mini_player", True), self.mini_changed)
@@ -422,6 +423,9 @@ class LyricsScreen(LookScreen):
 
     def show(self):
         self.clear_body()
+        self.choice("lyrics_engine", tr("Экран текста"), (tr("Родной экран плеера"), "LyricFy"), 1)
+        if int(self.plugin.get_setting("lyrics_engine", 1)) == 1 and (self.plugin.modules is None or self.plugin.modules.get("lyrics_viewer") is None):
+            self.note(self.body, tr("Модуль LyricFy не установлен или выключен: пока открывается родной экран. Поставить — Настройки → Модули."))
         self.native("getLyricsOnline", "setLyricsOnline", tr("Автоматический поиск текста"),
                     tr("Если в файле нет текста, он ищется сам: сначала в расширениях с текстами, затем на LRCLIB и lrcmux."), "onLyricsOnlineChanged")
         self.lyrics_progress()
@@ -440,3 +444,10 @@ class SettingsView(MornyeView):
 
     def open_lyrics_settings(self):
         self.push(LyricsScreen(self))
+
+    def open_modules(self):
+        if self.plugin.modules is None:
+            self.plugin.bulletin(self.player.sheet, "info", tr("Модули не запустились: подробности в журнале плагина."))
+            return
+        from .modules_ui import ModulesScreen
+        self.push(ModulesScreen(self))

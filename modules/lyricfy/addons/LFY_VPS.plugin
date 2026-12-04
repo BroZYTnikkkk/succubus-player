@@ -1,0 +1,816 @@
+###################
+# LFy VPS — соединяет LyricFy с VPS-сервером (vps_search_server/: FastAPI —
+# токенизация, раздача скриптов, приём логов). Подключение — только через
+# sys.modules['_lyricfy_registry'], импорта LyricFy нет.
+#
+# 1.6.2 — адрес сервера ВСТРОЕН (DEFAULT_VPS_SEARCH_URL = официальный VPS,
+# тот же, что в LFy Lyric Search 0.4.0+), поле ввода из настроек убрано.
+# Ключ vps_search_url читается как раньше: непустой оверрайд главнее, пустое
+# откатывается на встроенный; база без get_base_setting (0.14.1+) -- аддон
+# по-прежнему выключен.
+#
+# СЛОТЫ РЕЕСТРА:
+# - vps_tokenize_provider(items) — батч спанов для LFy Predict, только чтение
+#   prewarm-кэша (зовут с UI-потока). Ключ кэша — текст без регистра
+#   посимвольной заменой (длина сохранена); ru в ключе только для
+#   безбуквенных строк.
+# - vps_prewarm(lines) — прогрев на LyricsLoad-потоке: POST /tokenize,
+#   (0.5, 6.0)с; свой кулдаун 60с + ОДИН фоновый ретрай.
+# - script_loader / script_rev — раздача обновляемых скриптов (manifest ->
+#   sha256 -> скачивание), дисковый кэш getExternalCacheDir()/lfy_vps/scripts/.
+# - vps_log_transport — доставка логов БЕЗ whitelist (буфер + флаш 15с +
+#   POST /client_log); vps_default_sink = _ship_log_line — whitelist-путь,
+#   дефолт reg.log_upload_sink (слот занимается только если свободен).
+# - settings_providers: статус, rev скрипта predict, тумблеры
+#   vps_tokenize_enabled / client_log_upload_enabled.
+###################
+
+__id__ = "lfy_vps"
+__name__ = "LFy VPS"
+__description__ = "Аддон LyricFy: соединяет базу с твоим VPS-сервером (vps_search_server) — токенизация звуков для LFy Predict, раздача обновляемых скриптов аддонам и авто-отправка логов. Поиск текста живёт в LFy Lyric Search 0.2.0+. Без LyricFy бесполезен."
+__author__ = "@mrtwentis"
+__version__ = "1.6.4"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import os
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from base_plugin import BasePlugin
+
+try:
+    from ui.settings import Header, Divider, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+# ---------- duplicated from LyricFy base (can't import across plugin files) ----------
+
+def safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+# ---------- settings: base-stored keys, controller-less read ----------
+
+DEFAULT_VPS_SEARCH_ENABLED = False   # ключ СОХРАЁН: его же читает LFy Lyric Search 0.2.0
+# (1.6.2) адрес встроен: официальный рабочий VPS, тот же дефолт, что в — cm:vps:0001
+DEFAULT_VPS_SEARCH_URL = "http://107.175.89.165:8000"
+DEFAULT_VPS_TOKENIZE_ENABLED = True
+DEFAULT_CLIENT_LOG_ENABLED = True    # авто-отправка debug-логов на VPS (свой сервер)
+
+VPS_PREWARM_TIMEOUT = (0.5, 6.0)     # (connect, read): uroman-конвейер на 1-ядерном VPS холодным уходит >0.8с; фоновой поток, UI не тормозит
+DEAD_COOLDOWN_SEC = 600.0            # сетевая ошибка scripts -> 10 минут мгновенных None
+TOKENIZE_DEAD_COOLDOWN_SEC = 60.0    # (1.4.0) свой прерыватель преворма: одна осечка усыпляла токенизацию на 10 минут -- Lite оставался без караоке на все треки окна
+PREWARM_RETRY_DELAY_SEC = 8.0        # (1.4.0) один фоновый ретрай преворма после неудачи
+LOG_UPLOAD_TIMEOUT = (3.0, 5.0)      # (connect, read) для POST /client_log
+LOG_FLUSH_INTERVAL_SEC = 15.0        # период фонового слива буфера
+LOG_BATCH_MAX = 40                   # серверный кэп 100 строк -- не доливаем
+LOG_DEAD_COOLDOWN_SEC = 30.0         # (1.3.1) было 300: одна сетевая осечка (Wi-Fi<->мобильный, VPN) усыпляла логи на 5 минут -- в эти окна терялись полевые трейсы
+
+_cache_key_map = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
+    "abcdefghijklmnopqrstuvwxyzабвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+)
+
+# (ключ текста без регистра, языковой хинт) -> [[s, e], ...]
+_token_cache: Dict[Any, List[List[int]]] = {}
+_TOKEN_CACHE_MAX = 4000
+
+_tokenize_dead_until = 0.0           # (1.4.0) свой прерыватель преворма, не общий
+
+
+def _dbg(tag: str, message: str) -> None:
+    # reg.debug_log -- WRITE-сторона лога для аддонов без живого controller'а — cm:vps:0002
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "debug_log", None) if reg is not None else None
+        if fn is not None:
+            fn(tag, message, source=__name__)
+            return
+    except Exception:
+        pass
+    _ship_log_line(tag, message, __name__)
+    try:
+        p = Plugin.get_instance()
+        if p is not None:
+            p.log("[{}] {}".format(tag, message))
+            return
+    except Exception:
+        pass
+    try:
+        print("[LFy VPS] [{}] {}".format(tag, message))
+    except Exception:
+        pass
+
+
+# ---------- auto-upload of client debug logs (v1.2.0, общий приём v1.3.0) ----------
+# Debug-строки ВСЕХ аддонов и базы (через reg.log_upload_sink, вызывается из
+# _dbg / reg.debug_log базы) буферизуются и фоновой нитью сливаются в
+# POST {base}/client_log. БЕЗ текста лирики -- только теги, счётчики N/M, rev,
+# фазы, тайминги. Whitelist тегов _LOG_TAGS_UPLOADED -- ДЕФОЛТНЫЙ фильтр,
+# пока LFy Diagnostics не установлен; с ним фильтрация (по тегам и по
+# плагинам-источникам) уходит в аддон, сюда приходит уже отфильтрованное
+# через reg.vps_log_transport (1.5.0). Тумблер client_log_upload_enabled
+# (вкл по умолчанию с 1.3.0). Небросковый поток, свой прерыватель: сервер
+# не принимает -- буфер дропается, никаких ретраев.
+
+_log_lock = threading.Lock()
+_log_buffer: List[Dict[str, str]] = []
+_log_dead_until = 0.0
+_log_thread_started = False
+_DEVICE_ID = None
+
+
+def _device_id() -> str:
+    global _DEVICE_ID
+    if _DEVICE_ID:
+        return _DEVICE_ID
+    try:
+        from android.os import Build
+        _DEVICE_ID = safe_str(Build.MODEL) or "android"
+    except Exception:
+        _DEVICE_ID = "android"
+    return _DEVICE_ID
+
+
+def _log_upload_enabled() -> bool:
+    return _read_bool("client_log_upload_enabled", DEFAULT_CLIENT_LOG_ENABLED)
+
+
+def _flush_log_buffer_once() -> None:
+    # Одна попытка отправки. Ошибка -- прерыватель на LOG_DEAD_COOLDOWN_SEC; — cm:vps:0003
+    global _log_dead_until
+    with _log_lock:
+        batch = _log_buffer[:LOG_BATCH_MAX]
+    if not batch:
+        return
+    base = _server_url()
+    if not base:
+        return
+    try:
+        resp = requests.post(base + "/client_log",
+                             json={"device": _device_id(), "lines": batch},
+                             timeout=LOG_UPLOAD_TIMEOUT)
+        # 1.6.3: батч считается отправленным ТОЛЬКО при 2xx. Раньше батч — cm:vps:0004
+        code = int(getattr(resp, "status_code", 0) or 0)
+        if 200 <= code < 300:
+            with _log_lock:
+                del _log_buffer[:len(batch)]
+        else:
+            raise RuntimeError("http {}".format(code))
+    except Exception as e:
+        _log_dead_until = time.time() + LOG_DEAD_COOLDOWN_SEC
+        with _log_lock:
+            if len(_log_buffer) > LOG_BATCH_MAX * 3:
+                del _log_buffer[:-LOG_BATCH_MAX * 3]
+        try:
+            print("[LFy VPS] [logup] flush failed ({}), keeping tail of {}".format(e, len(_log_buffer)))
+        except Exception:
+            pass
+
+
+def _log_self_heal() -> bool:
+    # 1.6.3: пере-claim reg.log_upload_sink, если слот ПУСТ. Канал логов умирал — cm:vps:0005
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return False
+        if getattr(reg, "log_upload_sink", None) is not None:
+            return False
+        if "lfy_diagnostics" in sys.modules:
+            return False  # слот принадлежит Diagnostics -- её watchdog вернёт
+        reg.log_upload_sink = _ship_log_line
+        try:
+            print("[LFy VPS] [logup] sink re-claimed after slot loss")
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _log_uploader_loop() -> None:
+    while True:
+        time.sleep(LOG_FLUSH_INTERVAL_SEC)
+        try:
+            _log_self_heal()
+            if _log_upload_enabled() and not _server_dead_log():
+                _flush_log_buffer_once()
+        except Exception:
+            pass
+
+
+def _server_dead_log() -> bool:
+    return time.time() < _log_dead_until
+
+
+def _start_log_uploader() -> None:
+    global _log_thread_started
+    if _log_thread_started:
+        return
+    _log_thread_started = True
+    t = threading.Thread(target=_log_uploader_loop, daemon=True)
+    t.start()
+
+
+# Whitelist тегов, уходящих на сервер БЕЗ LFy Diagnostics: СЕРВЕРНО-ЗНАЧИМЫЕ — cm:vps:0006
+_LOG_TAGS_UPLOADED = frozenset((
+    "search", "tokenize", "net", "scripts",
+    "core", "trace", "spacing", "bg", "text", "scroll", "sync", "saved",
+    "predict", "cache", "vps", "startup", "startup-recheck",
+    "sweep",
+))
+
+
+def _ship_transport(tag: str, message: str, source: Optional[str] = None) -> None:
+    # Транспорт (1.5.0): буферизация + флаш БЕЗ whitelist -- точка входа — cm:vps:0007
+    try:
+        if not _log_upload_enabled():
+            return
+        if _server_dead_log():
+            return
+        _start_log_uploader()
+        with _log_lock:
+            if len(_log_buffer) >= LOG_BATCH_MAX * 4:
+                # (1.3.1) переполнение (сервер молчит) -- режем старьё,
+                # но свежий хвост храним
+                del _log_buffer[:-LOG_BATCH_MAX * 2]
+            entry = {
+                # 1.6.4: ts с миллисекундами (корреляция с gfxinfo 6 мс/кадр
+                # была невозможна; аудит small-addons 08.11) и msg[:1200] --
+                # клиент режет стек на STACK_MAX_LEN=900, транспорт раньше
+                # отрезал до 500: терялись самые ГЛУБОКИЕ кадры стека -- те,
+                # что называют виновника.
+                "ts": (lambda _t: time.strftime("%H:%M:%S") + ".%03d" % int((_t % 1.0) * 1000.0))(time.time()),
+                "tag": tag,
+                "msg": message[:1200],
+            }
+            if source:
+                entry["source"] = source[:60]
+            _log_buffer.append(entry)
+    except Exception:
+        pass
+
+
+def _ship_log_line(tag: str, message: str, source: Optional[str] = None) -> None:
+    # Точка входа reg.log_upload_sink (v1.3.0): вызывается базой из _dbg / — cm:vps:0008
+    try:
+        if tag not in _LOG_TAGS_UPLOADED:
+            return
+    except Exception:
+        return
+    _ship_transport(tag, message, source)
+
+
+def _vps_export_own_log(view) -> None:
+    reg = None
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+    except Exception:
+        pass
+    fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+    if fn is None:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("LyricFy не найден -- экспорт лога недоступен")
+        except Exception:
+            pass
+        return
+    try:
+        fn(view, __name__)
+    except Exception as e:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("Экспорт лога не удался: " + str(e))
+        except Exception:
+            pass
+
+
+def _base_reader() -> Optional[Any]:
+    # reg.get_base_setting публикуется базой 0.14.1+ (read-only доступ к — cm:vps:0009
+    reg = sys.modules.get('_lyricfy_registry')
+    if reg is None:
+        return None
+    fn = getattr(reg, "get_base_setting", None)
+    return fn if callable(fn) else None
+
+
+def _read_setting(key: str, default: Any) -> Any:
+    fn = _base_reader()
+    if fn is None:
+        return default
+    try:
+        value = fn(key, default)
+    except Exception as e:
+        _dbg("settings", "get_base_setting({}) failed: {}".format(key, e))
+        return default
+    return default if value is None else value
+
+
+def _read_bool(key: str, default: bool) -> bool:
+    raw = _read_setting(key, default)
+    if isinstance(raw, bool):
+        return raw
+    return safe_str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_url(raw: Any) -> str:
+    # Базовый URL без /search на конце; /health -- частая вставка из браузера, — cm:vps:0010
+    url = safe_str(raw).strip().rstrip("/")
+    for suffix in ("/search", "/health"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)]
+    return url
+
+
+def _server_url() -> Optional[str]:
+    # (1.6.0) ТОЛЬКО адрес: тумблер vps_search_enabled -- про ПОИСК, его — cm:vps:0011
+    if _base_reader() is None:
+        return None
+    url = normalize_url(_read_setting("vps_search_url", DEFAULT_VPS_SEARCH_URL))
+    return url or DEFAULT_VPS_SEARCH_URL
+
+
+def _tokenize_enabled() -> bool:
+    return _read_bool("vps_tokenize_enabled", DEFAULT_VPS_TOKENIZE_ENABLED)
+
+
+def _tokenize_dead() -> bool:
+    return time.time() < _tokenize_dead_until
+
+
+def _note_tokenize_failure(e: Exception) -> None:
+    # Преворм (1.4.0): короткий СВОЙ cooldown -- караоке Lite без кэша мрёт — cm:vps:0012
+    global _tokenize_dead_until
+    _tokenize_dead_until = time.time() + TOKENIZE_DEAD_COOLDOWN_SEC
+    _dbg("net", "tokenize prewarm failed ({}), cooling down {}s: {}".format(
+        type(e).__name__, int(TOKENIZE_DEAD_COOLDOWN_SEC), e))
+
+
+def _note_success() -> None:
+    global _tokenize_dead_until
+    _tokenize_dead_until = 0.0
+
+
+# ---------- tokenize slots ----------
+
+def _has_any_letters(text: str) -> bool:
+    return any(ch.isalpha() for ch in text)
+
+
+def _cache_key(text: str, ru: Optional[bool]):
+    # Регистр выравнивается ПОСИМВОЛЬНОЙ заменой (длина строки сохраняется -- — cm:vps:0013
+    folded = text.translate(_cache_key_map)
+    if _has_any_letters(text):
+        return folded
+    return (folded, ru)
+
+
+def _build_items(lines: "List[Dict[str, Any]]") -> "List[Dict[str, Any]]":
+    # items для /tokenize. Языковой хинт числовых таблиц здесь упрощённый — cm:vps:0014
+    items: List[Dict[str, Any]] = []
+    for item in lines:
+        if not isinstance(item, dict) or item.get("pause"):
+            continue
+        text = safe_str(item.get("text"))
+        if not text:
+            continue
+        has_cyrillic = any(0x0400 <= ord(ch) <= 0x04FF for ch in text)
+        has_latin = any(ch.isascii() and ch.isalpha() for ch in text)
+        ru = (has_cyrillic > has_latin) if (has_cyrillic or has_latin) else None
+        items.append({"text": text, "ru": ru})
+    return items
+
+
+def _validate_results(items: "List[Dict[str, Any]]", results: Any) -> "Optional[List[List[List[int]]]]":
+    # Жёсткая проверка формы: количество совпадает, каждый спан -- [s, e] с — cm:vps:0015
+    if not isinstance(results, list) or len(results) != len(items):
+        return None
+    out: List[List[List[int]]] = []
+    for item, raw in zip(items, results):
+        text = safe_str(item.get("text"))
+        if not isinstance(raw, list):
+            return None
+        spans: List[List[int]] = []
+        prev_end = 0
+        for pair in raw:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                return None
+            try:
+                s, e = int(pair[0]), int(pair[1])
+            except Exception:
+                return None
+            if not (0 <= s <= e <= len(text)) or s < prev_end:
+                return None
+            spans.append([s, e])
+            prev_end = e
+        out.append(spans)
+    return out
+
+
+def _prewarm_fill_cache(base_url: str, items: "List[Dict[str, Any]]") -> bool:
+    """Один POST /tokenize + валидация формы + заполнение кэша.
+    True -- успех; False -- любая неудача (сетевая кладёт свой прерыватель)."""
+    try:
+        r = requests.post(base_url + "/tokenize",
+                          json={"lines": items}, timeout=VPS_PREWARM_TIMEOUT)
+    except Exception as e:
+        _note_tokenize_failure(e)
+        return False
+    if r.status_code != 200:
+        _dbg("tokenize", "prewarm: HTTP {}".format(r.status_code))
+        return False
+    try:
+        data = r.json()
+    except Exception as e:
+        _dbg("tokenize", "prewarm: non-JSON response: " + str(e))
+        return False
+    validated = _validate_results(items, (data or {}).get("results") if isinstance(data, dict) else None)
+    if validated is None:
+        _dbg("tokenize", "prewarm: bad results shape")
+        return False
+    for item, spans in zip(items, validated):
+        if spans:
+            _token_cache[_cache_key(safe_str(item.get("text")), item.get("ru"))] = spans
+    while len(_token_cache) > _TOKEN_CACHE_MAX:
+        _token_cache.pop(next(iter(_token_cache)))
+    _note_success()
+    return True
+
+
+def vps_prewarm(lines: "List[Dict[str, Any]]") -> None:
+    """Слот прогрева: база зовёт на LyricsLoad-потоке (НЕ UI) после готового
+    result.lines. POST /tokenize с бюджетом (0.5, 6.0)с -- задержка передачи
+    трека на экран ограничена, обычно это один RTT. Провайдер токенизации
+    дальше читает только кэш. Неудача -- ОДИН фоновый ретрай (1.4.0):
+    стратегии предсказания перечитывают кэш при пересинхронизации, так что
+    дозаполненный кэш подхватывается без переоткрытия трека."""
+    base_url = _server_url()
+    if base_url is None or not _tokenize_enabled() or _tokenize_dead():
+        return
+    items = _build_items(lines)
+    if not items:
+        return
+    if _prewarm_fill_cache(base_url, items):
+        _dbg("tokenize", "prewarmed {}/{} lines".format(len(items), len(items)))
+        return
+
+    def _retry() -> None:
+        time.sleep(PREWARM_RETRY_DELAY_SEC)
+        # 1.4.1: ретрай НЕ проверяет _tokenize_dead() -- кулдаун поставил — cm:vps:0016
+        if not _tokenize_enabled():
+            return
+        if _prewarm_fill_cache(base_url, items):
+            _dbg("tokenize", "prewarmed (retry) {}/{} lines".format(len(items), len(items)))
+
+    try:
+        threading.Thread(target=_retry, daemon=True).start()
+    except Exception as e:
+        _dbg("tokenize", "retry thread did not start: " + str(e))
+
+
+def vps_tokenize_provider(items: "List[Dict[str, Any]]") -> "Optional[List[Optional[List[List[int]]]]]":
+    """Слот для LFy Predict. items = [{"text": str, "ru": bool|None}].
+    Возврат -- выровненный список: на каждый item список [[s,e],...] (может
+    быть пустым -- строка без спанов) или None на этой позиции (нет в кэше,
+    Predict возьмёт локальный токенизатор для этой строки). Вызов идёт с
+    UI-потока -- ТОЛЬКО кэш, никаких сетевых попыток. Общий None -- выключено
+    или форма запроса неверна."""
+    if not _tokenize_enabled() or not isinstance(items, list) or not items:
+        return None
+    out: List[Optional[List[List[int]]]] = []
+    for item in items:
+        if not isinstance(item, dict) or not safe_str(item.get("text")):
+            out.append(None)
+            continue
+        text = safe_str(item.get("text"))
+        ru = item.get("ru")
+        spans = _token_cache.get(_cache_key(text, ru))
+        if spans is None and ru is not None:
+            # 1.4.2: безбуквенные строки (цифры) -- преварм пишет их с — cm:vps:0017
+            spans = _token_cache.get(_cache_key(text, None))
+        out.append(list(spans) if spans is not None else None)
+    return out
+
+
+# ---------- script delivery slots (v1.1.x) ----------
+
+SCRIPTS_TIMEOUT_SEC = 8.0
+_scripts_dead_until = 0.0             # свой прерыватель, не общий с поиском
+
+# Дисковый кэш: getExternalCacheDir()/lfy_vps/scripts/{addon_id}.py (+ .json — cm:vps:0018
+_SCRIPTS_SUBDIR = "scripts"
+
+
+def _scripts_cache_dir():
+    try:
+        from org.telegram.messenger import ApplicationLoader
+        from java.io import File
+        d = File(ApplicationLoader.applicationContext.getExternalCacheDir(), __id__ + "/" + _SCRIPTS_SUBDIR)
+        if not d.exists():
+            d.mkdirs()
+        return d.getAbsolutePath()
+    except Exception as e:
+        _dbg("scripts", "cache dir unavailable: " + str(e))
+        return None
+
+
+def _scripts_base_url() -> "Optional[str]":
+    # Тот же встроенный адрес, что и для токенизации/логов (1.6.2).
+    return _server_url()
+
+
+def _scripts_dead() -> bool:
+    return time.time() < _scripts_dead_until
+
+
+def _scripts_note_failure(where: str, e: Exception) -> None:
+    global _scripts_dead_until
+    _scripts_dead_until = time.time() + DEAD_COOLDOWN_SEC
+    _dbg("scripts", "{} failed ({}), cooling down {}s: {}".format(
+        where, type(e).__name__, int(DEAD_COOLDOWN_SEC), e))
+
+
+def _read_cached_meta(addon_id: str) -> "Optional[Dict[str, Any]]":
+    d = _scripts_cache_dir()
+    if d is None:
+        return None
+    try:
+        import json as _json
+        with open(os.path.join(d, addon_id + ".json"), "r", encoding="utf-8") as f:
+            meta = _json.load(f)
+        return meta if isinstance(meta, dict) else None
+    except Exception:
+        return None
+
+
+def _read_cached_code(addon_id: str) -> "Optional[str]":
+    d = _scripts_cache_dir()
+    if d is None:
+        return None
+    try:
+        with open(os.path.join(d, addon_id + ".py"), "r", encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return None
+
+
+def _write_cached_script(addon_id: str, rev: str, sha256_hex: str, code: str) -> None:
+    d = _scripts_cache_dir()
+    if d is None:
+        return
+    try:
+        import json as _json
+        with open(os.path.join(d, addon_id + ".py"), "w", encoding="utf-8") as f:
+            f.write(code)
+        with open(os.path.join(d, addon_id + ".json"), "w", encoding="utf-8") as f:
+            _json.dump({"rev": rev, "sha256": sha256_hex,
+                        "updated_at": int(time.time())}, f)
+    except Exception as e:
+        _dbg("scripts", "cache write failed: " + str(e))
+
+
+def script_loader(addon_id: str) -> "Optional[str]":
+    """Слот: исходник обновляемого модуля аддона addon_id (ОДИН .py-файл).
+    Порядок: диск (если sha совпал с манифестом или сеть недоступна) ->
+    сеть. Возврат None = нет ни свежего, ни кэшированного скрипта (или
+    выключено/кривая форма) -- потребитель остаётся на локальной ветке.
+    Никогда не бросает исключений; вызов легален с UI-потока только при
+    тёплом кэше (сетевой путь блокирующий, до ~16 с в худшем случае)."""
+    global _scripts_dead_until
+    if not safe_str(addon_id).strip():
+        return None
+    addon_id = safe_str(addon_id).strip()
+    base_url = _scripts_base_url()
+    if base_url is None:
+        return _read_cached_code(addon_id)
+    if _scripts_dead():
+        _dbg("scripts", "skip (cooldown after network failure)")
+        return _read_cached_code(addon_id)
+    try:
+        r = requests.get(base_url + "/scripts/manifest", timeout=SCRIPTS_TIMEOUT_SEC)
+    except Exception as e:
+        _scripts_note_failure("manifest", e)
+        return _read_cached_code(addon_id)
+    if r.status_code != 200:
+        _dbg("scripts", "manifest: HTTP {}".format(r.status_code))
+        return _read_cached_code(addon_id)
+    try:
+        manifest = r.json()
+    except Exception as e:
+        _dbg("scripts", "manifest: non-JSON response: " + str(e))
+        return _read_cached_code(addon_id)
+    entry = None
+    try:
+        entry = (manifest or {}).get("addons", {}).get(addon_id)
+    except Exception:
+        entry = None
+    if not isinstance(entry, dict) or not isinstance(entry.get("files"), dict):
+        _dbg("scripts", "manifest: no entry for '{}'".format(addon_id))
+        return _read_cached_code(addon_id)
+    files = entry["files"]
+    if len(files) != 1:
+        _dbg("scripts", "manifest: expected exactly one file for '{}', got {}".format(
+            addon_id, len(files)))
+        return _read_cached_code(addon_id)
+    fname = next(iter(files))
+    fmeta = files[fname]
+    sha_hex = safe_str(fmeta.get("sha256"))
+    _scripts_dead_until = 0.0  # сервер жив -- прерыватель снят ещё до скачивания
+    try:
+        import hashlib as _hashlib
+        cached = _read_cached_code(addon_id)
+        if cached is not None and sha_hex and \
+                _hashlib.sha256(cached.encode("utf-8")).hexdigest() == sha_hex:
+            return cached
+        r2 = requests.get(base_url + "/scripts/" + addon_id + "/" + fname,
+                          timeout=SCRIPTS_TIMEOUT_SEC)
+        if r2.status_code != 200:
+            _dbg("scripts", "download: HTTP {}".format(r2.status_code))
+            return cached
+        code = r2.text
+        if sha_hex and _hashlib.sha256(code.encode("utf-8")).hexdigest() != sha_hex:
+            _dbg("scripts", "download: sha256 mismatch, discarding")
+            return cached
+        _write_cached_script(addon_id, safe_str(entry.get("rev")), sha_hex, code)
+        _dbg("scripts", "downloaded '{}' rev={} ({} bytes)".format(
+            addon_id, safe_str(entry.get("rev")), len(code)))
+        return code
+    except Exception as e:
+        _scripts_note_failure("download", e)
+        return _read_cached_code(addon_id)
+
+
+def script_rev(addon_id: str) -> "Optional[str]":
+    """Последний известный rev аддона: из метаданных дискового кэша (без
+    сети) или из свежего манифеста. Для диагностики, не для логики."""
+    addon_id = safe_str(addon_id).strip()
+    if not addon_id:
+        return None
+    meta = _read_cached_meta(addon_id)
+    if meta and safe_str(meta.get("rev")):
+        return safe_str(meta.get("rev"))
+    base_url = _scripts_base_url()
+    if base_url is None or _scripts_dead():
+        return None
+    try:
+        r = requests.get(base_url + "/scripts/manifest", timeout=SCRIPTS_TIMEOUT_SEC)
+        if r.status_code != 200:
+            return None
+        entry = (r.json() or {}).get("addons", {}).get(addon_id)
+        return safe_str((entry or {}).get("rev")) or None
+    except Exception:
+        return None
+
+
+# ---------- settings page ----------
+
+def _create_settings_items() -> "List[Any]":
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    reg = sys.modules.get('_lyricfy_registry')
+    registered = reg is not None and getattr(reg, "vps_tokenize_provider", None) is vps_tokenize_provider
+    reader_ok = _base_reader() is not None
+    if registered and reader_ok:
+        status = "LyricFy найден, интеграция зарегистрирована."
+    elif registered:
+        status = ("Слоты зарегистрированы, но база не публикует get_base_setting -- "
+                  "нужна LyricFy 0.14.1+, иначе аддон выключен.")
+    elif reg is not None and getattr(reg, "API_VERSION", None) is not None:
+        status = "Реестр есть, но слоты не заняты (база слишком старая -- нужна 0.14.1+)."
+    else:
+        status = "LyricFy не найден (не установлен или ещё не загрузился)."
+    # Только дисковый кэш, БЕЗ сети -- страница настроек рендерится на UI-потоке.
+    _meta = _read_cached_meta("predict")
+    rev = safe_str((_meta or {}).get("rev")) or "ещё не скачивался"
+    return [
+        Header(text="LFy VPS"),
+        Text(text=status, icon="msg_info"),
+        Text(text="Скрипт 'predict': rev {} (кэш на диске обновляется автоматически)".format(rev),
+             icon="msg_forward"),
+        Text(text="Поиск текста живёт на странице LFy Lyric Search (с 1.6.0 "
+                  "серверный поиск -- там).",
+             icon="msg_search"),
+        Divider(),
+        Text(text="Сервер: {} (адрес встроен в аддон)".format(DEFAULT_VPS_SEARCH_URL),
+             icon="msg_search"),
+        Switch(
+            key="vps_tokenize_enabled",
+            text="Токенизация звуков на VPS",
+            default=DEFAULT_VPS_TOKENIZE_ENABLED,
+            subtext=("LFy Predict берёт звуковые спаны с сервера (сервер -- "
+                     "эталонный токенизатор), локальный остаётся фоллбэком. "
+                     "Прогрев идёт при загрузке трека, на подсветку задержек нет."),
+            icon="msg_search",
+        ),
+        Divider(),
+        Switch(
+            key="client_log_upload_enabled",
+            text="Автоматически отправлять логи на VPS",
+            default=DEFAULT_CLIENT_LOG_ENABLED,
+            subtext=("Фоновая отправка debug-логов LyricFy и аддонов в лог "
+                     "сервера (/srv/lyricfy/logs/) для полевой диагностики -- "
+                     "без ручного экспорта в буфер обмена. Текст лирики НЕ "
+                     "отправляется."),
+            icon="msg_forward",
+        ),
+        Text(text="Экспортировать debug-лог LFy VPS (буфер обмена)",
+             icon="msg_copy", on_click=_vps_export_own_log),
+    ]
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+
+class Plugin(BasePlugin):
+    instance = None
+
+    @staticmethod
+    def get_instance() -> "Optional[Plugin]":
+        return Plugin.instance
+
+    def on_plugin_load(self) -> None:
+        Plugin.instance = self
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        Plugin.instance = None
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        if '_lyricfy_registry' not in sys.modules:
+            import types
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy VPS: registry API_VERSION={} is not the 1.0 this "
+                     "build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+        # (1.6.0) vps_search_provider НЕ публикуется: серверный поиск переехал
+        # в LFy Lyric Search 0.2.0 (единый поисковый узел).
+        reg.vps_tokenize_provider = vps_tokenize_provider
+        reg.vps_prewarm = vps_prewarm
+        reg.script_loader = script_loader
+        reg.script_rev = script_rev
+        reg.vps_addon_version = __version__
+        reg.vps_log_transport = _ship_transport
+        reg.vps_default_sink = _ship_log_line
+        # (1.5.0) точка фильтрации может быть уже занята LFy Diagnostics — cm:vps:0019
+        if getattr(reg, "log_upload_sink", None) is None:
+            reg.log_upload_sink = _ship_log_line
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+        self.log("LFy VPS v{} registered (tokenize/prewarm/script_loader/log slots)".format(__version__))
+
+    def _unregister_from_lyricfy(self) -> None:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        for slot, own in (("vps_tokenize_provider", vps_tokenize_provider),
+                          ("vps_prewarm", vps_prewarm),
+                          ("script_loader", script_loader),
+                          ("script_rev", script_rev),
+                          ("vps_log_transport", _ship_transport),
+                          ("vps_default_sink", _ship_log_line),
+                          ("log_upload_sink", _ship_log_line)):
+            if getattr(reg, slot, None) is own:
+                setattr(reg, slot, None)
+        if getattr(reg, "vps_addon_version", None) is not None:
+            try:
+                del reg.vps_addon_version
+            except Exception:
+                pass
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy VPS unregistered from LyricFy registry")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()

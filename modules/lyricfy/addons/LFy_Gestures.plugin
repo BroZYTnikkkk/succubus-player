@@ -1,0 +1,2011 @@
+###################
+# LFy Gestures — тапы и свайпы на экране текста песни.
+#
+# Вынесено из базы LyricFy (0.15.0): без этого аддона у экрана лирики НЕТ
+# жестов вообще (строки некликабельны, свайпов нет). Подключается ТОЛЬКО
+# через sys.modules['_lyricfy_registry'], не импортирует LyricFy напрямую.
+#
+# КОНТРАКТ СЛОТА (единственная точка входа):
+# - line_tap_strategy(viewer) -> None — база зовёт её в КОНЦЕ _show_lyrics
+#   (каждая перерисовка текста), до этого момента и после ошибки слота жестов
+#   просто нет. Аддон сам вешает ВСЕ слушатели:
+#     * построчно: LineGestureClickListener на каждый line_views[i] с
+#       непустым таймингом (одиночный тап -- сик, двойной -- пауза/резюм);
+#     * на весь экран: DoubleTapLineClickListener на viewer.scroll (двойной
+#       тап в любом месте ВНЕ строк -- пауза/резюм);
+#     * свайп: SwipeGestureListener на viewer.scroll (opportunistic-режим --
+#       только когда под пальцем нет кликабельной строки);
+#     * краевые полосы: две невидимые FrameLayout-полосы по краям
+#       viewer.frame_root, consume_all=True -- гарантированный приоритет
+#       свайпа над всем контентом. Вешаются один раз на каждый frame_root
+#       (он живёт всю жизнь диалога), НЕЗАВИСИМО от наличия viewer.scroll --
+#       на экране без строк лирики (кнопки "Найти"/"Импортировать")
+#       scroll отсутствует, но полосы всё равно должны быть подключены
+#       (баг 09.09.2026: раньше подключение стояло после проверки scroll и
+#       на этом экране до него не доходило). Срабатывание гейтится ТОЛЬКО
+#       тумблером swipe_navigation_enabled -- работают на ЛЮБОМ экране
+#       диалога (лирика/загрузка/ошибка/нет текста), состояние экрана
+#       больше не разбирается (решение пользователя 09.09.2026: раньше
+#       здесь ещё читался флаг viewer._edge_zones_active от базы, который
+#       выключал полосы вне лирики/загрузки -- этот гейт убран целиком).
+#
+# 1.1.0 (поддержка новой системы отступов/масштаба 0.19.x+ + скраббинг): — cm:gestures:0025
+__id__ = "lfy_gestures"
+__name__ = "LFy Gestures"
+__description__ = "Аддон LyricFy: тап по строке перематывает трек, двойной тап -- пауза/возобновление, свайпы -- следующий/предыдущий трек, зажатие активной строки -- перемотка по строкам со скоростью по пальцу и тактильными тиками. Без LyricFy бесполезен."
+__author__ = "@mrtwentis, @Beefba, @whyfantiq"
+__version__ = "1.4.3"
+__min_version__ = "11.12.1"
+__icon__ = "CoolCheeseBeefba/0"
+
+import math
+import sys
+import time
+from typing import Any, List, Optional, Tuple
+
+from java import dynamic_proxy
+from android.view import Gravity, View
+from android.widget import FrameLayout
+
+from base_plugin import BasePlugin
+
+try:
+    from ui.settings import Header, Divider, Input, Switch, Text
+    SETTINGS_UI_AVAILABLE = True
+except Exception:
+    SETTINGS_UI_AVAILABLE = False
+
+
+# ---------- duplicated from LyricFy base (can't import across plugin files) ----------
+
+def safe_str(value: Any, default: str = "") -> str:
+    try:
+        if value is None:
+            return default
+        return str(value)
+    except Exception:
+        return default
+
+
+def float_safe(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(str(value).replace(",", ".").strip())
+    except Exception:
+        return default
+
+
+def dp(context: Any, value: int) -> int:
+    try:
+        return int(value * context.getResources().getDisplayMetrics().density + 0.5)
+    except Exception:
+        return value
+
+
+def java_field(obj: Any, name: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    try:
+        return getattr(obj, name)
+    except Exception:
+        pass
+    try:
+        from hook_utils import get_private_field
+        return get_private_field(obj, name)
+    except Exception:
+        return default
+
+
+def call_any(obj: Any, names: List[str], default: Any = None,
+             args_variants: Optional[List[Tuple[Any, ...]]] = None) -> Any:
+    if obj is None:
+        return default
+    if args_variants is None:
+        args_variants = [tuple(), (False,), (True,)]
+    for name in names:
+        try:
+            m = getattr(obj, name)
+        except Exception:
+            continue
+        for args in args_variants:
+            try:
+                v = m(*args)
+                if v is not None:
+                    return v
+            except Exception:
+                continue
+    return default
+
+
+def try_call_any(obj: Any, names: List[str], args_variants: List[Tuple[Any, ...]]) -> bool:
+    if obj is None:
+        return False
+    for name in names:
+        try:
+            m = getattr(obj, name)
+        except Exception:
+            continue
+        for args in args_variants:
+            try:
+                m(*args)
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _log_safe(tag: str, e: BaseException) -> None:
+    _dbg(tag, "crashed: " + str(e))
+
+
+_LIVE_UI_TASKS = set()
+
+
+def run_on_ui_thread_keepalive(callback, delay_ms: int = 0) -> None:
+    # Отложенный колбэк должен пережить GC временных прокси -- та же — cm:gestures:0001
+    def _runner():
+        try:
+            _LIVE_UI_TASKS.discard(_runner)
+        except Exception:
+            pass
+        try:
+            callback()
+        except Exception as e:
+            _dbg("ui", "ui task failed: " + str(e))
+    try:
+        _LIVE_UI_TASKS.add(_runner)
+        from android_utils import run_on_ui_thread
+        if int(delay_ms) > 0:
+            run_on_ui_thread(_runner, int(delay_ms))
+        else:
+            run_on_ui_thread(_runner)
+    except Exception:
+        try:
+            _LIVE_UI_TASKS.discard(_runner)
+        except Exception:
+            pass
+        try:
+            callback()
+        except Exception:
+            pass
+
+
+# ---------- playback control (duplicated from base) ----------
+
+def _media_controller() -> Optional[Any]:
+    try:
+        from client_utils import get_media_controller
+        return get_media_controller().getInstance()
+    except Exception:
+        return None
+
+
+def get_playing_message_object() -> Optional[Any]:
+    controller = _media_controller()
+    if controller is None:
+        return None
+    try:
+        return controller.getPlayingMessageObject()
+    except Exception:
+        return None
+
+
+def is_track_paused() -> bool:
+    controller = _media_controller()
+    try:
+        return bool(call_any(controller, ["isMessagePaused"], False, [tuple()]))
+    except Exception:
+        return False
+
+
+def pause_current_track() -> bool:
+    controller = _media_controller()
+    msg = get_playing_message_object()
+    if not msg:
+        return False
+    return try_call_any(controller, ["pauseMessage"], [(msg,), tuple()])
+
+
+def resume_current_track() -> bool:
+    controller = _media_controller()
+    msg = get_playing_message_object()
+    if not msg:
+        return False
+    return try_call_any(controller, ["playMessage"], [(msg,), tuple()])
+
+
+def skip_to_next_track() -> bool:
+    controller = _media_controller()
+    return try_call_any(controller, ["playNextMessage"], [tuple()])
+
+
+def skip_to_previous_track() -> bool:
+    controller = _media_controller()
+    return try_call_any(controller, ["playPreviousMessage"], [tuple()])
+
+
+def get_current_duration_sec() -> float:
+    msg = get_playing_message_object()
+    duration = float_safe(call_any(msg, ["getDuration", "getAudioDuration"], 0, [tuple()]))
+    if duration > 0:
+        return duration
+    return float_safe(java_field(msg, "duration", 0))
+
+
+def get_current_progress_sec_raw() -> float:
+    # Сырой прогресс: у источника целочисленный шаг ~1 с (диагностика базы — cm:gestures:0002
+    msg = get_playing_message_object()
+    value = java_field(msg, "audioProgressSec", None)
+    if value is not None:
+        return float_safe(value)
+    value = java_field(msg, "audioProgress", None)
+    duration = get_current_duration_sec()
+    if value is not None and duration > 0:
+        p = float_safe(value)
+        if 0 <= p <= 1.2:
+            return p * duration
+        return p
+    controller = _media_controller()
+    return float_safe(call_any(controller, ["getProgress", "getPlayingProgress"], 0, [tuple()]))
+
+
+# ---------- settings: base-stored keys (сохранены со времён базы 0.14.x) ----------
+
+DEFAULT_PAUSE_ON_ACTIVE_LINE_TAP = True
+DEFAULT_SEEK_REQUIRES_DOUBLE_TAP = False
+DEFAULT_SWIPE_NAVIGATION_ENABLED = True
+DEFAULT_SWIPE_EDGE_ZONE_DP = 28
+
+SWIPE_RESTART_THRESHOLD_SEC = 3.0
+SWIPE_MIN_DISTANCE_DP = 80
+
+# 1.1.0: расширенные тап-таргеты и скраббинг
+DEFAULT_EXPANDED_TAP_TARGETS = True
+DEFAULT_SCRUB_ENABLED = True
+DEFAULT_SCRUB_LONG_PRESS_MS = 400
+DEFAULT_SCRUB_SPEED_MULTIPLIER = 1.0
+DEFAULT_SCRUB_HAPTIC_ENABLED = True
+
+# 1.3.0: единый масштаб при перемотке (совместимость с AF/VF)
+DEFAULT_SCRUB_UNIFORM_LAYOUT = True
+SCRUB_UNIFORM_ANIM_MS = 180   # въезд всех рядов в единый масштаб
+
+TAP_MAX_DURATION_SEC = 0.30   # длиннее -- это не тап (скролл/свайп)
+TAP_MAX_MOVE_DP = 20          # смещение пальца, при котором тап отменяется
+TAP_LEEWAY_DP = 48            # запас маппинга снаружи блока строк
+TAP_DOUBLE_SEC = 0.34         # окно двойного тапа (= порогам слушателей строк)
+
+SCRUB_DEAD_ZONE_DP = 12.0     # смещение пальца без скорости
+SCRUB_MAX_RATE_LPS = 28.0     # строк/сек на полном экране смещения
+SCRUB_TICK_MS = 50            # период тика перемотки
+
+_debug_enabled = False
+
+
+def _dbg(tag: str, message: str) -> None:
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+        fn = getattr(reg, "debug_log", None) if reg is not None else None
+        if fn is not None:
+            fn(tag, message, source=__name__)
+            return
+    except Exception:
+        pass
+    try:
+        p = Plugin.get_instance()
+        if p is not None:
+            p.log("[{}] {}".format(tag, message))
+            return
+    except Exception:
+        pass
+    try:
+        print("[LFy Gestures] [{}] {}".format(tag, message))
+    except Exception:
+        pass
+
+
+def _base_reader() -> Optional[Any]:
+    reg = sys.modules.get('_lyricfy_registry')
+    if reg is None:
+        return None
+    fn = getattr(reg, "get_base_setting", None)
+    return fn if callable(fn) else None
+
+
+def _read_setting(key: str, default: Any) -> Any:
+    fn = _base_reader()
+    if fn is None:
+        return default
+    try:
+        value = fn(key, default)
+    except Exception as e:
+        _dbg("settings", "get_base_setting({}) failed: {}".format(key, e))
+        return default
+    return default if value is None else value
+
+
+def _read_bool(key: str, default: bool) -> bool:
+    raw = _read_setting(key, default)
+    if isinstance(raw, bool):
+        return raw
+    return safe_str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_edge_zone_dp() -> int:
+    try:
+        value = int(float(_read_setting("swipe_edge_zone_dp", DEFAULT_SWIPE_EDGE_ZONE_DP)))
+    except Exception:
+        return DEFAULT_SWIPE_EDGE_ZONE_DP
+    return max(12, min(100, value))
+
+
+def _read_scrub_long_press_ms() -> int:
+    try:
+        value = int(float(_read_setting("scrub_long_press_ms", DEFAULT_SCRUB_LONG_PRESS_MS)))
+    except Exception:
+        return DEFAULT_SCRUB_LONG_PRESS_MS
+    return max(200, min(1000, value))
+
+
+def _read_scrub_multiplier() -> float:
+    value = float_safe(_read_setting("scrub_speed_multiplier", DEFAULT_SCRUB_SPEED_MULTIPLIER),
+                       DEFAULT_SCRUB_SPEED_MULTIPLIER)
+    if value <= 0.0:
+        return DEFAULT_SCRUB_SPEED_MULTIPLIER
+    return max(0.3, min(3.0, value))
+
+
+# ---------- чистая математика 1.1.0 (песочница _test_scrub.py) ----------
+
+def _scrub_rate_lps(dy_px: float, screen_h_px: float, dead_px: float,
+                    multiplier: float) -> float:
+    """Скорость скраббинга, строк/сек, ЗНАКОВАЯ: +вперёд по треку (палец НИЖЕ
+    точки зажатия, dy > 0), -назад (палец выше). Метафора 1.2.0: тащим
+    АКТИВНУЮ СТРОКУ по списку -- подсветка идёт за пальцем (вниз = к более
+    поздним строкам). В мёртвой зоне (|dy| <= dead_px) -- 0; дальше кривая
+    ^1.5 от доли экрана (мягкий старт, резкий рост у краёв), полный экран =
+    SCRUB_MAX_RATE_LPS * multiplier."""
+    try:
+        dy = float(dy_px)
+        h = float(screen_h_px)
+        dead = float(dead_px)
+        mult = float(multiplier)
+    except Exception:
+        return 0.0
+    if h <= 0.0 or mult <= 0.0:
+        return 0.0
+    ad = abs(dy)
+    if ad <= dead:
+        return 0.0
+    denom = h - dead
+    if denom <= 0.0:
+        denom = h
+    frac = (ad - dead) / denom
+    if frac > 1.0:
+        frac = 1.0
+    rate = SCRUB_MAX_RATE_LPS * mult * (frac ** 1.5)
+    return rate if dy > 0.0 else -rate
+
+
+def _scrub_notch(pos_f: float, notch: int, rate: float, dt: float,
+                 n: int) -> Tuple[float, int, int]:
+    """Храповик скраббинга. pos_f -- непрерывный аккумулятор (позиции в списке
+    ТАЙМИРОВАННЫХ строк), notch -- последний закреплённый индекс: сик и
+    тактильный тик делаются только на его смене. Пересечение границы -- через
+    ПОЛНУЮ строку от notch: возврат пальца в мёртвую зону НЕ откатывает уже
+    пройденные строки (обратный ход начинается только когда палец протянут
+    назад через строку целиком). Возврат: (новый pos_f, новый notch, число
+    пройденных строк)."""
+    if n <= 0:
+        return 0.0, 0, 0
+    p = float(pos_f) + float(rate) * float(dt)
+    if p < 0.0:
+        p = 0.0
+    if p > float(n - 1):
+        p = float(n - 1)
+    steps = 0
+    while notch < n - 1 and p >= float(notch + 1):
+        notch += 1
+        steps += 1
+    while notch > 0 and p <= float(notch - 1):
+        notch -= 1
+        steps += 1
+    return p, notch, steps
+
+
+def _nearest_line_span(y: float, spans: List[Tuple[int, float, float]],
+                       leeway: float) -> Optional[int]:
+    """Индекс ближайшего диапазона (top, bot) для тапа на высоте y. Внутри
+    блока строк (между top первой и bot последней) дистанция не ограничена --
+    все отступы легальны; снаружи -- только leeway (иначе тап по паддингам/
+    подписи источника сикает через пол-экрана)."""
+    if not spans:
+        return None
+    best_i = None
+    best_d = None
+    for i, top, bot in spans:
+        if y < top:
+            d = top - y
+        elif y > bot:
+            d = y - bot
+        else:
+            d = 0.0
+        if best_d is None or d < best_d:
+            best_d = d
+            best_i = i
+    if best_d is not None and (y < spans[0][1] or y > spans[-1][2]) and best_d > leeway:
+        return None
+    return best_i
+
+
+def _view_screen_y(container: Any) -> Optional[float]:
+    """Экранная Y-координата view (для перевода rawY тапа в координаты
+    контейнера). Java-контракт getLocationOnScreen(int[] outLocation) --
+    void + запись в ПЕРЕДАННЫЙ массив: Chaquopy НЕ адаптирует out-параметры
+    и НЕ возвращает координаты. Вызов без аргумента (как было в 1.1.0--
+    1.1.1) бросает TypeError, широкие except'ы глотали его молча -- весь
+    тап-маппинг был мёртв в поле («ничего не изменилось», 24.09.2026).
+    Массив -- jarray(jint) (фоллбэк stdlib array('i')); легаси-путь без
+    аргумента оставлен как страховка на случай адаптирующего движка."""
+    try:
+        out = None
+        try:
+            from java import jarray, jint
+            out = jarray(jint)([0, 0])
+        except Exception:
+            try:
+                from array import array as _py_array
+                out = _py_array("i", [0, 0])
+            except Exception:
+                out = None
+        if out is not None:
+            container.getLocationOnScreen(out)
+            return float(out[1])
+    except Exception as e:
+        _dbg("gestures", "getLocationOnScreen(out[]) failed: " + str(e))
+    try:
+        legacy = container.getLocationOnScreen()
+        if legacy is not None and len(legacy) >= 2:
+            return float(legacy[1])
+    except Exception:
+        pass
+    return None
+
+
+def _map_tap_to_line(viewer, raw_y: float, leeway_px: float) -> Optional[int]:
+    """Ближайшая строка с таймингом для тапа в пустой зоне. Координаты --
+    layout-границы рядов (line_rows): масштаб ряда НЕ участвует (hit-зона
+    расширяется до полного layout-прямоугольника, покрывая отступы и провалы
+    градиентного масштаба), translationY учитывается (там живёт компенсация
+    отступов AF). raw_y -- экранные координаты (getRawY); перевод в
+    координаты контейнера через getLocationOnScreen -- сам учитывает
+    scrollY и паддинги.
+    1.3.1: мета-строка «Название + Автор» (база 0.26.0+) не тап-цель жестов:
+    у неё свой клик-ретрай базы, а тап-маппинг при активной мета (база
+    0.26.8, интро) водил бы двойной тап к паузе «активной» заголовка."""
+    try:
+        rows = list(getattr(viewer, "line_rows", []) or [])
+        times = list(getattr(viewer, "line_times", []) or [])
+        meta = list(getattr(viewer, "_line_meta", []) or [])
+        if not rows or not times:
+            return None
+        n = min(len(rows), len(times))
+        spans = []
+        for i in range(n):
+            if times[i] is None:
+                continue
+            if i < len(meta) and meta[i]:
+                continue
+            row = rows[i]
+            top = float(row.getTop())
+            try:
+                top += float(row.getTranslationY())
+            except Exception:
+                pass
+            spans.append((i, top, top + float(row.getHeight())))
+        if not spans:
+            return None
+        container = rows[0].getParent()
+        if container is None:
+            return None
+        loc_y = _view_screen_y(container)
+        if loc_y is None:
+            return None
+        y_local = float(raw_y) - loc_y
+        return _nearest_line_span(y_local, spans, float(leeway_px))
+    except Exception as e:
+        _dbg("gestures", "_map_tap_to_line failed: " + str(e))
+        return None
+
+
+# ---------- gesture listener classes (перенесены из базы дословно) ----------
+
+class DoubleTapLineClickListener(dynamic_proxy(View.OnClickListener)):
+    def __init__(self, callback, threshold_sec: float = 0.34):
+        super().__init__()
+        self.callback = callback
+        self.threshold_sec = threshold_sec
+        self.last_click_at = 0.0
+
+    def onClick(self, view):
+        try:
+            now = time.time()
+            if now - self.last_click_at <= self.threshold_sec:
+                self.last_click_at = 0.0
+                self.callback(view)
+            else:
+                self.last_click_at = now
+        except BaseException as e:
+            _log_safe("DoubleTapLineClickListener", e)
+
+
+class LineGestureClickListener(dynamic_proxy(View.OnClickListener)):
+    """Отличает одиночный тап от первой половины двойного (дословно из базы,
+    0.14.x): пауза всегда требует НАСТОЯЩЕГО двойного тапа, а сик может быть
+    и одиночным -- два OnClickListener на одну View повесить нельзя, поэтому
+    оба жеста разводит один слушатель. «Нет второго тапа» подтверждается
+    счётчиком поколений: отложенный одиночный колбэк проверяет, что его
+    поколение всё ещё актуально."""
+    def __init__(self, on_single_tap, on_double_tap, threshold_sec: float = 0.34):
+        super().__init__()
+        self.on_single_tap = on_single_tap
+        self.on_double_tap = on_double_tap
+        self.threshold_sec = threshold_sec
+        self.last_click_at = 0.0
+        self.generation = 0
+
+    def onClick(self, view):
+        try:
+            now = time.time()
+            if now - self.last_click_at <= self.threshold_sec:
+                self.last_click_at = 0.0
+                self.generation += 1
+                self.on_double_tap(view)
+                return
+            self.last_click_at = now
+            self.generation += 1
+            my_generation = self.generation
+
+            def _fire_single():
+                if self.generation != my_generation:
+                    return  # второй тап пришёл -- это был двойной
+                try:
+                    self.on_single_tap(view)
+                except BaseException as e:
+                    _log_safe("LineGestureClickListener", e)
+
+            run_on_ui_thread_keepalive(_fire_single, int(self.threshold_sec * 1000))
+        except BaseException as e:
+            _log_safe("LineGestureClickListener", e)
+
+
+class SwipeGestureListener(dynamic_proxy(View.OnTouchListener)):
+    """Горизонтальный свайп (дословно из базы, 0.14.x). consume_all=False --
+    режим наблюдателя на ScrollView (всегда False, скролл/тапы живут как
+    раньше); consume_all=True -- режим краевых полос (всегда True, забирает
+    жест целиком). should_consume гейтит полосы по флагу экрана.
+    1.0.3: touch_note_owner -- мягкая связка со свободной прокруткой базы
+    0.25.5: когда наш слушатель стоит на scroll, он ЗАМЕНЯЕТ слушатель базы
+    (геттера слушателя в Chaquopy нет -- обернуть нельзя), поэтому касания
+    пустых зон отмечаем здесь же через viewer._note_scroll_touch (строки
+    наблюдаюся базой отдельно, _RowTouchProxy). Только observation, возврат
+    onTouch не меняется."""
+    ACTION_DOWN = 0
+    ACTION_UP = 1
+    ACTION_CANCEL = 3
+
+    def __init__(self, on_swipe_left, on_swipe_right,
+                 min_distance_px: float, max_duration_sec: float = 0.6,
+                 consume_all: bool = False, should_consume=None,
+                 touch_note_owner=None):
+        super().__init__()
+        self.on_swipe_left = on_swipe_left
+        self.on_swipe_right = on_swipe_right
+        self.min_distance_px = min_distance_px
+        self.max_duration_sec = max_duration_sec
+        self.consume_all = consume_all
+        self.should_consume = should_consume
+        self.touch_note_owner = touch_note_owner
+        self.start_x = 0.0
+        self.start_y = 0.0
+        self.start_t = 0.0
+        self.tracking = False
+
+    def _note_owner(self, action):
+        # Контракт базы: _note_scroll_touch(True на DOWN, False на — cm:gestures:0003
+        try:
+            if self.touch_note_owner is None:
+                return
+            note = getattr(self.touch_note_owner, "_note_scroll_touch", None)
+            if note is None:
+                return
+            if action == self.ACTION_DOWN:
+                note(True)
+            elif action in (self.ACTION_UP, self.ACTION_CANCEL):
+                note(False)
+        except Exception:
+            pass
+
+    def onTouch(self, view, event) -> bool:
+        if self.consume_all and self.should_consume is not None:
+            try:
+                if not self.should_consume():
+                    return False
+            except Exception:
+                return False
+        try:
+            action = event.getAction()
+            if not self.consume_all:
+                self._note_owner(action)
+            if action == self.ACTION_DOWN:
+                self.start_x = float(event.getX())
+                self.start_y = float(event.getY())
+                self.start_t = time.time()
+                self.tracking = True
+            elif action == self.ACTION_UP and self.tracking:
+                self.tracking = False
+                dx = float(event.getX()) - self.start_x
+                dy = float(event.getY()) - self.start_y
+                dt = time.time() - self.start_t
+                if dt <= self.max_duration_sec and abs(dx) >= self.min_distance_px and abs(dx) > abs(dy) * 1.5:
+                    if dx < 0:
+                        self.on_swipe_left(view)
+                    else:
+                        self.on_swipe_right(view)
+        except BaseException as e:
+            _log_safe("SwipeGestureListener", e)
+        return self.consume_all
+
+
+class ScrollGestureTouchListener(dynamic_proxy(View.OnTouchListener)):
+    """Единый touch-слушатель scroll (1.1.0; заменил opportunistic
+    SwipeGestureListener на scroll -- SwipeGestureListener остался только
+    на краевых полосах). Один слот совмещает: (a) наблюдение касаний пустых
+    зон для свободной прокрутки (touch_note_owner из 1.0.3); (b) горизонтальный
+    свайп -- та же математика, гейт тумблером НА СОБЫТИИ (слушатель теперь
+    вешается всегда -- расширенные тапы и наблюдение живут независимо от
+    свайпа); (c) расширенные тап-таргеты: тап в пустой зоне (отступы между
+    рядами, провалы градиентного масштаба) сикает на ближайшую строку.
+    Всегда возвращает False (наблюдатель)."""
+    ACTION_DOWN = 0
+    ACTION_UP = 1
+    ACTION_CANCEL = 3
+
+    def __init__(self, viewer, min_distance_px: float, tap_move_px: float,
+                 tap_leeway_px: float, max_duration_sec: float = 0.6):
+        super().__init__()
+        self.viewer = viewer
+        self.min_distance_px = min_distance_px
+        self.max_duration_sec = max_duration_sec
+        self.tap_move_px = tap_move_px
+        self.tap_leeway_px = tap_leeway_px
+        self.start_x = 0.0
+        self.start_y = 0.0
+        self.start_t = 0.0
+        self.tracking = False
+        self.last_tap_at = 0.0
+        self.tap_generation = 0
+
+    def _note(self, action) -> None:
+        try:
+            note = getattr(self.viewer, "_note_scroll_touch", None)
+            if note is None:
+                return
+            if action == self.ACTION_DOWN:
+                note(True)
+            elif action in (self.ACTION_UP, self.ACTION_CANCEL):
+                note(False)
+        except Exception:
+            pass
+
+    def onTouch(self, view, event) -> bool:
+        try:
+            action = event.getAction()
+            self._note(action)
+            if action == self.ACTION_DOWN:
+                self.start_x = float(event.getRawX())
+                self.start_y = float(event.getRawY())
+                self.start_t = time.time()
+                self.tracking = True
+            elif action == self.ACTION_CANCEL:
+                self.tracking = False
+            elif action == self.ACTION_UP and self.tracking:
+                self.tracking = False
+                dx = float(event.getRawX()) - self.start_x
+                dy = float(event.getRawY()) - self.start_y
+                dt = time.time() - self.start_t
+                if _read_bool("swipe_navigation_enabled", DEFAULT_SWIPE_NAVIGATION_ENABLED):
+                    if (dt <= self.max_duration_sec and abs(dx) >= self.min_distance_px
+                            and abs(dx) > abs(dy) * 1.5):
+                        if dx < 0:
+                            _swiped_left(self.viewer)
+                        else:
+                            _swiped_right(self.viewer)
+                self._eval_tap(dx, dy, dt)
+        except BaseException as e:
+            _log_safe("ScrollGestureTouchListener", e)
+        return False
+
+    def _eval_tap(self, dx: float, dy: float, dt: float) -> None:
+        # Тап = коротко и почти без движения (свайп отсечён расстоянием, — cm:gestures:0004
+        try:
+            if not _read_bool("expanded_tap_targets", DEFAULT_EXPANDED_TAP_TARGETS):
+                return
+            if dt > TAP_MAX_DURATION_SEC or math.hypot(dx, dy) > self.tap_move_px:
+                return
+            index = _map_tap_to_line(self.viewer, self.start_y, self.tap_leeway_px)
+            if index is None:
+                return
+            now = time.time()
+            if now - self.last_tap_at <= TAP_DOUBLE_SEC:
+                self.last_tap_at = 0.0
+                self.tap_generation += 1  # отложенный одиночный отменяется
+                return
+            self.last_tap_at = now
+            self.tap_generation += 1
+            my = self.tap_generation
+
+            def _fire_single():
+                if self.tap_generation != my:
+                    return  # второй тап пришёл -- это был двойной
+                try:
+                    _line_tapped_single(self.viewer, index)
+                except BaseException as e:
+                    _log_safe("ScrollGestureTouchListener", e)
+
+            run_on_ui_thread_keepalive(_fire_single, int(TAP_DOUBLE_SEC * 1000))
+        except BaseException as e:
+            _log_safe("ScrollGestureTouchListener", e)
+
+
+def _haptic(view, constant_name: str, fallback: int) -> None:
+    # Системная тактильная отдача через performHapticFeedback: respects — cm:gestures:0005
+    try:
+        if not _read_bool("scrub_haptic_enabled", DEFAULT_SCRUB_HAPTIC_ENABLED):
+            return
+        from android.view import HapticFeedbackConstants
+        view.performHapticFeedback(int(getattr(HapticFeedbackConstants, constant_name, fallback)))
+    except Exception:
+        pass
+
+
+class ActiveLineScrubListener(dynamic_proxy(View.OnTouchListener)):
+    """Зажатие АКТИВНОЙ строки = режим скраббинга (1.1.0). Вешается на ВСЕ
+    строки с таймингом, но до входа проверяет, что индекс строки в активной
+    цепочке НА МОМЕНТ касания (активная строка меняется без перестройки
+    экрана -- на построении «текущую» не определить). До таймера входа
+    возвращает False -- обычные клики живут; после входа события consumed
+    (click на отпускании не стреляет). До таймера активен, таймер --
+    run_on_ui_thread_keepalive с поколением; удержание активирует режим,
+    движение до таймера -- обычный скролл (ScrollView перехватит)."""
+    ACTION_DOWN = 0
+    ACTION_UP = 1
+    ACTION_CANCEL = 3
+    ACTION_MOVE = 2
+
+    def __init__(self, viewer, index: int):
+        super().__init__()
+        self.viewer = viewer
+        self.index = index
+        self.pressed = False
+        self.scrubbing = False
+        self.entry_gen = 0
+        self.start_y = 0.0
+        self.dy = 0.0
+        self.screen_h = 0.0
+        self.dead_px = 0.0
+        self.pos_f = 0.0
+        self.notch = 0
+        self.timed = []
+        self.last_ts = 0.0
+        self.paused_by_scrub = False
+        self.uniform_anim_until = 0.0
+
+    def _is_active(self) -> bool:
+        try:
+            viewer = self.viewer
+            current = getattr(viewer, "current_index", -1)
+            if current < 0:
+                return False
+            fn = getattr(viewer, "_active_chain_indices", None)
+            if fn is None:
+                return self.index == current
+            return self.index in list(fn(current) or [])
+        except Exception:
+            return False
+
+    def _maybe_pause_for_scrub(self) -> None:
+        # 1.2.0: трек стоит на паузе, пока идёт перемотка (полевой запрос — cm:gestures:0006
+        if self.paused_by_scrub or self.dead_px <= 0.0:
+            return
+        if abs(self.dy) <= self.dead_px:
+            return
+        try:
+            if is_track_paused():
+                return
+            if pause_current_track():
+                self.paused_by_scrub = True
+        except Exception as e:
+            _dbg("scrub", "pause for scrub failed: " + str(e))
+
+    def onTouch(self, view, event) -> bool:
+        try:
+            action = event.getActionMasked()
+            if action == self.ACTION_DOWN:
+                self.entry_gen += 1
+                self.pressed = True
+                self.scrubbing = False
+                self.paused_by_scrub = False
+                if not self._is_active() or not _read_bool("scrub_enabled", DEFAULT_SCRUB_ENABLED):
+                    return False
+                try:
+                    self.dead_px = float(dp(self.viewer.context, int(SCRUB_DEAD_ZONE_DP)))
+                except Exception:
+                    self.dead_px = SCRUB_DEAD_ZONE_DP * 3.0  # консервативный фоллбэк
+                self.start_y = float(event.getRawY())
+                self.dy = 0.0
+                my = self.entry_gen
+                delay = _read_scrub_long_press_ms()
+                run_on_ui_thread_keepalive(lambda: self._enter(view, my), delay)
+                return False
+            if action == self.ACTION_MOVE:
+                if self.scrubbing:
+                    self.dy = float(event.getRawY()) - self.start_y
+                    self._maybe_pause_for_scrub()
+                    return True
+                return False
+            if action == self.ACTION_UP:
+                was = self.scrubbing
+                self.pressed = False
+                self.entry_gen += 1
+                if was:
+                    self._exit(view)
+                    return True  # подавляем click -- случайного сика нет
+                return False
+            if action == self.ACTION_CANCEL:
+                self.pressed = False
+                self.entry_gen += 1
+                if self.scrubbing:
+                    self._exit(view)
+                return False
+        except BaseException as e:
+            _log_safe("ActiveLineScrubListener", e)
+            self.pressed = False
+            self.scrubbing = False
+        return False
+
+    def _enter(self, view, my: int) -> None:
+        if not self.pressed or self.scrubbing or my != self.entry_gen:
+            return
+        viewer = self.viewer
+        try:
+            times = list(getattr(viewer, "line_times", []) or [])
+            current = int(getattr(viewer, "current_index", -1))
+        except Exception:
+            return
+        timed = [i for i, t in enumerate(times) if t is not None]
+        if current < 0 or current not in timed:
+            return
+        # 1.4.0/1.4.2: бэк-вокал и мета-строка (хедер «Название + Автор») не — cm:gestures:0007
+        meta = list(getattr(viewer, "_line_meta", []) or [])
+        pause = list(getattr(viewer, "_line_pause", []) or [])
+        timed = [i for i in timed
+                 if not (i < len(meta) and meta[i])
+                 and not (i < len(pause) and pause[i])
+                 and not _line_is_backing(viewer, i)]
+        if not timed:
+            return
+        if current not in timed:
+            # Активная строка -- бэк, мета или пауза: старт с ближайшей — cm:gestures:0008
+            current = min(timed, key=lambda i: (abs(i - current), i))
+        try:
+            dm = viewer.context.getResources().getDisplayMetrics()
+            self.screen_h = float(dm.heightPixels)
+        except Exception:
+            self.screen_h = 0.0
+        if self.screen_h <= 0.0:
+            return
+        self.timed = timed
+        self.notch = timed.index(current)
+        self.pos_f = float(self.notch)
+        self.last_ts = time.time()
+        self.scrubbing = True
+        # 1.3.0: единый масштаб на время скраба (совместимость AF/VF); — cm:gestures:0009
+        self.uniform_anim_until = 0.0
+        if _scrub_uniform_enabled():
+            self.uniform_anim_until = _uniform_layout_enter(viewer)
+            _marker_attach(viewer, self.timed[self.notch])
+        _haptic(view, "LONG_PRESS", 0)
+        try:
+            parent = view.getParent()
+            if parent is not None:
+                parent.requestDisallowInterceptTouchEvent(True)
+        except Exception:
+            pass
+        try:
+            viewer._note_scroll_touch(True)
+        except Exception:
+            pass
+        run_on_ui_thread_keepalive(lambda: self._tick(view), SCRUB_TICK_MS)
+
+    def _tick(self, view) -> None:
+        if not self.scrubbing:
+            return
+        try:
+            now = time.time()
+            dt = now - self.last_ts
+            self.last_ts = now
+            if dt > 0.0:
+                rate = _scrub_rate_lps(self.dy, self.screen_h, self.dead_px,
+                                       _read_scrub_multiplier())
+                if _scrub_uniform_enabled():
+                    _uniform_layout_tick(self.viewer, self.uniform_anim_until)
+                    # 1.3.3: плашка едет за рядом, пока база везёт его к
+                    # центру кинетическим скроллом.
+                    _marker_track(self.viewer)
+                prev = self.notch
+                self.pos_f, self.notch, _steps = _scrub_notch(
+                    self.pos_f, self.notch, rate, dt, len(self.timed))
+                if self.notch != prev:
+                    self._seek_to(self.notch)
+                    if _scrub_uniform_enabled():
+                        # 1.3.2: база снапит уходящую строку в неактивный — cm:gestures:0010
+                        _uniform_layout_reassert(self.viewer)
+                        _marker_attach(self.viewer, self.timed[self.notch])
+                    _haptic(view, "CLOCK_TICK", 0)
+        except BaseException as e:
+            _log_safe("scrub-tick", e)
+        if self.scrubbing:
+            run_on_ui_thread_keepalive(lambda: self._tick(view), SCRUB_TICK_MS)
+
+    def _seek_to(self, timed_pos: int) -> None:
+        try:
+            self.viewer._seek_to_line_index(self.timed[timed_pos])
+        except Exception as e:
+            _dbg("scrub", "seek failed: " + str(e))
+
+    def _exit(self, view) -> None:
+        self.scrubbing = False
+        # 1.3.0: снимаем единый масштаб (AF/VF возобновляют обычный рендер)
+        _uniform_layout_exit(self.viewer)
+        _marker_detach()
+        # 1.2.0: отпустили строку -- сик на финальную строку уже сделан
+        # тиками, снимаем нашу паузу (только если ставили её мы).
+        if self.paused_by_scrub:
+            self.paused_by_scrub = False
+            try:
+                resume_current_track()
+            except Exception as e:
+                _dbg("scrub", "resume after scrub failed: " + str(e))
+        try:
+            parent = view.getParent()
+            if parent is not None:
+                parent.requestDisallowInterceptTouchEvent(False)
+        except Exception:
+            pass
+        try:
+            self.viewer._note_scroll_touch(False)
+        except Exception:
+            pass
+
+
+# ---------- единый масштаб при перемотке (1.3.0, совместимость AF/VF) ----------
+
+def _scrub_uniform_enabled() -> bool:
+    return _read_bool("scrub_uniform_layout", DEFAULT_SCRUB_UNIFORM_LAYOUT)
+
+
+def _uniform_layout_enter(viewer) -> float:
+    """Вход в единый масштаб: viewer._scrub_active = True (AF молчит --
+    0.17.1, VF рисует все строки одинаково -- 1.11.1), все ряды анимированно
+    едут к масштабу 1.0 и нулевому translationY. Все строки строятся ОДНИМ
+    размером шрифта активной строки (градиент = scale ряда), поэтому 1.0 =
+    «все строки размером активной», а визуальные зазоры при этом выравниваются
+    по полным layout-марджинам (раздвижка вокруг активной исчезает). Возвращает
+    метку времени конца въезда (до неё тик не снапит масштаб -- не рвёт
+    анимацию). Скорость скраба при этом НЕ меняется: она привязана к
+    таймингам (строк/сек), а не к расстояниям на экране."""
+    if not _scrub_uniform_enabled():
+        return time.time()
+    try:
+        viewer._scrub_active = True
+    except Exception:
+        pass
+    # 1.4.3: пересчёт эффектов СРАЗУ на входе в скраб (полевой репорт 27.09: — cm:gestures:0011
+    try:
+        _refresh_fx = getattr(viewer, "_refresh_all_text_effects", None)
+        if _refresh_fx is not None:
+            _refresh_fx()
+    except Exception as e:
+        _dbg("scrub", "scrub enter text effects refresh failed: " + str(e))
+    try:
+        dur = SCRUB_UNIFORM_ANIM_MS / 1000.0
+        for row in (getattr(viewer, "line_rows", None) or []):
+            try:
+                row.animate().cancel()
+                row.animate().scaleX(1.0).scaleY(1.0).translationY(0.0) \
+                    .setDuration(SCRUB_UNIFORM_ANIM_MS).start()
+            except Exception:
+                try:
+                    row.setScaleX(1.0)
+                    row.setScaleY(1.0)
+                    row.setTranslationY(0.0)
+                except Exception:
+                    pass
+        return time.time() + dur
+    except Exception as e:
+        _dbg("scrub", "uniform layout enter failed: " + str(e))
+        return time.time()
+
+
+def _uniform_layout_reassert(viewer) -> None:
+    """Мгновенный возврат всех рядов в масштаб 1.0. Вызывается СИНХРОННО после
+    каждого сика внутри тика: база на force-пути сика снапит уходящую строку
+    в неактивный масштаб (`_disconnect_line` при force=True минует
+    AF-стратегию) -- без ре-ассерта в том же кадре ряд мигал бы неактивным
+    масштабом до следующего 50-мс тика (полевой репорт 25.09.2026:
+    «каждый раз на миг мигает масштаб строк от активных к неактивным»)."""
+    try:
+        for row in (getattr(viewer, "line_rows", None) or []):
+            try:
+                if abs(float(row.getScaleX()) - 1.0) > 1e-3 or \
+                        abs(float(row.getScaleY()) - 1.0) > 1e-3:
+                    row.setScaleX(1.0)
+                    row.setScaleY(1.0)
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def _uniform_layout_tick(viewer, anim_until: float) -> None:
+    """Подстраховка в тике скраба: никто, кроме нас, не должен писать масштаб
+    во время скраба (AF загейчен 0.17.1), но без AF база сама снапает ряды
+    при переходах -- возвращаем на место. Работает только после конца въезда
+    (anim_until), чтобы не рвать анимацию; мигание на переходах гасит
+    _uniform_layout_reassert сразу после сика, это -- фоновая страховка."""
+    if time.time() < anim_until:
+        return
+    _uniform_layout_reassert(viewer)
+
+
+def _uniform_layout_exit(viewer) -> None:
+    # Выход: флаг снимается ПЕРВЫМ -- AF/VF возобновляют обычный рендер — cm:gestures:0012
+    try:
+        viewer._scrub_active = False
+    except Exception:
+        pass
+    try:
+        _refresh_fx = getattr(viewer, "_refresh_all_text_effects", None)
+        if _refresh_fx is not None:
+            _refresh_fx()
+    except Exception as e:
+        _dbg("scrub", "scrub exit text effects refresh failed: " + str(e))
+
+
+# ---------- плашка-подложка целевой строки при скрабе (1.3.3) ----------
+
+# Состояние плашки -- модульное (не на слушателе): line_tap_strategy обязан
+# уметь снять залипшую плашку при пересборке экрана без знания о слушателях.
+# anchor_y -- topMargin на момент attach; anchor_view -- тот view, ОТ
+# которого считались границы (TextView текста либо ряд на деградации):
+# трекинг обязан следить за тем же view, иначе плашка прыгнет на разницу
+# верхов ряда и текста.
+_SCRUB_PILL = {"view": None, "row": None, "anchor_y": 0.0, "anchor_view": None}
+
+# Полупрозрачная белая подложка за текстом целевой строки (стиль Apple — cm:gestures:0013
+SCRUB_PILL_HPAD_DP = 12      # воздух слева/справа от границ текста
+SCRUB_PILL_VPAD_DP = 8       # воздух сверху/снизу от границ текста
+SCRUB_PILL_STROKE_DP = 2     # окантовка в контурном режиме
+SCRUB_PILL_FALLBACK_RADIUS_DP = 18  # кламп скругления на деградации без Layout
+SCRUB_PILL_MAX_HOPS = 8      # глубина прохода вверх от ряда до frame_root
+DEFAULT_SCRUB_PILL_OUTLINE = False   # контурный режим (окантовка непрозрачна)
+DEFAULT_SCRUB_PILL_WIDTH_PCT = 100   # ширина, % (лимит = по границам текста)
+DEFAULT_SCRUB_PILL_ALPHA_PCT = 10    # непрозрачность заливки, %
+DEFAULT_SCRUB_PILL_RADIUS_PCT = 80   # скругление, % (лимит = стадион 1 строки)
+
+
+def _line_is_backing(viewer, i: int) -> bool:
+    """Строка -- бэк-вокал? Читает ПРЕДИКАТ БАЗЫ `_is_backing_index`
+    (явные флаги BackVox/модели v2 + вывод tie-пар, гейтится её тумблером).
+    Мягко: нет метода/исключение -- False (старое поведение: бэк в пути)."""
+    try:
+        fn = getattr(viewer, "_is_backing_index", None)
+        if fn is None:
+            return False
+        return bool(fn(i))
+    except Exception:
+        return False
+
+
+def _read_pct(key: str, default: int) -> int:
+    """Процентная настройка 0..100 (Input в настройках; мусор/границы --
+    кламп, None/ошибка -- дефолт)."""
+    try:
+        v = float_safe(_read_setting(key, default), float(default))
+    except Exception:
+        return default
+    return int(max(0.0, min(100.0, v)))
+
+
+def _read_pill_outline() -> bool:
+    return _read_bool("scrub_pill_outline", DEFAULT_SCRUB_PILL_OUTLINE)
+
+
+def _view_screen_pos(v) -> Optional[tuple]:
+    """(x, y) view на экране. Тот же Java-контракт, что _view_screen_y:
+    getLocationOnScreen(int[] out) -- void + запись в ПЕРЕДАННЫЙ массив
+    (питфолл №25: вызов без аргумента в Chaquopy бросает TypeError)."""
+    try:
+        out = None
+        try:
+            from java import jarray, jint
+            out = jarray(jint)([0, 0])
+        except Exception:
+            try:
+                from array import array as _py_array
+                out = _py_array("i", [0, 0])
+            except Exception:
+                out = None
+        if out is not None:
+            v.getLocationOnScreen(out)
+            return (float(out[0]), float(out[1]))
+    except Exception as e:
+        _dbg("gestures", "getLocationOnScreen(out[]) failed: " + str(e))
+    try:
+        legacy = v.getLocationOnScreen()
+        if legacy is not None and len(legacy) >= 2:
+            return (float(legacy[0]), float(legacy[1]))
+    except Exception:
+        pass
+    return None
+
+
+def _pill_insert_index(root, row) -> Optional[int]:
+    """Индекс вставки плашки в frame_root: слой лирики базы -- прямой ребёнок
+    frame_root, находится проходом вверх от ряда (indexOfChild >= 0 -- Java
+    сравнивает сама, обёрточных питфоллов нет). Плашка встаёт СРАЗУ ПОД
+    слоем лирики: над фоновыми слоями VF (их место -- index 0+ по контракту
+    background_factory, под непрозрачный фон не попадает) и под всем UI --
+    текст рисуется ПОВЕРХ плашки, накрыть глифы невозможно ни при каком
+    выравнивании (болезнь полоски 1.3.2: getLineLeft(0)-10dp клампился в 0
+    и ложился на кромку длинных/левых строк). Слой не найден -- None:
+    плашки нет до следующего нотча, молчание лучше случайного слоя поверх
+    текста."""
+    node = row.getParent()
+    hops = 0
+    while node is not None and hops < SCRUB_PILL_MAX_HOPS:
+        try:
+            idx = int(root.indexOfChild(node))
+        except Exception:
+            return None
+        if idx >= 0:
+            return idx
+        try:
+            node = node.getParent()
+        except Exception:
+            return None
+        hops += 1
+    return None
+
+
+def _rect_in_root(root, view, l, t, r, b) -> Optional[tuple]:
+    """Прямоугольник (l, t, r, b) в координатах view -> координаты frame_root
+    (экранное сопоставление getLocationOnScreen(out[]) пары view/root --
+    учитывает скролл, паддинги и transform предков)."""
+    vp = _view_screen_pos(view)
+    gp = _view_screen_pos(root)
+    if vp is None or gp is None:
+        return None
+    return (vp[0] - gp[0] + l, vp[1] - gp[1] + t,
+            vp[0] - gp[0] + r, vp[1] - gp[1] + b)
+
+
+def _line_is_wide(s: str) -> bool:
+    """Строка содержит символы, которые базовый шрифт TextView скорее всего
+    рисует ФОЛБЭКОМ: хангыль/CJK/кана/эмодзи/полноширинные/музыкальные
+    символы. Поле 1.4.0: getTextBounds мерял такие строки БАЗОВЫМ Paint --
+    глифы фолбэк-шрифта давали вырожденные/урезанные «чернила», строка
+    выкидывалась из union, нижняя граница плашки подтягивалась к предыдущей
+    строке и РЕЗАЛА глифы (скрин: «뚜두뚜» торчит из плашки). Для широких
+    письменностей меряем СТРОКОВЫМ боксом Layout: метрики линии layout
+    берёт с учётом фолбэк-шрифтов, они честные и глиф не режут."""
+    for ch in s:
+        cp = ord(ch)
+        if (0x1100 <= cp <= 0x11FF          # Hangul Jamo
+                or 0x2E80 <= cp <= 0x9FFF   # CJK радикалы/кана/CJK-иероглифы
+                or 0xAC00 <= cp <= 0xD7AF   # Hangul слоги
+                or 0xF900 <= cp <= 0xFAFF   # CJK совместимость
+                or 0xFF00 <= cp <= 0xFFEF   # полноширинные формы
+                or 0x2600 <= cp <= 0x27BF   # символы (♪ и т.п.)
+                or cp >= 0x1F000):          # эмодзи
+            return True
+    return False
+
+
+def _text_glyph_rect(tv, layout) -> Optional[tuple]:
+    """Фактические границы ТЕКСТА в координатах Layout, построчно:
+    латиница/кириллица -- ЧЕРНИЛА (Paint.getTextBounds подстроки от её
+    baseline, кламп в строковый бокс -- страховка от кривых метрик);
+    широкие письменности (см. _line_is_wide) -- СТРОКОВЫЙ бокс (getLine*)
+    целиком. Возвращает (l, t, r, b, line0_h) -- union и вертикальный спан
+    ПЕРВОЙ строки (лимит скругления = стадион однострочной). Нет краски ни
+    на одной узкой строке -- None, вызывающий откатится на строковые
+    боксы."""
+    from android.graphics import Rect
+    try:
+        paint = tv.getPaint()
+        text = layout.getText()
+        n = int(layout.getLineCount())
+        l = t = r = b = None
+        line0_h = 0.0
+        for i in range(n):
+            start = int(layout.getLineStart(i))
+            end = int(layout.getLineEnd(i))
+            if end <= start:
+                continue
+            s = text.subSequence(start, end).toString()
+            lx = float(layout.getLineLeft(i))
+            rx = float(layout.getLineRight(i))
+            bt = float(layout.getLineTop(i))
+            bb = float(layout.getLineBottom(i))
+            if _line_is_wide(s):
+                # фолбэк-письменность: строковый бокс (метрики с фолбэком)
+                li, ri, ti, bi = lx, rx, bt, bb
+            else:
+                rect = Rect()
+                paint.getTextBounds(s, 0, len(s), rect)
+                if rect.width() <= 0 or rect.height() <= 0:
+                    continue
+                base = float(layout.getLineBaseline(i))
+                li = max(lx + float(rect.left), lx)
+                ri = min(lx + float(rect.right), rx)
+                ti = max(base + float(rect.top), bt)
+                bi = min(base + float(rect.bottom), bb)
+            if ri - li <= 0.0 or bi - ti <= 0.0:
+                continue
+            if i == 0:
+                line0_h = bi - ti
+            l = li if l is None else min(l, li)
+            r = ri if r is None else max(r, ri)
+            t = ti if t is None else min(t, ti)
+            b = bi if b is None else max(b, bi)
+        if l is None or r is None or t is None or b is None:
+            return None
+        if r - l <= 0.0 or b - t <= 0.0 or line0_h <= 0.0:
+            return None
+        return (l, t, r, b, line0_h)
+    except Exception:
+        return None
+
+
+def _text_pill_bounds(root, row, tv, context) -> Optional[tuple]:
+    """Границы ФАКТИЧЕСКОГО ТЕКСТА строки в координатах frame_root:
+    построчно (см. _text_glyph_rect) -- чернила для латиницы/кириллицы,
+    строковые боксы для широких письменностей (фолбэк-шрифты); фоллбэк
+    внутри -- строковые боксы для всех строк. Плюс паддинги TextView и
+    воздух. Возвращает (x, y, w, h, r_cap), где r_cap -- лимит скругления
+    (стадион однострочной строки: вертикальный спан строки 0 + воздух,
+    пополам; на переносах скругление ТО ЖЕ САМОЕ, без масштабирования).
+    tv без Layout (контейнер мета-строки, до первого layout-прохода) --
+    None, вызывающий деградирует на границы view/ряда."""
+    if tv is None:
+        return None
+    try:
+        layout = tv.getLayout()
+        if layout is None:
+            return None
+        n = int(layout.getLineCount())
+        if n <= 0:
+            return None
+        glyph = _text_glyph_rect(tv, layout)
+        if glyph is not None:
+            left, top, right, bottom, line0_h = glyph
+        else:
+            # фоллбэк: строковые боксы (спуск шрифта попадёт в плашку --
+            # терпимо, paint недоступен)
+            left = min(float(layout.getLineLeft(i)) for i in range(n))
+            right = max(float(layout.getLineRight(i)) for i in range(n))
+            top = float(layout.getLineTop(0))
+            bottom = float(layout.getLineBottom(n - 1))
+            line0_h = float(layout.getLineBottom(0)) - top
+            if right - left <= 0.0 or bottom - top <= 0.0:
+                return None
+        try:
+            pad_l = float(tv.getPaddingLeft())
+            pad_t = float(tv.getExtendedPaddingTop())
+        except Exception:
+            pad_l = 0.0
+            pad_t = 0.0
+        rect = _rect_in_root(root, tv, pad_l + left, pad_t + top,
+                             pad_l + right, pad_t + bottom)
+    except Exception as e:
+        _dbg("scrub", "text bounds failed: " + str(e))
+        return None
+    if rect is None:
+        return None
+    hpad = float(dp(context, SCRUB_PILL_HPAD_DP))
+    vpad = float(dp(context, SCRUB_PILL_VPAD_DP))
+    r_cap = (line0_h + 2.0 * vpad) / 2.0
+    return _pill_pack(rect[0] - hpad, rect[1] - vpad,
+                      rect[2] - rect[0] + 2.0 * hpad,
+                      rect[3] - rect[1] + 2.0 * vpad, r_cap, context)
+
+
+def _box_pill_bounds(root, box, context) -> Optional[tuple]:
+    """Деградация: воздух вокруг границ целиком view (TextView без Layout
+    или ряд). Лимит скругления неизвестен (нет метрик шрифта) -- стадион,
+    кламп по SCRUB_PILL_FALLBACK_RADIUS_DP. (x, y, w, h, r_cap) либо None."""
+    if box is None:
+        return None
+    rp = _view_screen_pos(box)
+    gp = _view_screen_pos(root)
+    if rp is None or gp is None:
+        return None
+    try:
+        w = float(box.getWidth())
+        h = float(box.getHeight())
+    except Exception:
+        return None
+    hpad = float(dp(context, SCRUB_PILL_HPAD_DP))
+    vpad = float(dp(context, SCRUB_PILL_VPAD_DP))
+    r_cap = min((h + 2.0 * vpad) / 2.0,
+                float(dp(context, SCRUB_PILL_FALLBACK_RADIUS_DP)))
+    return _pill_pack(rp[0] - gp[0] - hpad, rp[1] - gp[1] - vpad,
+                      w + 2.0 * hpad, h + 2.0 * vpad, r_cap, context)
+
+
+def _pill_pack(x, y, w, h, r_cap, context) -> Optional[tuple]:
+    """Финальная упаковка: кламп к левому/верхнему краю frame_root (воздух
+    может вылезти за экран на edge-to-edge тексте), ширина по настройке
+    (pct от текущей -- текущая лимит; сжатие к центру текста), минимальные
+    размеры -- ПОСЛЕ сжатия (ширина 0 = плашки нет)."""
+    x = max(0.0, x)
+    y = max(0.0, y)
+    pct = _read_pct("scrub_pill_width_pct", DEFAULT_SCRUB_PILL_WIDTH_PCT)
+    if pct < 100:
+        cx = x + w / 2.0
+        w = w * pct / 100.0
+        x = cx - w / 2.0
+    if w < float(dp(context, 24)) or h < float(dp(context, 24)):
+        return None
+    return (int(x), int(y), int(w), int(h), r_cap)
+
+
+def _pill_drawable_params(context, pill_h: float, r_cap: float) -> tuple:
+    """(radius_px, fill_alpha) по настройкам: скругление -- pct от лимита
+    r_cap, кламп в половину высоты плашки; непрозрачность заливки -- pct
+    от 255."""
+    radius = r_cap * _read_pct("scrub_pill_radius_pct",
+                               DEFAULT_SCRUB_PILL_RADIUS_PCT) / 100.0
+    radius = max(0.0, min(radius, pill_h / 2.0))
+    alpha = int(round(255.0 * _read_pct("scrub_pill_alpha_pct",
+                                        DEFAULT_SCRUB_PILL_ALPHA_PCT) / 100.0))
+    return (radius, alpha)
+
+
+def _marker_make(context, radius_px: float, fill_alpha: int,
+                 outline: bool) -> Optional[Any]:
+    """Подложка: белый скруглённый прямоугольник (заливка -- fill_alpha).
+    Контурный режим: плюс непрозрачная белая окантовка (заливкой по-прежнему
+    управляет настройка -- 0 даёт чистый контур). Не кликабельна/не
+    фокусируема -- и она под UI, до её слоя касания не доходят вдвойне."""
+    from android.graphics.drawable import GradientDrawable
+    from android.graphics import Color
+    try:
+        d = GradientDrawable()
+        d.setColor(int(Color.argb(int(fill_alpha), 255, 255, 255)))
+        if outline:
+            d.setStroke(int(dp(context, SCRUB_PILL_STROKE_DP)),
+                        int(Color.argb(255, 255, 255, 255)))
+        d.setCornerRadius(float(radius_px))
+        v = View(context)
+        try:
+            v.setBackground(d)
+        except Exception:
+            v.setBackgroundDrawable(d)
+        v.setClickable(False)
+        v.setFocusable(False)
+        v.setLongClickable(False)
+        try:
+            v.setImportantForAccessibility(2)  # IMPORTANT_FOR_ACCESSIBILITY_NO
+        except Exception:
+            pass
+        return v
+    except Exception as e:
+        _dbg("scrub", "pill make failed: " + str(e))
+        return None
+
+
+def _marker_attach(viewer, index: int) -> None:
+    """Якорит плашку на ряд `index` (текущая позиция скраба = будущая
+    активная строка). Размер -- по ЧЕРНИЛЬНЫМ границам текста (Paint
+    .getTextBounds, 1.4.0: строковые боксы включали спуск шрифта -- низ
+    выступал и цеплял соседние строки); деградация: границы TextView ->
+    границы ряда. Вид (заливка/контур/ширина/скругления) -- из настроек.
+    Плашка одна, живёт на frame_root сразу под слоем лирики (см.
+    _pill_insert_index); координаты -- экранное сопоставление, поэтому на
+    смене нотча плашка встаёт по фактическому положению строки, даже если
+    та ещё не доехала до центра. Вызовы -- на входе и на смене нотча;
+    «та же строка» -- no-op."""
+    try:
+        rows = list(getattr(viewer, "line_rows", None) or [])
+        views = list(getattr(viewer, "line_views", None) or [])
+        if not (0 <= index < len(rows)) or rows[index] is None:
+            _marker_detach()
+            return
+        row = rows[index]
+        root = getattr(viewer, "frame_root", None)
+        if root is None:
+            _marker_detach()
+            return
+        if _SCRUB_PILL["row"] is row and _SCRUB_PILL["view"] is not None:
+            return
+        context = viewer.context
+        tv = views[index] if 0 <= index < len(views) else None
+        b = _text_pill_bounds(root, row, tv, context)
+        if b is None:
+            b = _box_pill_bounds(root, tv, context)
+        if b is None:
+            b = _box_pill_bounds(root, row, context)
+        if b is None:
+            return
+        _marker_detach()
+        idx = _pill_insert_index(root, row)
+        if idx is None:
+            return
+        radius, fill_alpha = _pill_drawable_params(context, float(b[3]),
+                                                   float(b[4]))
+        v = _marker_make(context, radius, fill_alpha, _read_pill_outline())
+        if v is None:
+            return
+        lp = FrameLayout.LayoutParams(b[2], b[3])
+        lp.leftMargin = b[0]
+        lp.topMargin = b[1]
+        root.addView(v, idx, lp)
+        _SCRUB_PILL["view"] = v
+        _SCRUB_PILL["row"] = row
+        _SCRUB_PILL["anchor_y"] = float(b[1])
+        _SCRUB_PILL["anchor_view"] = tv if tv is not None else row
+    except Exception as e:
+        _dbg("scrub", "pill attach failed: " + str(e))
+
+
+def _marker_track(viewer) -> None:
+    """Тик-сопровождение: база везёт строку к центру кинетическим скроллом --
+    плашка следует за ней по translationY (без requestLayout). Якорь --
+    topMargin на момент attach; сдвиг = текущая верхушка anchor_view (того
+    же view, от которого считались границы) в координатах frame_root минус
+    якорь."""
+    try:
+        v = _SCRUB_PILL.get("view")
+        av = _SCRUB_PILL.get("anchor_view")
+        if v is None or av is None:
+            return
+        root = getattr(viewer, "frame_root", None)
+        if root is None:
+            return
+        ap = _view_screen_pos(av)
+        gp = _view_screen_pos(root)
+        if ap is None or gp is None:
+            return
+        v.setTranslationY((ap[1] - gp[1]) - float(_SCRUB_PILL["anchor_y"]))
+    except Exception as e:
+        _dbg("scrub", "pill track failed: " + str(e))
+
+
+def _marker_detach() -> None:
+    try:
+        v = _SCRUB_PILL.get("view")
+        if v is not None:
+            parent = v.getParent()
+            if parent is not None:
+                parent.removeView(v)
+    except Exception:
+        pass
+    _SCRUB_PILL["view"] = None
+    _SCRUB_PILL["row"] = None
+    _SCRUB_PILL["anchor_y"] = 0.0
+    _SCRUB_PILL["anchor_view"] = None
+
+
+# ---------- behavior handlers (перенесены из базы) ----------
+
+def _line_tapped_single(viewer, index: int) -> None:
+    # Сик-путь. 1.2.0: одиночный тап сикает ВСЕГДА, включая активную строку -- — cm:gestures:0014
+    try:
+        if _read_bool("seek_requires_double_tap", DEFAULT_SEEK_REQUIRES_DOUBLE_TAP):
+            return
+        viewer._seek_to_line_index(index)
+    except Exception as e:
+        _dbg("gestures", "_line_tapped_single crashed: " + str(e))
+
+
+def _line_tapped_double(viewer, index: int) -> None:
+    # Двойной тап: активная строка -- пауза/резюм, другая -- сик (+резюм, если — cm:gestures:0015
+    try:
+        if not _read_bool("pause_on_active_line_tap", DEFAULT_PAUSE_ON_ACTIVE_LINE_TAP):
+            viewer._seek_to_line_index(index)
+            return
+        current = getattr(viewer, "current_index", -1)
+        active = viewer._active_chain_indices(current) if current >= 0 else []
+        if is_track_paused():
+            if index not in active:
+                viewer._seek_to_line_index(index)
+            resume_current_track()
+            return
+        if index in active:
+            pause_current_track()
+            return
+        viewer._seek_to_line_index(index)
+    except Exception as e:
+        _dbg("gestures", "_line_tapped_double crashed: " + str(e))
+
+
+def _screen_tapped(viewer) -> None:
+    # Двойной тап ВНЕ строк (щели между строками, хвост списка): просто пауза/резюм.
+    try:
+        if is_track_paused():
+            resume_current_track()
+        else:
+            pause_current_track()
+    except Exception as e:
+        _dbg("gestures", "_screen_tapped crashed: " + str(e))
+
+
+def _swiped_left(viewer) -> None:
+    # Свайп влево = следующий трек (конвенция галерей: контент уезжает влево).
+    try:
+        if not skip_to_next_track():
+            _dbg("gestures", "swipe-left: skip_to_next_track unavailable/failed")
+    except Exception as e:
+        _dbg("gestures", "_swiped_left crashed: " + str(e))
+
+
+def _swiped_right(viewer) -> None:
+    # Свайп вправо = сначала трек с 0:00; если playback уже у начала (в — cm:gestures:0016
+    try:
+        progress = get_current_progress_sec_raw()
+        if progress <= SWIPE_RESTART_THRESHOLD_SEC:
+            if not skip_to_previous_track():
+                _dbg("gestures", "swipe-right: skip_to_previous_track unavailable/failed")
+        else:
+            duration_hint = float_safe(getattr(getattr(viewer, "track", None), "duration", 0.0), 0.0)
+            _seek_track(0.0, duration_hint)
+    except Exception as e:
+        _dbg("gestures", "_swiped_right crashed: " + str(e))
+
+
+def _seek_track(seconds: float, duration_hint: float = 0.0) -> bool:
+    msg = get_playing_message_object()
+    if not msg:
+        return False
+    duration = float_safe(duration_hint, 0.0)
+    if duration <= 0:
+        duration = get_current_duration_sec()
+    if duration <= 0:
+        return False
+    seconds = max(0.0, min(float_safe(seconds, 0.0), duration))
+    progress = max(0.0, min(1.0, seconds / duration))
+    controller = _media_controller()
+    return try_call_any(controller, [
+        "seekToProgress", "seekTo", "seekToTime", "setPlaybackPosition",
+    ], [
+        (msg, float(progress)),
+        (msg, float(progress), False),
+        (float(progress),),
+        (int(seconds * 1000),),
+        (float(seconds),),
+    ])
+
+
+# ---------- attachment ----------
+
+# Краевые полосы живут на frame_root всю жизнь диалога; держим ссылку на
+# последний frame_root, чтобы при новом диалоге не плодить полосы в старом.
+_edge_zone_frames: List[Any] = []
+_active = False
+
+
+def _edge_zones_allowed() -> bool:
+    # Полосы должны работать на ЛЮБОМ экране диалога лирики -- лирика, — cm:gestures:0017
+    if not _active:
+        return False
+    return _read_bool("swipe_navigation_enabled", DEFAULT_SWIPE_NAVIGATION_ENABLED)
+
+
+def _attach_edge_zones(viewer) -> None:
+    frame_root = getattr(viewer, "frame_root", None)
+    if frame_root is None:
+        return
+    if _edge_zone_frames and _edge_zone_frames[0] is frame_root:
+        return  # уже висят на этом диалоге
+    _detach_edge_zones()
+    try:
+        context = viewer.context
+        zone_px = dp(context, _read_edge_zone_dp())
+        listener = SwipeGestureListener(
+            on_swipe_left=lambda _view: _swiped_left(viewer),
+            on_swipe_right=lambda _view: _swiped_right(viewer),
+            min_distance_px=float(dp(context, SWIPE_MIN_DISTANCE_DP)),
+            consume_all=True,
+            should_consume=_edge_zones_allowed,
+        )
+        for gravity in (Gravity.LEFT, Gravity.RIGHT):
+            edge = FrameLayout(context)
+            edge.setClickable(False)
+            edge.setOnTouchListener(listener)
+            lp = FrameLayout.LayoutParams(zone_px, -1)
+            lp.gravity = gravity
+            frame_root.addView(edge, lp)
+            _edge_zone_frames.append(edge)
+        _edge_zone_frames.insert(0, frame_root)
+    except Exception as e:
+        _dbg("gestures", "_attach_edge_zones failed: " + str(e))
+
+
+def _detach_edge_zones() -> None:
+    # Снимает полосы со старого диалога (frame_root сменился). Полосы — cm:gestures:0018
+    for view in _edge_zone_frames:
+        try:
+            parent = view.getParent()
+            if parent is not None:
+                parent.removeView(view)
+        except Exception:
+            pass
+    _edge_zone_frames.clear()
+
+
+def line_tap_strategy(viewer) -> None:
+    """Слот: base 0.15.0+ зовёт в конце _show_lyrics с самим viewer.
+    Вешает все слушатели заново (scroll пересоздаётся каждой перерисовкой).
+    Любая ошибка внутри -- локальная: часть жестов может не доехать, база
+    не страдает."""
+    global _active
+    if viewer is None:
+        return
+    # 1.3.0: защитный сброс -- после пересборки экрана ряды построены на — cm:gestures:0019
+    try:
+        viewer._scrub_active = False
+    except Exception:
+        pass
+    # 1.3.2/1.3.3: залипшая плашка скраба (пересборка посреди жеста) -- долой.
+    _marker_detach()
+    try:
+        line_views = list(getattr(viewer, "line_views", []) or [])
+        line_times = list(getattr(viewer, "line_times", []) or [])
+        # 1.1.1: мета-строки базы 0.26.0 («Название + Автор») без жестов -- — cm:gestures:0020
+        line_meta = list(getattr(viewer, "_line_meta", []) or [])
+        scroll = getattr(viewer, "scroll", None)
+        context = viewer.context
+    except Exception as e:
+        _dbg("gestures", "viewer surface unreadable: " + str(e))
+        return
+
+    # 1) Построчные тапы -- только строки с таймингом (как в базе 0.14.x: — cm:gestures:0021
+    for i, view in enumerate(line_views):
+        if i >= len(line_times) or line_times[i] is None:
+            continue
+        if i < len(line_meta) and line_meta[i]:
+            continue
+        try:
+            listener = LineGestureClickListener(
+                on_single_tap=lambda _view, idx=i: _line_tapped_single(viewer, idx),
+                on_double_tap=lambda _view, idx=i: _line_tapped_double(viewer, idx),
+            )
+            view.setClickable(True)
+            view.setOnClickListener(listener)
+        except Exception:
+            continue
+
+    # 2) Краевые полосы -- один раз на диалог (frame_root). ВАЖНО: до — cm:gestures:0022
+    _attach_edge_zones(viewer)
+
+    if scroll is None:
+        return
+
+    # 3) Двойной тап по всему экрану вне строк -- пауза/резюм.
+    try:
+        scroll.setClickable(True)
+        scroll.setOnClickListener(DoubleTapLineClickListener(
+            lambda _view: _screen_tapped(viewer)))
+    except Exception:
+        pass
+
+    # 4) Единый touch-слушатель ScrollView (1.1.0): свайп + расширенные — cm:gestures:0023
+    try:
+        scroll.setOnTouchListener(ScrollGestureTouchListener(
+            viewer,
+            min_distance_px=float(dp(context, SWIPE_MIN_DISTANCE_DP)),
+            tap_move_px=float(dp(context, TAP_MAX_MOVE_DP)),
+            tap_leeway_px=float(dp(context, TAP_LEEWAY_DP)),
+        ))
+    except Exception:
+        pass
+
+    # 5) Скраббинг: touch-слушатели на ВСЕ строки с таймингом; активность — cm:gestures:0024
+    if _read_bool("scrub_enabled", DEFAULT_SCRUB_ENABLED):
+        for i, view in enumerate(line_views):
+            if i >= len(line_times) or line_times[i] is None:
+                continue
+            if i < len(line_meta) and line_meta[i]:
+                continue
+            try:
+                view.setOnTouchListener(ActiveLineScrubListener(viewer, i))
+            except Exception:
+                continue
+
+
+# ---------- settings page ----------
+
+def _gestures_export_own_log(view) -> None:
+    try:
+        reg = sys.modules.get('_lyricfy_registry')
+    except Exception:
+        reg = None
+    fn = getattr(reg, "export_debug_log", None) if reg is not None else None
+    if fn is None:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("LyricFy не найден -- экспорт лога недоступен")
+        except Exception:
+            pass
+        return
+    try:
+        fn(view, __name__)
+    except Exception as e:
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_error("Экспорт лога не удался: " + str(e))
+        except Exception:
+            pass
+
+
+def _create_settings_items() -> "List[Any]":
+    if not SETTINGS_UI_AVAILABLE:
+        return []
+    reg = sys.modules.get('_lyricfy_registry')
+    registered = reg is not None and getattr(reg, "line_tap_strategy", None) is line_tap_strategy
+    reader_ok = _base_reader() is not None
+    if registered and reader_ok:
+        status = "LyricFy найден, жесты подключены."
+    elif registered:
+        status = ("Слот зарегистрирован, но база не публикует get_base_setting -- "
+                  "нужна LyricFy 0.14.1+.")
+    elif reg is not None and getattr(reg, "API_VERSION", None) is not None:
+        status = "Реестр есть, но слот не занят (база слишком старая -- нужна 0.15.0+)."
+    else:
+        status = "LyricFy не найден (не установлен или ещё не загрузился)."
+    return [
+        Header(text="LFy Gestures"),
+        Text(text=status, icon="msg_info"),
+        Divider(),
+        Header(text="Жесты"),
+        Switch(
+            key="pause_on_active_line_tap",
+            text="Пауза по двойному тапу на активную строку",
+            default=DEFAULT_PAUSE_ON_ACTIVE_LINE_TAP,
+            subtext=("Если включено — двойной тап по уже активной строке ставит трек на "
+                     "паузу и снимает её повторным двойным тапом. Одиночный тап по любой "
+                     "строке (включая активную) перематывает трек к началу этой строки — "
+                     "по активной строке можно перезапустить её проигрывание. Если "
+                     "выключено — двойной тап по активной строке тоже перематывает. "
+                     "Ключ хранится в базе, рендерится здесь (0.15.0+)."),
+            icon="msg_pause",
+        ),
+        Switch(
+            key="seek_requires_double_tap",
+            text="Переход по строке только двойным тапом",
+            default=DEFAULT_SEEK_REQUIRES_DOUBLE_TAP,
+            subtext=("По умолчанию переход к строке — одиночным тапом. Включи, если "
+                     "хочешь только двойной тап, чтобы не сикало случайно."),
+            icon="msg_text",
+        ),
+        Switch(
+            key="swipe_navigation_enabled",
+            text="Свайп для управления треком",
+            default=DEFAULT_SWIPE_NAVIGATION_ENABLED,
+            subtext=("Свайп влево — следующий трек. Свайп вправо — начать текущий трек "
+                     "сначала (если уже в начале — предыдущий трек). Включено по умолчанию."),
+            icon="msg_forward",
+        ),
+        Input(
+            key="swipe_edge_zone_dp",
+            text="Ширина зоны приоритета свайпа",
+            default=str(DEFAULT_SWIPE_EDGE_ZONE_DP),
+            subtext=("12–100. Полоса у левого/правого края экрана, где свайп срабатывает "
+                     "гарантированно, независимо от того, что нарисовано под пальцем "
+                     "(строка текста, отступ). Внутри этой полосы одиночный/двойной тап "
+                     "не работает — она только для свайпа. По умолчанию: 28."),
+            icon="msg_forward",
+        ),
+        Divider(),
+        Header(text="Скраббинг и тапы"),
+        Switch(
+            key="expanded_tap_targets",
+            text="Расширенные тап-таргеты",
+            default=DEFAULT_EXPANDED_TAP_TARGETS,
+            subtext=("Тап между строками (в отступе или мимо уменьшенной строки) "
+                     "перематывает на ближайшую строку с таймкодом — компенсирует "
+                     "мелкие цели градиентного масштаба и отступов. Двойной тап "
+                     "в пустом месте по-прежнему ставит паузу."),
+            icon="msg_text",
+        ),
+        Switch(
+            key="scrub_enabled",
+            text="Перемотка зажатием активной строки",
+            default=DEFAULT_SCRUB_ENABLED,
+            subtext=("Долгое нажатие на активную строку включает перемотку: веди "
+                     "палец вниз (вперёд по треку) или вверх (назад) — активная "
+                     "строка идёт за пальцем, чем дальше от точки зажатия, тем "
+                     "быстрее. На время перемотки трек ставится на паузу и "
+                     "продолжается с отпущенной строки. Каждая пройденная строка — "
+                     "тактильный тик."),
+            icon="msg_forward",
+        ),
+        Input(
+            key="scrub_long_press_ms",
+            text="Задержка входа в перемотку, мс",
+            default=str(DEFAULT_SCRUB_LONG_PRESS_MS),
+            subtext=("200–1000. Сколько держать активную строку до включения "
+                     "режима перемотки. По умолчанию: 400."),
+            icon="msg_text",
+        ),
+        Input(
+            key="scrub_speed_multiplier",
+            text="Множитель скорости перемотки",
+            default=str(DEFAULT_SCRUB_SPEED_MULTIPLIER),
+            subtext=("0.3–3.0. 1.0 = полный экран смещения пальца — пиковые "
+                     "28 строк/сек. По умолчанию: 1.0."),
+            icon="msg_text",
+        ),
+        Switch(
+            key="scrub_haptic_enabled",
+            text="Тактильная отдача перемотки",
+            default=DEFAULT_SCRUB_HAPTIC_ENABLED,
+            subtext=("Короткий системный тик на каждой пройденной строке и "
+                     "отдача на входе в режим. Уважает системные настройки "
+                     "вибрации; на устройствах с линейным (Taptic-подобным) "
+                     "мотором сила масштабируется системой."),
+            icon="msg_pause",
+        ),
+        Switch(
+            key="scrub_uniform_layout",
+            text="Единый масштаб при перемотке",
+            default=DEFAULT_SCRUB_UNIFORM_LAYOUT,
+            subtext=("На время перемотки все строки встают одним размером "
+                     "(размером активной), отступы выравниваются, тени и "
+                     "размытие Anim/Visual Features отключаются, а текущая "
+                     "строка помечается полупрозрачной плашкой-подложкой за "
+                     "текстом — экран становится плоским списком, который "
+                     "удобно вести пальцем. После отпускания обычный вид "
+                     "возвращается сам. Скорость перемотки от этого не "
+                     "меняется — она привязана к таймингам строк. "
+                     "Совместимость: LFy AnimFeatures 0.17.1+, Visual "
+                     "Features 1.11.1+. Бэк-вокал перемотка пропускает — "
+                     "путь ведёт только по сольным строкам."),
+            icon="msg_text",
+        ),
+        Divider(),
+        Header(text="Плашка перемотки"),
+        Switch(
+            key="scrub_pill_outline",
+            text="Контурный режим плашки",
+            default=DEFAULT_SCRUB_PILL_OUTLINE,
+            subtext=("Вместо залитой плашки — окантовка: контур всегда "
+                     "непрозрачный белый, а непрозрачность заливки "
+                     "управляется настройкой ниже (0 — чистый контур). "
+                     "Действует только при включённом едином масштабе."),
+            icon="msg_text",
+        ),
+        Input(
+            key="scrub_pill_width_pct",
+            text="Ширина плашки, % от лимита",
+            default=str(DEFAULT_SCRUB_PILL_WIDTH_PCT),
+            subtext=("0–100. Лимит (100) — ширина по границам текста с "
+                     "воздухом по бокам. Меньшие значения сужают плашку к "
+                     "центру текста; 0 — плашка выключена. По умолчанию: 100."),
+            icon="msg_text",
+        ),
+        Input(
+            key="scrub_pill_alpha_pct",
+            text="Непрозрачность заливки, %",
+            default=str(DEFAULT_SCRUB_PILL_ALPHA_PCT),
+            subtext=("0–100. Насколько плотная белая заливка плашки "
+                     "(10 — лёгкая подложка). 0 — без заливки: в контурном "
+                     "режиме останется только окантовка. По умолчанию: 10."),
+            icon="msg_text",
+        ),
+        Input(
+            key="scrub_pill_radius_pct",
+            text="Скругление углов, % от лимита",
+            default=str(DEFAULT_SCRUB_PILL_RADIUS_PCT),
+            subtext=("0–100. Лимит (100) — полное скругление однострочной "
+                     "строки («стадион»). На строках с переносом углы такие "
+                     "же, как у однострочной, — без масштабирования. "
+                     "По умолчанию: 80."),
+            icon="msg_text",
+        ),
+        Divider(),
+        Text(text="Экспортировать debug-лог LFy Gestures (буфер обмена)",
+             icon="msg_copy", on_click=_gestures_export_own_log),
+    ]
+
+
+# ---------- plugin lifecycle: publish into the shared registry ----------
+
+class Plugin(BasePlugin):
+    instance = None
+
+    @staticmethod
+    def get_instance() -> "Optional[Plugin]":
+        return Plugin.instance
+
+    def on_plugin_load(self) -> None:
+        global _active
+        Plugin.instance = self
+        _active = True
+        self._register_with_lyricfy()
+
+    def on_plugin_unload(self) -> None:
+        global _active
+        Plugin.instance = None
+        _active = False
+        _detach_edge_zones()
+        self._unregister_from_lyricfy()
+
+    def _register_with_lyricfy(self) -> None:
+        if '_lyricfy_registry' not in sys.modules:
+            import types
+            sys.modules['_lyricfy_registry'] = types.ModuleType('_lyricfy_registry')
+        reg = sys.modules['_lyricfy_registry']
+        existing_version = getattr(reg, "API_VERSION", None)
+        if existing_version not in (None, "1.0"):
+            self.log("LFy Gestures: registry API_VERSION={} is not the 1.0 this "
+                     "build speaks -- not registering.".format(existing_version))
+            return
+        reg.API_VERSION = "1.0"
+        existing = getattr(reg, "line_tap_strategy", None)
+        if existing is not None and existing is not line_tap_strategy:
+            self.log("LFy Gestures: reg.line_tap_strategy уже занят другим "
+                     "обработчиком -- не регистрируюсь поверх.")
+            return
+        reg.line_tap_strategy = line_tap_strategy
+        reg.gestures_addon_version = __version__
+
+        providers = getattr(reg, "settings_providers", None)
+        if providers is None:
+            providers = []
+            reg.settings_providers = providers
+        already = any(isinstance(p, dict) and p.get("provider") is _create_settings_items
+                      for p in providers)
+        if not already:
+            providers.append({
+                "name": __name__,
+                "version": __version__,
+                "provider": _create_settings_items,
+            })
+        self.log("LFy Gestures v{} registered (line_tap_strategy slot)".format(__version__))
+
+    def _unregister_from_lyricfy(self) -> None:
+        reg = sys.modules.get('_lyricfy_registry')
+        if reg is None:
+            return
+        if getattr(reg, "line_tap_strategy", None) is line_tap_strategy:
+            setattr(reg, "line_tap_strategy", None)
+        if getattr(reg, "gestures_addon_version", None) is not None:
+            try:
+                del reg.gestures_addon_version
+            except Exception:
+                pass
+        providers = getattr(reg, "settings_providers", None)
+        if providers:
+            for p in list(providers):
+                if isinstance(p, dict) and p.get("provider") is _create_settings_items:
+                    try:
+                        providers.remove(p)
+                    except ValueError:
+                        pass
+        self.log("LFy Gestures unregistered from LyricFy registry")
+
+    def create_settings(self) -> "List[Any]":
+        return _create_settings_items()

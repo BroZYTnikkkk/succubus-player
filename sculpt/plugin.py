@@ -53,6 +53,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.media_fields = None
         self.sheet_methods = {}
         self.extensions = None
+        self.modules = None  # modules/host.py: LyricFy and other parts installed on their own
 
     def adopt_old_settings(self):
         """Once, before anything reads a setting: the settings kept under the old id (sculpt_player) move to this one.
@@ -188,11 +189,88 @@ class SculptPlayerPlugin(BasePlugin):
                 condition=SFLX_CONDITION,
                 on_click=self.extensions.install_message,
             ))
+            self.start_modules()
             from . import music as music_module
             tags = music_module.mutagen
             _log("loaded %s, mutagen %s" % (VERSION, getattr(tags, "version_string", None) if tags else "missing"))
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось загрузиться"), e)
+
+    # -- modules (modules/host.py)
+
+    SBM_CONDITION = ("message != null && message.getDocumentName() != null"
+                     " && message.getDocumentName().toLowerCase().endsWith('.sbm')")
+
+    def start_modules(self):
+        try:
+            from .modules.host import ModuleHost
+            self.modules = ModuleHost(self)
+        except Exception as e:
+            self.report("modules", e)
+            return
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
+            text=tr("Установить модуль плеера"),
+            icon="msg_plugins",
+            condition=self.SBM_CONDITION,
+            on_click=self.install_module_message,
+        ))
+        import threading
+        # compiling a big module takes a moment: never on the UI thread, and after the player itself is up
+        threading.Thread(target=self.modules.load_all, name="succubus-modules", daemon=True).start()
+
+    def install_module_message(self, context):
+        message = context.get("message") if context else None
+        if message is None or self.modules is None:
+            return
+        from org.telegram.messenger import FileLoader
+        try:
+            file = FileLoader.getInstance(message.currentAccount).getPathToMessage(message.messageOwner)
+        except Exception:
+            file = None
+        if file is None or not file.exists():
+            BulletinHelper.show_info(tr("Сначала скачай файл модуля в чате, потом установи его."))
+            return
+        path = str(file.getAbsolutePath())
+        name = str(message.getDocumentName())
+
+        def install():
+            import threading
+
+            def work():
+                try:
+                    manifest = self.modules.install_file(path)
+                except Exception as e:
+                    from .modules_ui import describe_error
+                    text = describe_error(e)
+                    run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Модуль не установлен: %s") % text))
+                    return
+                run_on_ui_thread(lambda: BulletinHelper.show_success(
+                    tr("Модуль «%s» установлен. Он в настройках плеера, в «Модулях».") % (manifest.get("name") or manifest["id"])))
+
+            threading.Thread(target=work, name="succubus-module-install", daemon=True).start()
+
+        try:
+            from client_utils import get_last_fragment
+            from ui.alert import AlertDialogBuilder
+            builder = AlertDialogBuilder(get_last_fragment().getParentActivity())
+            builder.set_title(tr("Установить модуль?"))
+            builder.set_message(tr("«%s» получит те же права, что и плеер: ставь модули только от тех, кому доверяешь.") % name)
+            builder.set_positive_button(tr("Установить"), lambda dialog, which: install())
+            builder.set_negative_button(tr("Отмена"), None)
+            builder.show()
+        except Exception as e:
+            self.report("module dialog", e)
+
+    def open_lyrics_module(self):
+        """The lyrics button with "Экран текста: LyricFy": True when a module's viewer opened instead of the player's."""
+        if int(self.get_setting("lyrics_engine", 1)) != 1 or self.modules is None:
+            return False
+        viewer = self.modules.get("lyrics_viewer")
+        if viewer is None:
+            return False
+        run_on_ui_thread(viewer)
+        return True
 
     # -- the ways into the player from the rest of Telegram, each with its switch in Settings > Player
 
@@ -281,6 +359,11 @@ class SculptPlayerPlugin(BasePlugin):
             pill.unregister()
             self.pill_on = False
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
+        if self.modules is not None:
+            try:
+                self.modules.unload_all()
+            except Exception:
+                pass
         if self.stats is not None:
             self.stats.save()
         for handle in self.hooks:

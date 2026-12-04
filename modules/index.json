@@ -1,0 +1,89 @@
+{
+ "version": 1,
+ "modules": [
+  {
+   "id": "lyricfy",
+   "name": "LyricFy",
+   "version": "0.27.57",
+   "description": "Синхронизированный текст песен: караоке по словам, автопоиск, анимации и эффекты, жесты, импорт .lrc. Ядро и аддоны LyricFy.",
+   "authors": [
+    "@mrtwentis",
+    "@Beefba",
+    "@whyfantiq"
+   ],
+   "path": "modules/lyricfy",
+   "files": [
+    {
+     "name": "LyricFy.plugin",
+     "sha256": "b49d0d02cb5f01e061a410ce1f26ac35163dc49119853decabf69cb3332ab752",
+     "size": 439638
+    },
+    {
+     "name": "module.json",
+     "sha256": "13d47a899e75fd999ed1d92fa67cad52b8a3bda54260f33849e995b3dc8046b5",
+     "size": 882
+    },
+    {
+     "name": "succubus.py",
+     "sha256": "cea05f93a098b1c0e226710b1abdf8a8b3c84449c15366a22d24630c5c30a6ee",
+     "size": 531
+    },
+    {
+     "name": "addons/LFY_VPS.plugin",
+     "sha256": "833079c1ec1f479d0022081b3fc8a688695be5440585301639ebb42a3b609e3a",
+     "size": 36154
+    },
+    {
+     "name": "addons/LFy_AnimFeatures.plugin",
+     "sha256": "c65ac8221a21627e6442dae596e99ebcf311feee38206bead002679ce14ba3cd",
+     "size": 174418
+    },
+    {
+     "name": "addons/LFy_AutoSync.plugin",
+     "sha256": "936534a361fc9550ba6ae7c5011e98b89dd5f49e1ab8f788e748846c8bdd8d73",
+     "size": 49969
+    },
+    {
+     "name": "addons/LFy_Diagnostics.plugin",
+     "sha256": "3d7d63f4f72a3fa19ee78c788e8fcd06d7d96136b9409bcac27eb3acfd90a34b",
+     "size": 51535
+    },
+    {
+     "name": "addons/LFy_Gestures.plugin",
+     "sha256": "1c7fbdca2a1748c5c698a476f0f89ee08af59495347fcf272229c0575ddd8bbf",
+     "size": 95446
+    },
+    {
+     "name": "addons/LFy_Importer.plugin",
+     "sha256": "28f839cfac67402d5079bd0fcf8566bafef466e0feadfbfb8ac4aede93c7efa5",
+     "size": 26289
+    },
+    {
+     "name": "addons/LFy_LyricSearch.plugin",
+     "sha256": "382e9a4f4a3e7fb16136edafef01ee248b6bc0a00e2bcc850eadc857237010c4",
+     "size": 147337
+    },
+    {
+     "name": "addons/LFy_MoreVoices.plugin",
+     "sha256": "b767f58209678486526d19b27d0c7069a4413311da068272a5ccf88885efa477",
+     "size": 50025
+    },
+    {
+     "name": "addons/LFy_OnlySweep.plugin",
+     "sha256": "bd28f9ea937d3388369298c36776e30298ca2be3e7b8133ec1dc9aa1139055dd",
+     "size": 74197
+    },
+    {
+     "name": "addons/LFy_Predict.plugin",
+     "sha256": "b8bbb8b9bab919f950ab7b28ee5aadd158555bc2422ba94a40f92d3021fc2e42",
+     "size": 168962
+    },
+    {
+     "name": "addons/LFy_VisualFeatures.plugin",
+     "sha256": "f37c64b9896c66aedf0a3de0d365656001600f7180fab5b6696cac7e121b52ff",
+     "size": 276441
+    }
+   ]
+  }
+ ]
+}
