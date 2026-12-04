@@ -1,0 +1,810 @@
+# Sculpt Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+"""Designs of the player: where every view of the player's page goes, and how the shared controls look.
+
+A style owns the player's own page only (cover, text, icon row, progress, transport). The tab bar, the tabs'
+screens, the swipe hints and the quality pill stay with Player, which calls the style from its layout hooks:
+computeGeometry -> geometry, onMeasure -> measure_page, onLayout -> place_page, applyTransitions -> recenter and
+lyrics_layout. Every style sets all it changes in apply(), so switching styles live leaves nothing behind.
+
+Sources for the designs are listed in REDESIGN.md next to the plugin.
+"""
+
+from java import jclass
+from java.lang import Integer as JInteger
+
+from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, YouTubeMusicLook
+from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
+                     STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp)
+
+SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
+
+# what Player.backdrop draws: by the style, or one picked in "Вид плеера"
+BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT = range(8)
+# the Russian words are the keys of tr(): the screen translates them when it shows them
+BACKDROP_LABELS = ("По дизайну", "Свечение exteraGram", "Размытие по Гауссу", "Яркое размытие (Mornye)",
+                   "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)")
+
+DESIGN_SCULPT, DESIGN_CLASSIC, DESIGN_M3E, DESIGN_MORNYE, DESIGN_SPOTIFY, DESIGN_YTMUSIC, DESIGN_APPLE = range(7)
+DESIGN_LABELS = ("Sculpt", "Sculpt 0.52 (как было)", "Material 3 Expressive", "Mornye", "Как в Spotify", "Как в YouTube Music",
+                 "Как в Apple Music")
+
+_switcher_fields = None
+
+
+def _switchers():
+    global _switcher_fields
+    if _switcher_fields is None:
+        _switcher_fields = Fields(SWITCHER)
+    return _switcher_fields
+
+
+def _title_face(bold):
+    """exteraGram's bold face, or a heavier weight of it for a display title (Android 9+)."""
+    face = jclass("org.telegram.messenger.AndroidUtilities").bold()
+    if bold:
+        try:
+            return jclass("android.graphics.Typeface").create(face, 800, False)
+        except Exception:
+            pass
+    return face
+
+
+class ClassicStyle:
+    """Sculpt 0.52.7 as it was: centered text with the ⋯ beside it, the icon row under the text, the progress in one
+    line with the times at its ends, the transport between the volume and the equalizer."""
+
+    key = DESIGN_CLASSIC
+    margin = MARGIN
+    lyrics_shift = LYRICS_SHIFT  # how far the title drops with the lyrics open, into the place of the icon row
+    centered = True
+    title_sp = 20.0  # exteraGram's own sizes
+    artist_sp = 15.0
+    title_bold = False  # True: the heavier weight of a display title
+    shows_album = True
+    containers = False  # True: the player's own tonal containers stay under the transport and the toggles
+    wave = None  # None: the "Ровная линия" switch decides; True / False: the style does
+    backdrop = BACKDROP_GLOW
+    cover_shadow = False
+    more_in_header = False
+    artist_bleed = 6.0  # the centered author line is a little wider than the title, on both sides
+    # the rest of the interface (the tabs' screens and the tab bar) follows these
+    shape_scale = 1.0  # corners of cards, tiles and covers in the tabs' screens, times their own radius
+    tab_labels = False  # names under the tab bar's icons
+    tab_marker = "line"  # how the open tab shows: "line" under it, "pill" behind its icon, "none" (its color only)
+    look = ClassicLook  # the tabs' screens: headers, rows, chips, buttons, the queue (looks.py)
+
+    def __init__(self, player):
+        self.p = player
+
+    # -- what the style sets on the views
+
+    def apply(self):
+        """Alignment, text sizes and the album line: everything another style may have changed."""
+        p = self.p
+        fields = _switchers()
+        for switcher, size, title in ((p.titleView, self.title_sp, True), (p.artistView, self.artist_sp, False)):
+            try:
+                fields.field("isCenter").setBoolean(switcher, bool(self.centered))
+                for label in fields.get(switcher, "textViews"):
+                    if label is None:
+                        continue
+                    label.setTextSize(1, float(size))
+                    if title:
+                        label.setTypeface(_title_face(self.title_bold))
+                switcher.setTranslationX(0.0)
+                switcher.requestLayout()
+            except Exception as e:
+                p.plugin.report("style.apply", e)
+        p.album.setVisibility(0 if self.shows_album else 8)
+
+    def cover_radius(self, chosen):
+        """The big cover's corners in dp: the user's slider, or the one the design is drawn with."""
+        return chosen
+
+    def lyrics_background(self, colors):
+        """The lyrics button's background. exteraGram's ExpressiveStateDrawable keeps its M3E shape (a dark square
+        behind the quotes) even with its colors taken away, so the designs without containers put a plain round
+        ripple there instead; the button's tint still shows when the lyrics are open (ModeSegmentColorsHook)."""
+        p = self.p
+        if self.containers:
+            p.lyricsButton.setBackground(p.plugin.sheet_fields.get(p.sheet, "lyricsBackground"))
+            return
+        ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
+            jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
+        p.lyricsButton.setBackground(ripple)
+
+    def decorate(self, colors):
+        """After the player's colors: containers or none on the buttons this plugin added."""
+        p = self.p
+        if p.add is not None and p.add_ring is not None:
+            p.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(p.add_ring, _dp((BUTTON - 28.0) / 2.0)))
+        for view in (p.like, p.volume, p.equalizer):
+            if view is not None:
+                view.setBackground(None)
+
+    def controls_colors(self, args, colors):
+        """PlayerControlsView.setColors(tonal, onTonal, accent, onAccent): only the icons, no containers."""
+        icon = int(args[1])
+        args[0] = JInteger(0)
+        args[2] = JInteger(0)
+        args[3] = JInteger(icon)
+
+    # -- layout
+
+    def geometry(self, height):
+        """All the numbers PlayerLayout.onLayout and applyTransitions read, built from the bottom up."""
+        p = self.p
+        transport_top = p.panel_top - _dp(4) - _dp(TRANSPORT_H)
+        line_center = transport_top - _dp(20)
+        toolbar_top = line_center - _dp(24) - _dp(BUTTON)
+        title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
+        self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(12))
+
+    def put_numbers(self, title_top, toolbar_top, line_center, times_top, transport_top, cover_gap):
+        """The cover takes what is left between the header and the text."""
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        content_top = f.int(lay, "contentTop")
+        content_left = f.int(lay, "contentLeft")
+        content_width = f.int(lay, "contentWidth")
+        header = content_top + _dp(HEADER_H)
+        space = title_top - cover_gap - (header + _dp(8))
+        size = float(max(0, min(content_width - 2 * _dp(self.margin), space)))
+        f.set_int(lay, "headerBottom", header)
+        f.set_int(lay, "stageTop", header + _dp(8))
+        f.set_float(lay, "coverSize", size)
+        f.set_float(lay, "coverLeft", content_left + (content_width - size) / 2.0)
+        f.set_float(lay, "coverTop", header + _dp(8) + (space - size) / 2.0)
+        f.set_int(lay, "titleTop", title_top)
+        f.set_int(lay, "toolbarTop", toolbar_top)
+        f.set_int(lay, "lineCenter", line_center)
+        f.set_int(lay, "timesTop", times_top)
+        f.set_int(lay, "transportTop", transport_top)
+        if not f.bool(lay, "keyboardLayout"):
+            f.set_int(lay, "stageBottom", title_top - _dp(16))
+
+    def edges(self):
+        f = self.p.plugin.layout_fields
+        lay = self.p.layout
+        pane_left = f.int(lay, "paneLeft")
+        pane = f.int(lay, "paneWidth")
+        return pane_left + _dp(self.margin), pane_left + pane - _dp(self.margin), pane
+
+    def text_width(self, full):
+        """The title block leaves room for the ⋯ on its right, and as much on its left, so it stays centered."""
+        return full - 2 * _dp(BUTTON)
+
+    def measure_page(self, measure):
+        p = self.p
+        _, _, pane = self.edges()
+        full = pane - 2 * _dp(self.margin)
+        text = self.text_width(full)
+        p.plugin.layout_fields.set_int(p.layout, "textWidth", text)
+        measure(p.titleView, text, _dp(TITLE_H))
+        measure(p.artistView, text + 2 * _dp(self.artist_bleed), _dp(TITLE_H))
+        measure(p.album, text, _dp(ALBUM_H))
+        measure(p.seekBar, self.seek_width(full), _dp(SEEK_H))
+        measure(p.timeView, _dp(TIME_WIDTH), _dp(18))
+        measure(p.durationView, _dp(TIME_WIDTH), _dp(18))
+        for button in (p.like, p.add, p.lyricsButton, p.queueButton, p.moreButton, p.speedButton,
+                       p.repeatButton, p.shuffleButton, p.volume, p.equalizer, p.remote_button):
+            measure(button, _dp(BUTTON), _dp(BUTTON))
+        controls = self.controls_width(full)
+        if controls is not None:
+            measure(p.controlsView, controls, _dp(TRANSPORT_H))
+        measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.lyrics_shift))
+
+    def seek_width(self, full):
+        return full - 2 * _dp(TIME_WIDTH + 4)
+
+    def controls_width(self, full):
+        """None: the width the player measured it with, between the volume and the equalizer."""
+        return None
+
+    def step(self):
+        _, _, pane = self.edges()
+        # the row is laid out for seven buttons (heart, plus, lyrics, a free place, speed, repeat, shuffle), so
+        # the spacing stays the one it had with the queue button, which is a tab now
+        return min(_dp(STEP), (pane - 2 * _dp(self.margin) - _dp(BUTTON)) // 6)
+
+    def lyrics_x(self):
+        left, _, _ = self.edges()
+        return left + 2 * self.step()
+
+    def place_mode_buttons(self):
+        p = self.p
+        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
+        size = _dp(BUTTON)
+        x = self.lyrics_x()
+        p.lyricsButton.layout(x, top, x + size, top + size)
+        p.lyrics_slot = (x, top)
+        # the queue is the first tab of the bottom panel now
+        p.queueButton.layout(0, 0, 0, 0)
+
+    def more_spot(self):
+        """Where the ⋯ belongs: beside the title and the author (Musicolet's place for it)."""
+        p = self.p
+        f = p.plugin.layout_fields
+        _, right, _ = self.edges()
+        size = _dp(BUTTON)
+        return right - size, f.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+
+    def lyrics_back_spot(self):
+        """Where the lyrics button waits with the lyrics open: it is the way back."""
+        return self.more_spot()
+
+    def header_spot(self, index):
+        """The header's right end, level with the arrow that closes the player; index 0 is the outermost."""
+        p = self.p
+        _, right, _ = self.edges()
+        size = _dp(BUTTON)
+        top = p.plugin.layout_fields.int(p.layout, "contentTop") + (_dp(HEADER_H) - size) // 2
+        return right - size - index * (size + _dp(4)), top
+
+    def place_page(self, put):
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        size = _dp(BUTTON)
+        inset = _dp(BUTTON)
+        put(p.titleView, left + inset, title_top)
+        put(p.artistView, left + inset - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        put(p.album, left + inset, title_top + _dp(ALBUM_OFFSET))
+        put(p.moreButton, *self.more_spot())
+        step = self.step()
+        put(p.remote_button, *self.header_spot(0))
+        p.profileButton.layout(0, 0, 0, 0)  # the player's own heart adds to the profile: a line in the plus's menu here
+        put(p.like, left, toolbar_top)
+        put(p.add, left + step, toolbar_top)
+        self.place_mode_buttons()
+        put(p.speedButton, right - size - 2 * step, toolbar_top)
+        put(p.repeatButton, right - size - step, toolbar_top)
+        put(p.shuffleButton, right - size, toolbar_top)
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        put(p.seekBar, left + _dp(TIME_WIDTH + 4), line_center - _dp(SEEK_LINE))
+        center_y = transport_top + (p.controlsView.getMeasuredHeight() - size) // 2
+        put(p.volume, left, center_y)
+        put(p.equalizer, right - size, center_y)
+        put(p.controlsView, left + size + _dp(8), transport_top)
+
+    # -- the lyrics transition
+
+    def fades_more(self):
+        """The ⋯ beside the title gives way to the lyrics button."""
+        return not self.more_in_header
+
+    def recenter(self):
+        """Beside the small cover in queue and lyrics: the text keeps close to the middle of the screen.
+
+        Its center sits halfway between the screen's right edge and the point halfway across the cover's left
+        margin. A long title moves right just enough to clear the cover.
+        """
+        p = self.p
+        sf, f = p.plugin.sheet_fields, p.plugin.layout_fields
+        progress = sf.float(p.sheet, "modeProgress")
+        if self.fades_more():
+            p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
+            p.moreButton.setEnabled(progress < 0.5)
+        if progress <= 0.0:
+            return
+        lay = p.layout
+        pane_left = f.int(lay, "paneLeft")
+        left = pane_left + _dp(self.margin) + _dp(BUTTON)
+        shift = (f.int(lay, "compactCoverSize") + _dp(16)) * progress
+        width = f.int(lay, "textWidth") - round(shift)
+        wanted = (pane_left + f.int(lay, "paneWidth") + pane_left + _dp(10)) / 2.0
+        center = left + shift + width / 2.0
+        for switcher in (p.titleView, p.artistView):
+            label = switcher.getTextView()
+            text = label.getText()
+            text_width = min(float(width), label.getPaint().measureText(str(text))) if text is not None else 0.0
+            target = max(wanted, left + shift + text_width / 2.0)
+            switcher.setTranslationX(float(shift + min(0.0, target - center)))
+
+    def faded_in_lyrics(self):
+        p = self.p
+        return (p.like, p.add, p.speedButton, p.repeatButton, p.shuffleButton)
+
+    def lyrics_layout(self, progress):
+        """With the lyrics open the icon row goes, the title drops into its place (lyrics_shift), and the lyrics
+        button stays where lyrics_back_spot says. Runs after applyTransitions, which has just set these views."""
+        p = self.p
+        shift = _dp(self.lyrics_shift)
+        if shift:
+            for view in (p.titleView, p.artistView):
+                view.setTranslationY(view.getTranslationY() + shift * progress)
+        fading = max(0.0, 1.0 - progress * 1.6)
+        for view in self.faded_in_lyrics():
+            view.setAlpha(view.getAlpha() * fading)
+            view.setEnabled(progress < 0.5)
+        lyrics = p.lyricsButton
+        # counted from the places worked out here, not read from the views: on the first opening the player's own
+        # layout still holds the ⋯ in the header, and the button would follow it there
+        x, top = getattr(p, "lyrics_slot", (lyrics.getLeft(), lyrics.getTop()))
+        back_x, back_top = self.lyrics_back_spot()
+        lyrics.setTranslationX((back_x - x) * progress)
+        lyrics.setTranslationY((back_top + shift - top) * progress)
+
+
+class SculptStyle(ClassicStyle):
+    """The plugin's design, refined: the same order of things on an even rhythm, the icon row spread over the whole
+    width without its empty place, a larger title, a soft shadow under the cover."""
+    look = Look
+
+    key = DESIGN_SCULPT
+    title_sp = 22.0
+    cover_shadow = True
+
+    def geometry(self, height):
+        p = self.p
+        transport_top = p.panel_top - _dp(8) - _dp(TRANSPORT_H)
+        line_center = transport_top - _dp(20)
+        toolbar_top = line_center - _dp(24) - _dp(BUTTON)
+        title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
+        self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(16))
+
+    def row_x(self, index, count=6):
+        """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle."""
+        left, right, _ = self.edges()
+        gap = (right - left - _dp(BUTTON)) / float(count - 1)
+        return int(round(left + index * gap))
+
+    def lyrics_x(self):
+        return self.row_x(2)
+
+    def place_page(self, put):
+        ClassicStyle.place_page(self, put)
+        p = self.p
+        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
+        for index, view in ((0, p.like), (1, p.add), (3, p.speedButton), (4, p.repeatButton), (5, p.shuffleButton)):
+            put(view, self.row_x(index), top)
+
+
+class ExpressiveStyle(ClassicStyle):
+    """Material 3 Expressive (m3.material.io, May 2025): the title at the start in a larger, emphasized weight, the
+    wavy progress indicator with the times under it, the transport as a button group with its tonal and filled
+    containers, the toggles in a row of their own under it on tonal circles, extra-large (28 dp) cover corners."""
+    look = ExpressiveLook
+
+    key = DESIGN_M3E
+    margin = 20.0  # exteraGram's own player gutter
+    lyrics_shift = 0.0
+    centered = False
+    title_sp = 22.0  # Title Large
+    artist_sp = 16.0  # Body Large
+    title_bold = True
+    shows_album = False
+    containers = True
+    wave = True
+    backdrop = BACKDROP_GLOW
+    artist_bleed = 3.0  # the author's label has 6 dp of padding on its left: the box starts that much earlier
+    shape_scale = 1.25  # M3E rounds harder
+    tab_labels = True  # M3 navigation bar: label under every icon
+    tab_marker = "pill"  # the active indicator is a pill behind the icon
+
+    def cover_radius(self, chosen):
+        return 28.0
+
+    def geometry(self, height):
+        p = self.p
+        toolbar_top = p.panel_top - _dp(12) - _dp(BUTTON)
+        transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(10) - _dp(18)
+        line_center = times_top - _dp(14)  # the times sit under the wave, clear of its thumb
+        title_top = line_center - _dp(24) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
+
+    def text_width(self, full):
+        return full - _dp(BUTTON) - _dp(8)
+
+    def seek_width(self, full):
+        return full
+
+    def controls_width(self, full):
+        return full
+
+    def row_x(self, index, count=8):
+        left, right, _ = self.edges()
+        gap = (right - left - _dp(BUTTON)) / float(count - 1)
+        return int(round(left + index * gap))
+
+    def lyrics_x(self):
+        return self.row_x(2)
+
+    def decorate(self, colors):
+        """The plugin's own buttons as M3 tonal icon buttons, beside the player's toggles in their containers."""
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        Filter = jclass("android.graphics.PorterDuffColorFilter")
+        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        p = self.p
+        for view in (p.like, p.add, p.volume, p.equalizer):
+            if view is None:
+                continue
+            circle = GradientDrawable()
+            circle.setShape(1)  # oval
+            circle.setColor(colors.tonal)
+            view.setBackground(circle)
+            if view is not p.like:  # the heart keeps its own tint: the accent while the song is a favorite
+                view.setColorFilter(Filter(colors.onTonal, mode))
+
+    def controls_colors(self, args, colors):
+        pass  # the player's own button group: tonal skip buttons, a filled play button
+
+    def place_page(self, put):
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        put(p.titleView, left, title_top)
+        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        p.album.layout(0, 0, 0, 0)
+        put(p.moreButton, *self.more_spot())
+        put(p.remote_button, *self.header_spot(0))
+        p.profileButton.layout(0, 0, 0, 0)
+        put(p.seekBar, left, line_center - _dp(SEEK_LINE))
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        put(p.controlsView, left, transport_top)
+        row = (p.like, p.add, None, p.volume, p.equalizer, p.speedButton, p.repeatButton, p.shuffleButton)
+        for index, view in enumerate(row):
+            if view is not None:
+                put(view, self.row_x(index), toolbar_top)
+        self.place_mode_buttons()
+
+    def recenter(self):
+        """No small cover beside the text in this design: the title stays at the start."""
+        p = self.p
+        progress = p.plugin.sheet_fields.float(p.sheet, "modeProgress")
+        if self.fades_more():
+            p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
+            p.moreButton.setEnabled(progress < 0.5)
+        for switcher in (p.titleView, p.artistView):
+            switcher.setTranslationX(0.0)
+
+    def faded_in_lyrics(self):
+        p = self.p
+        return (p.like, p.add, p.volume, p.equalizer, p.speedButton, p.repeatButton, p.shuffleButton)
+
+
+class MornyeStyle(ExpressiveStyle):
+    """Mornye's own player (app.html in Mornye Player): a big bold title at the start with the heart at the end of
+    its row, a thin flat progress line with the times under it, shuffle and repeat at the ends of the transport
+    around a solid play button, a row of tools at the bottom, the blurred cover behind it all."""
+    look = MornyeLook
+
+    key = DESIGN_MORNYE
+    margin = 26.0
+    title_sp = 23.0
+    artist_sp = 16.0
+    containers = False
+    wave = False
+    backdrop = BACKDROP_VIVID
+    cover_shadow = True
+    more_in_header = True
+
+    def cover_radius(self, chosen):
+        return 22.0
+
+    def geometry(self, height):
+        p = self.p
+        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        transport_top = toolbar_top - _dp(12) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(10) - _dp(18)
+        line_center = times_top - _dp(12)
+        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(18))
+
+    def controls_width(self, full):
+        return full - 2 * (_dp(BUTTON) + _dp(4))
+
+    def decorate(self, colors):
+        ClassicStyle.decorate(self, colors)
+
+    def controls_colors(self, args, colors):
+        """Mornye's play button is solid in the text's color with the icon in the background's; the skips are bare."""
+        icon = int(args[1])
+        solid = int(colors.text) if colors is not None else icon
+        hole = int(colors.background) if colors is not None else 0
+        args[0] = JInteger(0)
+        args[2] = JInteger(solid)
+        args[3] = JInteger(hole)
+
+    def more_spot(self):
+        return self.header_spot(0)
+
+    def like_spot(self):
+        p = self.p
+        _, right, _ = self.edges()
+        size = _dp(BUTTON)
+        return right - size, p.plugin.layout_fields.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+
+    def lyrics_back_spot(self):
+        return self.like_spot()  # the heart fades with the lyrics open: the way back takes its place
+
+    def row_x(self, index, count=5):
+        left, right, _ = self.edges()
+        gap = (right - left - _dp(BUTTON)) / float(count - 1)
+        return int(round(left + index * gap))
+
+    def lyrics_x(self):
+        return self.row_x(0)
+
+    def place_page(self, put):
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        size = _dp(BUTTON)
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        put(p.titleView, left, title_top)
+        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        p.album.layout(0, 0, 0, 0)
+        put(p.like, *self.like_spot())
+        put(p.moreButton, *self.header_spot(0))
+        put(p.remote_button, *self.header_spot(1))
+        p.profileButton.layout(0, 0, 0, 0)
+        put(p.seekBar, left, line_center - _dp(SEEK_LINE))
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        center_y = transport_top + (p.controlsView.getMeasuredHeight() - size) // 2
+        put(p.shuffleButton, left, center_y)
+        put(p.repeatButton, right - size, center_y)
+        put(p.controlsView, left + size + _dp(4), transport_top)
+        for index, view in ((1, p.add), (2, p.speedButton), (3, p.volume), (4, p.equalizer)):
+            put(view, self.row_x(index), toolbar_top)
+        self.place_mode_buttons()
+
+    def faded_in_lyrics(self):
+        return (self.p.like,)
+
+
+class _StartRowStyle(ExpressiveStyle):
+    """Common to the streaming services' layouts: text at the start, buttons in the title's row, a thin flat line with
+    the times under it, shuffle and repeat at the ends of the transport around a solid play button, a row of tools
+    at the bottom. Subclasses give the numbers and which buttons go where."""
+
+    containers = False
+    wave = False
+    cover_shadow = True
+    more_in_header = True
+    tab_labels = True
+    tab_marker = "none"
+    title_row = ()  # attribute names of the buttons at the end of the title's row, outermost first
+    tools = ()  # attribute names of the bottom row, start to end ("lyricsButton" for the lyrics)
+    spread_tools = True  # the bottom row from edge to edge, or packed at the start
+
+    def controls_colors(self, args, colors):
+        """A solid play button in the text's color with the icon in the background's; the skips bare."""
+        icon = int(args[1])
+        args[0] = JInteger(0)
+        args[2] = JInteger(int(colors.text) if colors is not None else icon)
+        args[3] = JInteger(int(colors.background) if colors is not None else 0)
+
+    def decorate(self, colors):
+        ClassicStyle.decorate(self, colors)
+
+    def controls_width(self, full):
+        return full - 2 * (_dp(BUTTON) + _dp(4))
+
+    def text_width(self, full):
+        return full - len(self.title_row) * (_dp(BUTTON) + _dp(4)) - _dp(4)
+
+    def more_spot(self):
+        return self.header_spot(0)
+
+    def row_spot(self, index):
+        """The index-th button from the end of the title's row."""
+        p = self.p
+        _, right, _ = self.edges()
+        size = _dp(BUTTON)
+        top = p.plugin.layout_fields.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+        return right - size - index * (size + _dp(4)), top
+
+    def lyrics_back_spot(self):
+        return self.row_spot(0)  # the title's row fades with the lyrics open: the way back waits at its end
+
+    def tool_x(self, index):
+        left, right, _ = self.edges()
+        count = len(self.tools)
+        if self.spread_tools and count > 1:
+            return int(round(left + index * (right - left - _dp(BUTTON)) / float(count - 1)))
+        return left + index * (_dp(BUTTON) + _dp(8))
+
+    def lyrics_x(self):
+        return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
+
+    def faded_in_lyrics(self):
+        return tuple(getattr(self.p, name) for name in self.title_row)
+
+    def place_page(self, put):
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        size = _dp(BUTTON)
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        put(p.titleView, left, title_top)
+        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        p.album.layout(0, 0, 0, 0)
+        for index, name in enumerate(self.title_row):
+            put(getattr(p, name), *self.row_spot(index))
+        put(p.moreButton, *self.header_spot(0))
+        put(p.remote_button, *self.header_spot(1))
+        p.profileButton.layout(0, 0, 0, 0)
+        put(p.seekBar, left, line_center - _dp(SEEK_LINE))
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        center_y = transport_top + (p.controlsView.getMeasuredHeight() - size) // 2
+        put(p.shuffleButton, left, center_y)
+        put(p.repeatButton, right - size, center_y)
+        put(p.controlsView, left + size + _dp(4), transport_top)
+        for index, name in enumerate(self.tools):
+            if name != "lyricsButton":
+                put(getattr(p, name), self.tool_x(index), toolbar_top)
+        self.place_mode_buttons()
+
+
+class SpotifyStyle(_StartRowStyle):
+    """After Spotify's Now Playing: the cover's color running down into the dark (a gradient, not a blur), a big
+    cover with small corners, a bold title at the start with the plus and the heart at the end of its row, a thin
+    line with the times under it, shuffle | prev, a white round play, next | repeat, and small tools at the bottom.
+    Corners in the tabs' screens are small, the tab bar has labels and no marker: the open tab is just brighter."""
+    look = SpotifyLook
+
+    key = DESIGN_SPOTIFY
+    margin = 24.0
+    title_sp = 22.0
+    artist_sp = 15.0
+    backdrop = BACKDROP_GRADIENT
+    shape_scale = 0.35
+    title_row = ("like", "add")
+    tools = ("lyricsButton", "speedButton", "volume", "equalizer")
+
+    def cover_radius(self, chosen):
+        return 8.0
+
+    def geometry(self, height):
+        p = self.p
+        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        transport_top = toolbar_top - _dp(8) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(6) - _dp(18)
+        line_center = times_top - _dp(10)
+        title_top = line_center - _dp(20) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(28))
+
+
+class YouTubeMusicStyle(_StartRowStyle):
+    """After YouTube Music's player: a blurred, dimmed cover behind, the cover with small corners, the title at the
+    start, a row of round action chips under it (like, add, lyrics, speed, volume, equalizer), a thin line with
+    the times, shuffle | prev, a big round play, next | repeat. Tab bar with labels, medium corners in the tabs."""
+    look = YouTubeMusicLook
+
+    key = DESIGN_YTMUSIC
+    margin = 24.0
+    title_sp = 21.0
+    artist_sp = 15.0
+    backdrop = BACKDROP_GAUSS
+    shape_scale = 0.5
+    title_row = ()
+    tools = ("like", "add", "lyricsButton", "speedButton", "volume", "equalizer")
+    spread_tools = False
+
+    def cover_radius(self, chosen):
+        return 6.0
+
+    def lyrics_back_spot(self):
+        return self.header_spot(2)  # the chips fade with the lyrics open: the way back goes to the header
+
+    def faded_in_lyrics(self):
+        p = self.p
+        return (p.like, p.add, p.speedButton, p.volume, p.equalizer)
+
+    def geometry(self, height):
+        p = self.p
+        transport_top = p.panel_top - _dp(16) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(8) - _dp(18)
+        line_center = times_top - _dp(10)
+        toolbar_top = line_center - _dp(22) - _dp(BUTTON)  # the chips, between the text and the line
+        title_top = toolbar_top - _dp(12) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
+
+    def decorate(self, colors):
+        """The chips: tonal circles, as YouTube Music's action buttons under the title."""
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        p = self.p
+        for view in (p.like, p.add, p.volume, p.equalizer):
+            if view is None:
+                continue
+            circle = GradientDrawable()
+            circle.setShape(1)
+            circle.setColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 28))
+            view.setBackground(circle)
+
+
+class AppleMusicStyle(_StartRowStyle):
+    """After Apple Music's Now Playing: the cover's colors blurred and saturated behind, a large cover with medium
+    corners, the title at the start with the heart and the ⋯ at the end of its row, a thin line with the times,
+    prev, play and next as big bare icons (no containers), and a row of tools at the bottom: lyrics, shuffle,
+    volume, speed, repeat, equalizer."""
+    look = AppleMusicLook
+
+    key = DESIGN_APPLE
+    margin = 28.0
+    title_sp = 20.0
+    artist_sp = 17.0
+    backdrop = BACKDROP_VIVID
+    shape_scale = 0.7
+    more_in_header = False
+    title_row = ("moreButton", "like", "add")
+    tools = ("lyricsButton", "shuffleButton", "volume", "speedButton", "repeatButton", "equalizer")
+
+    def cover_radius(self, chosen):
+        return 12.0
+
+    def controls_colors(self, args, colors):
+        ClassicStyle.controls_colors(self, args, colors)  # bare icons, as Apple draws them
+
+    def controls_width(self, full):
+        return full
+
+    def more_spot(self):
+        return self.row_spot(0)
+
+    def lyrics_back_spot(self):
+        return self.row_spot(1)  # where the heart was
+
+    def faded_in_lyrics(self):
+        p = self.p
+        return (p.like, p.add)
+
+    def geometry(self, height):
+        p = self.p
+        toolbar_top = p.panel_top - _dp(10) - _dp(BUTTON)
+        transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(6) - _dp(18)
+        line_center = times_top - _dp(10)
+        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(28))
+
+    def place_page(self, put):
+        _StartRowStyle.place_page(self, put)
+        p = self.p
+        put(p.moreButton, *self.row_spot(0))
+        put(p.controlsView, self.edges()[0], p.plugin.layout_fields.int(p.layout, "transportTop"))
+
+
+STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_CLASSIC: ClassicStyle, DESIGN_M3E: ExpressiveStyle, DESIGN_MORNYE: MornyeStyle,
+          DESIGN_SPOTIFY: SpotifyStyle, DESIGN_YTMUSIC: YouTubeMusicStyle, DESIGN_APPLE: AppleMusicStyle}
+
+
+def design_of(plugin):
+    try:
+        value = int(plugin.get_setting("player_design", DESIGN_SCULPT))
+    except Exception:
+        value = DESIGN_SCULPT
+    return value if value in STYLES else DESIGN_SCULPT
+
+
+def make_style(player):
+    return STYLES[design_of(player.plugin)](player)

@@ -102,7 +102,8 @@ class SettingsRoot(Screen):
         self.show_part()
 
     def section_title(self, container, text):
-        label = self.label(14, "accent", True)
+        look = self.look
+        label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
         label.setText(text)
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
@@ -139,6 +140,8 @@ class SettingsRoot(Screen):
             self.switch_listeners = []
         self.switch_listeners.append((switch, listener))
         row.addView(switch)
+        if self.look.nav_divider:
+            self.line_under(row, _dp(20))
         container.addView(row, Params(-1, -2))
 
     def advanced_row(self, container):
@@ -300,6 +303,17 @@ class LookScreen(ExtScreen):
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
+        from .styles import BACKDROP_LABELS, DESIGN_LABELS, DESIGN_SCULPT, design_of
+        self.section(self.body, tr("Дизайн плеера"))
+        self.choice("player_design", tr("Дизайн"), [tr(label) for label in DESIGN_LABELS], DESIGN_SCULPT)
+        self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
+        slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
+                   lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)))
+        self.note(self.body, tr("Дизайн меняет и экраны вкладок: заголовки, строки и обложки, чипы, кнопки, пустые экраны, очередь, "
+                                "подписи и отметку на нижней панели. Вкладка перестраивается, когда её открываешь снова."))
+        self.note(self.body, tr("Стекло (матовое, жидкое и ColorOS) лежит под нижней панелью вкладок, а размытая обложка — "
+                     "на фоне всего плеера. Жидкое стекло преломляет фон по краям на Android 13 и новее, "
+                     "на старых телефонах оно рисуется как обычное стекло."))
         self.section(self.body, tr("Визуализатор"))
         self.toggle("vis_top", tr("Над обложкой"), tr("Столбики растут вверх от края обложки."))
         self.toggle("vis_bottom", tr("Под обложкой"), tr("Столбики растут вниз от края обложки."))
@@ -317,7 +331,16 @@ class LookScreen(ExtScreen):
             radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
         slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
                    lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
+        if design_of(self.plugin) not in (DESIGN_SCULPT, 1):
+            self.note(self.body, tr("В этом дизайне углы обложки свои: ползунок действует в дизайнах Sculpt."))
         self.choice("canvas_place", tr("Spotify Canvas"), [tr("На весь экран"), tr("В обложке")], 0)
+        old = 2 if get("canvas_blur_always", False) else 0
+        if get("canvas_blur_mode", None) is None and old:
+            self.plugin.set_setting("canvas_blur_mode", old)
+        self.choice("canvas_blur_mode", tr("Размытие видео Canvas"),
+                    [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
+        self.note(self.body, tr("«Только за обложкой»: видео размыто там, где сквозь него видна обложка, а вокруг остаётся чётким. "
+                                "«Везде»: размыт весь экран за плеером."))
         slider_row(self, self.body, tr("Обложка над Spotify Canvas"), 0, 100, 5, float(get("canvas_cover_alpha", 50)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
@@ -338,6 +361,8 @@ class LookScreen(ExtScreen):
         self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."), "onRhythmBackgroundChanged")
         self.section(self.body, tr("Прогресс"))
         self.toggle("flat_seek", tr("Ровная линия"), tr("Выключено: волна, как в обычном плеере exteraGram."))
+        if design_of(self.plugin) not in (DESIGN_SCULPT, 1):
+            self.note(self.body, tr("Material 3 Expressive всегда рисует волну, Mornye — ровную линию."))
         self.spotify()
 
     def toggle(self, key, title, hint):

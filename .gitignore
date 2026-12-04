@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# builds: attach them to a release or send them, not into the history
+*.elyx
+*.plugin

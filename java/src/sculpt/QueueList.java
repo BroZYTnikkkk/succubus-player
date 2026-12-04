@@ -5,6 +5,8 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
@@ -83,6 +85,20 @@ public class QueueList extends RecyclerView {
     private int handleIcon;
     private int menuIcon;
 
+    // the design's look (Python's looks.py): until it is given, the rows look as they always did
+    private boolean styled = false;
+    private int coverSize;
+    private int coverRadius;
+    private int plateRadius;
+    private int plateInset;
+    private int dividerColor;
+    private int plateColor;
+    private int plateEnd;
+    private int currentTitle;
+    private int currentSecond;
+    private boolean currentBold;
+    private final Paint dividerPaint = new Paint();
+
     private static String dragLabel = "";
     private static String menuLabel = "";
 
@@ -150,6 +166,15 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** The design's look: px sizes and the playing row's colors; plateEnd != plate fades the plate sideways. */
+    public static void look(ViewGroup holder, int cover, int coverRadius, int plateRadius, int inset, int divider,
+                            int plate, int plateEnd, int title, int second, boolean bold) {
+        QueueList list = in(holder);
+        if (list != null) {
+            list.setLook(cover, coverRadius, plateRadius, inset, divider, plate, plateEnd, title, second, bold);
+        }
+    }
+
     public static void scroll(ViewGroup holder, int position, int offset) {
         QueueList list = in(holder);
         if (list != null) {
@@ -168,6 +193,46 @@ public class QueueList extends RecyclerView {
         setClipToPadding(false);
         dragger = new ItemTouchHelper(new Drag());
         dragger.attachToRecyclerView(this);
+        addItemDecoration(new Lines());
+    }
+
+    public void setLook(int cover, int coverRadius, int plateRadius, int inset, int divider, int plate, int plateEnd,
+                        int title, int second, boolean bold) {
+        styled = true;
+        coverSize = cover;
+        this.coverRadius = coverRadius;
+        this.plateRadius = plateRadius;
+        plateInset = inset;
+        dividerColor = divider;
+        plateColor = plate;
+        this.plateEnd = plateEnd;
+        currentTitle = title;
+        currentSecond = second;
+        currentBold = bold;
+        dividerPaint.setColor(divider);
+        adapter.notifyDataSetChanged();
+        invalidateItemDecorations();
+    }
+
+    /** Hairlines between the rows, from the text on, in the designs that divide their lists. */
+    private class Lines extends RecyclerView.ItemDecoration {
+        @Override
+        public void onDraw(Canvas canvas, RecyclerView parent, RecyclerView.State state) {
+            if (!styled || dividerColor == 0) {
+                return;
+            }
+            float height = Math.max(1, dp(0.5f));
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                int position = parent.getChildAdapterPosition(child);
+                if (position < 0 || position >= titles.length - 1 || position == current || position + 1 == current) {
+                    continue;
+                }
+                float start = child.getLeft() + child.getTranslationX() + dp(4 + 40 + 12) + coverSize;
+                float bottom = child.getBottom() + child.getTranslationY();
+                canvas.drawRect(start, bottom - height, child.getRight() - dp(8), bottom, dividerPaint);
+            }
+        }
     }
 
     // -- data ----------------------------------------------------------------------------
@@ -432,7 +497,7 @@ public class QueueList extends RecyclerView {
             cover.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), styled ? coverRadius : dp(8));
                 }
             });
             cover.setClipToOutline(true);
@@ -475,6 +540,36 @@ public class QueueList extends RecyclerView {
             });
         }
 
+        /** The row in the design's look: cover size and corners, the playing row's plate and words. */
+        private void styleRow(boolean playing) {
+            LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
+            if (coverParams.width != coverSize) {
+                coverParams.width = coverSize;
+                coverParams.height = coverSize;
+                cover.setLayoutParams(coverParams);
+            }
+            cover.invalidateOutline();
+            coverBack.setCornerRadius(coverRadius);
+            RecyclerView.LayoutParams rowParams = (RecyclerView.LayoutParams) itemView.getLayoutParams();
+            if (rowParams != null && (rowParams.leftMargin != plateInset || rowParams.rightMargin != plateInset)) {
+                rowParams.leftMargin = plateInset;
+                rowParams.rightMargin = plateInset;
+                itemView.setLayoutParams(rowParams);
+            }
+            title.setTextColor(playing ? currentTitle : textColor);
+            title.setTypeface(playing && currentBold ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+            artist.setTextColor(playing ? currentSecond : secondaryColor);
+            album.setTextColor(playing ? currentSecond : secondaryColor);
+            time.setTextColor(playing ? currentSecond : secondaryColor);
+            frame.setCornerRadius(plateRadius);
+            if (playing && plateEnd != plateColor) {
+                frame.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
+                frame.setColors(new int[] {plateColor, plateEnd});
+            } else {
+                frame.setColor(playing ? plateColor : 0);
+            }
+        }
+
         private TextView line(Context context, int size) {
             TextView view = new TextView(context);
             view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
@@ -498,12 +593,16 @@ public class QueueList extends RecyclerView {
             } else {
                 artist.setPadding(0, 0, 0, 0);
             }
-            title.setTextColor(playing ? accentColor : textColor);
-            artist.setTextColor(playing ? accentColor : secondaryColor);
-            album.setTextColor(playing ? accentColor : secondaryColor);
-            time.setTextColor(playing ? accentColor : secondaryColor);
-            // a faint plate of the accent behind the row instead of a frame around it
-            frame.setColor(playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0);
+            if (styled) {
+                styleRow(playing);
+            } else {
+                title.setTextColor(playing ? accentColor : textColor);
+                artist.setTextColor(playing ? accentColor : secondaryColor);
+                album.setTextColor(playing ? accentColor : secondaryColor);
+                time.setTextColor(playing ? accentColor : secondaryColor);
+                // a faint plate of the accent behind the row instead of a frame around it
+                frame.setColor(playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0);
+            }
             frame.setStroke(0, 0);
             coverBack.setColor(coverColor);
             PorterDuffColorFilter tint = new PorterDuffColorFilter(playing ? accentColor : iconColor, PorterDuff.Mode.SRC_IN);

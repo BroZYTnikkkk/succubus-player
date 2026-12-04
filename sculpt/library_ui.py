@@ -11,6 +11,7 @@ from .i18n import tr
 from . import profiler
 from .common import COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, SORT_MODES, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
+from .looks import current as look_now, face, use as use_look
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +202,9 @@ class Screen:
         self.title_view = None
         self.subtitle_view = None
         self.backs = []  # (view, role, radius): plates in a color of the player, painted again with it
+        self.lines = []  # (view, start): rows with a hairline under them, painted again with the colors
         self.sliders = []  # kit.slider_row's sliders and their listeners
+        self.look = look_now()  # the design's look when the screen was built (looks.py)
 
     def guarded(self, action, *args):
         try:
@@ -236,6 +239,7 @@ class Screen:
         self.keep = []
         self.tints = []
         self.backs = []
+        self.lines = []
         from .kit import release_sliders
         release_sliders(self)
 
@@ -264,7 +268,52 @@ class Screen:
                 owner.tint(view, owner.color(role))
         for view, role, radius in self.backs:
             view.setBackground(owner.rounded(owner.color(role), radius))
+        for view, start in self.lines:
+            view.setBackground(owner.lined(start))
         self.colors_changed()
+
+    def line_under(self, view, start):
+        """A pressable row with a hairline along its bottom from `start` px on (the designs with dividers)."""
+        self.lines.append((view, start))
+        view.setBackground(self.owner.lined(start))
+        return view
+
+    def heavy_label(self, size, role, heavy):
+        """A title in the design's weight: bold, or the display weight."""
+        view = self.label(size, role, True)
+        if heavy:
+            view.setTypeface(face(True))
+        return view
+
+    def empty_look(self, view, icons):
+        """An empty state as the design draws it: its size and weight, and for some a big faint icon over it."""
+        look = self.look
+        view.setTextSize(1, float(look.empty_sp))
+        if look.empty_bold:
+            view.setTypeface(face(True))
+        if not look.empty_icon:
+            return
+        owner = self.owner
+        resource = 0
+        for name in icons:
+            resource = owner.resource(name)
+            if resource:
+                break
+        if not resource:
+            return
+        drawable = owner.context.getResources().getDrawable(resource, None).mutate()
+        drawable.setBounds(0, 0, _dp(56), _dp(56))
+        drawable.setAlpha(128)
+        self.empty_icons = getattr(self, "empty_icons", []) + [(view, drawable)]
+        view.setCompoundDrawablePadding(_dp(14))
+        view.setCompoundDrawablesRelative(None, drawable, None, None)
+        self.paint_empty()
+
+    def paint_empty(self):
+        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        for view, drawable in getattr(self, "empty_icons", ()):
+            drawable.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(self.owner.color("textSecondary"), mode))
+            view.invalidate()
 
     def colors_changed(self):
         pass
@@ -294,15 +343,30 @@ class Screen:
             row.addView(self.icon_button(("arrow_more",), tr("Закрыть плеер"), owner.close_player), owner.params(40, 40))
         else:
             row.addView(self.icon_button(("ic_ab_back",), tr("Назад"), owner.back), owner.params(40, 40))
+        look = self.look
+        size, heavy, below = ((look.big_sp, look.big_heavy, look.big_below) if large
+                              else (look.title_sp, look.title_heavy, look.title_below))
         column = jclass("android.widget.LinearLayout")(owner.context)
         column.setOrientation(1)
-        self.title_view = self.label(28 if large else 20, "text", True)
+        self.title_view = self.heavy_label(size, "text", heavy)
         self.title_view.setText(self.title_text)
         column.addView(self.title_view)
-        self.subtitle_view = self.label(13, "textSecondary")
+        self.subtitle_view = self.label(14 if below else 13, "textSecondary")
         self.subtitle_view.setText(self.subtitle_text)
         self.subtitle_view.setVisibility(0 if self.subtitle_text else 8)
         column.addView(self.subtitle_view)
+        if below:
+            # a large title: the buttons keep their row, the title takes the whole width under it
+            row.addView(jclass("android.view.View")(owner.context), LinearLayout(0, _dp(40), 1.0))
+            if trailing is not None:
+                row.addView(trailing, owner.params(40, 40))
+            outer = jclass("android.widget.LinearLayout")(owner.context)
+            outer.setOrientation(1)
+            row.setPadding(_dp(8), _dp(8), _dp(8), 0)
+            outer.addView(row, LinearLayout(-1, -2))
+            column.setPadding(_dp(20), _dp(2), _dp(20), _dp(8))
+            outer.addView(column, LinearLayout(-1, -2))
+            return outer
         place = LinearLayout(0, -2, 1.0)
         place.setMarginStart(_dp(8))
         row.addView(column, place)
@@ -317,23 +381,24 @@ class Screen:
     def refresh(self):
         pass
 
-    def tile(self, image_path, title, subtitle, action, long_action=None):
-        """A cover with two lines under it, for the rows that scroll sideways."""
+    def tile(self, image_path, title, subtitle, action, long_action=None, size=None):
+        """A cover with two lines under it, for the rows that scroll sideways (and the grid of some designs)."""
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         tile = jclass("android.widget.LinearLayout")(owner.context)
         tile.setOrientation(1)
-        image = owner.cover_view(TILE_RADIUS, TILE_SIZE)
-        owner.bind_cover(image, image_path, TILE_SIZE)
-        tile.addView(image, owner.params(TILE_SIZE, TILE_SIZE))
+        size = size or self.look.tile_size
+        image = owner.cover_view(self.look.tile_radius, size)
+        owner.bind_cover(image, image_path, size)
+        tile.addView(image, owner.params(size, size))
         name = self.label(14, "text", True)
         name.setText(title)
-        top = Params(_dp(TILE_SIZE), -2)
+        top = Params(_dp(size), -2)
         top.topMargin = _dp(6)
         tile.addView(name, top)
-        second = self.label(12, "textSecondary")
+        second = self.label(13 if size > TILE_SIZE else 12, "textSecondary")
         second.setText(subtitle)
-        tile.addView(second, Params(_dp(TILE_SIZE), -2))
+        tile.addView(second, Params(_dp(size), -2))
         self.click(tile, action)
         if long_action is not None:
             self.long_click(tile, long_action)
@@ -347,31 +412,55 @@ class Screen:
         row = jclass("android.widget.LinearLayout")(owner.context)
         row.setOrientation(0)
         row.setGravity(16)
+        look = self.look
         row.setPadding(_dp(20), 0, _dp(16), 0)
         row.setBackground(owner.selector(0))
         icon = ImageView(owner.context)
         owner.set_icon(icon, icons)
-        # the icon on a round plate in the cover's tonal color, the way Mornye marks its places to go
         icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
-        icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
-        self.back(icon, "tonal", _dp(18))
-        self.tint_icon(icon, "onTonal")
-        row.addView(icon, owner.params(36, 36))
-        name = self.label(16, "text")
+        kind = look.nav_icon
+        plate_role = look.nav_plate
+        on_plate = "onTonal" if plate_role == "tonal" else "icon"
+        if kind == "plate":
+            # the icon on a round plate in the cover's tonal color, the way Mornye marks its places to go
+            icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+            self.back(icon, plate_role, _dp(18))
+            self.tint_icon(icon, on_plate)
+            side = 36
+        elif kind == "square":
+            icon.setPadding(_dp(9), _dp(9), _dp(9), _dp(9))
+            self.back(icon, plate_role, _dp(12 if side_of(look) >= 40 else 10))
+            self.tint_icon(icon, on_plate)
+            side = side_of(look)
+        elif kind == "tile":
+            icon.setPadding(_dp(14), _dp(14), _dp(14), _dp(14))
+            self.back(icon, plate_role, _dp(look.row_radius))
+            self.tint_icon(icon, on_plate)
+            side = 52
+            row.setPadding(_dp(look.row_pad), 0, _dp(16), 0)
+        else:
+            self.tint_icon(icon, "accent" if kind == "accent" else "icon")
+            side = 28 if kind == "accent" else 24
+        row.addView(icon, owner.params(side, side))
+        name = self.label(look.nav_sp, "text", kind == "tile")
         name.setText(title)
         name_at = Params(0, -2, 1.0)
-        name_at.setMarginStart(_dp(14))
+        gap = 16 if kind in ("bare", "accent") else 14
+        name_at.setMarginStart(_dp(gap))
         row.addView(name, name_at)
         count = self.label(14, "textSecondary")
         row.addView(count)
-        arrow = ImageView(owner.context)
-        owner.set_icon(arrow, ("msg_arrowright",))
-        self.tint_icon(arrow, "textSecondary")
-        arrow_at = owner.params(24, 24)
-        arrow_at.setMarginStart(_dp(4))
-        row.addView(arrow, arrow_at)
+        if look.nav_arrow:
+            arrow = ImageView(owner.context)
+            owner.set_icon(arrow, ("msg_arrowright",))
+            self.tint_icon(arrow, "textSecondary")
+            arrow_at = owner.params(24, 24)
+            arrow_at.setMarginStart(_dp(4))
+            row.addView(arrow, arrow_at)
+        if look.nav_divider:
+            self.line_under(row, _dp(20 + side + gap))
         self.click(row, action)
-        container.addView(row, Params(-1, _dp(56)))
+        container.addView(row, Params(-1, _dp(look.nav_h)))
         return count
 
     def search_pill(self, container, text, action):
@@ -381,19 +470,22 @@ class Screen:
         pill = jclass("android.widget.LinearLayout")(owner.context)
         pill.setOrientation(0)
         pill.setGravity(16)
-        pill.setPadding(_dp(16), 0, _dp(16), 0)
+        look = self.look
+        _, words = field_roles(look)
+        pill.setPadding(_dp(16 if look.field_h >= 44 else 10), 0, _dp(16), 0)
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
-        self.tint_icon(icon, "textSecondary")
-        pill.addView(icon, owner.params(24, 24))
-        label = self.label(16, "textSecondary")
+        self.tint_icon(icon, words)
+        side = 24 if look.field_h >= 44 else 20
+        pill.addView(icon, owner.params(side, side))
+        label = self.label(16, words, look.field_fill == "inverse")
         label.setText(text)
         label_at = Params(0, -2, 1.0)
-        label_at.setMarginStart(_dp(12))
+        label_at.setMarginStart(_dp(12 if look.field_h >= 44 else 8))
         pill.addView(label, label_at)
         pill.setContentDescription(text)
         self.click(pill, action)
-        place = Params(-1, _dp(48))
+        place = Params(-1, _dp(look.field_h))
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
         container.addView(pill, place)
         self.pills = getattr(self, "pills", []) + [pill]
@@ -402,8 +494,9 @@ class Screen:
 
     def paint_pills(self):
         owner = self.owner
+        back, _ = field_roles(self.look)
         for pill in getattr(self, "pills", ()):
-            pill.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(24)))
+            pill.setBackground(owner.rounded(owner.color(back), field_radius(self.look, self.look.field_h)))
 
     def sideways(self):
         """(scroller, row) for covers in a line."""
@@ -421,6 +514,20 @@ class Screen:
 
 class ListScreen(Screen):
     """A header and a long list with a slider at the edge that jumps through it and names the place."""
+
+    EMPTY_ICONS = ("msg_filled_data_music", "msg_played")  # over the empty state, in the designs that draw one
+
+    def divider_start(self):
+        """Where the hairline between rows starts: under the text, past the cover."""
+        look = self.look
+        return _dp(look.row_pad + look.row_cover + look.row_gap)
+
+    def paint_divider(self):
+        if self.list is None or not self.look.divider:
+            return
+        line = jclass("android.graphics.drawable.ColorDrawable")(self.owner.hairline())
+        self.list.setDivider(jclass("android.graphics.drawable.InsetDrawable")(line, self.divider_start(), 0, 0, 0))
+        self.list.setDividerHeight(max(1, _dp(1) // 2))
 
     def __init__(self, owner, title, subtitle="", list_header=None):
         super().__init__(owner, title, subtitle)
@@ -453,6 +560,8 @@ class ListScreen(Screen):
         rows = jclass("android.widget.ListView")(context)
         rows.setDivider(None)
         rows.setDividerHeight(0)
+        self.list = rows
+        self.paint_divider()
         rows.setCacheColorHint(0)
         rows.setVerticalScrollBarEnabled(False)
         rows.setOverScrollMode(2)
@@ -478,7 +587,9 @@ class ListScreen(Screen):
         self.empty.setSingleLine(False)
         self.empty.setPadding(_dp(32), 0, _dp(32), _dp(32))
         self.empty.setVisibility(8)
-        body.addView(self.empty, Frame(-1, -1))
+        self.empty_look(self.empty, self.EMPTY_ICONS)
+        # as tall as its words (and icon) and centered: a full-height view would put the icon at its top edge
+        body.addView(self.empty, Frame(-1, -2, 17))
 
         # The slider: wide enough for a finger to catch, with a thin mark and a bubble naming the place.
         self.track_view = jclass("android.view.View")(context)
@@ -508,6 +619,8 @@ class ListScreen(Screen):
 
     def colors_changed(self):
         self.paint_slider()
+        self.paint_divider()
+        self.paint_empty()
         self.adapter.changed()
 
     def dispose(self):
@@ -652,27 +765,49 @@ class SongsScreen(ListScreen):
         self.filter_clear.setVisibility(8)
         pill.addView(self.filter_clear, owner.params(36, 36))
         self.filter_pill = pill
-        bar.addView(pill, Params(0, _dp(44), 1.0))
+        bar.addView(pill, Params(0, _dp(min(44, self.look.field_h)), 1.0))
 
+        look = self.look
+        mode = look.shuffle
+        words_role, mark_role = {"filled": ("onAccent", "onAccent"), "inverse": ("background", "background"),
+                                 "circle": ("onAccent", "onAccent"), "wide": ("accent", "accent")}.get(mode, ("accent", "accent"))
         shuffle = jclass("android.widget.LinearLayout")(owner.context)
         shuffle.setOrientation(0)
         shuffle.setGravity(17)
         shuffle.setPadding(_dp(14), 0, _dp(16), 0)
         mark = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(mark, ("player_new_shuffle", "player_shuffle", "msg_shuffle"))
-        self.tint_icon(mark, "accent")
-        shuffle.addView(mark, owner.params(20, 20))
-        word = self.label(15, "accent", True)
-        word.setText(tr("Перемешать"))
-        at = Params(-2, -2)
-        at.setMarginStart(_dp(6))
-        shuffle.addView(word, at)
+        self.tint_icon(mark, mark_role)
         shuffle.setContentDescription(tr("Перемешать: включить случайную песню из этого списка"))
         self.click(shuffle, self.shuffle)
         self.shuffle_pill = shuffle
-        place = Params(-2, _dp(44))
-        place.setMarginStart(_dp(8))
-        bar.addView(shuffle, place)
+        if mode == "circle":
+            # one round button with the mark only, the way the play button sits at the end of the bar
+            shuffle.setPadding(0, 0, 0, 0)
+            shuffle.addView(mark, owner.params(24, 24))
+            place = Params(_dp(48), _dp(48))
+            place.setMarginStart(_dp(12))
+            bar.addView(shuffle, place)
+        else:
+            shuffle.addView(mark, owner.params(20, 20))
+            word = self.label(15, words_role, True)
+            word.setText(tr("Перемешать"))
+            at = Params(-2, -2)
+            at.setMarginStart(_dp(6))
+            shuffle.addView(word, at)
+            if mode == "wide":
+                # a whole row under the field, as wide buttons sit under a list's title
+                bar.setOrientation(1)
+                bar.setGravity(0)
+                field_at = Params(-1, _dp(min(44, look.field_h)))
+                pill.setLayoutParams(field_at)
+                place = Params(-1, _dp(44))
+                place.topMargin = _dp(10)
+                bar.addView(shuffle, place)
+            else:
+                place = Params(-2, _dp(44))
+                place.setMarginStart(_dp(8))
+                bar.addView(shuffle, place)
         self.paint_bar()
         return bar
 
@@ -682,9 +817,19 @@ class SongsScreen(ListScreen):
 
     def paint_bar(self):
         owner = self.owner
-        self.filter_pill.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(22)))
-        tint = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 40)
-        self.shuffle_pill.setBackground(owner.rounded(tint, _dp(22)))
+        look = self.look
+        self.filter_pill.setBackground(owner.rounded(owner.color("surfaceContainer"), field_radius(look, min(44, look.field_h))))
+        mode = look.shuffle
+        if mode in ("filled", "circle"):
+            color = owner.color("accent")
+        elif mode == "inverse":
+            color = owner.color("text")
+        elif mode == "wide":
+            color = owner.color("surfaceContainer")
+        else:
+            color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 40)
+        radius = _dp(24) if mode == "circle" else (_dp(22) if look.shuffle_radius >= 20 else _dp(look.shuffle_radius))
+        self.shuffle_pill.setBackground(owner.rounded(color, radius))
 
     def colors_changed(self):
         super().colors_changed()
@@ -847,7 +992,7 @@ class SongsScreen(ListScreen):
         if holder.get("look") != look:
             holder["look"] = look
             holder["title"].setTextColor(look[1] if playing else look[2])
-            holder["title"].setTypeface(owner.bold if playing else owner.regular)
+            holder["title"].setTypeface(owner.bold if playing or self.look.row_title_bold else owner.regular)
             holder["subtitle"].setTextColor(look[3])
             holder["time"].setTextColor(look[3])
         self.paint_flash(convert, holder, path)
@@ -977,6 +1122,9 @@ class GroupsScreen(ListScreen):
 
     def row_clicked(self, index, view):
         self.owner.open_group(self.kind, self.items[index])
+
+    def divider_start(self):
+        return super().divider_start() if self.kind in ("artists", "albums") else _dp(self.look.row_pad)
 
 
 class SearchScreen(SongsScreen):
@@ -1129,22 +1277,69 @@ class RootScreen(Screen):
 
         self.counts = {}
         self.tile_views = []
+        self.chip_views = []
+        groups = self.look.groups
+        self.empty_look(self.message, ListScreen.EMPTY_ICONS)
+        if groups == "chips":
+            self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
         self.nav("all",("msg_filled_data_music", "msg_played"), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav(None, ("msg_stats",), tr("Статистика"), owner.open_stats)
-        self.tiles()
+        if groups == "rows":
+            for kind, title, icons in self.GROUPS:
+                self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t))
+        elif groups == "tiles":
+            self.tiles()
         self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
         self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
         self.colors_changed()
         self.refresh()
+
+    GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("msg_media",)),
+              ("genres", tr("Жанры"), ("msg_voice_headphones",)))
 
     def colors_changed(self):
         owner = self.owner
         self.button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
         for tile in self.tile_views:
             tile.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(16)))
+        plate, words = chip_colors(owner, self.look, False)
+        for chip, name in self.chip_views:
+            chip.setBackground(owner.rounded(plate, _dp(self.look.chip_radius)))
+            name.setTextColor(words)
+        for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
+            if block is not None and block.get("pill") is not None:
+                frame = jclass("android.graphics.drawable.GradientDrawable")()
+                frame.setCornerRadius(float(_dp(16)))
+                frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
+                block["pill"].setBackground(frame)
         self.paint_pills()
+        self.paint_empty()
+
+    def chips(self):
+        """Authors, albums and genres as a row of filter chips that scrolls sideways."""
+        owner = self.owner
+        look = self.look
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        scroller, row = self.sideways()
+        scroller.setPadding(_dp(16), _dp(4), _dp(8), _dp(10))
+        for kind, title, icons in self.GROUPS:
+            chip = jclass("android.widget.LinearLayout")(owner.context)
+            chip.setOrientation(0)
+            chip.setGravity(17)
+            chip.setPadding(_dp(14), 0, _dp(14), 0)
+            chip.setForeground(owner.selector(_dp(look.chip_radius)))
+            name = owner.text_view(14, True)
+            name.setText(title)
+            chip.addView(name)
+            chip.setContentDescription(title)
+            self.click(chip, owner.open_groups, kind, title)
+            place = Params(-2, _dp(look.chip_h))
+            place.setMarginEnd(_dp(8))
+            row.addView(chip, place)
+            self.chip_views.append((chip, name))
+        self.content.addView(scroller, Params(-1, -2))
 
     def nav(self, key, icons, title, action):
         count = self.nav_row(self.content, icons, title, action)
@@ -1159,9 +1354,7 @@ class RootScreen(Screen):
         row = LinearLayout(owner.context)
         row.setOrientation(0)
         row.setPadding(_dp(16), _dp(8), _dp(16), _dp(8))
-        for index, (kind, title, icons) in enumerate((("artists", tr("Авторы"), ("msg_contacts",)),
-                                                      ("albums", tr("Альбомы"), ("msg_media",)),
-                                                      ("genres", tr("Жанры"), ("msg_voice_headphones",)))):
+        for index, (kind, title, icons) in enumerate(self.GROUPS):
             tile = LinearLayout(owner.context)
             tile.setOrientation(1)
             tile.setGravity(17)
@@ -1190,50 +1383,105 @@ class RootScreen(Screen):
         head = jclass("android.widget.LinearLayout")(owner.context)
         head.setOrientation(0)
         head.setGravity(16)
-        head.setPadding(_dp(20), 0, _dp(12), 0)
+        look = self.look
+        head.setPadding(_dp(20), 0, _dp(12 if look.more != "pill" else 16), 0)
         head.setBackground(owner.selector(0))
-        name = self.label(17, "text", True)
+        name = self.heavy_label(look.preview_sp, "text", look.preview_heavy)
         name.setText(title)
-        head.addView(name, Params(0, -2, 1.0))
-        more = self.label(14, "accent")
-        more.setText(tr("Показать всё"))
-        head.addView(more)
-        arrow = ImageView(owner.context)
-        owner.set_icon(arrow, ("msg_arrowright",))
-        self.tint_icon(arrow, "accent")
-        head.addView(arrow, owner.params(24, 24))
+        pill = None
+        if look.more == "arrow":
+            # the arrow right after the name, as a title that is itself the way in
+            head.addView(name, Params(-2, -2))
+            arrow = ImageView(owner.context)
+            owner.set_icon(arrow, ("msg_arrowright",))
+            self.tint_icon(arrow, "textSecondary")
+            head.addView(arrow, owner.params(22, 22))
+            head.addView(jclass("android.view.View")(owner.context), Params(0, 1, 1.0))
+        else:
+            head.addView(name, Params(0, -2, 1.0))
+        if look.more == "words":
+            more = self.label(14, "accent")
+            more.setText(tr("Показать всё"))
+            head.addView(more)
+            arrow = ImageView(owner.context)
+            owner.set_icon(arrow, ("msg_arrowright",))
+            self.tint_icon(arrow, "accent")
+            head.addView(arrow, owner.params(24, 24))
+        elif look.more == "muted":
+            more = self.label(13, "textSecondary", True)
+            more.setText(tr("Показать всё"))
+            head.addView(more)
+        elif look.more == "pill":
+            pill = self.label(13, "text", True)
+            pill.setText(tr("Показать всё"))
+            pill.setGravity(17)
+            pill.setPadding(_dp(12), 0, _dp(12), 0)
+            head.addView(pill, Params(-2, _dp(32)))
+        elif look.more == "icon":
+            arrow = ImageView(owner.context)
+            owner.set_icon(arrow, ("msg_arrowright",))
+            arrow.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            self.back(arrow, "tonal", _dp(18))
+            self.tint_icon(arrow, "onTonal")
+            head.addView(arrow, owner.params(36, 36))
+        head.setContentDescription(tr("%s, показать все") % title)
         self.click(head, action)
-        top = Params(-1, _dp(44))
+        top = Params(-1, _dp(52 if look.preview_sp > 18 else 44))
         top.topMargin = _dp(8)
         self.content.addView(head, top)
 
-        scroller, row = self.sideways()
+        if look.previews == "grid":
+            # two columns of covers, the way recent albums sit under a large title
+            row = jclass("android.widget.LinearLayout")(owner.context)
+            row.setOrientation(1)
+            row.setPadding(_dp(20), 0, _dp(20), 0)
+            scroller = row
+        else:
+            scroller, row = self.sideways()
         self.content.addView(scroller, Params(-1, -2))
         hint = self.label(14, "textSecondary")
         hint.setSingleLine(False)
         hint.setPadding(_dp(20), 0, _dp(20), 0)
         self.content.addView(hint, Params(-1, -2))
-        return {"scroller": scroller, "row": row, "hint": hint, "shown": None, "tracks": [], "title": title, "tiles": []}
+        return {"scroller": scroller, "row": row, "hint": hint, "shown": None, "tracks": [], "title": title, "tiles": [],
+                "pill": pill, "pairs": []}
 
     def fill(self, block, tracks, empty):
         """The row keeps its tiles and gives them new songs: a song heard every half minute would otherwise mean
         twenty new tiles, with their listeners, each time."""
         block["tracks"] = tracks
-        shown = [t["path"] for t in tracks[:PREVIEW_MAX]]
+        grid = self.look.previews == "grid"
+        most = self.look.grid_max if grid else PREVIEW_MAX
+        shown = [t["path"] for t in tracks[:most]]
         if shown != block["shown"]:
             block["shown"] = shown
             owner = self.owner
             tiles = block["tiles"]
-            for index, track in enumerate(tracks[:PREVIEW_MAX]):
+            Params = jclass("android.widget.LinearLayout$LayoutParams")
+            size = self.grid_size() if grid else self.look.tile_size
+            for index, track in enumerate(tracks[:most]):
                 if index == len(tiles):
                     tiles.append(self.tile(None, "", "",
                                            lambda i=index: owner.play(block["tracks"], i, block["title"]),
-                                           lambda view, i=index: owner.song_menu(view, block["tracks"][i])))
-                    place = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
-                    place.setMarginEnd(_dp(12))
-                    block["row"].addView(tiles[index]["view"], place)
+                                           lambda view, i=index: owner.song_menu(view, block["tracks"][i]), size))
+                    if grid:
+                        if index % 2 == 0:
+                            pair = jclass("android.widget.LinearLayout")(owner.context)
+                            pair.setOrientation(0)
+                            pair_at = Params(-1, -2)
+                            pair_at.bottomMargin = _dp(14)
+                            block["row"].addView(pair, pair_at)
+                            block["pairs"].append(pair)
+                        place = Params(_dp(size), -2)
+                        if index % 2:
+                            place.setMarginStart(_dp(16))
+                        block["pairs"][index // 2].addView(tiles[index]["view"], place)
+                    else:
+                        place = Params(-2, -2)
+                        place.setMarginEnd(_dp(12))
+                        block["row"].addView(tiles[index]["view"], place)
                 tile = tiles[index]
-                owner.bind_cover(tile["image"], track["path"], TILE_SIZE)
+                owner.bind_cover(tile["image"], track["path"], size)
                 tile["name"].setText(track["title"])
                 tile["second"].setText(track["artist"])
                 tile["view"].setVisibility(0)
@@ -1242,6 +1490,12 @@ class RootScreen(Screen):
         block["scroller"].setVisibility(0 if tracks else 8)
         block["hint"].setVisibility(8 if tracks else 0)
         block["hint"].setText(empty)
+
+    def grid_size(self):
+        """A grid tile's side in dp: half the screen's width between the margins."""
+        metrics = self.owner.context.getResources().getDisplayMetrics()
+        width = float(metrics.widthPixels) / float(metrics.density)
+        return max(96, int((min(width, 600) - 40 - 16) / 2))
 
     def refresh(self):
         data = self.owner.data
@@ -1262,6 +1516,51 @@ class RootScreen(Screen):
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
         self.fill(self.added_row, data.recently_added(), "")
         self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
+
+
+# the design's corners for every screen of the tabs (styles.py: shape_scale); pills stay pills
+SHAPE = {"scale": 1.0}
+
+
+def set_shape(scale, look=None):
+    """The design's corners and, with them, its look for the screens built from now on (looks.py)."""
+    SHAPE["scale"] = float(scale)
+    if look is not None:
+        use_look(look)
+
+
+def side_of(look):
+    """The rounded square under a place's icon: Mornye's 34 dp .ri, M3's 40 dp."""
+    return 34 if look.nav_plate == "surfaceContainer" else 40
+
+
+def field_roles(look):
+    """(plate, words) of a search field: a container with muted words, or the text's color with the background's."""
+    return ("text", "background") if look.field_fill == "inverse" else ("surfaceContainer", "textSecondary")
+
+
+def field_radius(look, height):
+    """A field's corner in px: a pill stays a pill whatever its height, a squarer one keeps the design's radius."""
+    return _dp(height / 2.0) if look.field_radius >= 20 else _dp(look.field_radius)
+
+
+def chip_colors(owner, look, chosen):
+    """(plate, words) of a chip: a chosen one as the design marks it, the others on the container."""
+    if not chosen:
+        return owner.color("surfaceContainer"), owner.color("text")
+    if look.chip_on == "inverse":
+        return owner.color("text"), owner.color("background")
+    if look.chip_on == "accent":
+        return owner.color("accent"), owner.color("onAccent")
+    tint = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 60)
+    return tint, owner.color("accent")
+
+
+def shaped(radius):
+    """A corner in px as the design draws it: cards and covers scale, anything 20 dp and rounder is a pill and stays."""
+    if radius <= 0 or radius >= _dp(20):
+        return radius
+    return max(1.0, radius * SHAPE["scale"])
 
 
 class LibraryView:
@@ -1331,6 +1630,27 @@ class LibraryView:
         color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(self.colors.text, 24)
         return jclass("org.telegram.ui.ActionBar.Theme").createRadSelectorDrawable(color, radius, radius)
 
+    def hairline(self):
+        """The designs' divider: the player's own divider color, never weaker than a faint line of the text's."""
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        try:
+            color = self.colors.divider
+        except Exception:
+            color = 0
+        if (int(color) >> 24) & 0xff < 24:
+            color = ColorUtils.setAlphaComponent(self.colors.text, 36)
+        return color
+
+    def lined(self, start):
+        """A press selector with a hairline along the bottom from `start` px on."""
+        Drawable = jclass("android.graphics.drawable.Drawable")
+        line = jclass("android.graphics.drawable.ColorDrawable")(self.hairline())
+        layers = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([self.selector(0), line]))
+        layers.setLayerGravity(1, 80)  # Gravity.BOTTOM
+        layers.setLayerHeight(1, max(1, _dp(1) // 2))
+        layers.setLayerInsetRelative(1, int(start), 0, 0, 0)
+        return layers
+
     @staticmethod
     def tint(view, color):
         view.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(color, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
@@ -1353,7 +1673,7 @@ class LibraryView:
     def rounded(color, radius):
         drawable = jclass("android.graphics.drawable.GradientDrawable")()
         drawable.setColor(color)
-        drawable.setCornerRadius(float(radius))
+        drawable.setCornerRadius(float(shaped(radius)))
         return drawable
 
     def text_view(self, size, bold=False):
@@ -1368,7 +1688,7 @@ class LibraryView:
     def cover_view(self, radius, size):
         """An image over a plain tile with a note, which is what stays when a file has no cover."""
         image = jclass("org.telegram.ui.Components.BackupImageView")(self.context)
-        image.setRoundRadius(_dp(radius))
+        image.setRoundRadius(int(shaped(_dp(radius))))
         note = self.context.getResources().getDrawable(self.resource("msg_filled_data_music") or self.resource("msg_played"), None).mutate()
         note.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(self.colors.textSecondary, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
         inset = jclass("android.graphics.drawable.InsetDrawable")(note, _dp(size * 0.28))
@@ -1442,30 +1762,34 @@ class LibraryView:
 
     # -- rows -----------------------------------------------------------------
 
-    def _row(self, height):
+    def _row(self, height=None):
+        look = look_now()
         row = jclass("android.widget.LinearLayout")(self.context)
         row.setOrientation(0)
         row.setGravity(16)
-        row.setPadding(_dp(16), 0, _dp(THUMB_AREA), 0)
-        row.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, _dp(height)))
+        row.setPadding(_dp(look.row_pad), 0, _dp(THUMB_AREA), 0)
+        row.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, _dp(height or look.row_h)))
         return row
 
     def _texts(self, row, holder):
+        look = look_now()
         column = jclass("android.widget.LinearLayout")(self.context)
         column.setOrientation(1)
-        holder["title"] = self.text_view(16)
+        holder["title"] = self.text_view(look.row_title_sp)
         column.addView(holder["title"])
-        holder["subtitle"] = self.text_view(13)
+        holder["subtitle"] = self.text_view(look.row_sub_sp)
         column.addView(holder["subtitle"])
         place = jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0)
-        place.setMarginStart(_dp(12))
+        place.setMarginStart(_dp(look.row_gap))
         row.addView(column, place)
 
     def song_row(self, holders):
         holder = {}
-        row = self._row(64)
-        holder["image"] = self.cover_view(8, 48)
-        row.addView(holder["image"], self.params(48, 48))
+        look = look_now()
+        row = self._row()
+        side = look.row_cover
+        holder["image"] = self.cover_view(look.row_radius, side)
+        row.addView(holder["image"], self.params(side, side))
         self._texts(row, holder)
         holder["time"] = self.text_view(13)
         place = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
@@ -1476,21 +1800,23 @@ class LibraryView:
 
     def group_row(self, kind, holders):
         holder = {}
-        row = self._row(64)
+        look = look_now()
+        row = self._row()
+        side = look.row_cover
         Frame = jclass("android.widget.FrameLayout$LayoutParams")
         if kind == "artists":
             frame = jclass("android.widget.FrameLayout")(self.context)
-            frame.setBackground(self.rounded(self.color("surfaceContainer"), _dp(24)))
+            frame.setBackground(self.rounded(self.color("surfaceContainer"), _dp(side / 2.0)))
             holder["letter"] = self.text_view(20, True)
             holder["letter"].setGravity(17)
             frame.addView(holder["letter"], Frame(-1, -1))
             holder["image"] = jclass("org.telegram.ui.Components.BackupImageView")(self.context)
-            holder["image"].setRoundRadius(_dp(24))
+            holder["image"].setRoundRadius(_dp(side / 2.0))
             frame.addView(holder["image"], Frame(-1, -1))
-            row.addView(frame, self.params(48, 48))
+            row.addView(frame, self.params(side, side))
         elif kind == "albums":
-            holder["image"] = self.cover_view(8, 48)
-            row.addView(holder["image"], self.params(48, 48))
+            holder["image"] = self.cover_view(look.row_radius, side)
+            row.addView(holder["image"], self.params(side, side))
         self._texts(row, holder)
         holders[row.hashCode()] = holder
         return row
@@ -1606,6 +1932,12 @@ class LibraryView:
         self.root.setVisibility(0)
         self.root.setAlpha(0.0)
         self.root.animate().alpha(1.0).setDuration(150).start()
+        if self.stack and getattr(self.stack[0], "look", None) is not look_now():
+            # the design changed since these screens were built: the tab starts again from its first screen
+            while self.stack:
+                gone = self.stack.pop()
+                self.root.removeView(gone.view)
+                gone.dispose()
         if not self.stack:
             if self.colors is None:
                 self.colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")

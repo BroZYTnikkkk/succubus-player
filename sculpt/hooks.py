@@ -63,6 +63,9 @@ class ModeSegmentColorsHook(_Hook):
 
     def before_hooked_method(self, param):
         try:
+            player = self.plugin.player
+            if player is not None and player.style.containers:
+                return  # the design keeps the player's own toggle containers
             view, background, colors = param.args[0], param.args[1], param.args[2]
             tint = jclass("androidx.core.graphics.ColorUtils").blendARGB(colors.icon, colors.accent, background.getSelectProgress())
             view.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(tint, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
@@ -89,6 +92,9 @@ class SpeedColorsHook(_Hook):
 
     def after_hooked_method(self, param):
         try:
+            player = self.plugin.player
+            if player is not None and player.style.containers:
+                return
             self.plugin.sheet_fields.get(param.thisObject, "speedBackground").setOutline(0, 1.0)
         except Exception as e:
             self.fail(e)
@@ -99,10 +105,15 @@ class ControlsColorsHook(_Hook):
 
     def before_hooked_method(self, param):
         try:
-            icon = int(param.args[1])
-            param.args[0] = JInteger(0)
-            param.args[2] = JInteger(0)
-            param.args[3] = JInteger(icon)
+            player = self.plugin.player
+            if player is None:
+                icon = int(param.args[1])
+                param.args[0] = JInteger(0)
+                param.args[2] = JInteger(0)
+                param.args[3] = JInteger(icon)
+                return
+            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
+            player.style.controls_colors(param.args, colors)
         except Exception as e:
             self.fail(e)
 
@@ -195,6 +206,19 @@ class NoCanvasHook(_Hook):
             param.args[0] = JFloat(0.0)
 
 
+class RhythmVisibleHook(_Hook):
+    """RhythmBackground.isVisible: under a blurred backdrop the glow is covered, so the player need not draw and
+    animate it every frame (PlayerLayout.onDraw asks this before drawing it)."""
+
+    def before_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is not None and player.backdrop is not None and player.backdrop.covers_glow():
+                param.setResult(JBoolean.FALSE)
+        except Exception as e:
+            self.fail(e)
+
+
 class CanvasBackgroundHook(_Hook):
     """SpotifyCanvasBackground.draw: with the video set inside the cover (canvas_place), the player draws no video
     behind itself; CoverDrawHook draws the same frames in the cover's square."""
@@ -210,6 +234,21 @@ class CoverDrawHook(_Hook):
     def __init__(self, plugin, name):
         super().__init__(plugin, name)
         self.method = None
+
+    def before_hooked_method(self, param):
+        """Under the cover, in its own drawing: the Canvas video blurred in the cover's square ("Только за обложкой").
+        Here, not in the player's onDraw, so the square follows the cover's own springs frame by frame (pause shrink,
+        swipes) instead of catching up after them."""
+        if getattr(self.plugin, "canvas_blur_mode", 0) != 1 or self.plugin.canvas_in_cover:
+            return
+        player = self.plugin.player
+        if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
+            return
+        try:
+            if player.canvas_amount() > 0.01 and player.tab_amount() < 1.0:
+                player.blur_canvas_in_cover(param.args[0])
+        except Exception as e:
+            self.fail(e)
 
     def after_hooked_method(self, param):
         if not self.plugin.canvas_in_cover:
@@ -241,9 +280,15 @@ class DrawHook(_Hook):
                 canvas = param.args[0]
                 visualizer = player.visualizer
                 covered = player.library_visible() or player.queue_visible()
+                if player.backdrop is not None:
+                    player.backdrop.draw(canvas)  # the blurred cover or glass, by the design and "Фон"
+                if mark:
+                    mark("draw.backdrop")
                 progress = visualizer.lyrics_progress() if not covered else 0.0
                 if progress > 0.003 and player.effects is not None:
                     player.effects.draw(canvas, min(1.0, progress))
+                if player.backdrop is not None:
+                    player.backdrop.draw_plate(canvas)
                 if mark:
                     mark("draw.lyrics_backdrop")
                 player.apply_cover_alpha()
@@ -251,8 +296,16 @@ class DrawHook(_Hook):
                     # the video's frames wake the player's layout, not the cover view, which draws them now
                     player.coverView.invalidate()
                 blur = player.tab_amount()
-                if blur > 0.0 and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover:
+                blur_mode = getattr(self.plugin, "canvas_blur_mode", 0)
+                if blur_mode == 2:
+                    blur = 1.0  # "Размытие видео Canvas: везде": the video behind the player stays blurred
+                video = player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
+                if blur > 0.0 and video:
                     player.blur_canvas(canvas, blur)
+                if blur_mode == 1 and video and blur < 1.0:
+                    # blurred only behind the see-through cover: drawn by the cover itself (CoverDrawHook), which
+                    # draws again on every video frame for that
+                    player.coverView.invalidate()
                 if mark:
                     mark("draw.canvas_blur")
                 # over a Spotify Canvas video the bars stay away from the moving picture; the names a swipe brings in

@@ -14,7 +14,7 @@ from .common import SEARCH_HISTORY, _dp, _log, advanced
 from android_utils import run_on_ui_thread
 from .extensions import QUALITIES, STAGES, describe
 from .ext_ui import ExtScreen
-from .library_ui import TextChanged
+from .library_ui import TextChanged, chip_colors, field_radius, field_roles, shaped
 from . import popularity
 
 URL = re.compile(r"^https?://", re.I)
@@ -185,7 +185,7 @@ class RemoteRows(ExtScreen):
 
     def remote_image(self, item, round_image=False, size=48):
         owner = self.owner
-        radius = _dp(size // 2 if round_image else 8)
+        radius = _dp(size // 2) if round_image else int(shaped(_dp(self.look.row_radius)))
         image = jclass("org.telegram.ui.Components.BackupImageView")(owner.context)
         image.setRoundRadius(radius)
         image.setBackground(owner.rounded(owner.color("surfaceContainer"), radius))
@@ -202,7 +202,7 @@ class RemoteRows(ExtScreen):
         """A section: its name (with an arrow when it opens more of its kind), then its rows on a rounded plate."""
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         if title:
-            head = self.label(20, "text", True)
+            head = self.heavy_label(self.look.card_head_sp, "text", self.look.preview_heavy)
             head.setText(title)
             place = Params(-1, -2)
             place.setMargins(_dp(20), _dp(20), _dp(20), _dp(8))
@@ -229,9 +229,13 @@ class RemoteRows(ExtScreen):
         plate = jclass("android.widget.LinearLayout")(self.owner.context)
         plate.setOrientation(1)
         plate.setPadding(0, _dp(4), 0, _dp(4))
-        plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(20)))
-        place = Params(-1, -2)
-        place.setMargins(_dp(12), 0, _dp(12), 0)
+        if self.look.divider:
+            # rows divided by hairlines lie on the page itself, edge to edge
+            place = Params(-1, -2)
+        else:
+            plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(self.look.card_radius)))
+            place = Params(-1, -2)
+            place.setMargins(_dp(12), 0, _dp(12), 0)
         container.addView(plate, place)
         return plate
 
@@ -732,7 +736,8 @@ class DownloadSearchScreen(RemoteRows):
         row.setPadding(_dp(8), _dp(8), _dp(8), _dp(4))
         if not self.root_tab:
             row.addView(self.icon_button(("ic_ab_back",), tr("Назад"), owner.back), owner.params(40, 40))
-        self.title_view = self.label(30, "text", True)
+        look = self.look
+        self.title_view = self.heavy_label(max(30.0, look.big_sp) if look.big_heavy else 30, "text", look.big_heavy)
         self.title_view.setText(tr("Поиск"))
         at = jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0)
         at.setMarginStart(_dp(12 if self.root_tab else 8))
@@ -759,13 +764,14 @@ class DownloadSearchScreen(RemoteRows):
         picker.setOrientation(0)
         picker.setGravity(16)
         picker.setPadding(_dp(8), 0, _dp(4), 0)
+        words = field_roles(self.look)[1]
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
-        self.tint_icon(icon, "textSecondary")
+        self.tint_icon(icon, words)
         picker.addView(icon, owner.params(22, 22))
         arrow = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(arrow, ("arrow_more", "msg_arrow_more"))
-        self.tint_icon(arrow, "textSecondary")
+        self.tint_icon(arrow, words)
         picker.addView(arrow, owner.params(14, 14))
         picker.setContentDescription(tr("Сервис поиска"))
         picker.setBackground(owner.selector(_dp(16)))
@@ -827,7 +833,7 @@ class DownloadSearchScreen(RemoteRows):
         plate = jclass("android.widget.LinearLayout")(self.owner.context)
         plate.setOrientation(1)
         plate.setPadding(0, _dp(4), 0, _dp(4))
-        plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(20)))
+        plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(self.look.card_radius)))
         from android_utils import OnClickListener
         for query in queries:
             row, _, _ = self.item_row(plate, query, None, None, icons=("msg_recent", "msg_clock", "msg_search"))
@@ -840,9 +846,15 @@ class DownloadSearchScreen(RemoteRows):
         self.suggest.setVisibility(0)
 
     def paint_pill(self):
-        self.pill_view.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(26)))
+        back = field_roles(self.look)[0]
+        self.pill_view.setBackground(self.owner.rounded(self.owner.color(back), field_radius(self.look, 52)))
 
     def paint_field(self):
+        if self.look.field_fill == "inverse":
+            words = self.owner.color("background")
+            self.field.setTextColor(words)
+            self.field.setHintTextColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(words, 160))
+            return
         self.field.setTextColor(self.owner.color("text"))
         self.field.setHintTextColor(self.owner.color("textSecondary"))
 
@@ -960,7 +972,7 @@ class DownloadSearchScreen(RemoteRows):
         self.field.setHint(current["placeholder"] or tr("Искать в %s") % current["name"])
         for option in [{"id": None, "label": tr("Все")}] + current["filters"]:
             chip = self.filter_chip(option, option["id"] == self.filter)
-            at = Params(-2, _dp(40))
+            at = Params(-2, _dp(self.look.chip_h))
             at.setMarginEnd(_dp(8))
             self.filters.addView(chip, at)
 
@@ -970,19 +982,32 @@ class DownloadSearchScreen(RemoteRows):
         chip.setOrientation(0)
         chip.setGravity(16)
         chip.setPadding(_dp(14), 0, _dp(16), 0)
-        tint = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 60 if chosen else 22)
-        chip.setBackground(owner.rounded(tint, _dp(20)))
-        chip.setForeground(owner.selector(_dp(20)))  # a press shows on the chip, as on every other button
+        look = self.look
+        if look.chip_on == "tint":
+            plate = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 60 if chosen else 22)
+            words, role = None, "accent" if chosen else "text"
+        else:
+            plate, words = chip_colors(owner, look, chosen)
+            role = "text"
+        chip.setBackground(owner.rounded(plate, _dp(look.chip_radius)))
+        chip.setForeground(owner.selector(_dp(look.chip_radius)))  # a press shows on the chip, as on every other button
         key = str(option["id"] or "").lower()
         icon_name = next((name for word, name in FILTER_ICONS.items() if word in key), None)
         if icon_name:
             icon = jclass("android.widget.ImageView")(owner.context)
             owner.set_icon(icon, (icon_name,))
-            self.tint_icon(icon, "accent")
+            if words is None:
+                self.tint_icon(icon, "accent")
+            else:
+                owner.tint(icon, words)
             at = owner.params(18, 18)
             at.setMarginEnd(_dp(6))
             chip.addView(icon, at)
-        name = self.label(15, "accent" if chosen else "text", chosen)
+        if words is None:
+            name = self.label(15, role, chosen)
+        else:
+            name = owner.text_view(14, chosen)
+            name.setTextColor(words)
         name.setText(option["label"])
         chip.addView(name)
         chip.setContentDescription(option["label"] + (tr(", выбрано") if chosen else ""))

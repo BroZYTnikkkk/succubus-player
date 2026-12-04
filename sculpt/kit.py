@@ -3,7 +3,7 @@
 """Pieces the screens share so they look alike: a slider like exteraGram's own settings have, and a switch between
 two or three parts drawn like Mornye's bottom bar. Colors come from the player (the cover's), through the screen."""
 
-from java import dynamic_proxy, jclass
+from java import dynamic_proxy, jarray, jclass, jfloat
 
 from .common import _dp, _log
 
@@ -165,8 +165,13 @@ def segments(screen, items, selected, choose):
     ImageView = jclass("android.widget.ImageView")
     GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
     ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-    height = _dp(48)
-    inner = _dp(4)
+    from .library_ui import chip_colors
+    look = getattr(screen, "look", None)
+    mode = look.segments if look is not None else "capsule"
+    # capsule: Mornye's bottom bar; ios: a segmented control; chips: separate filter chips; connected: M3E's
+    # connected button group (each part its own button, inner corners small, the chosen one round and filled)
+    height = _dp({"ios": 36, "chips": look.chip_h if look is not None else 40}.get(mode, 48))
+    inner = _dp(2 if mode == "ios" else (0 if mode in ("chips", "connected") else 4))
     outer = LinearLayout(owner.context)
     outer.setPadding(_dp(16), _dp(4), _dp(16), _dp(10))
     capsule = jclass("android.widget.FrameLayout")(owner.context)
@@ -176,6 +181,8 @@ def segments(screen, items, selected, choose):
     capsule.setPadding(inner, inner, inner, inner)
     pill = jclass("android.view.View")(owner.context)
     capsule.addView(pill, FrameParams(0, height - 2 * inner))
+    if mode in ("chips", "connected"):
+        pill.setVisibility(8)
     row = LinearLayout(owner.context)
     row.setOrientation(0)
     capsule.addView(row, FrameParams(-1, height - 2 * inner))
@@ -188,15 +195,26 @@ def segments(screen, items, selected, choose):
         icon = ImageView(owner.context)
         owner.set_icon(icon, icons)
         icon.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_CENTER)
-        part.addView(icon, owner.params(20, 20))
-        name = owner.text_view(14)
+        part.addView(icon, owner.params(20 if mode != "chips" else 18, 20 if mode != "chips" else 18))
+        if mode == "ios":
+            icon.setVisibility(8)  # a segmented control names its parts with words only
+        name = owner.text_view(14 if mode != "ios" else 13)
         name.setText(title)
         at = Params(-2, -2)
-        at.setMarginStart(_dp(8))
+        at.setMarginStart(_dp(8 if mode != "chips" else 6))
         part.addView(name, at)
         part.setContentDescription(title)
         screen.click(part, choose, index)
-        row.addView(part, Params(0, -1, 1.0))
+        if mode == "chips":
+            part.setPadding(_dp(14), 0, _dp(16), 0)
+            chip_at = Params(-2, -1)
+            chip_at.setMarginEnd(_dp(8))
+            row.addView(part, chip_at)
+        else:
+            part_at = Params(0, -1, 1.0)
+            if mode == "connected" and index:
+                part_at.setMarginStart(_dp(2))
+            row.addView(part, part_at)
         parts.append((icon, name))
     state = {"current": selected, "placed": False}
 
@@ -220,19 +238,56 @@ def segments(screen, items, selected, choose):
             pill.setTranslationX(target)
         state["placed"] = True
 
+    def connected_part(index, on):
+        """One button of M3E's connected group: round when chosen, else round only at the group's ends."""
+        drawable = GradientDrawable()
+        drawable.setColor(owner.color("accent") if on else owner.color("surfaceContainer"))
+        full, small = float(height / 2), float(_dp(8))
+        if on:
+            corners = [full] * 4
+        else:
+            start = full if index == 0 else small
+            end = full if index == len(parts) - 1 else small
+            if owner.context.getResources().getConfiguration().getLayoutDirection() == 1:
+                start, end = end, start
+            corners = [start, end, end, start]
+        drawable.setCornerRadii(jarray(jfloat)([c for c in corners for _ in (0, 1)]))
+        return drawable
+
     def paint(current):
         moved = current != state["current"]
         state["current"] = current
-        outline.setColor(0)
-        outline.setStroke(max(1, _dp(1)), ColorUtils.setAlphaComponent(owner.color("textSecondary"), 110))
-        pill.setBackground(owner.rounded(owner.color("tonal"), (height - 2 * inner) // 2))
+        if mode == "ios":
+            outline.setStroke(0, 0)
+            outline.setColor(owner.color("surfaceContainer"))
+            outline.setCornerRadius(float(_dp(10)))
+            lifted = ColorUtils.blendARGB(owner.color("surfaceContainer"), owner.color("text"), 0.22)
+            pill.setBackground(owner.rounded(lifted, _dp(8)))
+        elif mode in ("chips", "connected"):
+            outline.setStroke(0, 0)
+            outline.setColor(0)
+        else:
+            outline.setColor(0)
+            outline.setStroke(max(1, _dp(1)), ColorUtils.setAlphaComponent(owner.color("textSecondary"), 110))
+            pill.setBackground(owner.rounded(owner.color("tonal"), (height - 2 * inner) // 2))
         for index, (icon, name) in enumerate(parts):
             on = index == current
-            owner.tint(icon, owner.color("onTonal") if on else owner.color("textSecondary"))
-            name.setTextColor(owner.color("onTonal") if on else owner.color("textSecondary"))
+            if mode == "chips":
+                plate, words = chip_colors(owner, look, on)
+                row.getChildAt(index).setBackground(owner.rounded(plate, _dp(look.chip_radius)))
+            elif mode == "connected":
+                row.getChildAt(index).setBackground(connected_part(index, on))
+                words = owner.color("onAccent") if on else owner.color("text")
+            elif mode == "ios":
+                words = owner.color("text")
+            else:
+                words = owner.color("onTonal") if on else owner.color("textSecondary")
+            owner.tint(icon, words)
+            name.setTextColor(words)
             name.setTypeface(owner.bold if on else owner.regular)
             name.setSelected(on)
-        place(moved)
+        if mode not in ("chips", "connected"):
+            place(moved)
 
     paint(selected)
     return outer, paint

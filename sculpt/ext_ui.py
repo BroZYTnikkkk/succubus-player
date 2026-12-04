@@ -143,7 +143,8 @@ class ExtScreen(Screen):
         return label
 
     def section(self, container, title):
-        label = self.label(14, "accent", True)
+        look = self.look
+        label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
         label.setText(title)
         place = jclass("android.widget.LinearLayout$LayoutParams")(-1, -2)
         place.setMargins(_dp(20), _dp(24), _dp(20), _dp(4))
@@ -157,10 +158,12 @@ class ExtScreen(Screen):
         row = jclass("android.widget.LinearLayout")(owner.context)
         row.setOrientation(0)
         row.setGravity(16)
+        look = self.look
         row.setPadding(_dp(20), _dp(10), _dp(16), _dp(10))
-        row.setMinimumHeight(_dp(56))
+        row.setMinimumHeight(_dp(max(56, look.row_h - 8) if image is not None else 56))
         if image is not None:
-            row.addView(image, owner.params(40, 40))
+            side = max(40, look.row_cover - 8)
+            row.addView(image, owner.params(side, side))
         elif icons is not None:
             icon = jclass("android.widget.ImageView")(owner.context)
             owner.set_icon(icon, icons)
@@ -186,8 +189,16 @@ class ExtScreen(Screen):
             at = Params(-2, -2)
             at.setMarginStart(_dp(12))
             row.addView(trailing, at)
-        if action is not None:
+        if look.divider or look.nav_divider:
+            start = 20
+            if image is not None:
+                start += max(40, look.row_cover - 8) + 16
+            elif icons is not None:
+                start += 24 + 16
+            self.line_under(row, _dp(start))
+        elif action is not None:
             row.setBackground(owner.selector(0))
+        if action is not None:
             self.click(row, action)
         container.addView(row, Params(-1, -2))
         return row, name, second
@@ -201,7 +212,7 @@ class ExtScreen(Screen):
         head.setOrientation(0)
         head.setGravity(16)
         head.setPadding(_dp(20), _dp(12), _dp(16), _dp(12))
-        head.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(20)))
+        head.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(self.look.card_radius)))
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, icons)
         self.tint_icon(icon, "accent")
@@ -258,7 +269,7 @@ class ExtScreen(Screen):
         button.setGravity(17)
         button.setPadding(_dp(16), _dp(8), _dp(16), _dp(8))
         button.setMinHeight(_dp(36))
-        self.back(button, "accent" if filled else "tonal", _dp(18))
+        self.back(button, "accent" if filled else "tonal", _dp(self.look.button_radius))
         if action is not None:
             self.click(button, action)
         return button

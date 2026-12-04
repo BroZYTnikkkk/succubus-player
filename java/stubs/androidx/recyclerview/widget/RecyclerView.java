@@ -29,6 +29,24 @@ public class RecyclerView extends ViewGroup {
     public void scrollToPosition(int position) {
     }
 
+    public void addItemDecoration(ItemDecoration decoration) {
+    }
+
+    public void invalidateItemDecorations() {
+    }
+
+    public int getChildAdapterPosition(View child) {
+        return 0;
+    }
+
+    public static abstract class ItemDecoration {
+        public void onDraw(android.graphics.Canvas canvas, RecyclerView parent, State state) {
+        }
+    }
+
+    public static class State {
+    }
+
     public static abstract class ItemAnimator {
     }
 

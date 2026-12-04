@@ -21,7 +21,7 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
-from .hooks import CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -92,6 +92,11 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(sheet, "bindMessage", (b, b), BindHook(self, "bindMessage"))
             self.install(sheet, "updateRhythm", (), RhythmHook(self, "updateRhythm"))
             self.install(layout, "onDraw", (_java_class("android.graphics.Canvas"),), DrawHook(self, "onDraw"))
+            try:
+                self.install(_java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "isVisible", (),
+                             RhythmVisibleHook(self, "rhythmVisible"))
+            except Exception as e:
+                _log("rhythm hook: %s" % type(e).__name__)  # the glow then goes on under a blurred backdrop
             self.install(controls, "setColors", (i, i, i, i), ControlsColorsHook(self, "setColors"))
             self.install(cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
             self.install(cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
@@ -531,6 +536,10 @@ class SculptPlayerPlugin(BasePlugin):
 
     def read_canvas_place(self):
         self.canvas_in_cover = int(self.get_setting("canvas_place", 0)) == 1
+        # the full-screen video stays blurred behind the cover, not only under the tabs (DrawHook)
+        # 0: blurred only under the tabs, 1: only where the cover is (behind the see-through cover), 2: everywhere;
+        # the switch of 0.54.0 ("canvas_blur_always") meant 2
+        self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
         from .music import CoverCache
         crop = bool(self.get_setting("crop_bars", True))
         if crop != CoverCache.crop_bars:
@@ -556,6 +565,14 @@ class SculptPlayerPlugin(BasePlugin):
         return max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 50)))) / 100.0
 
     def cover_radius(self):
+        """The big cover's corners in dp: the slider's, unless the design draws its own."""
+        chosen = self.chosen_cover_radius()
+        player = self.player
+        if player is not None and getattr(player, "style", None) is not None:
+            return float(player.style.cover_radius(chosen))
+        return chosen
+
+    def chosen_cover_radius(self):
         radius = self.get_setting("cover_radius_dp", None)
         if radius is not None:
             return float(radius)
@@ -606,6 +623,14 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
         if player is None:
             return
+        try:
+            player.set_style()
+            colors = self.sheet_fields.get(player.sheet, "colors")
+            if colors is not None:
+                # the controls and the toggles take the new design's containers (ControlsColorsHook and the rest)
+                self.sheet_method("applyColors", _java_class(COLORS)).invoke(player.sheet, colors)
+        except Exception as e:
+            self.report("set_style", e)
         player.visualizer.shader_key = None
         player.visualizer.settings = None
         if player.effects is not None:

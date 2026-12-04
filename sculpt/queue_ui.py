@@ -16,6 +16,9 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 from .i18n import tr
 from .common import MARGIN, MEDIA_CONTROLLER, _dp, _log, sculpt_class, tab_scrim
 from .music import local_path
+from .library_ui import LibraryView, field_radius, shaped
+
+rounded = LibraryView.rounded
 
 ROW, MENU, MOVED = 1, 2, 3  # sculpt.QueueList's events
 
@@ -85,6 +88,8 @@ class QueueScreen:
         self.list = None
         self.methods = {}
         self.colors = None
+        from .looks import current
+        self.look = current()  # the design's look (looks.py), read again whenever the tab is shown
 
         FrameLayout = jclass("android.widget.FrameLayout")
         LinearLayout = jclass("android.widget.LinearLayout")
@@ -178,6 +183,7 @@ class QueueScreen:
         search.addView(self.search, LinearLayout.LayoutParams(0, -1, 1.0))
         self.search_line = jclass("android.view.View")(context)
         column.addView(self.search_line, LinearLayout.LayoutParams(-1, max(1, _dp(1) // 2)))
+        self.search_row = search
         column.addView(search, LinearLayout.LayoutParams(-1, _dp(52)))
 
         player.layout.addOwnView(self.root)
@@ -221,7 +227,7 @@ class QueueScreen:
 
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
-              "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll"}
+              "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -248,6 +254,8 @@ class QueueScreen:
         self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
         if self.store.find(self.shown_key) is None or self.shown_key != self.store.active:
             self.shown_key = self.store.active
+        from .looks import current
+        self.look = current()
         self.set_colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
         self.refresh(scroll=True)
 
@@ -273,10 +281,7 @@ class QueueScreen:
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         for view in (self.chevron, self.close, self.sort_button, self.more_button, self.search_icon):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
-        frame = jclass("android.graphics.drawable.GradientDrawable")()
-        frame.setCornerRadius(float(_dp(14)))
-        frame.setStroke(_dp(1.5), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.icon, 110))
-        self.picker.setBackground(frame)
+        self.paint_picker(colors)
         self.picker_text.setTextColor(colors.text)
         self.position_text.setTextColor(colors.text)
         self.length_text.setTextColor(colors.textSecondary)
@@ -286,6 +291,77 @@ class QueueScreen:
         self.search.setTextColor(colors.text)
         self.search.setHintTextColor(colors.textSecondary)
         self.call("setColors", JInteger(colors.text), JInteger(colors.textSecondary), JInteger(colors.accent), JInteger(colors.icon))
+        self.paint_look(colors)
+
+    def paint_picker(self, colors):
+        """Which queue, as the design draws a title you can open: outlined, plain, on a plate or a chip."""
+        from .looks import face
+        look = self.look
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        mode = look.queue_picker
+        frame = jclass("android.graphics.drawable.GradientDrawable")()
+        if mode == "frame":
+            frame.setCornerRadius(float(_dp(14)))
+            frame.setStroke(_dp(1.5), ColorUtils.setAlphaComponent(colors.icon, 110))
+        elif mode == "chip":
+            frame.setCornerRadius(float(_dp(22)))
+            frame.setStroke(max(1, _dp(1)), ColorUtils.setAlphaComponent(colors.textSecondary, 110))
+        elif mode == "tonal":
+            frame.setCornerRadius(float(shaped(_dp(16))))
+            frame.setColor(colors.surfaceContainer)
+        elif mode == "card":
+            frame.setCornerRadius(float(shaped(_dp(look.card_radius))))
+            frame.setColor(ColorUtils.setAlphaComponent(colors.text, 18))
+        else:
+            frame = None
+        self.picker.setBackground(frame)
+        self.picker.setPadding(_dp(4 if mode == "plain" else 16), 0, _dp(12), 0)
+        self.picker_text.setTextSize(1, float(look.queue_picker_sp))
+        self.picker_text.setTypeface(face(look.queue_picker_sp >= 24))
+        params = self.picker.getLayoutParams()
+        height = _dp(44 if mode == "chip" else 56)
+        if params is not None and int(params.height) != height:
+            params.height = height
+            self.picker.setLayoutParams(params)
+
+    def paint_look(self, colors):
+        """The search at the bottom and the rows (QueueList.look) as the design draws them."""
+        look = self.look
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        plate = look.queue_field == "plate"
+        self.search_line.setVisibility(8 if plate else 0)
+        params = self.search_row.getLayoutParams()
+        if params is not None:
+            side = _dp(12) if plate else 0
+            params.setMargins(side, _dp(4) if plate else 0, side, _dp(6) if plate else 0)
+            params.height = _dp(min(48, look.field_h) if plate else 52)
+            self.search_row.setLayoutParams(params)
+        self.search_row.setBackground(
+            rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))) if plate else None)
+        mode = look.queue_current
+        title, second = colors.accent, colors.accent
+        plate_color = plate_end = 0
+        if mode == "plate":
+            plate_color = plate_end = ColorUtils.setAlphaComponent(colors.accent, 0x2e)
+        elif mode == "tonal":
+            plate_color = plate_end = colors.tonal
+            title = second = colors.onTonal
+        elif mode == "band":
+            plate_color = plate_end = ColorUtils.setAlphaComponent(colors.text, 0x1c)
+            title, second = colors.text, colors.textSecondary
+        elif mode == "card":
+            plate_color = ColorUtils.setAlphaComponent(colors.accent, 0x5c)
+            plate_end = ColorUtils.setAlphaComponent(colors.text, 0x10)
+            title, second = colors.text, colors.textSecondary
+        else:  # "accent": the words only
+            second = colors.textSecondary
+        divider = 0
+        if look.queue_divider:
+            divider = colors.divider if (int(colors.divider) >> 24) & 0xff >= 24 else ColorUtils.setAlphaComponent(colors.text, 36)
+        self.call("setLook", JInteger(_dp(look.queue_cover)), JInteger(int(shaped(_dp(look.queue_radius)))),
+                  JInteger(int(shaped(_dp(look.queue_plate_radius))) if look.queue_plate_radius else 0),
+                  JInteger(_dp(look.queue_inset)), JInteger(divider), JInteger(plate_color), JInteger(plate_end),
+                  JInteger(title), JInteger(second), JBoolean(bool(look.queue_bold)))
 
     def shown_entry(self):
         return self.store.find(self.shown_key)

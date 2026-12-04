@@ -73,6 +73,12 @@ class Player:
         self.add_ring = None
         self.queue_screen = None
         self.menu_runs = []
+        self.backdrop = None
+        from .styles import make_style
+        self.style = make_style(self)  # the design: where the page's views go (styles.py)
+        self.labels = []  # names under the tab bar's icons, for the designs that show them
+        from .library_ui import set_shape
+        set_shape(self.style.shape_scale, self.style.look)
 
     # the tabs made of a stack of screens: panel index, attribute, class
     STACK_KINDS = ((PANEL_LIBRARY, "library", LibraryView), (PANEL_SEARCH, "search_tab", SearchView),
@@ -118,6 +124,8 @@ class Player:
         self.album.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         self.album.setGravity(Gravity.CENTER)
         self.layout.addOwnView(self.album)
+        from .backdrop import Backdrop
+        self.backdrop = Backdrop(self.plugin, self)
 
         self.volume = self._button(context, ("filled_sound_on", "msg_call_speaker"), tr("Громкость"), self.plugin.show_volume)
         self.equalizer = self._button(context, ("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), self.plugin.show_equalizer)
@@ -135,6 +143,7 @@ class Player:
 
         self.apply_wave()
         self.build_panel(context)
+        self.style.apply()
         # the player may reopen in the queue it was left in
         if self.mode() == MODE_QUEUE:
             # the player's own queue mode is the Queue tab's job now
@@ -166,6 +175,21 @@ class Player:
             tab = self._button(context, icons, title, lambda i=index: self.tab_pressed(i))
             tab.setTooltipText(title)
             self.tabs.append(tab)
+        # names under the icons, shown by the designs with a labelled tab bar (Spotify, YouTube Music, M3 ...)
+        TextView = jclass("android.widget.TextView")
+        for title, _ in PANEL_TABS:
+            label = TextView(context)
+            label.setText(title)
+            label.setGravity(17)
+            label.setSingleLine(True)
+            try:
+                label.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, 2)  # sp: a long name shrinks to fit
+            except Exception:
+                label.setTextSize(1, 10.0)
+            label.setImportantForAccessibility(2)  # the tab's own description says it
+            label.setVisibility(8)
+            self.layout.addOwnView(label)
+            self.labels.append(label)
         # the search tab stands out: its icon sits on a pill of the accent color
         Drawable = jclass("android.graphics.drawable.Drawable")
         self.search_shape = jclass("android.graphics.drawable.GradientDrawable")()
@@ -190,12 +214,17 @@ class Player:
             self.badge_listener = lambda: self.update_badge()
             extensions.listeners.append(self.badge_listener)
         self.moreButton.bringToFront()
+        if self.backdrop is not None:
+            self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
 
     def panel_views(self):
         """The tab bar's own views: they stay when a tab covers the player."""
-        views = self.tabs + [self.divider, self.indicator]
+        views = self.tabs + getattr(self, "labels", []) + [self.divider, self.indicator]
         badge = getattr(self, "badge", None)
-        return views + [badge] if badge is not None else views
+        if badge is not None:
+            views = views + [badge]
+        holder = getattr(getattr(self, "backdrop", None), "holder", None)
+        return views + [holder] if holder is not None else views  # the glass under the tabs stays with them
 
     def update_badge(self):
         badge = getattr(self, "badge", None)
@@ -271,6 +300,8 @@ class Player:
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
         self.paint_tabs(colors)
         self.place_indicator()
+        if getattr(self, "backdrop", None) is not None:
+            self.backdrop.refresh_glass()
 
     # -- paging between tabs with a finger (gestures.TabPager)
 
@@ -408,6 +439,47 @@ class Player:
             self._canvas_blur = None
             self.plugin.report("blur_canvas", e)
 
+    def blur_canvas_in_cover(self, canvas):
+        """The Canvas video blurred only in the cover's square, drawn by the cover view before its covers
+        (CoverDrawHook): through the see-through cover the picture is soft, around it the video stays sharp.
+
+        The square is the cover's own, worked out the way PlayerCoverView.onDraw does: its cover rect, scaled about
+        its center by the pause spring (pauseScale, none in compact mode) and by the swipe (to 0.86 at a page's
+        width), moved by the swipe's offset. canvas is the cover view's; the video is drawn in the player's terms."""
+        try:
+            cover = self.coverView
+            if cover.getAlpha() >= 0.995 or cover.getTransitionAlpha() < 0.5:
+                return  # a solid cover hides it anyway; under a tab the whole video is blurred already
+            rect = cover.getCoverRect()
+            if rect is None or rect.width() <= 0:
+                return
+            cf = self.plugin.cover_fields
+            compact = min(1.0, max(0.0, cf.float(cover, "compact")))
+            pause = cf.float(cover, "pauseScale")
+            scale = pause + (1.0 - pause) * compact
+            offset = cf.float(cover, "offset")
+            page = float(cover.getPageWidth())
+            if page > 0:
+                swipe = (1.0 - cf.float(cover, "pager")) * min(1.0, abs(offset) / page)
+                scale *= 1.0 - 0.14 * swipe
+            cx, cy = rect.centerX() + offset, rect.centerY()
+            half_w, half_h = rect.width() * scale / 2.0, rect.height() * scale / 2.0
+            path = getattr(self, "_cover_clip", None)
+            if path is None:
+                path = self._cover_clip = jclass("android.graphics.Path")()
+            path.reset()
+            box = jclass("android.graphics.RectF")(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+            radius = float(cover.getCoverRadius()) * scale
+            path.addRoundRect(box, radius, radius, jclass("android.graphics.Path$Direction").CW)
+            canvas.save()
+            canvas.clipPath(path)
+            # the video is laid out in the player's terms: undo where the cover view stands
+            canvas.translate(-float(cover.getLeft() + cover.getTranslationX()), -float(cover.getTop() + cover.getTranslationY()))
+            self.blur_canvas(canvas, 1.0)
+            canvas.restore()
+        except Exception as e:
+            self.plugin.report("blur_canvas_in_cover", e)
+
     def canvas_amount(self):
         """How far a Spotify Canvas video has come in behind the player, 0..1 (the sheet's own canvasProgress; the
         cover view itself never goes into its Canvas mode, NoCanvasHook)."""
@@ -466,13 +538,38 @@ class Player:
         self.set_mode(MODE_PLAYER)
         self.show_tab(PANEL_QUEUE)
 
+    def tab_pill(self, color):
+        """The M3 navigation bar's active indicator: a pill behind the icon."""
+        Drawable = jclass("android.graphics.drawable.Drawable")
+        shape = jclass("android.graphics.drawable.GradientDrawable")()
+        shape.setCornerRadius(float(_dp(16)))
+        shape.setColor(color)
+        pill = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([shape]))
+        pill.setLayerSize(0, _dp(56), _dp(32))
+        pill.setLayerGravity(0, 17)
+        return pill
+
     def paint_tabs(self, colors):
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        marker = self.style.tab_marker
         for index, tab in enumerate(self.tabs):
+            active = index == self.active_tab
+            if index < len(self.labels):
+                self.labels[index].setTextColor(colors.accent if active and marker == "line" else
+                                                colors.text if active else colors.textSecondary)
             if index == PANEL_SEARCH:
                 continue
-            tab.setColorFilter(PorterDuffColorFilter(colors.accent if index == self.active_tab else colors.icon, mode))
+            if marker == "pill":
+                color = colors.onTonal if active else colors.icon
+            elif marker == "none":
+                color = colors.text if active else colors.textSecondary  # the open tab is just the brighter one
+            else:
+                color = colors.accent if active else colors.icon
+            tab.setColorFilter(PorterDuffColorFilter(color, mode))
+            tab.setBackground(self.tab_pill(colors.tonal) if marker == "pill" and active else None)
+        if self.indicator is not None:
+            self.indicator.setVisibility(0 if marker == "line" else 4)
         if self.search_shape is not None:
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             accent = colors.accent
@@ -484,6 +581,14 @@ class Player:
         f = self.plugin.layout_fields
         slot = f.int(self.layout, "paneWidth") // len(self.tabs)
         left = f.int(self.layout, "paneLeft") + self.active_tab * slot
+        backdrop = getattr(self, "backdrop", None)
+        if backdrop is not None and backdrop.floating():
+            # inside the floating glass capsule: a short line near its bottom edge instead of one along its top
+            width = slot // 3
+            x = left + (slot - width) // 2
+            y = self.panel_top + _dp(PANEL_H) - _dp(6) - _dp(7)
+            self.indicator.layout(x, y, x + width, y + self.indicator.getMeasuredHeight())
+            return
         self.indicator.layout(left, self.panel_top, left + self.indicator.getMeasuredWidth(), self.panel_top + self.indicator.getMeasuredHeight())
 
     def playing(self):
@@ -603,6 +708,9 @@ class Player:
             self.gestures.dispose()
         self.gestures = None
         self.menu_runs = []
+        if getattr(self, "backdrop", None) is not None:
+            self.backdrop.dispose()
+            self.backdrop = None
 
     def run_later(self, action):
         run = Run(lambda: self.guarded_menu(action))
@@ -674,12 +782,15 @@ class Player:
         if hidden == self.panel_hidden or self.divider is None:
             return
         self.panel_hidden = hidden
-        for view in self.tabs + [self.divider, self.indicator]:
+        for view in self.tabs + self.labels + [self.divider, self.indicator]:
             view.setAlpha(0.0 if hidden else 1.0)
             view.setEnabled(not hidden)
 
     def apply_wave(self):
-        amplitude = 0.0 if self.plugin.get_setting("flat_seek", True) else 3.0
+        wave = self.style.wave
+        if wave is None:
+            wave = not self.plugin.get_setting("flat_seek", True)
+        amplitude = 3.0 if wave else 0.0
         self.seekBar.setWaveStyle(4.0, amplitude, 40.0, 24.0, 4.0, 18.0)
 
     def _button(self, context, icons, description, action):
@@ -725,6 +836,11 @@ class Player:
             self.indicator.setBackgroundColor(colors.accent)
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
+        self.style.decorate(colors)
+        try:
+            self.style.lyrics_background(colors)
+        except Exception as e:
+            self.plugin.report("lyrics_background", e)
 
     def update_album(self):
         if self.album is None:
@@ -749,126 +865,61 @@ class Player:
             self.album.setText(text)
         self.recenter()
 
+    def set_style(self):
+        """The design picked in "Вид плеера": made when the player is built, and again when the choice changes."""
+        from .styles import make_style
+        from .library_ui import set_shape
+        self.style = make_style(self)
+        self.style.apply()
+        set_shape(self.style.shape_scale, self.style.look)
+        if self.backdrop is not None:
+            self.backdrop.settings_changed()
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        if self.tabs and colors is not None:
+            self.paint_tabs(colors)
+
     def lyrics_layout(self, progress):
-        """With the lyrics open the icon row goes, the title drops into its place, and the lyrics button stays, beside
-        the title where the ⋯ was: it is the way back. Runs after applyTransitions, which has just set these views."""
-        shift = _dp(LYRICS_SHIFT)
-        for view in (self.titleView, self.artistView):
-            view.setTranslationY(view.getTranslationY() + shift * progress)
-        fading = max(0.0, 1.0 - progress * 1.6)
-        for view in (self.like, self.add, self.speedButton, self.repeatButton, self.shuffleButton):
-            view.setAlpha(view.getAlpha() * fading)
-            view.setEnabled(progress < 0.5)
-        lyrics = self.lyricsButton
-        # counted from the places worked out here, not read from the views: on the first opening the player's own
-        # layout still holds the ⋯ in the header, and the button would follow it there
-        x, top = getattr(self, "lyrics_slot", (lyrics.getLeft(), lyrics.getTop()))
-        more_x, more_top = self.more_spot()
-        lyrics.setTranslationX((more_x - x) * progress)
-        lyrics.setTranslationY((more_top + shift - top) * progress)
+        self.style.lyrics_layout(progress)
 
     def more_spot(self):
-        """Where the ⋯ belongs: beside the title and the author (Musicolet's place for it)."""
-        f = self.plugin.layout_fields
-        lay = self.layout
-        size = _dp(BUTTON)
-        right = f.int(lay, "paneLeft") + f.int(lay, "paneWidth") - _dp(MARGIN)
-        return right - size, f.int(lay, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+        return self.style.more_spot()
 
     def recenter(self):
-        """Beside the small cover in queue and lyrics: the text keeps close to the middle of the screen.
-
-        Its center sits halfway between the screen's right edge and the point halfway across the cover's left
-        margin. A long title moves right just enough to clear the cover.
-        """
-        sf, f = self.plugin.sheet_fields, self.plugin.layout_fields
-        # only the lyrics and the queue make the cover small now: over a Canvas video it stays big (CanvasLayoutHook)
-        progress = sf.float(self.sheet, "modeProgress")
-        # the ⋯ beside the title gives way to the small cover's text
-        self.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
-        self.moreButton.setEnabled(progress < 0.5)
-        if progress <= 0.0:
-            return
-        lay = self.layout
-        pane_left = f.int(lay, "paneLeft")
-        left = pane_left + _dp(MARGIN) + _dp(BUTTON)
-        shift = (f.int(lay, "compactCoverSize") + _dp(16)) * progress
-        width = f.int(lay, "textWidth") - round(shift)
-        wanted = (pane_left + f.int(lay, "paneWidth") + pane_left + _dp(10)) / 2.0
-        center = left + shift + width / 2.0
-        for switcher in (self.titleView, self.artistView):
-            label = switcher.getTextView()
-            text = label.getText()
-            text_width = min(float(width), label.getPaint().measureText(str(text))) if text is not None else 0.0
-            target = max(wanted, left + shift + text_width / 2.0)
-            switcher.setTranslationX(float(shift + min(0.0, target - center)))
+        self.style.recenter()
 
     def geometry(self, height):
-        """All the numbers PlayerLayout.onLayout and applyTransitions read, built from the bottom up."""
-        f = self.plugin.layout_fields
-        lay = self.layout
-        content_top = f.int(lay, "contentTop")
-        content_left = f.int(lay, "contentLeft")
-        content_width = f.int(lay, "contentWidth")
-
+        """All the numbers PlayerLayout.onLayout and applyTransitions read: the tab bar here, the rest by the style."""
         self.panel_top = height - _dp(PANEL_H)
-        transport_top = self.panel_top - _dp(4) - _dp(TRANSPORT_H)
-        line_center = transport_top - _dp(20)
-        toolbar_top = line_center - _dp(24) - _dp(BUTTON)
-        title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
-
-        header = content_top + _dp(HEADER_H)
-        space = title_top - _dp(12) - (header + _dp(8))
-        size = float(max(0, min(content_width - 2 * _dp(MARGIN), space)))
-        f.set_int(lay, "headerBottom", header)
-        f.set_int(lay, "stageTop", header + _dp(8))
-        f.set_float(lay, "coverSize", size)
-        f.set_float(lay, "coverLeft", content_left + (content_width - size) / 2.0)
-        f.set_float(lay, "coverTop", header + _dp(8) + (space - size) / 2.0)
-        f.set_int(lay, "titleTop", title_top)
-        f.set_int(lay, "toolbarTop", toolbar_top)
-        f.set_int(lay, "lineCenter", line_center)
-        f.set_int(lay, "timesTop", line_center - _dp(9))
-        f.set_int(lay, "transportTop", transport_top)
-        if not f.bool(lay, "keyboardLayout"):
-            f.set_int(lay, "stageBottom", title_top - _dp(16))
+        self.style.geometry(height)
 
     def measure(self):
         f = self.plugin.layout_fields
         lay = self.layout
         pane = f.int(lay, "paneWidth")
-        full = pane - 2 * _dp(MARGIN)
-        # the title block leaves room for the ⋯ on its right, and as much on its left, so it stays centered
-        text = full - 2 * _dp(BUTTON)
-        f.set_int(lay, "textWidth", text)
         spec = jclass("android.view.View$MeasureSpec")
         exact = spec.EXACTLY
 
         def measure(view, width, height):
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
-        measure(self.titleView, text, _dp(TITLE_H))
-        measure(self.artistView, text + 2 * _dp(6), _dp(TITLE_H))
-        measure(self.album, text, _dp(ALBUM_H))
-        measure(self.seekBar, full - 2 * _dp(TIME_WIDTH + 4), _dp(SEEK_H))
-        measure(self.timeView, _dp(TIME_WIDTH), _dp(18))
-        measure(self.durationView, _dp(TIME_WIDTH), _dp(18))
-        for button in (self.like, self.add, self.lyricsButton, self.queueButton, self.moreButton, self.speedButton,
-                       self.repeatButton, self.shuffleButton, self.volume, self.equalizer, self.remote_button):
-            measure(button, _dp(BUTTON), _dp(BUTTON))
+        self.style.measure_page(measure)
         slot = pane // len(self.tabs)
         for tab in self.tabs:
             measure(tab, slot, _dp(PANEL_H))
+        for label in self.labels:
+            measure(label, slot - _dp(2), _dp(14))
         measure(self.divider, pane, max(1, _dp(1) // 2))
-        measure(self.lyricsView, self.lyricsView.getMeasuredWidth(), self.lyricsView.getMeasuredHeight() + _dp(LYRICS_SHIFT))
         measure(self.indicator, slot, _dp(2))
         if getattr(self, "swipes", None) is not None:
             self.swipes.measure(measure)
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
+        under = getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
         for _, stack in self.stacks():
             if stack is not None:
-                measure(stack.root, pane, self.panel_top)
+                # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
+                # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player)
+                measure(stack.root, pane, max(self.panel_top + _dp(PANEL_H), lay.getMeasuredHeight()) if under else self.panel_top)
         if self.queue_screen is not None:
             measure(self.queue_screen.root, pane, self.panel_top)
 
@@ -904,85 +955,53 @@ class Player:
         self.mornye.open_link_remote(saved)
 
     def step(self):
-        pane = self.plugin.layout_fields.int(self.layout, "paneWidth")
-        # the row is laid out for seven buttons (heart, plus, lyrics, a free place, speed, repeat, shuffle), so
-        # the spacing stays the one it had with the queue button, which is a tab now
-        return min(_dp(STEP), (pane - 2 * _dp(MARGIN) - _dp(BUTTON)) // 6)
+        return self.style.step()
 
     def place_mode_buttons(self):
-        f = self.plugin.layout_fields
-        left = f.int(self.layout, "paneLeft") + _dp(MARGIN)
-        top = f.int(self.layout, "toolbarTop")
-        size = _dp(BUTTON)
-        x = left + 2 * self.step()
-        self.lyricsButton.layout(x, top, x + size, top + size)
-        self.lyrics_slot = (x, top)
-        # the queue is the first tab of the bottom panel now
-        self.queueButton.layout(0, 0, 0, 0)
+        self.style.place_mode_buttons()
 
     def place(self):
         f = self.plugin.layout_fields
         lay = self.layout
-        left = f.int(lay, "paneLeft") + _dp(MARGIN)
-        right = f.int(lay, "paneLeft") + f.int(lay, "paneWidth") - _dp(MARGIN)
-        title_top = f.int(lay, "titleTop")
-        toolbar_top = f.int(lay, "toolbarTop")
-        line_center = f.int(lay, "lineCenter")
-        times_top = f.int(lay, "timesTop")
-        transport_top = f.int(lay, "transportTop")
-        size = _dp(BUTTON)
 
         def put(view, x, y):
             view.layout(x, y, x + view.getMeasuredWidth(), y + view.getMeasuredHeight())
 
-        inset = _dp(BUTTON)
-        put(self.titleView, left + inset, title_top)
-        put(self.artistView, left + inset - _dp(6), title_top + _dp(ARTIST_OFFSET))
-        put(self.album, left + inset, title_top + _dp(ALBUM_OFFSET))
-        put(self.moreButton, *self.more_spot())
-
-        step = self.step()
-        # the player's own heart adds to the Telegram profile; here that is a line in the plus's menu
-        # the top right corner, level with the arrow that closes the player
-        put(self.remote_button, right - size, f.int(lay, "contentTop") + (_dp(HEADER_H) - size) // 2)
-        self.profileButton.layout(0, 0, 0, 0)
-        put(self.like, left, toolbar_top)
-        put(self.add, left + step, toolbar_top)
-        self.place_mode_buttons()
-        put(self.speedButton, right - size - 2 * step, toolbar_top)
-        put(self.repeatButton, right - size - step, toolbar_top)
-        put(self.shuffleButton, right - size, toolbar_top)
-
-        put(self.timeView, left, times_top)
-        put(self.durationView, right - _dp(TIME_WIDTH), times_top)
-        put(self.seekBar, left + _dp(TIME_WIDTH + 4), line_center - _dp(SEEK_LINE))
-
-        center_y = transport_top + (self.controlsView.getMeasuredHeight() - size) // 2
-        put(self.volume, left, center_y)
-        put(self.equalizer, right - size, center_y)
-        put(self.controlsView, left + size + _dp(8), transport_top)
-
+        self.style.place_page(put)
         pane_left = f.int(lay, "paneLeft")
         slot = f.int(lay, "paneWidth") // len(self.tabs)
         put(self.divider, pane_left, self.panel_top)
+        # on glass the tab bar has an edge of its own
+        self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
         self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
                                self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
+        lift = _dp(8) if self.style.tab_labels else 0  # the icons make room for their names under them
         for index, tab in enumerate(self.tabs):
-            put(tab, pane_left + index * slot, self.panel_top)
+            put(tab, pane_left + index * slot, self.panel_top - lift)
+        for index, label in enumerate(self.labels):
+            label.setVisibility(0 if self.style.tab_labels else 8)
+            put(label, pane_left + index * slot + _dp(1), self.panel_top + _dp(PANEL_H) - _dp(17))
         if getattr(self, "badge", None) is not None and self.badge.getVisibility() == 0:
             spec = jclass("android.view.View$MeasureSpec")
             self.badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
             width = max(_dp(16), self.badge.getMeasuredWidth())
             self.badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
             center = pane_left + PANEL_MORNYE * slot + slot // 2
-            put(self.badge, center + _dp(4), self.panel_top + _dp(PANEL_H) // 2 - _dp(18))
+            put(self.badge, center + _dp(4), self.panel_top + _dp(PANEL_H) // 2 - _dp(18) - lift)
         self.place_indicator()
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
         if getattr(self, "quality", None) is not None:
-            self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"), title_top)
+            self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
+                               f.int(lay, "titleTop"))
+            pill = self.quality.view
+            if not self.style.centered and pill is not None and self.quality.where() != 2:
+                put(pill, self.style.edges()[0], pill.getTop())  # over a title at the start, the pill starts there too
         for _, stack in self.stacks():
             if stack is not None:
                 put(stack.root, pane_left, 0)
+        if self.backdrop is not None:
+            self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
+                                      [self.divider] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None)])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)
