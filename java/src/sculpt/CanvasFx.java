@@ -42,7 +42,7 @@ public final class CanvasFx {
     }
 
     /**
-     * background: the player's SpotifyCanvasBackground. amount: 0..1, how far the blur has come in.
+     * background: the player's CanvasBackground (SpotifyCanvasBackground before 13.2). amount: 0..1, how far the blur has come in.
      * radius: the blur radius in pixels. scrimColor: drawn over the blur at dim (0..1) times amount.
      * Returns false when there was no frame to draw.
      */
@@ -159,7 +159,11 @@ public final class CanvasFx {
         try {
             if (sheetCanvas == null) {
                 Class<?> type = sheet.getClass();
-                sheetCanvas = field(type, "spotifyCanvas");
+                try {
+                    sheetCanvas = field(type, "canvasBackground"); // exteraGram 13.2+
+                } catch (NoSuchFieldException e) {
+                    sheetCanvas = field(type, "spotifyCanvas"); // 13.1 (AyuGram 13.1.1)
+                }
                 sheetProgress = field(type, "canvasProgress");
                 sheetMode = field(type, "modeProgress");
                 coverRadius = field(cover.getClass(), "radius");

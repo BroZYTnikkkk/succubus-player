@@ -220,7 +220,7 @@ class RhythmVisibleHook(_Hook):
 
 
 class CanvasBackgroundHook(_Hook):
-    """SpotifyCanvasBackground.draw: with the video set inside the cover (canvas_place), the player draws no video
+    """CanvasBackground.draw (SpotifyCanvasBackground before 13.2): with the video set inside the cover (canvas_place), the player draws no video
     behind itself; CoverDrawHook draws the same frames in the cover's square."""
 
     def before_hooked_method(self, param):

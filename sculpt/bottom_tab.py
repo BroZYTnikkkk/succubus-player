@@ -85,12 +85,29 @@ def add(plugin, activity):
 
 
 def remove():
+    """The bar (an AnimatedLinearLayout) keeps a hidden tab's place in its own animator until the tab has been
+    hidden through setViewVisible; a tab pulled out at once leaves a blank, dead slot. So: hidden now, out later."""
     for tab in _state["tabs"]:
         try:
             tab.setOnClickListener(None)
+            tab.setTag(TAG + "_gone")  # not ours any more: add() may put a new tab in before this one is out
             parent = tab.getParent()
-            if parent is not None:
-                parent.removeView(tab)
+            if parent is None:
+                continue
+            try:
+                parent.setViewVisible(tab, False, False)
+            except Exception:
+                pass
+
+            def pull(tab=tab):
+                try:
+                    holder = tab.getParent()
+                    if holder is not None:
+                        holder.removeView(tab)
+                except Exception:
+                    pass
+
+            run_on_ui_thread(pull, 450)
         except Exception:
             pass
     _state["tabs"] = []

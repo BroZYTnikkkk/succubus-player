@@ -245,16 +245,7 @@ class ExtScreen(Screen):
         view = jclass("android.widget.Switch")(owner.context)
         view.setChecked(bool(checked))
         view.setContentDescription(description)
-        States = jclass("android.content.res.ColorStateList")
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-
-        def colors(checked, unchecked):
-            states = jarray(jarray(jint))([[16842912], []])  # android.R.attr.state_checked, then any other
-            return States(states, jarray(jint)([checked, unchecked]))
-
-        view.setThumbTintList(colors(owner.color("accent"), owner.color("icon")))
-        view.setTrackTintList(colors(ColorUtils.setAlphaComponent(owner.color("accent"), 110),
-                                     ColorUtils.setAlphaComponent(owner.color("icon"), 70)))
+        tint_switch(view, owner)
         listener = Checked(lambda on: self.guarded(action, on))
         view.setOnCheckedChangeListener(listener)
         self.switches.append((view, listener))
@@ -714,3 +705,18 @@ class ExtensionScreen(ExtScreen):
         if self.pending:
             self.save_now()
         super().dispose()
+
+
+def tint_switch(view, owner):
+    """The player's colors on an android.widget.Switch: the app theme's own colors differ between client versions
+    (13.2 left them grey), so every switch of the plugin sets them itself."""
+    States = jclass("android.content.res.ColorStateList")
+    ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+
+    def colors(checked, unchecked):
+        states = jarray(jarray(jint))([[16842912], []])  # android.R.attr.state_checked, then any other
+        return States(states, jarray(jint)([checked, unchecked]))
+
+    view.setThumbTintList(colors(owner.color("accent"), owner.color("icon")))
+    view.setTrackTintList(colors(ColorUtils.setAlphaComponent(owner.color("accent"), 110),
+                                 ColorUtils.setAlphaComponent(owner.color("icon"), 70)))

@@ -7,8 +7,8 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 
 from .i18n import tr
-from .common import CONFIG, SETTINGS_SHEET, SHEET, advanced, VIS_COLORS, VIS_STYLES, _dp
-from .ext_ui import ExtScreen
+from .common import CANVAS_CHANGED, CONFIG, SETTINGS_SHEET, SHEET, advanced, VIS_COLORS, VIS_STYLES, _dp
+from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
@@ -144,6 +144,7 @@ class SettingsRoot(Screen):
         switch = jclass("android.widget.Switch")(owner.context)
         switch.setChecked(bool(value))
         switch.setContentDescription(title)
+        tint_switch(switch, owner)
         from .ext_ui import Checked
         listener = Checked(lambda on: self.guarded(changed, bool(on)))
         switch.setOnCheckedChangeListener(listener)
@@ -176,6 +177,7 @@ class SettingsRoot(Screen):
         switch = jclass("android.widget.Switch")(owner.context)
         switch.setChecked(bool(advanced(self.plugin)))
         switch.setContentDescription(tr("Расширенный режим"))
+        tint_switch(switch, owner)
         from .ext_ui import Checked
         listener = Checked(lambda on: self.guarded(self.plugin.set_setting, "advanced_mode", bool(on)))
         switch.setOnCheckedChangeListener(listener)
@@ -228,7 +230,15 @@ class LookScreen(ExtScreen):
         if self.options is None:
             self.options = sheet_options(self.plugin, self.owner.player.sheet)
         wanted, delegate = self.options
-        wanted.getMethod(event).invoke(delegate)
+        names = (event,) if isinstance(event, str) else event  # a tuple: renamed between client versions, newest first
+        for name in names:
+            try:
+                method = wanted.getMethod(name)
+            except Exception:
+                continue
+            method.invoke(delegate)
+            return
+        raise RuntimeError("no %s in the player's settings delegate" % "/".join(names))
 
     def native(self, getter, setter, title, hint, event):
         config = jclass(CONFIG)
@@ -275,7 +285,7 @@ class LookScreen(ExtScreen):
                 jclass(SPOTIFY_AUTH).login(self.owner.context, SpotifyLogin(self.spotify_answered))
                 return
             config.setPlayerSpotifyCanvas(bool(on))
-            self.notify("onSpotifyCanvasChanged")
+            self.notify(CANVAS_CHANGED)
 
         switch = self.switch(bool(config.getPlayerSpotifyCanvas()) and logged, changed, "Spotify Canvas")
         self.item_row(self.body, "Spotify Canvas", tr("Короткие видео вместо обложки. Нужен вход в Spotify."), trailing=switch)
@@ -287,7 +297,7 @@ class LookScreen(ExtScreen):
             return
         if ok:
             jclass(CONFIG).setPlayerSpotifyCanvas(True)
-            self.notify("onSpotifyCanvasChanged")
+            self.notify(CANVAS_CHANGED)
         else:
             self.say(tr("Не получилось войти в Spotify. Попробуй ещё раз."))
         self.guarded(self.show)
@@ -304,7 +314,7 @@ class LookScreen(ExtScreen):
     def spotify_left(self):
         jclass(SPOTIFY_REPO).logout()
         jclass(CONFIG).setPlayerSpotifyCanvas(False)
-        self.notify("onSpotifyCanvasChanged")
+        self.notify(CANVAS_CHANGED)
         self.show()
 
     def show(self):

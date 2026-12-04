@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.58.0"
+VERSION = "0.58.3"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -25,6 +25,15 @@ CONFIG = "com.exteragram.messenger.ExteraConfig"
 SETTINGS_SHEET = "com.exteragram.messenger.player.ui.PlayerSettingsSheet"
 RHYTHM_TAP = "com.exteragram.messenger.player.rhythm.RhythmTap"
 RHYTHM_ANALYZER = "com.exteragram.messenger.player.rhythm.RhythmAnalyzer"
+
+# Names that differ between client versions, newest first. 13.2 (exteraGram 13.2.2) renamed the Canvas background
+# when it added Yandex Canvas; 13.1 (AyuGram 13.1.1, the older exteraGram) still has the Spotify-only names.
+CANVAS_BACKGROUNDS = ("com.exteragram.messenger.player.ui.CanvasBackground",
+                      "com.exteragram.messenger.player.ui.SpotifyCanvasBackground")
+CANVAS_FIELDS = ("canvasBackground", "spotifyCanvas")  # MusicPlayerSheet's field holding that background
+CANVAS_CHANGED = ("onCanvasChanged", "onSpotifyCanvasChanged")  # PlayerSettingsSheet.Delegate
+SLIDER_HELPERS = ("com.exteragram.messenger.utils.ui.material.MaterialSliderUiHelper",
+                  "com.exteragram.messenger.utils.ui.MaterialSliderUiHelper")
 
 RADIUS_LABELS = [tr("Нет"), "8 dp", "16 dp", "28 dp"]
 RADIUS_VALUES = [0.0, 8.0, 16.0, 28.0]
@@ -226,6 +235,17 @@ def _java_class(name):
     return jclass("java.lang.Class").forName(name, True, _ctx().getClassLoader())
 
 
+def first_class(names):
+    """The first of names (newest client first) that this client has; ClassNotFoundException when none."""
+    error = None
+    for name in names:
+        try:
+            return _java_class(name)
+        except Exception as e:
+            error = e
+    raise error
+
+
 PLUGIN_ID = "succubus_player"
 OLD_PLUGIN_ID = "sculpt_player"  # the id before the rename to Succubus Player (0.56)
 DEX_ASSET = "sculpt.dex"
@@ -344,6 +364,21 @@ class Fields:
 
     def get(self, obj, name):
         return self.field(name).get(obj)
+
+    def pick(self, names):
+        """The first of names this class declares (a field renamed between client versions), cached by the tuple."""
+        found = self.cache.get(names)
+        if found is None:
+            for name in names:
+                try:
+                    self.field(name)
+                except Exception:
+                    continue
+                found = self.cache[names] = name
+                break
+            else:
+                raise ValueError("none of %s in %s" % (", ".join(names), self.cls.getName()))
+        return found
 
     def int(self, obj, name):
         return self.field(name).getInt(obj)

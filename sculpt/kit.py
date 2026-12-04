@@ -5,7 +5,7 @@ two or three parts drawn like Mornye's bottom bar. Colors come from the player (
 
 from java import dynamic_proxy, jarray, jclass, jfloat
 
-from .common import _dp, _log
+from .common import SLIDER_HELPERS, _dp, _log, first_class
 
 _proxies = {}
 
@@ -99,7 +99,7 @@ def slider_row(screen, container, title, low, high, step, value, label, done, li
 
     slider = None
     try:
-        Helper = jclass("com.exteragram.messenger.utils.ui.MaterialSliderUiHelper")
+        Helper = jclass(first_class(SLIDER_HELPERS).getName())  # moved to utils.ui.material in 13.2
         slider = Helper.create(owner.context)
         Helper.applyContinuousStyle(slider)
         Helper.applyColors(slider, owner.color("accent"), _track(owner))

@@ -10,7 +10,7 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider
 
 from .i18n import tr
-from .common import CHECKS, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
+from .common import CANVAS_BACKGROUNDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
 from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
@@ -133,8 +133,11 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
             self.install(cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
             self.install(cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
-            self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.player.ui.SpotifyCanvasBackground"),
-                                                "draw", CanvasBackgroundHook(self, "canvasBackground")))
+            try:
+                self.remember(self.hook_all_methods(first_class(CANVAS_BACKGROUNDS), "draw",
+                                                    CanvasBackgroundHook(self, "canvasBackground")))
+            except Exception as e:
+                _log("canvas background hook: %s" % e)  # only "Canvas in the cover" needs it
             self.install(cover, "setCover", (_java_class(MESSAGE_OBJECT), b, i), CoverSwapHook(self, "coverSetCover"))
             self.install(cover, "dispatchTouchEvent", (_java_class("android.view.MotionEvent"),), CoverTouchHook(self, "coverTouch"))
             self.install(config, "getNewPlayerStyle", (), NewPlayerHook(self, "getNewPlayerStyle"))
@@ -176,8 +179,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(lyrics_view, "setState", (i, _java_class("java.lang.CharSequence"), _java_class("java.lang.CharSequence"),
                                                    _java_class("java.lang.CharSequence")), LyricsStateHook(self, "setState"))
             self.install(lyrics_view, "setPosition", (JLong.TYPE, b), LyricsPositionHook(self, "lyricsPosition"))
-            self.install(lyrics_view, "setLyrics", (_java_class("com.exteragram.messenger.player.lyrics.Lyrics"), _java_class("java.lang.CharSequence")),
-                         LyricsSetHook(self, "setLyrics"))
+            # (Lyrics, CharSequence) in 13.1, (Lyrics, CharSequence, int subtitle) in 13.2: every overload
+            self.remember(self.hook_all_methods(lyrics_view, "setLyrics", profiler.wrap_hook("setLyrics", LyricsSetHook(self, "setLyrics"))))
             self.install(_java_class("com.exteragram.messenger.player.lyrics.LyricsRepository"), "requestLrclib",
                          (_java_class("com.exteragram.messenger.player.TrackQuery"),), LyricsHook(self, "requestLrclib"))
             self.register_entries()
