@@ -82,6 +82,9 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_photo_settings", "msg_settings"), tr("Вид плеера"), owner.open_look)
         self.nav_row(player, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
         self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
+        self.switch_row(player, tr("Мини-плеер"),
+                        tr("Полоса над нижней панелью во вкладках: что играет, пауза и следующая; нажатие открывает плеер."),
+                        self.plugin.get_setting("mini_player", True), self.mini_changed)
         self.section_title(player, tr("Где открывать плеер"))
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
@@ -107,6 +110,13 @@ class SettingsRoot(Screen):
         label.setText(text)
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
+
+    def mini_changed(self, on):
+        self.plugin.set_setting("mini_player", bool(on))
+        player = self.owner.player
+        if player.mini is not None:
+            player.mini.tab_changed(player.active_tab)
+        player.layout.requestLayout()
 
     def entry_changed(self, key, on):
         self.plugin.set_setting(key, bool(on))

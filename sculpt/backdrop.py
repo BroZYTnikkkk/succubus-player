@@ -195,6 +195,7 @@ class Backdrop:
         sculpt_method("sculpt.Glass", "front").invoke(None, TAB_GLASS, jarray(View)([v for v in panel if v is not None]))
         underlay = sculpt_method("sculpt.Glass", "underlay")
         room = max(_dp(PANEL_H), self.player.layout.getHeight() - self.player.panel_top)  # the bar and the navigation bar
+        room += self.player.mini_room()  # and the mini player over the bar
         for root in roots:
             underlay.invoke(None, root, JInteger(room))
         return True

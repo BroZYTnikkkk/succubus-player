@@ -20,6 +20,7 @@ from .queue_ui import QueueScreen
 from .mornye_ui import MornyeView, SearchView
 from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
+from .mini_player import MiniPlayer, room as mini_room
 
 
 CURRENT_SONG = object()  # add_playlist_item: not a song from a list, but the one that plays
@@ -74,6 +75,7 @@ class Player:
         self.queue_screen = None
         self.menu_runs = []
         self.backdrop = None
+        self.mini = None  # the strip over the tab bar while another tab is open (mini_player.py)
         from .styles import make_style
         self.style = make_style(self)  # the design: where the page's views go (styles.py)
         self.labels = []  # names under the tab bar's icons, for the designs that show them
@@ -214,6 +216,8 @@ class Player:
             self.badge_listener = lambda: self.update_badge()
             extensions.listeners.append(self.badge_listener)
         self.moreButton.bringToFront()
+        self.mini = MiniPlayer(self)
+        self.mini.build(context)
         if self.backdrop is not None:
             self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
 
@@ -223,6 +227,9 @@ class Player:
         badge = getattr(self, "badge", None)
         if badge is not None:
             views = views + [badge]
+        mini = getattr(getattr(self, "mini", None), "root", None)
+        if mini is not None:
+            views = views + [mini]
         holder = getattr(getattr(self, "backdrop", None), "holder", None)
         return views + [holder] if holder is not None else views  # the glass under the tabs stays with them
 
@@ -298,6 +305,9 @@ class Player:
                 root.animate().cancel()
                 root.setAlpha(1.0)
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
+        if self.mini is not None:
+            self.mini.tab_changed(index)
+            self.mini.raise_up()
         self.paint_tabs(colors)
         self.place_indicator()
         if getattr(self, "backdrop", None) is not None:
@@ -708,6 +718,9 @@ class Player:
             self.gestures.dispose()
         self.gestures = None
         self.menu_runs = []
+        if getattr(self, "mini", None) is not None:
+            self.mini.dispose()
+            self.mini = None
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.dispose()
             self.backdrop = None
@@ -782,7 +795,8 @@ class Player:
         if hidden == self.panel_hidden or self.divider is None:
             return
         self.panel_hidden = hidden
-        for view in self.tabs + self.labels + [self.divider, self.indicator]:
+        extra = [self.mini.root] if self.mini is not None and self.mini.root is not None else []
+        for view in self.tabs + self.labels + [self.divider, self.indicator] + extra:
             view.setAlpha(0.0 if hidden else 1.0)
             view.setEnabled(not hidden)
 
@@ -820,6 +834,8 @@ class Player:
         self.volume.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.equalizer.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_tabs(colors)
+        if self.mini is not None:
+            self.mini.colors(colors)
         if self.queue_visible():
             self.queue_screen.set_colors(colors)
         if self.like is not None:
@@ -915,13 +931,21 @@ class Player:
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
         under = getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
+        mini = self.mini_room()
+        if self.mini is not None:
+            self.mini.measure(measure, pane)
         for _, stack in self.stacks():
             if stack is not None:
                 # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
-                # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player)
-                measure(stack.root, pane, max(self.panel_top + _dp(PANEL_H), lay.getMeasuredHeight()) if under else self.panel_top)
+                # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player);
+                # otherwise it stops above the mini player
+                measure(stack.root, pane, max(self.panel_top + _dp(PANEL_H), lay.getMeasuredHeight()) if under else self.panel_top - mini)
         if self.queue_screen is not None:
-            measure(self.queue_screen.root, pane, self.panel_top)
+            measure(self.queue_screen.root, pane, self.panel_top - mini)
+
+    def mini_room(self):
+        """The room the tabs' screens leave for the mini player above the tab bar, in px (0 with it switched off)."""
+        return mini_room() if self.mini is not None and self.mini.enabled() else 0
 
     def open_song_menu(self):
         """True when the song's menu opened in place of the player's own."""
@@ -1000,8 +1024,11 @@ class Player:
         for _, stack in self.stacks():
             if stack is not None:
                 put(stack.root, pane_left, 0)
+        if self.mini is not None:
+            self.mini.place(put, pane_left, self.panel_top)
         if self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
-                                      [self.divider] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None)])
+                                      [self.divider] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None),
+                                       getattr(self.mini, "root", None)])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)
