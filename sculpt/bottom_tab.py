@@ -49,6 +49,8 @@ def add(plugin, activity):
     tabs_view = _field(activity, "tabsView")
     if tabs_view is None or _ours(tabs_view) is not None:
         return
+    if _adopt(plugin, tabs_view):
+        return
     context = activity.getContext() or _ctx()
     Tab = jclass(TAB)
     animation = jclass(TAB + "$TabAnimation").SETTINGS
@@ -84,30 +86,42 @@ def add(plugin, activity):
     _log("bottom tab added")
 
 
+def _adopt(plugin, tabs_view):
+    """A tab the plugin's last load left (hot reload): taken over instead of a new one. A new tab put in while the
+    old one is still being hidden leaves the bar with a blank slot where ours should be."""
+    for i in range(tabs_view.getChildCount()):
+        tab = tabs_view.getChildAt(i)
+        if tab is None or tab.getTag() != TAG + "_gone":
+            continue
+        tab.setTag(TAG)  # the old load's pull() sees this and leaves it in
+        listener = OnClickListener(lambda view: run_on_ui_thread(plugin.open_from_menu))
+        _state["listeners"].append(listener)
+        tab.setOnClickListener(listener)
+        try:
+            tabs_view.setViewVisible(tab, True, False)
+        except Exception:
+            tab.setVisibility(0)
+        _state["tabs"].append(tab)
+        _log("bottom tab taken over")
+        return True
+    return False
+
+
 def remove():
-    """The bar (an AnimatedLinearLayout) keeps a hidden tab's place in its own animator until the tab has been
-    hidden through setViewVisible; a tab pulled out at once leaves a blank, dead slot. So: hidden now, out later."""
+    """The tab is hidden, never taken out. The bar (an AnimatedLinearLayout) animates its tabs through a ListAnimator
+    that keeps an entry for a tab being hidden; a tab pulled out of the bar while that runs leaves its slot blank, and
+    a tab put in after it may never show. A hidden tab takes no room; the next load takes it over (_adopt)."""
     for tab in _state["tabs"]:
         try:
             tab.setOnClickListener(None)
-            tab.setTag(TAG + "_gone")  # not ours any more: add() may put a new tab in before this one is out
+            tab.setTag(TAG + "_gone")
             parent = tab.getParent()
             if parent is None:
                 continue
             try:
                 parent.setViewVisible(tab, False, False)
             except Exception:
-                pass
-
-            def pull(tab=tab):
-                try:
-                    holder = tab.getParent()
-                    if holder is not None:
-                        holder.removeView(tab)
-                except Exception:
-                    pass
-
-            run_on_ui_thread(pull, 450)
+                tab.setVisibility(8)
         except Exception:
             pass
     _state["tabs"] = []

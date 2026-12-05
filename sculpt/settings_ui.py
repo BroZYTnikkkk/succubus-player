@@ -30,6 +30,36 @@ class SpotifyLogin(dynamic_proxy(jclass(SPOTIFY_AUTH + "$Callback"))):
             run_on_ui_thread(lambda: action(bool(ok)))
 
 
+CANVAS_SOURCES = (
+    {"name": "Spotify Canvas", "repository": "SpotifyCanvasRepository", "getter": "getPlayerSpotifyCanvas",
+     "setter": "setPlayerSpotifyCanvas", "hint": tr("Короткие видео вместо обложки. Нужен вход в Spotify."),
+     "logout": tr("Выйти из Spotify"), "failed": tr("Не получилось войти в Spotify. Попробуй ещё раз.")},
+    {"name": tr("Яндекс Музыка Canvas"), "repository": "YandexCanvasRepository", "getter": "getPlayerYandexCanvas",
+     "setter": "setPlayerYandexCanvas", "hint": tr("Видео вместо обложки из Яндекс Музыки. Нужен вход в Яндекс."),
+     "logout": tr("Выйти из Яндекса"), "failed": tr("Не получилось войти в Яндекс. Попробуй ещё раз.")},
+)
+
+_login_proxies = {}
+
+
+def login_callback(interface, action):
+    """An object of interface (onResult(boolean)) that calls action(ok) on the UI thread. The proxy class is made
+    on first use: the interface exists only in some clients."""
+    proxy = _login_proxies.get(interface)
+    if proxy is None:
+        class Login(dynamic_proxy(jclass(interface))):
+            def __init__(self, act):
+                super().__init__()
+                self.act = act
+
+            def onResult(self, ok):
+                act, self.act = self.act, None
+                if act is not None:
+                    run_on_ui_thread(lambda: act(bool(ok)))
+        proxy = _login_proxies[interface] = Login
+    return proxy(action)
+
+
 def sheet_options(plugin, sheet):
     """(the interface, an object of it): the sheet's own answers to a changed setting (MusicPlayerSheet's anonymous
     PlayerSettingsSheet.Delegate), found by what it implements, since an anonymous class's number can change."""
@@ -83,9 +113,7 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
         self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
         self.nav_row(player, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
-        self.switch_row(player, tr("Мини-плеер"),
-                        tr("Полоса над нижней панелью во вкладках: что играет, пауза и следующая; нажатие открывает плеер."),
-                        self.plugin.get_setting("mini_player", True), self.mini_changed)
+        self.nav_row(player, ("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini)
         self.section_title(player, tr("Где открывать плеер"))
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
@@ -111,13 +139,6 @@ class SettingsRoot(Screen):
         label.setText(text)
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
-
-    def mini_changed(self, on):
-        self.plugin.set_setting("mini_player", bool(on))
-        player = self.owner.player
-        if player.mini is not None:
-            player.mini.tab_changed(player.active_tab)
-        player.layout.requestLayout()
 
     def entry_changed(self, key, on):
         self.plugin.set_setting(key, bool(on))
@@ -273,47 +294,73 @@ class LookScreen(ExtScreen):
         self.show()
 
     def spotify(self):
-        repository = jclass(SPOTIFY_REPO)
-        if not repository.isSupported():
+        """The Canvas video's sources: Spotify, and from exteraGram 13.2 Yandex Music too. 13.2 asks
+        CanvasRepository whether Canvas works at all; 13.1 (AyuGram) asked SpotifyCanvasRepository."""
+        motion = "com.exteragram.messenger.player.motion."
+        try:
+            supported = jclass(motion + "CanvasRepository").isSupported()
+        except Exception:
+            try:
+                supported = jclass(SPOTIFY_REPO).isSupported()
+            except Exception:
+                supported = False
+        if not supported:
             return
+        self.section(self.body, "Canvas")
+        for source in CANVAS_SOURCES:
+            try:
+                repository = jclass(motion + source["repository"])
+                getattr(jclass(CONFIG), source["getter"])
+            except Exception:
+                continue  # this client has no such source
+            self.canvas_source(source, repository)
+
+    def canvas_source(self, source, repository):
         config = jclass(CONFIG)
         logged = bool(repository.isLoggedIn())
-        self.section(self.body, "Spotify Canvas")
+        name = source["name"]
 
         def changed(on):
             if on and not repository.isLoggedIn():
-                jclass(SPOTIFY_AUTH).login(self.owner.context, SpotifyLogin(self.spotify_answered))
+                self.canvas_login(source)
                 return
-            config.setPlayerSpotifyCanvas(bool(on))
+            getattr(config, source["setter"])(bool(on))
             self.notify(CANVAS_CHANGED)
 
-        switch = self.switch(bool(config.getPlayerSpotifyCanvas()) and logged, changed, "Spotify Canvas")
-        self.item_row(self.body, "Spotify Canvas", tr("Короткие видео вместо обложки. Нужен вход в Spotify."), trailing=switch)
+        switch = self.switch(bool(getattr(config, source["getter"])()) and logged, changed, name)
+        self.item_row(self.body, name, source["hint"], trailing=switch)
         if logged:
-            self.item_row(self.body, tr("Выйти из Spotify"), None, self.spotify_logout)
+            self.item_row(self.body, source["logout"], None, lambda: self.canvas_logout(source))
 
-    def spotify_answered(self, ok):
-        if not self.alive:
-            return
-        if ok:
-            jclass(CONFIG).setPlayerSpotifyCanvas(True)
-            self.notify(CANVAS_CHANGED)
+    def canvas_login(self, source):
+        def answered(ok):
+            if not self.alive:
+                return
+            if ok:
+                getattr(jclass(CONFIG), source["setter"])(True)
+                self.notify(CANVAS_CHANGED)
+            else:
+                self.say(source["failed"])
+            self.guarded(self.show)
+
+        if source["repository"] == "SpotifyCanvasRepository":
+            jclass(SPOTIFY_AUTH).login(self.owner.context, SpotifyLogin(answered))
         else:
-            self.say(tr("Не получилось войти в Spotify. Попробуй ещё раз."))
-        self.guarded(self.show)
+            dialog = "com.exteragram.messenger.player.ui.YandexLoginDialog"
+            jclass(dialog).show(self.owner.context, None, login_callback(dialog + "$Callback", answered))
 
-    def spotify_logout(self):
+    def canvas_logout(self, source):
         from .player_taps import DialogButton
         builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Выйти из Spotify?"))
-        builder.setMessage(tr("Spotify Canvas выключится, пока ты не войдёшь снова."))
-        builder.setPositiveButton(tr("Выйти"), DialogButton(lambda: self.guarded(self.spotify_left)))
+        builder.setTitle(source["logout"] + "?")
+        builder.setMessage(tr("Canvas из этого источника выключится, пока ты не войдёшь снова."))
+        builder.setPositiveButton(tr("Выйти"), DialogButton(lambda: self.guarded(lambda: self.canvas_left(source))))
         builder.setNegativeButton(tr("Отмена"), DialogButton(None))
         builder.show()
 
-    def spotify_left(self):
-        jclass(SPOTIFY_REPO).logout()
-        jclass(CONFIG).setPlayerSpotifyCanvas(False)
+    def canvas_left(self, source):
+        jclass("com.exteragram.messenger.player.motion." + source["repository"]).logout()
+        getattr(jclass(CONFIG), source["setter"])(False)
         self.notify(CANVAS_CHANGED)
         self.show()
 
@@ -443,6 +490,43 @@ class LyricsScreen(LookScreen):
         self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху")), 0)
 
 
+class MiniScreen(LookScreen):
+    """The mini player over the other tabs: on or off, and its visualizer."""
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Мини-плеер"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK
+        self.clear_body()
+        title = tr("Мини-плеер")
+        switch = self.switch(bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
+        self.item_row(self.body, title, tr("Карточка над нижней панелью во вкладках. Нажатие открывает плеер, "
+                                           "перетаскивание вверх-вниз двигает её, свайп вбок переключает песню."),
+                      trailing=switch)
+        self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
+        if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
+            self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
+
+    def mini_changed(self, on):
+        self.plugin.set_setting("mini_player", bool(on))
+        player = self.owner.player
+        if player.mini is not None:
+            player.mini.tab_changed(player.active_tab)
+        player.layout.requestLayout()
+
+    def save(self, key, value):
+        self.plugin.set_setting(key, value)
+        mini = self.owner.player.mini
+        if mini is not None:
+            mini.viz_changed()
+
+
 class SettingsView(MornyeView):
     """The settings tab: Mornye's own screens (downloads, extensions, about) under one root with the player's."""
 
@@ -454,6 +538,9 @@ class SettingsView(MornyeView):
 
     def open_lyrics_settings(self):
         self.push(LyricsScreen(self))
+
+    def open_mini(self):
+        self.push(MiniScreen(self))
 
     def open_modules(self):
         if self.plugin.modules is None:

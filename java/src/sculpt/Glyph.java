@@ -1,0 +1,137 @@
+// Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+package sculpt;
+
+import android.content.res.Resources;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.CornerPathEffect;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.widget.ImageView;
+
+/**
+ * The plugin's own transport icons, the same in every client (exteraGram and AyuGram name and draw theirs
+ * differently, and some have none for previous / next): soft-cornered play, pause, previous and next on a 24-unit
+ * grid. Drawn white; an ImageView's color filter tints them.
+ */
+public final class Glyph extends Drawable {
+    public static final int PLAY = 0;
+    public static final int PAUSE = 1;
+    public static final int PREVIOUS = 2;
+    public static final int NEXT = 3;
+
+    private final int kind;
+    private final int size;
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private final RectF bar = new RectF();
+    private final RectF bar2 = new RectF();
+    private float corner;
+
+    private Glyph(int kind, float sizeDp, float density) {
+        this.kind = kind;
+        this.size = Math.round(sizeDp * density);
+        paint.setColor(0xffffffff);
+        paint.setStyle(Paint.Style.FILL_AND_STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    /** kind: PLAY, PAUSE, PREVIOUS or NEXT; sizeDp: the drawable's side. */
+    public static Drawable create(int kind, float sizeDp) {
+        return new Glyph(kind, sizeDp, Resources.getSystem().getDisplayMetrics().density);
+    }
+
+    /**
+     * Puts the icon into view. Python cannot take objects of this DEX's classes (Chaquopy refuses to wrap them), so
+     * the drawable never leaves Java.
+     */
+    public static void apply(ImageView view, int kind, float sizeDp) {
+        Drawable current = view.getDrawable();
+        if (current instanceof Glyph && ((Glyph) current).kind == kind) {
+            return;
+        }
+        view.setImageDrawable(create(kind, sizeDp));
+    }
+
+    @Override
+    protected void onBoundsChange(Rect bounds) {
+        float s = Math.min(bounds.width(), bounds.height()) / 24f;
+        float x = bounds.left + (bounds.width() - 24f * s) / 2f;
+        float y = bounds.top + (bounds.height() - 24f * s) / 2f;
+        corner = 1.6f * s;
+        paint.setStrokeWidth(1.2f * s);
+        paint.setPathEffect(new CornerPathEffect(corner));
+        path.reset();
+        switch (kind) {
+            case PLAY:
+                triangle(x, y, s, 7.5f, 4.5f, 20f, 12f, 7.5f, 19.5f);
+                break;
+            case PAUSE:
+                bar.set(x + 6f * s, y + 4.5f * s, x + 10.2f * s, y + 19.5f * s);
+                bar2.set(x + 13.8f * s, y + 4.5f * s, x + 18f * s, y + 19.5f * s);
+                break;
+            case PREVIOUS:
+                triangle(x, y, s, 18.5f, 5.5f, 18.5f, 18.5f, 8f, 12f);
+                bar.set(x + 5f * s, y + 5.5f * s, x + 7.6f * s, y + 18.5f * s);
+                break;
+            default:
+                triangle(x, y, s, 5.5f, 5.5f, 16f, 12f, 5.5f, 18.5f);
+                bar.set(x + 16.4f * s, y + 5.5f * s, x + 19f * s, y + 18.5f * s);
+                break;
+        }
+    }
+
+    private void triangle(float x, float y, float s, float x1, float y1, float x2, float y2, float x3, float y3) {
+        path.moveTo(x + x1 * s, y + y1 * s);
+        path.lineTo(x + x2 * s, y + y2 * s);
+        path.lineTo(x + x3 * s, y + y3 * s);
+        path.close();
+    }
+
+    @Override
+    public void draw(Canvas canvas) {
+        if (!path.isEmpty()) {
+            canvas.drawPath(path, paint);
+        }
+        if (kind != PLAY) {
+            Paint.Style style = paint.getStyle();
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawRoundRect(bar, corner, corner, paint);
+            if (kind == PAUSE) {
+                canvas.drawRoundRect(bar2, corner, corner, paint);
+            }
+            paint.setStyle(style);
+        }
+    }
+
+    @Override
+    public void setAlpha(int alpha) {
+        paint.setAlpha(alpha);
+        invalidateSelf();
+    }
+
+    @Override
+    public void setColorFilter(ColorFilter filter) {
+        paint.setColorFilter(filter);
+        invalidateSelf();
+    }
+
+    @Override
+    public int getOpacity() {
+        return PixelFormat.TRANSLUCENT;
+    }
+
+    @Override
+    public int getIntrinsicWidth() {
+        return size;
+    }
+
+    @Override
+    public int getIntrinsicHeight() {
+        return size;
+    }
+}

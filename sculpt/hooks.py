@@ -236,17 +236,17 @@ class CoverDrawHook(_Hook):
         self.method = None
 
     def before_hooked_method(self, param):
-        """Under the cover, in its own drawing: the Canvas video blurred in the cover's square ("Только за обложкой").
-        Here, not in the player's onDraw, so the square follows the cover's own springs frame by frame (pause shrink,
-        swipes) instead of catching up after them."""
+        """"Только за обложкой": the player draws the blurred video in the cover's square (DrawHook). The cover's
+        springs (pause shrink, swipes) redraw only the cover view: when they move the square, the player draws
+        again, a frame later."""
         if getattr(self.plugin, "canvas_blur_mode", 0) != 1 or self.plugin.canvas_in_cover:
             return
         player = self.plugin.player
         if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
             return
         try:
-            if player.canvas_amount() > 0.01 and player.tab_amount() < 1.0:
-                player.blur_canvas_in_cover(param.args[0])
+            if player.canvas_amount() > 0.01 and player.tab_amount() < 1.0 and player.cover_square_moved():
+                player.layout.invalidate()
         except Exception as e:
             self.fail(e)
 
@@ -303,9 +303,8 @@ class DrawHook(_Hook):
                 if blur > 0.0 and video:
                     player.blur_canvas(canvas, blur)
                 if blur_mode == 1 and video and blur < 1.0:
-                    # blurred only behind the see-through cover: drawn by the cover itself (CoverDrawHook), which
-                    # draws again on every video frame for that
-                    player.coverView.invalidate()
+                    # blurred only behind the see-through cover, over the video and under the cover view
+                    player.blur_canvas_in_cover(canvas)
                 if mark:
                     mark("draw.canvas_blur")
                 # over a Spotify Canvas video the bars stay away from the moving picture; the names a swipe brings in

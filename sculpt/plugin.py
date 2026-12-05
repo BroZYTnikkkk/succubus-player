@@ -208,9 +208,35 @@ class SculptPlayerPlugin(BasePlugin):
                                                 OpenFileHook(self, "openForView")))
         except Exception as e:
             self.report("file open hook", e)
+        self.register_file_icons()
         import threading
         # compiling a big module takes a moment: never on the UI thread, and after the player itself is up
         threading.Thread(target=self.modules.load_all, name="succubus-modules", daemon=True).start()
+
+    FILE_ICONS = ("sbm", "sflx")
+
+    def register_file_icons(self):
+        """.sbm and .sflx in chats show a module's cube instead of the plain file sheet. exteraGram 13.2+ keeps such
+        icons by extension (PluginsController.registerFileIcon, called from sculpt.ModuleIcon); older clients have no
+        such list and keep theirs."""
+        try:
+            method = sculpt_method("sculpt.ModuleIcon", "register")
+            if method is not None:
+                self.file_icons = bool(method.invoke(None, jarray(jclass("java.lang.String"))(list(self.FILE_ICONS)),
+                                                     JBoolean(True)))
+        except Exception as e:
+            self.report("file icons", e)
+
+    def unregister_file_icons(self):
+        if not getattr(self, "file_icons", False):
+            return
+        self.file_icons = False
+        try:
+            method = sculpt_method("sculpt.ModuleIcon", "register")
+            if method is not None:
+                method.invoke(None, jarray(jclass("java.lang.String"))(list(self.FILE_ICONS)), JBoolean(False))
+        except Exception:
+            pass
 
     def ask_install(self, path, name, activity):
         """A file tapped in a chat: .sbm is a player module, .sflx a Mornye extension. Asks, then installs."""
@@ -370,6 +396,7 @@ class SculptPlayerPlugin(BasePlugin):
                 self.modules.unload_all()
             except Exception:
                 pass
+        self.unregister_file_icons()
         if self.stats is not None:
             self.stats.save()
         for handle in self.hooks:

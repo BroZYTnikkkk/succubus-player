@@ -20,7 +20,7 @@ from .queue_ui import QueueScreen
 from .mornye_ui import MornyeView, SearchView
 from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
-from .mini_player import MiniPlayer, room as mini_room
+from .mini_player import MiniPlayer
 
 
 CURRENT_SONG = object()  # add_playlist_item: not a song from a list, but the one that plays
@@ -50,7 +50,7 @@ class Player:
         self.taps = None
         self.effects = None
         self.gestures = None
-        self._canvas_blur = None  # CanvasFx.blur, found when a tab first covers a Canvas video
+        self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
         self.tabs = []
@@ -216,8 +216,18 @@ class Player:
             self.badge_listener = lambda: self.update_badge()
             extensions.listeners.append(self.badge_listener)
         self.moreButton.bringToFront()
-        self.mini = MiniPlayer(self)
-        self.mini.build(context)
+        try:
+            self.mini = MiniPlayer(self)
+            self.mini.build(context)
+        except Exception as e:
+            # the player works on without it
+            self.plugin.report("mini player", e)
+            if self.mini is not None and self.mini.root is not None:
+                try:
+                    self.layout.removeView(self.mini.root)
+                except Exception:
+                    pass
+            self.mini = None
         if self.backdrop is not None:
             self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
 
@@ -429,12 +439,17 @@ class Player:
         except Exception:
             return 0.0
 
-    def blur_canvas(self, canvas, amount):
-        """The Spotify Canvas video under a tab: blurred and dimmed in Java (CanvasFx), drawn over the sharp one."""
-        method = self._canvas_blur
+    def blur_canvas(self, canvas, amount, cover=False):
+        """The Spotify Canvas video under a tab: blurred and dimmed in Java (CanvasFx), drawn over the sharp one.
+        cover: for the cover's square (its own RenderNode in CanvasFx, as both may be drawn in one frame)."""
+        name = "blurCover" if cover else "blur"
+        cache = self._canvas_blur if isinstance(self._canvas_blur, dict) else {}
+        self._canvas_blur = cache
+        method = cache.get(name)
         if method is None:
-            method = self._canvas_blur = sculpt_method("sculpt.CanvasFx", "blur")
+            method = cache[name] = sculpt_method("sculpt.CanvasFx", name)
             if method is None:
+                cache.pop(name, None)
                 return
         try:
             f = self.plugin.sheet_fields
@@ -449,46 +464,65 @@ class Player:
             self._canvas_blur = None
             self.plugin.report("blur_canvas", e)
 
-    def blur_canvas_in_cover(self, canvas):
-        """The Canvas video blurred only in the cover's square, drawn by the cover view before its covers
-        (CoverDrawHook): through the see-through cover the picture is soft, around it the video stays sharp.
+    def cover_square(self):
+        """The big cover's square in the player's terms, (left, top, right, bottom, radius), or None when a blur
+        there would not show (a solid cover, or the player's views stepped aside for a tab).
 
-        The square is the cover's own, worked out the way PlayerCoverView.onDraw does: its cover rect, scaled about
-        its center by the pause spring (pauseScale, none in compact mode) and by the swipe (to 0.86 at a page's
-        width), moved by the swipe's offset. canvas is the cover view's; the video is drawn in the player's terms."""
+        Worked out the way PlayerCoverView.onDraw does: its cover rect, scaled about its center by the pause spring
+        (pauseScale, none in compact mode) and by the swipe (to 0.86 at a page's width), moved by the swipe's offset,
+        then moved by where the cover view stands in the player."""
+        cover = self.coverView
+        if cover.getAlpha() >= 0.995 or cover.getTransitionAlpha() < 0.5:
+            return None
+        rect = cover.getCoverRect()
+        if rect is None or rect.width() <= 0:
+            return None
+        cf = self.plugin.cover_fields
+        compact = min(1.0, max(0.0, cf.float(cover, "compact")))
+        pause = cf.float(cover, "pauseScale")
+        scale = pause + (1.0 - pause) * compact
+        offset = cf.float(cover, "offset")
+        page = float(cover.getPageWidth())
+        if page > 0:
+            swipe = (1.0 - cf.float(cover, "pager")) * min(1.0, abs(offset) / page)
+            scale *= 1.0 - 0.14 * swipe
+        cx = rect.centerX() + offset + cover.getLeft() + cover.getTranslationX()
+        cy = rect.centerY() + cover.getTop() + cover.getTranslationY()
+        half_w, half_h = rect.width() * scale / 2.0, rect.height() * scale / 2.0
+        return (cx - half_w, cy - half_h, cx + half_w, cy + half_h, float(cover.getCoverRadius()) * scale)
+
+    def blur_canvas_in_cover(self, canvas):
+        """The Canvas video blurred only in the cover's square: through the see-through cover the picture is soft,
+        around it the video stays sharp.
+
+        Drawn by the player (DrawHook), over its video and under its views, not by the cover view: the cover is
+        see-through by its own view alpha, which would thin the blur out too and let the sharp video show through
+        it. CoverDrawHook asks the player to draw again when the cover's springs move the square."""
         try:
-            cover = self.coverView
-            if cover.getAlpha() >= 0.995 or cover.getTransitionAlpha() < 0.5:
-                return  # a solid cover hides it anyway; under a tab the whole video is blurred already
-            rect = cover.getCoverRect()
-            if rect is None or rect.width() <= 0:
+            square = self.cover_square()
+            self._cover_square = square
+            if square is None:
                 return
-            cf = self.plugin.cover_fields
-            compact = min(1.0, max(0.0, cf.float(cover, "compact")))
-            pause = cf.float(cover, "pauseScale")
-            scale = pause + (1.0 - pause) * compact
-            offset = cf.float(cover, "offset")
-            page = float(cover.getPageWidth())
-            if page > 0:
-                swipe = (1.0 - cf.float(cover, "pager")) * min(1.0, abs(offset) / page)
-                scale *= 1.0 - 0.14 * swipe
-            cx, cy = rect.centerX() + offset, rect.centerY()
-            half_w, half_h = rect.width() * scale / 2.0, rect.height() * scale / 2.0
+            left, top, right, bottom, radius = square
             path = getattr(self, "_cover_clip", None)
             if path is None:
                 path = self._cover_clip = jclass("android.graphics.Path")()
             path.reset()
-            box = jclass("android.graphics.RectF")(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
-            radius = float(cover.getCoverRadius()) * scale
+            box = jclass("android.graphics.RectF")(left, top, right, bottom)
             path.addRoundRect(box, radius, radius, jclass("android.graphics.Path$Direction").CW)
             canvas.save()
             canvas.clipPath(path)
-            # the video is laid out in the player's terms: undo where the cover view stands
-            canvas.translate(-float(cover.getLeft() + cover.getTranslationX()), -float(cover.getTop() + cover.getTranslationY()))
-            self.blur_canvas(canvas, 1.0)
+            self.blur_canvas(canvas, 1.0, cover=True)
             canvas.restore()
         except Exception as e:
             self.plugin.report("blur_canvas_in_cover", e)
+
+    def cover_square_moved(self):
+        """The cover is drawing itself: True when its square is no longer where the player last drew the blur."""
+        try:
+            return self.cover_square() != getattr(self, "_cover_square", None)
+        except Exception:
+            return False
 
     def canvas_amount(self):
         """How far a Spotify Canvas video has come in behind the player, 0..1 (the sheet's own canvasProgress; the
@@ -931,21 +965,16 @@ class Player:
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
         under = getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
-        mini = self.mini_room()
         if self.mini is not None:
             self.mini.measure(measure, pane)
         for _, stack in self.stacks():
             if stack is not None:
                 # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
                 # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player);
-                # otherwise it stops above the mini player
-                measure(stack.root, pane, max(self.panel_top + _dp(PANEL_H), lay.getMeasuredHeight()) if under else self.panel_top - mini)
+                # otherwise it stops at the tab bar. The mini player floats over either: it can be dragged away.
+                measure(stack.root, pane, max(self.panel_top + _dp(PANEL_H), lay.getMeasuredHeight()) if under else self.panel_top)
         if self.queue_screen is not None:
-            measure(self.queue_screen.root, pane, self.panel_top - mini)
-
-    def mini_room(self):
-        """The room the tabs' screens leave for the mini player above the tab bar, in px (0 with it switched off)."""
-        return mini_room() if self.mini is not None and self.mini.enabled() else 0
+            measure(self.queue_screen.root, pane, self.panel_top)
 
     def open_song_menu(self):
         """True when the song's menu opened in place of the player's own."""

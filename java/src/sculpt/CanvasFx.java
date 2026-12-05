@@ -27,8 +27,10 @@ public final class CanvasFx {
     private static Field thumbField;
     private static boolean broken;
 
-    private static RenderNode node;
-    private static float nodeRadius = -1f;
+    // one node per place: the whole player under a tab, and the cover's square. A node recorded twice in one frame
+    // would draw its last recording at both places.
+    private static final RenderNode[] nodes = new RenderNode[2];
+    private static final float[] nodeRadius = {-1f, -1f};
     private static final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private static final Paint scrim = new Paint();
     private static final Rect src = new Rect();
@@ -48,6 +50,17 @@ public final class CanvasFx {
      */
     public static boolean blur(Object background, Canvas canvas, RectF rect, float amount, float radius,
                                int scrimColor, float dim) {
+        return draw(0, background, canvas, rect, amount, radius, scrimColor, dim);
+    }
+
+    /** The same, for the blur in the big cover's square (its own node, drawn in the same frame as blur). */
+    public static boolean blurCover(Object background, Canvas canvas, RectF rect, float amount, float radius,
+                                    int scrimColor, float dim) {
+        return draw(1, background, canvas, rect, amount, radius, scrimColor, dim);
+    }
+
+    private static boolean draw(int which, Object background, Canvas canvas, RectF rect, float amount, float radius,
+                                int scrimColor, float dim) {
         if (amount <= 0f || rect.isEmpty() || background == null) {
             return false;
         }
@@ -67,12 +80,13 @@ public final class CanvasFx {
         canvas.save();
         canvas.clipRect(rect);
         if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()) {
+            RenderNode node = nodes[which];
             if (node == null) {
-                node = new RenderNode("sculptCanvasBlur");
+                node = nodes[which] = new RenderNode("sculptCanvasBlur" + which);
             }
             node.setPosition(0, 0, Math.round(w), Math.round(h));
-            if (nodeRadius != radius) {
-                nodeRadius = radius;
+            if (nodeRadius[which] != radius) {
+                nodeRadius[which] = radius;
                 node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
             }
             RecordingCanvas recording = node.beginRecording();
@@ -241,11 +255,13 @@ public final class CanvasFx {
     }
 
     private static void releaseBlur() {
-        if (node != null) {
-            node.discardDisplayList();
+        for (int i = 0; i < nodes.length; i++) {
+            if (nodes[i] != null) {
+                nodes[i].discardDisplayList();
+            }
+            nodes[i] = null;
+            nodeRadius[i] = -1f;
         }
-        node = null;
-        nodeRadius = -1f;
         small = null;
         smallCanvas = null;
         broken = false;

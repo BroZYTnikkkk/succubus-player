@@ -22,6 +22,7 @@ EDGE_PULL = 0.25  # how far a tab follows the finger where there is no tab beyon
 DRAGGED = ("Seek", "Slider")  # class names of what follows a finger sideways by itself
 OWN_TOUCHES = ("Seek", "Slider", "Controls", "EditText", "Switch", "CheckBox")
 OWN, STOP, DRAG = "own", "stop", "drag"
+DRAG_TAG = "succubus_drag"  # a view tagged so takes its own drags and swipes (the mini player)
 
 
 class Updates(dynamic_proxy(jclass("android.animation.ValueAnimator$AnimatorUpdateListener"))):
@@ -259,7 +260,8 @@ class TabPager:
                 continue
             name = str(child.getClass().getSimpleName())
             if ((cover is not None and child.equals(cover)) or child.canScrollHorizontally(1) or child.canScrollHorizontally(-1)
-                    or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle):
+                    or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
+                    or str(child.getTag() or "") == DRAG_TAG):
                 return DRAG
             inside = self.scan(child, x, y, group, catchers, cover, handle)
             if inside == DRAG:

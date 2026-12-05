@@ -1,46 +1,102 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
-"""The mini player: a strip over the tab bar while a tab other than the player is open. The playing song's cover,
-title and artist, pause and next, a thin progress line; a tap on the strip brings the player tab back.
+"""The mini player: a card floating over the tabs' screens while a tab other than the player is open. The playing
+song's cover, title and artist, previous / pause / next, a thin progress line, and a visualizer on top of the card or
+behind its contents (setting mini_viz).
 
-Its views are plain Android views inside one FrameLayout added to the player's layout, so Python may hold them. It
-belongs to the tab bar (Player.panel_views): a tab covering the player leaves it in place. While shown it reads the
-song and its progress twice a second; hidden, it reads nothing."""
+Touches on the card: a tap opens the player tab; dragging up or down moves the card, which sticks to its place over
+the tab bar and to the top (setting mini_offset_dp keeps where it was left); a swipe sideways switches the song, the
+contents sliding out and in with a motion blur.
+
+Its views are plain Android views, so Python may hold them; the visualizer is sculpt.MiniViz (own DEX), put in a
+plain FrameLayout and driven by static calls. It belongs to the tab bar (Player.panel_views): a tab covering the
+player leaves it in place. While shown it reads the song and its progress twice a second; hidden, it reads nothing."""
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import jclass
+from java import dynamic_proxy, jclass
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, sculpt_method
 from .music import local_path
 
-HEIGHT = 56.0  # dp, the strip itself
-GAP = 6.0  # dp between the strip and the tab bar, and at its sides
+HEIGHT = 56.0  # dp, the card itself
+GAP = 8.0  # dp between the card and the tab bar
+SIDE = 20.0  # dp from the screen's sides
 COVER = 40.0
 TICK_MS = 500
 FADE_MS = 160
+TOP_LIMIT = 72.0  # dp from the top of the player that the card may be dragged up to
+STICK = 26.0  # dp around a resting place where the card holds back while dragged
+SNAP = 72.0  # dp around a resting place where a released card goes to it
+THROW_S = 0.18  # how far a throw carries the card: its speed times this
+SWIPE_PART = 0.28  # of the card's width: a swipe further than this switches the song
+FLING_PX_S = 900.0
+BLUR_DP = 22.0  # the motion blur's strongest radius
+
+GLYPH_PLAY, GLYPH_PAUSE, GLYPH_PREVIOUS, GLYPH_NEXT = 0, 1, 2, 3  # sculpt.Glyph kinds
+VIZ_OFF, VIZ_TOP, VIZ_BACK = 0, 1, 2
+VIZ_TOP_DP = (14.0, 22.0, 32.0)  # bars over the card, by mini_viz_height
+VIZ_BACK_FILL = (0.45, 0.7, 1.0)  # bars behind the contents, as a part of the card's height
+VIZ_LABELS = (tr("Выключен"), tr("Над карточкой"), tr("На фоне карточки"))
+VIZ_HEIGHT_LABELS = (tr("Низкий"), tr("Средний"), tr("Высокий"))
 
 
-def room():
-    """How much of a tab's screen the strip covers above the tab bar, in px."""
-    return _dp(HEIGHT + GAP)
+class _Touch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+
+    def onTouch(self, view, event):
+        try:
+            return self.owner.touch(event)
+        except Exception as e:
+            self.owner.plugin.report("mini player touch", e)
+            return False
+
+
+class _Added(dynamic_proxy(jclass("android.view.ViewGroup$OnHierarchyChangeListener"))):
+    """A screen pushed into a tab's stack gets the room under its lists at once."""
+
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+
+    def onChildViewAdded(self, parent, child):
+        try:
+            self.owner.pad_tree(child, self.owner.room_now)
+        except Exception as e:
+            self.owner.plugin.report("mini player room", e)
+
+    def onChildViewRemoved(self, parent, child):
+        pass
+
+
+SCROLLERS = ("android.widget.AbsListView", "android.widget.ScrollView", "androidx.core.widget.NestedScrollView",
+             "androidx.recyclerview.widget.RecyclerView")
 
 
 class MiniPlayer:
     def __init__(self, player):
         self.player = player
         self.plugin = player.plugin
-        self.root = None
+        self.root = None  # the whole: the visualizer's room over the card, and the card
+        self.card = None
+        self.row = None  # what slides on a swipe
         self.plate = None
         self.cover = None
         self.title = None
         self.artist = None
+        self.prev = None
         self.pause = None
         self.next = None
         self.line = None
         self.line_back = None
+        self.viz_top = None  # FrameLayouts sculpt.MiniViz is put into
+        self.viz_back = None
         self.listeners = []
         self.runs = []
+        self.animators = []
         self.shown = False
         self.ticking = False
         self.disposed = False
@@ -48,9 +104,35 @@ class MiniPlayer:
         self.cover_wanted = None  # a file whose cover is being read; the next tick looks again
         self.paused = None
         self.progress = -1.0
+        self.accent = 0xffffffff
+        # where the card rests: px above its place over the tab bar, and how far up it may go
+        self.offset = float(_dp(float(self.plugin.get_setting("mini_offset_dp", 0.0) or 0.0)))
+        self.max_offset = 0.0
+        self.base_top = 0
+        self.gesture = None  # None, "tap", "drag" or "swipe" while a finger is down
+        self.down = (0.0, 0.0)
+        self.down_offset = 0.0
+        self.track = []  # (time ms, x) of the last moves, for a fling's speed
+        self.sliding = False
+        self.room_now = 0  # px the tabs' lists keep free at their ends, so their last rows scroll out from under the card
+        self.base_pads = {}  # a list's hashCode -> its own bottom padding
+        self.watched = set()  # stack roots told to report new screens (_Added)
+        self.scroller_types = None
 
     def enabled(self):
         return bool(self.plugin.get_setting("mini_player", True))
+
+    def viz_mode(self):
+        mode = int(self.plugin.get_setting("mini_viz", VIZ_BACK))
+        return mode if mode in (VIZ_OFF, VIZ_TOP, VIZ_BACK) else VIZ_BACK
+
+    def viz_height(self):
+        value = int(self.plugin.get_setting("mini_viz_height", 1))
+        return value if 0 <= value <= 2 else 1
+
+    def extra(self):
+        """The visualizer's room over the card, in px."""
+        return _dp(VIZ_TOP_DP[self.viz_height()]) if self.viz_mode() == VIZ_TOP else 0
 
     # -- views
 
@@ -63,30 +145,46 @@ class MiniPlayer:
         Linear = jclass("android.widget.LinearLayout$LayoutParams")
         TruncateAt = jclass("android.text.TextUtils$TruncateAt")
 
+        # the root takes no touch: over the card, where the visualizer stands, touches reach the screen under it
         self.root = FrameLayout(context)
-        self.root.setClipToOutline(True)
-        self.plate = jclass("android.graphics.drawable.GradientDrawable")()
-        self.root.setBackground(self.plate)
+        self.root.setClipChildren(False)
         self.root.setVisibility(8)
         self.root.setAlpha(0.0)
-        self.root.setContentDescription(tr("Открыть плеер"))
-        self.click(self.root, self.open_player)
 
-        row = LinearLayout(context)
-        row.setOrientation(0)
-        row.setGravity(16)  # center_vertical
-        row.setPadding(_dp(8), 0, _dp(4), 0)
-        self.root.addView(row, Params(-1, -1))
+        self.viz_top = FrameLayout(context)
+        self.viz_top.setPadding(_dp(14), 0, _dp(14), 0)
+        self.root.addView(self.viz_top, Params(-1, -1, 48))  # sized in measure(); gravity top
+
+        self.card = FrameLayout(context)
+        self.card.setClipToOutline(True)
+        self.plate = jclass("android.graphics.drawable.GradientDrawable")()
+        self.card.setBackground(self.plate)
+        self.card.setContentDescription(tr("Открыть плеер"))
+        self.card.setTag("succubus_drag")  # gestures.DRAG_TAG: the player's tab swipes leave it alone
+        self.card.setClickable(True)
+        self.card.setOnTouchListener(_Touch(self))
+        self.listeners.append(self.card)
+        self.root.addView(self.card, Params(-1, _dp(HEIGHT), 80))  # gravity bottom
+
+        self.viz_back = FrameLayout(context)
+        self.viz_back.setPadding(_dp(10), _dp(6), _dp(10), 0)
+        self.card.addView(self.viz_back, Params(-1, -1))
+
+        self.row = LinearLayout(context)
+        self.row.setOrientation(0)
+        self.row.setGravity(16)  # center_vertical
+        self.row.setPadding(_dp(8), 0, _dp(2), 0)
+        self.card.addView(self.row, Params(-1, -1))
 
         self.cover = jclass("org.telegram.ui.Components.BackupImageView")(context)
-        row.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
+        self.row.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
 
         texts = LinearLayout(context)
         texts.setOrientation(1)
-        texts.setPadding(_dp(10), 0, _dp(6), 0)
+        texts.setPadding(_dp(10), 0, _dp(4), 0)
         weight = Linear(0, -2)
         weight.weight = 1.0
-        row.addView(texts, weight)
+        self.row.addView(texts, weight)
         self.title = TextView(context)
         self.title.setTextSize(1, 14.0)
         self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
@@ -97,38 +195,47 @@ class MiniPlayer:
             view.setEllipsize(TruncateAt.END)
             texts.addView(view, Linear(-1, -2))
 
-        self.pause = self.button(context, row, tr("Пауза"), self.toggle_pause)
-        self.next = self.button(context, row, tr("Следующая"), self.play_next)
-        self.icon(self.next, ("player_new_next", "pip_next", "msg_seek_forward"))
+        self.prev = self.button(context, tr("Предыдущая"), lambda: self.switch(1))
+        self.glyph(self.prev, GLYPH_PREVIOUS, 20.0)
+        self.pause = self.button(context, tr("Пауза"), self.toggle_pause)
+        self.next = self.button(context, tr("Следующая"), lambda: self.switch(-1))
+        self.glyph(self.next, GLYPH_NEXT, 20.0)
 
-        # the progress: a hairline along the strip's bottom edge
+        # the progress: a hairline along the card's bottom edge
         self.line_back = View(context)
-        self.root.addView(self.line_back, Params(-1, max(1, _dp(2)), 80))  # gravity bottom
+        self.card.addView(self.line_back, Params(-1, max(1, _dp(2)), 80))
         self.line = View(context)
         self.line.setPivotX(0.0)
         self.line.setScaleX(0.0)
-        self.root.addView(self.line, Params(-1, max(1, _dp(2)), 80))
+        self.card.addView(self.line, Params(-1, max(1, _dp(2)), 80))
 
         self.player.layout.addOwnView(self.root)
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
 
-    def button(self, context, row, description, action):
+    def button(self, context, description, action):
         button = jclass("android.widget.ImageView")(context)
         button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         button.setContentDescription(description)
-        self.click(button, action)
-        size = _dp(44)
-        row.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(size, size))
-        return button
 
-    def click(self, view, action):
         def pressed(v):
             try:
                 action()
             except Exception as e:
                 self.plugin.report("mini player", e)
-        self.listeners.append(view)
-        view.setOnClickListener(OnClickListener(pressed))
+        self.listeners.append(button)
+        button.setOnClickListener(OnClickListener(pressed))
+        size = _dp(40)
+        self.row.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(size, _dp(44)))
+        return button
+
+    @staticmethod
+    def glyph(view, kind, size):
+        """The plugin's own transport icon (sculpt.Glyph), the same in every client."""
+        apply = sculpt_method("sculpt.Glyph", "apply")
+        if apply is not None:
+            apply.invoke(None, view, JInteger(kind), JFloat(float(size)))
+            return True
+        return False
 
     @staticmethod
     def icon(view, names):
@@ -150,31 +257,88 @@ class MiniPlayer:
         except Exception:
             surface = ColorUtils.blendARGB(colors.background, colors.tonal, 0.5)
         self.plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
-        self.plate.setCornerRadius(float(shaped(_dp(16))))
+        self.plate.setCornerRadius(float(shaped(_dp(18))))
         self.title.setTextColor(colors.text)
         self.artist.setTextColor(colors.textSecondary)
         Filter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for button in (self.pause, self.next):
+        for button in (self.prev, self.pause, self.next):
             button.setColorFilter(Filter(colors.icon, mode))
         self.line_back.setBackgroundColor(ColorUtils.setAlphaComponent(colors.text, 28))
         self.line.setBackgroundColor(colors.accent)
+        self.accent = int(colors.accent)
         radius = shaped(_dp(10))
         self.cover.setRoundRadius(int(radius))
         plate = jclass("android.graphics.drawable.GradientDrawable")()
         plate.setColor(ColorUtils.setAlphaComponent(colors.text, 24))
         plate.setCornerRadius(float(radius))
         self.cover.setBackground(plate)
+        self.apply_viz()
+
+    # -- the visualizer (sculpt.MiniViz)
+
+    def apply_viz(self):
+        if self.root is None:
+            return
+        mode = self.viz_mode()
+        self.viz_top.setVisibility(0 if mode == VIZ_TOP else 8)
+        self.viz_back.setVisibility(0 if mode == VIZ_BACK else 8)
+        try:
+            if mode == VIZ_OFF:
+                release = sculpt_method("sculpt.MiniViz", "release")
+                if release is not None:
+                    release.invoke(None)
+                return
+            attach = sculpt_method("sculpt.MiniViz", "attach")
+            style = sculpt_method("sculpt.MiniViz", "style")
+            if attach is None or style is None:
+                return
+            ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+            if mode == VIZ_TOP:
+                count, fill, color = 30, 1.0, ColorUtils.setAlphaComponent(self.accent, 220)
+            else:
+                count, fill, color = 34, VIZ_BACK_FILL[self.viz_height()], ColorUtils.setAlphaComponent(self.accent, 64)
+            attach.invoke(None, self.viz_top if mode == VIZ_TOP else self.viz_back)
+            style.invoke(None, JInteger(count), JFloat(float(fill)), JInteger(int(color)), JBoolean(False))
+        except Exception as e:
+            self.plugin.report("mini player visualizer", e)
+
+    def viz_changed(self):
+        """Settings changed the visualizer's place or height."""
+        self.apply_viz()
+        if self.shown:
+            self.pad_screens()
+        if self.root is not None:
+            self.player.layout.requestLayout()
+
+    @staticmethod
+    def wake_viz():
+        method = sculpt_method("sculpt.MiniViz", "wake")
+        if method is not None:
+            method.invoke(None)
 
     # -- size and place (Player.measure / Player.place)
 
     def measure(self, measure, pane):
         if self.root is not None:
-            measure(self.root, pane - 2 * _dp(GAP), _dp(HEIGHT))
+            measure(self.root, pane - 2 * _dp(SIDE), _dp(HEIGHT) + self.extra())
+            params = self.viz_top.getLayoutParams()
+            if params.height != max(1, self.extra()):
+                params.height = max(1, self.extra())
+                self.viz_top.setLayoutParams(params)
 
     def place(self, put, pane_left, panel_top):
-        if self.root is not None:
-            put(self.root, pane_left + _dp(GAP), panel_top - room())
+        if self.root is None:
+            return
+        self.base_top = panel_top - _dp(GAP) - _dp(HEIGHT) - self.extra()
+        self.max_offset = float(max(0, self.base_top + self.extra() - _dp(TOP_LIMIT)))
+        put(self.root, pane_left + _dp(SIDE), self.base_top)
+        clamped = max(0.0, min(self.offset, self.max_offset))
+        if clamped != self.offset:
+            # the room shrank (rotation, a taller tab bar): the card comes down inside it
+            self.offset = clamped
+            if self.gesture is None and self.shown:
+                self.root.setTranslationY(-clamped)
 
     # -- shown with every tab but the player
 
@@ -191,8 +355,9 @@ class MiniPlayer:
             root.setVisibility(0)
             root.bringToFront()
             self.update(force=True)
-            root.setTranslationY(float(_dp(8)))
-            root.animate().alpha(1.0).translationY(0.0).setDuration(FADE_MS).start()
+            root.setTranslationY(-self.offset + _dp(8))
+            root.animate().alpha(1.0).translationY(-self.offset).setDuration(FADE_MS).start()
+            self.wake_viz()
             if not self.ticking:
                 self.ticking = True
                 run_on_ui_thread(self.tick, TICK_MS)
@@ -201,9 +366,53 @@ class MiniPlayer:
             end = Run(lambda: root.setVisibility(8) if not self.shown else None)
             self.runs = [end]  # held until the fade ends
             root.animate().alpha(0.0).setDuration(FADE_MS).withEndAction(end).start()
+        try:
+            self.pad_screens()
+        except Exception as e:
+            self.plugin.report("mini player room", e)
+
+    # -- the room under the tabs' lists: they run on behind the card, and their ends can scroll out from under it
+
+    def pad_screens(self):
+        room = _dp(HEIGHT) + _dp(GAP) + self.extra() if self.shown else 0
+        self.room_now = room
+        for _, stack in self.player.stacks():
+            root = getattr(stack, "root", None) if stack is not None else None
+            if root is None:
+                continue
+            if root.hashCode() not in self.watched:
+                listener = _Added(self)
+                self.runs.append(listener)
+                root.setOnHierarchyChangeListener(listener)
+                self.watched.add(root.hashCode())
+            self.pad_tree(root, room)
+
+    def pad_tree(self, view, room, depth=0):
+        if view is None or depth > 9:
+            return
+        if self.scroller_types is None:
+            types = []
+            for name in SCROLLERS:
+                try:
+                    types.append(jclass(name))
+                except Exception:
+                    pass
+            self.scroller_types = tuple(types)
+        if any(isinstance(view, kind) for kind in self.scroller_types):
+            key = view.hashCode()
+            base = self.base_pads.get(key)
+            if base is None:
+                base = self.base_pads[key] = view.getPaddingBottom()
+            if view.getPaddingBottom() != base + room:
+                view.setClipToPadding(False)
+                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), base + room)
+            return  # a list's own rows are not looked into
+        if isinstance(view, jclass("android.view.ViewGroup")):
+            for i in range(view.getChildCount()):
+                self.pad_tree(view.getChildAt(i), room, depth + 1)
 
     def raise_up(self):
-        """A tab's screen was just added to the layout, over the strip: the strip goes back on top."""
+        """A tab's screen was just added to the layout, over the card: the card goes back on top."""
         if self.root is not None and self.shown:
             self.root.bringToFront()
 
@@ -218,6 +427,168 @@ class MiniPlayer:
             self.plugin.report("mini player", e)
             return
         run_on_ui_thread(self.tick, TICK_MS)
+
+    # -- touches on the card
+
+    def touch(self, event):
+        action = event.getActionMasked()
+        x, y = float(event.getRawX()), float(event.getRawY())
+        now = float(event.getEventTime())
+        if action == 0:  # down
+            self.gesture = "tap"
+            self.down = (x, y)
+            self.down_offset = self.offset
+            self.track = [(now, x, y)]
+            self.root.animate().cancel()
+            self.root.setAlpha(1.0)
+            return True
+        if self.gesture is None:
+            return False
+        dx, dy = x - self.down[0], y - self.down[1]
+        if action == 2:  # move
+            self.track = (self.track + [(now, x, y)])[-6:]
+            slop = _dp(8)
+            if self.gesture == "tap" and (abs(dx) > slop or abs(dy) > slop):
+                if self.sliding:
+                    self.gesture = None  # a song is still sliding in: this touch does nothing
+                    return True
+                self.gesture = "swipe" if abs(dx) > abs(dy) else "drag"
+                parent = self.card.getParent()
+                if parent is not None:
+                    parent.requestDisallowInterceptTouchEvent(True)
+            if self.gesture == "drag":
+                self.root.setTranslationY(-self.sticky(self.down_offset - dy))
+            elif self.gesture == "swipe":
+                self.row.setTranslationX(dx)
+                self.row.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.card.getWidth())) * 0.8))
+            return True
+        if action in (1, 3):  # up, cancel
+            gesture, self.gesture = self.gesture, None
+            if gesture == "tap" and action == 1:
+                self.open_player()
+            elif gesture == "drag":
+                self.settle(self.sticky(self.down_offset - dy), -self.speed(2) if action == 1 else 0.0)
+            elif gesture == "swipe":
+                self.release_swipe(dx, self.speed() if action == 1 else 0.0)
+            return True
+        return True
+
+    def speed(self, axis=1):
+        """The finger's speed over the last moves, px/s: axis 1 sideways, 2 down."""
+        if len(self.track) < 2:
+            return 0.0
+        first, last = self.track[0], self.track[-1]
+        return (last[axis] - first[axis]) * 1000.0 / max(1.0, last[0] - first[0])
+
+    # -- dragging: the card holds back near its resting places and goes to one when let go close to it
+
+    def stops(self):
+        return (0.0, self.max_offset)
+
+    def sticky(self, raw):
+        """Where the card shows for a finger at raw (px above its place over the tab bar)."""
+        if raw < 0.0:
+            raw = raw * 0.25  # pulled below its place: a little, with resistance
+        elif raw > self.max_offset:
+            raw = self.max_offset + (raw - self.max_offset) * 0.25
+        hold = float(_dp(STICK))
+        for stop in self.stops():
+            if abs(raw - stop) < hold:
+                return stop + (raw - stop) * 0.35
+        return raw
+
+    def settle(self, shown, speed=0.0):
+        """shown: where the card is (px up); speed: the finger's, px/s up. A throw carries the card on a little
+        (where it would come to rest), and a card coming to rest near its place over the tab bar or the top goes
+        there."""
+        target = max(0.0, min(shown, self.max_offset))
+        landing = max(0.0, min(target + speed * THROW_S, self.max_offset))
+        nearest = min(self.stops(), key=lambda stop: abs(stop - landing))
+        if abs(nearest - landing) < _dp(SNAP):
+            target = nearest
+        elif abs(speed) > FLING_PX_S:
+            target = landing
+        self.offset = target
+        self.plugin.set_setting("mini_offset_dp", round(target / max(1.0, float(_dp(1))), 1))
+        interpolator = jclass("android.view.animation.OvershootInterpolator")(1.2)
+        self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(260).start()
+
+    # -- swiping: the contents slide out with a motion blur, the song changes, the new one slides in
+
+    def release_swipe(self, dx, speed):
+        width = float(max(1, self.card.getWidth()))
+        flung = abs(speed) > FLING_PX_S and (speed > 0) == (dx > 0)
+        if abs(dx) > width * SWIPE_PART or flung:
+            self.switch(1 if dx > 0 else -1)
+        else:
+            self.slide(self.row.getTranslationX(), 0.0, 180, 0.0, None)
+            self.row.animate().alpha(1.0).setDuration(180).start()
+
+    def switch(self, direction):
+        """direction -1: the next song (the contents leave to the left), 1: the previous one (to the right)."""
+        if self.sliding:
+            return
+        width = float(max(1, self.card.getWidth()))
+        self.sliding = True
+
+        def arrived():
+            self.sliding = False
+            self.row.setAlpha(1.0)
+
+        def gone():
+            controller = self.controller()
+            if direction < 0:
+                controller.playNextMessage()
+            else:
+                controller.playPreviousMessage()
+            self.row.setAlpha(0.4)
+            self.row.animate().alpha(1.0).setDuration(240).start()
+            self.slide(-direction * width * 0.55, 0.0, 240, 1.0, arrived)
+            run_on_ui_thread(lambda: self.update(force=True), 60)
+
+        self.row.animate().alpha(0.5).setDuration(130).start()
+        self.slide(self.row.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
+
+    def slide(self, start, end, duration, blur, done):
+        """The row from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
+        from .gestures import Ends, Updates
+        Animator = jclass("android.animation.ValueAnimator")
+        from java import jarray, jfloat
+        animator = Animator.ofFloat(jarray(jfloat)([0.0, 1.0]))
+        animator.setDuration(duration)
+        animator.setInterpolator(jclass("android.view.animation.DecelerateInterpolator")(1.6))
+        sdk = jclass("android.os.Build$VERSION").SDK_INT
+        Effect = jclass("android.graphics.RenderEffect") if sdk >= 31 else None
+        tile = jclass("android.graphics.Shader$TileMode").DECAL if sdk >= 31 else None
+        row = self.row
+        strongest = float(_dp(BLUR_DP)) * blur
+
+        def step(t):
+            row.setTranslationX(start + (end - start) * t)
+            if Effect is not None and strongest > 0.0:
+                # the blur follows the speed: strongest where the move is fastest (the start, as it decelerates)
+                radius = strongest * (1.0 - t) * (1.0 - t)
+                row.setRenderEffect(Effect.createBlurEffect(radius, 0.01, tile) if radius > 0.6 else None)
+
+        def finished():
+            step(1.0)
+            if Effect is not None:
+                row.setRenderEffect(None)
+            if animator in self.animators:
+                self.animators.remove(animator)
+            if done is not None:
+                try:
+                    done()
+                except Exception as e:
+                    self.sliding = False
+                    self.plugin.report("mini player switch", e)
+
+        updates, ends = Updates(step), Ends(finished)
+        animator.addUpdateListener(updates)
+        animator.addListener(ends)
+        self.animators.append(animator)
+        self.runs.extend([updates, ends])
+        animator.start()
 
     # -- the song
 
@@ -247,9 +618,11 @@ class MiniPlayer:
             self.bind_cover(message, self.cover_wanted)
         paused = bool(self.controller().isMessagePaused())
         if force or paused != self.paused:
+            if not paused:
+                self.wake_viz()  # the bars rest while paused
             self.paused = paused
-            self.icon(self.pause, ("player_new_play", "pip_play_large", "msg_play") if paused else
-                      ("player_new_pause", "pip_pause_large", "msg_pause"))
+            if not self.glyph(self.pause, GLYPH_PLAY if paused else GLYPH_PAUSE, 24.0):
+                self.icon(self.pause, ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
             self.pause.setContentDescription(tr("Играть") if paused else tr("Пауза"))
         progress = max(0.0, min(1.0, float(message.audioProgress)))
         if force or abs(progress - self.progress) > 0.001:
@@ -311,17 +684,34 @@ class MiniPlayer:
             controller.pauseMessage(message)
         self.update()
 
-    def play_next(self):
-        self.controller().playNextMessage()
-        run_on_ui_thread(self.update, 150)
-
     def dispose(self):
         self.disposed = True
         self.shown = False
+        try:
+            for _, stack in self.player.stacks():
+                root = getattr(stack, "root", None) if stack is not None else None
+                if root is not None and root.hashCode() in self.watched:
+                    root.setOnHierarchyChangeListener(None)
+        except Exception:
+            pass
+        self.watched = set()
+        for animator in list(self.animators):
+            try:
+                animator.cancel()
+            except Exception:
+                pass
+        self.animators = []
         for view in self.listeners:
             try:
                 view.setOnClickListener(None)
+                view.setOnTouchListener(None)
             except Exception:
                 pass
         self.listeners = []
         self.runs = []
+        try:
+            method = sculpt_method("sculpt.MiniViz", "release")
+            if method is not None:
+                method.invoke(None)
+        except Exception:
+            pass
