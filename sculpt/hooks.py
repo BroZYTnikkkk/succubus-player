@@ -472,18 +472,27 @@ class LyricsRequestHook(_Hook):
             _log("lyricfy lookup: %s" % e)
 
 
-class LyricsKeyHook(_Hook):
-    """LyricsRepository.key(query, providers): with LyricFy first, its finds are cached under keys of their own."""
+class LyricsCacheHook(_Hook):
+    """MusicPlayerSheet.loadLyrics (before) and LyricsRepository.readDisk (after): the client's caches step aside for a
+    song LyricFy has not looked for yet (lyrics_more.Upgrade)."""
 
-    def __init__(self, plugin, name, upgrade):
+    def __init__(self, plugin, name, action):
         super().__init__(plugin, name)
-        self.upgrade = upgrade
+        self.action = action
+
+    def before_hooked_method(self, param):
+        if self.name == "loadLyrics":
+            try:
+                self.action(param)
+            except Exception as e:
+                _log("lyricfy cache: %s" % e)
 
     def after_hooked_method(self, param):
-        try:
-            self.upgrade.after_key(param)
-        except Exception as e:
-            _log("lyricfy key: %s" % e)
+        if self.name == "readDisk":
+            try:
+                self.action(param)
+            except Exception as e:
+                _log("lyricfy cache: %s" % e)
 
 
 class CoverTouchHook(_Hook):

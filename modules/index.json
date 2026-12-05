@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "0.27.58",
+   "version": "0.27.61",
    "description": "Синхронизированный текст песен: караоке по словам, автопоиск, анимации и эффекты, жесты, импорт .lrc. Ядро и аддоны LyricFy.",
    "authors": [
     "@mrtwentis",
@@ -20,13 +20,13 @@
     },
     {
      "name": "module.json",
-     "sha256": "2509b49a7d9752419da8f09c0efd92505e50ba597c7370d3d8f427037984734a",
-     "size": 983
+     "sha256": "2ef1c1480e10066fba5120bd6397d225260cf9e56b0c21502113a07d0ec3d97b",
+     "size": 952
     },
     {
      "name": "succubus.py",
-     "sha256": "4143aa69e206fb055d66704f78a665c85fb52bbd80e5700d1efd37fca898021a",
-     "size": 3203
+     "sha256": "d02de695c49fd8984d9ccfecfde3edd0bd526677a678d4a9cbcafe8bf6201f2b",
+     "size": 7333
     },
     {
      "name": "addons/LFY_VPS.plugin",

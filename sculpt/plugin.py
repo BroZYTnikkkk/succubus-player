@@ -21,7 +21,7 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsKeyHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -188,8 +188,10 @@ class SculptPlayerPlugin(BasePlugin):
                 repository = _java_class("com.exteragram.messenger.player.lyrics.LyricsRepository")
                 upgrade = Upgrade(self)
                 self.remember(self.hook_all_methods(repository, "request", LyricsRequestHook(self, "lyricsRequest", upgrade)))
-                self.install(repository, "key", (_java_class("com.exteragram.messenger.player.TrackQuery"),
-                                                 _java_class("java.util.ArrayList")), LyricsKeyHook(self, "lyricsKey", upgrade))
+                self.install(repository, "readDisk", (_java_class("java.lang.String"),),
+                             LyricsCacheHook(self, "readDisk", upgrade.after_read_disk))
+                self.install(_java_class("com.exteragram.messenger.player.MusicPlayerSheet"), "loadLyrics", (b,),
+                             LyricsCacheHook(self, "loadLyrics", upgrade.before_load))
             except Exception as e:
                 _log("lyrics request hook: %s" % e)  # older clients: the LyricFy lookup is simply not there
             self.register_entries()
