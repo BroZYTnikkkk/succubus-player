@@ -62,3 +62,45 @@ class (dropped); teardown removes the pane and shows the client's lines again.
 Not seen yet: the refresh after a late upgrade on a playing song, a lyrics file actually in Saved Messages.
 Not rewritten yet: AutoSync, Predict (word timings guessed for line-synced texts), Gestures, MoreVoices,
 VisualFeatures (backdrop, grain, vignette) — see docs/lyricfy-inventory/.
+
+## The add-ons (LyricFy 1.1.0)
+
+What LyricFy 0.27's add-ons did, rewritten into the module. Where it runs decides what it covers: the Python side
+changes a song LyricFy found before the player gets it; the Java side (lyricfy.Pane) works on whatever lyrics the pane
+shows.
+
+- **Predict** (`java/src/lyricfy/Predict.java`, `Pane.predict`): words for lines that only have a start. Its embedded
+  tokenizer (vowel groups, the silent e, Cyrillic й/ь/ъ, CJK one sound a character, numbers digit by digit or whole from
+  five digits) and its timing model: a block's shortest sound (P10, or the song's P15), the pause after a line
+  (`0.6 * (1 - occupancy)`), later sounds longer (`((i+1)/n)^0.5`), a 0.07 s floor, a 15 % gap between sounds, repeats
+  sung alike and laid out after a repeat that has real words. "Подсветка по слогам" also cuts real word timings into
+  syllables. Off by default, as in LyricFy. Left out: the server tokenizer and the server's syllable pack, rhyme groups
+  (an experiment in LyricFy), the back-vocal curves, the evaluator, JOIN borrowing between lines.
+- **MoreVoices** (`lyricfy_py/voices.py`, `Pane.layoutRows`, `Pane.drawLit`): "(yeah, yeah)" and "[oh]" in a timed line
+  become its backing line with their own word timings (on by default); a line that starts with the one before is its
+  backing (off); the backing line lights by its words; its brightness and size are settings; the second voice goes to
+  the other side only when it has two lines or more. Left out: centring a third voice or an ensemble, which exteraGram's
+  Lyrics does not tell apart (it knows two voices).
+- **Gestures** (`Pane.onTouchEvent` and below): a tap seeks (after 340 ms, so a double tap can still come), a double tap
+  on the current line pauses, on another line seeks and plays, off the lines plays or pauses; a tap between lines takes
+  the nearest within 48 dp; a swipe left plays the next song, right goes to the start or, in the first 3 s, the song
+  before; holding the current line (400 ms) and dragging scrubs line by line (dead zone 12 dp, up to 28 lines/s,
+  `frac^1.5`, ratchet of one line), with haptics, a pill behind the target line, every line full size and sharp, the
+  song paused while dragging and played again after. Left out: the edge strips that caught swipes on the loading and
+  error screens (the pane is not there then).
+- **VisualFeatures**: a shadow under the still text (radius setting, everywhere); in the full-screen viewer the song's
+  blurred cover (the player's own backdrop bitmap) under the lines, with black over it, a 9-stop cosine vignette and
+  grain (`Pane.drawBackdrop`). Not over the player's own screen: the pane covers only the lyrics' part of it, and an
+  overlay ending at its edges shows. Left out: LyricFy's own cover search (iTunes, Deezer, YouTube), quality profiles,
+  cover zoom and fade, depth blur of pause icons. The player has its own cover and backdrop.
+- **AutoSync** (`voices.py`): lyrics without timings stretched over the song by their letters (its "tier 0"), off by
+  default. Left out: the microphone experiments (they record the room, not the song).
+
+The pane also stopped freezing after a pause: while still it looks at the player every 200 ms (`Pane.watch`) and
+draws again when the song plays, changes or jumps.
+
+Checked on the phone (2026-12-06, exteraGram, KILLSWITCH by Au/Ra, a line-synced LRCLIB text): Predict guessed all
+41 lines and lit them word by word; a double tap on the current line paused, on empty space played and paused; the
+viewer showed the cover, vignette and grain and followed the player; scrubbing stepped to the last line with the pill
+and flat lines; the settings page shows every new section. Not seen yet: a swipe (it would change the song), the
+bracket split and AutoSync on a real song, syllable lighting.

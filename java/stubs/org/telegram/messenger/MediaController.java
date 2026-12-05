@@ -25,4 +25,18 @@ public class MediaController {
     public boolean seekToProgress(MessageObject messageObject, float progress) {
         return false;
     }
+
+    public boolean playMessage(MessageObject messageObject) {
+        return false;
+    }
+
+    public boolean pauseMessage(MessageObject messageObject) {
+        return false;
+    }
+
+    public void playNextMessage() {
+    }
+
+    public void playPreviousMessage() {
+    }
 }

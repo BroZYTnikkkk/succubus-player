@@ -16,7 +16,7 @@ import json
 import threading
 import time
 
-from .lyricfy_py import cache as cache_module, model, saved, search
+from .lyricfy_py import cache as cache_module, model, saved, search, voices
 from .lyricfy_py.text import Track
 
 JOIN = 8.0  # seconds a look-up waits for one already running for the same song
@@ -34,6 +34,9 @@ DEFAULTS = {
     "retry": True,
     "public_copy": False,
     "pane": True,
+    "brackets": True,  # MoreVoices: (bracketed) words become the line's backing vocals
+    "same_time": False,  # MoreVoices: a line starting with the one before is its backing vocals
+    "autosync": False,  # AutoSync: lyrics without timings stretched over the song
     "fx": "",  # the pane's settings, JSON list in lyricfy.Pane's order (empty: its defaults)
 }
 
@@ -77,6 +80,10 @@ def teardown():
     link = _state.pop("link", None)
     if link is not None:
         link.detach()
+    viewer = _state.pop("viewer", None)
+    if viewer is not None:
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(viewer["dialog"].dismiss)
 
 
 class Pane:
@@ -91,6 +98,8 @@ class Pane:
         "showing": ("android.view.ViewGroup",),
         "color": ("android.view.ViewGroup", "int"),
         "configure": ("float[]",),
+        "inset": ("android.view.ViewGroup", "int", "int"),
+        "describe": ("android.view.ViewGroup", "int"),
     }
 
     def __init__(self, api):
@@ -158,6 +167,11 @@ class LyricFy:
             song = self.look(track)
         if song is None or song.rank() == 0:
             return None
+        try:
+            song = voices.apply(song, bool(self.setting("brackets")), bool(self.setting("same_time")),
+                                bool(self.setting("autosync")), track.duration)
+        except Exception as e:
+            self.api.log("voices: %s" % e)
         song.title = song.title or track.title
         song.artist = song.artist or track.display_artist
         return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
@@ -315,6 +329,7 @@ class PaneLink:
         size = float(utils.dp(SYNCED_TEXT_DP if synced else PLAIN_TEXT_DP))
         self.pane().show(view, lyrics, credit, utils.bold(), size, int(self.field("textColor").getInt(view)))
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
+        follow_viewer(self.api, self.lyricfy, lyrics)
 
     def hide(self, view):
         self.pane().hide(view)
@@ -367,8 +382,14 @@ class PaneLink:
         return bool(self.pane().showing(view))
 
 
+VIEWER_TEXT_DP = SYNCED_TEXT_DP * 1.3
+WHITE = 0xFFFFFFFF - 0x100000000
+BLACK = 0xFF000000 - 0x100000000
+
+
 def open_viewer(api, lyricfy):
-    """"Свой экран": the lyrics of the player's lyrics screen, full screen over black."""
+    """"Свой экран": the lyrics of the player's lyrics screen, full screen over the song's blurred cover (LFy
+    VisualFeatures' backdrop: the pane darkens it, adds a vignette and grain). It follows the player to the next song."""
     from java import jclass
     player = api.player()
     effects = getattr(player, "effects", None) if player is not None else None
@@ -381,11 +402,48 @@ def open_viewer(api, lyricfy):
     context = view.getContext()
     Dialog = jclass("android.app.Dialog")
     dialog = Dialog(context, jclass("android.R$style").Theme_Black_NoTitleBar_Fullscreen)
-    frame = jclass("android.widget.FrameLayout")(context)
-    frame.setBackgroundColor(0xFF000000 - 0x100000000)
+    root = jclass("android.widget.FrameLayout")(context)
+    root.setBackgroundColor(BLACK)
+    cover = jclass("android.widget.ImageView")(context)
+    cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
+    root.addView(cover, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+    _state["viewer"] = {"root": root, "cover": cover, "dialog": dialog, "bitmap": None}
+    _viewer_cover(effects)
     utils = jclass("org.telegram.messenger.AndroidUtilities")
-    frame.setPadding(0, int(utils.dp(56)), 0, int(utils.dp(40)))  # clear of the status bar and the gesture bar
-    lyricfy.pane.show(frame, lyrics, "", utils.bold(), float(utils.dp(SYNCED_TEXT_DP * 1.3)),
-                                        0xFFFFFFFF - 0x100000000)
-    dialog.setContentView(frame)
+    lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
+    lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
+    dialog.setContentView(root)
     dialog.show()
+
+
+def _viewer_cover(effects):
+    viewer = _state.get("viewer")
+    if viewer is None or effects is None:
+        return
+    try:
+        effects.refresh_backdrop()
+    except Exception:
+        pass
+    bitmap = getattr(effects, "backdrop", None)
+    if bitmap is not None and bitmap is not viewer["bitmap"]:
+        viewer["bitmap"] = bitmap
+        viewer["cover"].setImageBitmap(bitmap)
+
+
+def follow_viewer(api, lyricfy, lyrics):
+    """New lyrics on the player's screen (the next song): the open viewer takes them, and the new cover a moment later."""
+    viewer = _state.get("viewer")
+    if viewer is None:
+        return
+    if not viewer["dialog"].isShowing():
+        _state.pop("viewer", None)
+        return
+    from java import jclass
+    utils = jclass("org.telegram.messenger.AndroidUtilities")
+    lyricfy.pane.show(viewer["root"], lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    player = api.player()
+    effects = getattr(player, "effects", None) if player is not None else None
+    from android_utils import run_on_ui_thread
+    for delay in (300, 1200):
+        run_on_ui_thread(lambda: _viewer_cover(effects), delay=delay)

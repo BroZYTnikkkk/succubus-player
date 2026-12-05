@@ -1,5 +1,7 @@
 """LyricFy's part of the player's lyrics settings: the search (its services and their order, the waiting, the
-server, Saved Messages, the retries, the cache) and the pane's look (lyricfy.Pane's settings)."""
+server, Saved Messages, the retries, the cache), the pane's look (lyricfy.Pane's settings), and what LyricFy's add-ons
+did: words guessed (Predict), voices (MoreVoices), gestures (Gestures), the viewer's backdrop (VisualFeatures) and
+lines stretched over a song (AutoSync)."""
 
 import json
 import threading
@@ -8,12 +10,19 @@ from . import search
 
 # lyricfy.Pane's settings, in its order (Pane.P_*), with its defaults
 FX_DEFAULTS = [0, 0, 30, 1, 350, 1, 1, 60, 0, 1500, 2.6, 0, 0, 150, 35, 60, 10, 1, 0, 40, 0, 0,
-               0.92, 0.38, 1, 4.8, 0, 1, 0.6, 0.4, 16, 1, 1, 0.45]
+               0.92, 0.38, 1, 4.8, 0, 1, 0.6, 0.4, 16, 1, 1, 0.45,
+               0, 0, 0.8,
+               0, 1, 1, 1, 400, 1, 1, 1, 0, 0.1, 1,
+               52, 0, 35, 4]
 P_BRIGHTNESS, P_ANCHOR, P_HOLD, P_CURVE, P_FADE_OUT_MS, P_WORD_FADE, P_CHAR_RAMP = 0, 1, 2, 3, 4, 5, 6
 P_SCROLL, P_SLIDE_MS, P_OFFSET, P_WHEEL = 8, 9, 11, 12
 P_SWEEP_OUT, P_SWEEP_SOFT, P_SWEEP_CURVE = 15, 18, 20
 P_INACTIVE_SCALE, P_INACTIVE_ALPHA, P_BLUR, P_BLUR_DP = 22, 23, 24, 25
-P_ALIGN, P_DUET, P_FOCUS, P_GLOW, P_TEXT_SCALE = 26, 27, 29, 31, 32
+P_ALIGN, P_DUET, P_BACKING_ALPHA, P_FOCUS, P_GLOW, P_TEXT_SCALE = 26, 27, 28, 29, 31, 32
+P_PREDICT, P_SOUNDS, P_BACKING_SCALE = 34, 35, 36
+P_DOUBLE_SEEK, P_TAP_PAUSE, P_SWIPE, P_SCRUB, P_SCRUB_HOLD_MS, P_SCRUB_SPEED = 37, 38, 39, 40, 41, 42
+P_HAPTIC, P_SCRUB_FLAT, P_PILL_OUTLINE, P_PILL_ALPHA, P_WIDE_TAP = 43, 44, 45, 46, 47
+P_VIGNETTE, P_DIM, P_GRAIN, P_SHADOW = 48, 49, 50, 51
 
 WAITS = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
 CURVES = ("Линейная", "Синус", "Плавная", "Квадрат", "Куб", "Четвёртая степень", "Круговая")
@@ -44,7 +53,47 @@ FX_TOGGLES = (
     ("Мягкие края заливки", P_SWEEP_SOFT),
     ("Размытие дальних строк", P_BLUR),
     ("Свечение спетого", P_GLOW),
-    ("Второй голос с другой стороны", P_DUET),
+)
+
+PERCENT = lambda values: [("%d%%" % round(v * 100), v) for v in values]  # noqa: E731
+# (title, note, index) toggles and (title, index, options) choices of each add-on's section
+VOICE_TOGGLES = (
+    ("Угадывать слова", "У текста только по строкам LyricFy сам раскладывает слоги по ритму строки "
+                        "(как LFy Predict). Повторы строк поются одинаково.", P_PREDICT),
+    ("Подсветка по слогам", "Слоги вместо целых слов: и у угаданных, и у настоящих таймингов.", P_SOUNDS),
+    ("Второй голос с другой стороны", "Дуэт: строки второго голоса у другого края, если у него их две и больше.",
+     P_DUET),
+)
+VOICE_CHOICES = (
+    ("Яркость бэк-вокала", P_BACKING_ALPHA, PERCENT((0.3, 0.45, 0.6, 0.8, 1.0))),
+    ("Размер бэк-вокала", P_BACKING_SCALE, PERCENT((0.7, 0.8, 0.9, 1.0))),
+)
+GESTURE_TOGGLES = (
+    ("Двойное касание текущей строки — пауза", "Двойное касание другой строки — переход и play; мимо строк — "
+                                               "play/пауза.", P_TAP_PAUSE),
+    ("К строке только двойным касанием", "Одиночное касание больше не перематывает.", P_DOUBLE_SEEK),
+    ("Касание между строками", "Берёт ближайшую строку, если она не дальше 48 dp.", P_WIDE_TAP),
+    ("Свайпы", "Влево — следующая песня; вправо — с начала, а в первые 3 секунды — предыдущая.", P_SWIPE),
+    ("Перемотка удержанием", "Удержи текущую строку и веди палец вверх или вниз: строки идут по одной, "
+                             "чем дальше палец — тем быстрее.", P_SCRUB),
+)
+SCRUB_TOGGLES = (
+    ("Отдача вибрацией", "", P_HAPTIC),
+    ("Все строки в полный размер", "Пока идёт перемотка.", P_SCRUB_FLAT),
+    ("Плашка контуром", "Вместо заливки.", P_PILL_OUTLINE),
+)
+SCRUB_CHOICES = (
+    ("Задержка удержания, мс", P_SCRUB_HOLD_MS, [(str(v), v) for v in (250, 400, 600, 800)]),
+    ("Скорость перемотки", P_SCRUB_SPEED, [("×%g" % v, v) for v in (0.5, 1.0, 1.5, 2.0, 3.0)]),
+    ("Заливка плашки", P_PILL_ALPHA, PERCENT((0.05, 0.1, 0.2, 0.3))),
+)
+LOOK_CHOICES = (
+    ("Тень под текстом", P_SHADOW, [("Нет", 0), ("Лёгкая", 2), ("Обычная", 4), ("Заметная", 6), ("Сильная", 8)]),
+)
+VIEWER_CHOICES = (
+    ("Затемнение обложки", P_DIM, [("Нет", 0), ("25%", 64), ("40%", 100), ("57%", 145), ("75%", 190)]),
+    ("Виньетка", P_VIGNETTE, [("Нет", 0), ("Слабая", 30), ("Обычная", 52), ("Сильная", 75), ("Максимум", 100)]),
+    ("Зерно", P_GRAIN, [("Нет", 0), ("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)]),
 )
 
 
@@ -110,6 +159,14 @@ def page(api, lyricfy, ui):
     files, size = lyricfy.cache.info()
     ui.action("Очистить кэш", "%d текстов, %.1f МБ. Хранятся 15 дней." % (files, size / 1048576.0), clear)
 
+    ui.section("LyricFy: текст")
+    ui.toggle("Скобки — в бэк-вокал", "«(yeah, yeah)» и «[oh]» внутри строки уходят под неё отдельной строкой "
+              "бэк-вокала, со своими таймингами.", get("brackets"), setter("brackets"))
+    ui.toggle("Строки с одним временем — бэк-вокал", "Строка, что начинается вместе с предыдущей, становится её "
+              "бэк-вокалом.", get("same_time"), setter("same_time"))
+    ui.toggle("Текст без таймингов — по длине песни", "Строки идут по песне, каждая по доле своих букв "
+              "(как LFy AutoSync). Грубо: начало и паузы не угадываются.", get("autosync"), setter("autosync"))
+
     ui.section("LyricFy: экран текста")
     ui.toggle("Эффекты LyricFy", "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента.",
               get("pane"), lambda on: (api.set("pane", bool(on)), ui.refresh()))
@@ -126,9 +183,40 @@ def page(api, lyricfy, ui):
     for title, index in FX_TOGGLES:
         ui.toggle(title, "", values[index] >= 0.5, lambda on, index=index: _set_fx(api, lyricfy, index, 1 if on else 0))
 
+    def fx_toggles(items, refresh=False):
+        for title, note, index in items:
+            def flip(on, index=index):
+                _set_fx(api, lyricfy, index, 1 if on else 0)
+                if refresh:
+                    ui.refresh()
+
+            ui.toggle(title, note, values[index] >= 0.5, flip)
+
+    def fx_choices(items):
+        for title, index, options in items:
+            ui.choice(title, [label for label, _ in options], _nearest(options, values[index]),
+                      lambda i, index=index, options=options: _set_fx(api, lyricfy, index, options[i][1]))
+
+    fx_choices(LOOK_CHOICES)
+
+    ui.section("LyricFy: слова и голоса")
+    fx_toggles(VOICE_TOGGLES)
+    fx_choices(VOICE_CHOICES)
+
+    ui.section("LyricFy: жесты")
+    fx_toggles(GESTURE_TOGGLES, refresh=True)
+    if values[P_SCRUB] >= 0.5:
+        fx_toggles(SCRUB_TOGGLES)
+        fx_choices(SCRUB_CHOICES)
+
+    ui.section("LyricFy: свой экран")
+    ui.note("Экран LyricFy на весь экран (кнопка в углу текста): обложка под строками, затемнение, виньетка и зерно.")
+    fx_choices(VIEWER_CHOICES)
+
     def reset():
         api.set("fx", "")
         lyricfy.configure_pane()
         ui.refresh()
 
-    ui.action("Сбросить эффекты", "Вернуть всё как в LyricFy по умолчанию.", reset)
+    ui.section("LyricFy: сброс")
+    ui.action("Сбросить эффекты", "Вернуть экран, голоса, жесты и фон как в LyricFy по умолчанию.", reset)
