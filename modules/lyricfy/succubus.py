@@ -51,7 +51,8 @@ def setup(api):
     lyricfy = LyricFy(api)
     _state["lyricfy"] = lyricfy
     api.provide("lyrics_source", lyricfy.find)
-    api.provide("lyrics_pane", PaneLink(api, lyricfy))
+    link = _state["link"] = PaneLink(api, lyricfy)
+    api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
     try:
         from .lyricfy_py import settings
@@ -59,12 +60,23 @@ def setup(api):
     except Exception as e:
         api.log("settings: %s" % e)
     lyricfy.configure_pane()
+    try:
+        lyricfy.pane.method("remove")  # now: teardown runs after the host forgot the module's DEX
+    except Exception as e:
+        api.log("pane: %s" % e)
+    if lyricfy.setting("saved"):
+        saved.refresh(api.log)  # the files in Saved Messages listed now, in the background, not at the first song
+    from android_utils import run_on_ui_thread
+    run_on_ui_thread(link.attach)  # a lyrics screen already open (the module loaded or updated under it)
 
 
 def teardown():
     lyricfy = _state.pop("lyricfy", None)
     if lyricfy is not None:
         lyricfy.closed = True
+    link = _state.pop("link", None)
+    if link is not None:
+        link.detach()
 
 
 class Pane:
@@ -310,9 +322,46 @@ class PaneLink:
         if int(self.field("state").getInt(view)) == STATE_READY:
             scroll.setVisibility(0)
 
+    def view(self):
+        player = self.api.player()
+        effects = getattr(player, "effects", None) if player is not None else None
+        return effects.view() if effects is not None else None
+
+    def attach(self):
+        try:
+            view = self.view()
+            if view is not None:
+                self.state(view)
+        except Exception as e:
+            self.api.log("attach: %s" % e)
+
+    def detach(self):
+        """The module goes: its pane leaves the player's lyrics screen, the client's lines come back."""
+        try:
+            view = self.view()
+        except Exception:
+            view = None
+        if view is None:
+            return
+
+        def run():
+            try:
+                self.pane().remove(view)
+                if int(self.field("state").getInt(view)) == STATE_READY:
+                    self.field("scrollView").get(view).setVisibility(0)
+            except Exception as e:
+                self.api.log("detach: %s" % e)
+
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(run)
+
     def state(self, view):
+        """After LyricsView.setState: loading, not found and the rest are the client's; ready lyrics the pane has not
+        taken (the sheet opened on a song whose lyrics were already loaded) it takes now."""
         if int(self.field("state").getInt(view)) != STATE_READY:
             self.pane().hide(view)
+        elif not self.showing(view) and self.field("lyrics").get(view) is not None:
+            self.show(view)
 
     def showing(self, view):
         return bool(self.pane().showing(view))
@@ -335,6 +384,7 @@ def open_viewer(api, lyricfy):
     frame = jclass("android.widget.FrameLayout")(context)
     frame.setBackgroundColor(0xFF000000 - 0x100000000)
     utils = jclass("org.telegram.messenger.AndroidUtilities")
+    frame.setPadding(0, int(utils.dp(56)), 0, int(utils.dp(40)))  # clear of the status bar and the gesture bar
     lyricfy.pane.show(frame, lyrics, "", utils.bold(), float(utils.dp(SYNCED_TEXT_DP * 1.3)),
                                         0xFFFFFFFF - 0x100000000)
     dialog.setContentView(frame)

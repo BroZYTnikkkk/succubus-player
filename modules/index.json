@@ -15,8 +15,8 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "fbe10ef51a9555f6d33b6c1474801191de5d18461e2dccff97d30c6dca355087",
-     "size": 29268
+     "sha256": "bf4e900ce5703cc9f7058484a3badbef5032c067f84cfa500f882d487bf266fe",
+     "size": 30348
     },
     {
      "name": "module.json",
@@ -25,8 +25,8 @@
     },
     {
      "name": "succubus.py",
-     "sha256": "514ca43e519105cf89b7e8f2bde85e172481e6795e5f80d485356957ef7a6a9f",
-     "size": 13660
+     "sha256": "dfe27596ff22804e9ab8dd8531f119d9505d5059fd47bdd283df27a935a7f4fa",
+     "size": 15741
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -45,8 +45,8 @@
     },
     {
      "name": "lyricfy_py/saved.py",
-     "sha256": "d7afa9417880ccf788ee04d7eb037e12c9645216240b1dd27d3fb6d14a266263",
-     "size": 7434
+     "sha256": "202799690794a28b21ef4b1620e4444e86a7d2ea43d4921fe8e991df55215e4b",
+     "size": 8627
     },
     {
      "name": "lyricfy_py/search.py",

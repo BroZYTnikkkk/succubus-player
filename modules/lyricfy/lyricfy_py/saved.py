@@ -16,7 +16,7 @@ DOWNLOAD_TIMEOUT = 15.0
 LIST_TTL = 120.0  # the list of files is read again at most this often
 
 _EXT = re.compile(r"\.(%s)$" % "|".join(EXTENSIONS), re.IGNORECASE)
-_listed = {"at": 0.0, "files": []}
+_listed = {"at": 0.0, "files": [], "busy": False, "done": None, "seen": False}
 _lock = threading.Lock()
 
 
@@ -166,12 +166,41 @@ def _decode(data, ext):
     return data.decode("utf-8", errors="replace")
 
 
-def find(track, log=lambda text: None):
-    """The song's lyrics from a file in Saved Messages, or None."""
+def refresh(log=lambda text: None, wait=False):
+    """Reads the list of files again in the background when it is older than LIST_TTL. wait: also wait for it, when
+    there is no list yet at all (the first look-up after start)."""
     with _lock:
-        if time.time() - _listed["at"] > LIST_TTL:
-            _listed["files"] = _list_files(log)
-            _listed["at"] = time.time()
+        stale = time.time() - _listed["at"] > LIST_TTL and not _listed.get("busy")
+        if stale:
+            _listed["busy"] = True
+            _listed["done"] = threading.Event()
+        done = _listed.get("done")
+
+    def work():
+        try:
+            files = _list_files(log)
+            with _lock:
+                _listed["files"], _listed["at"] = files, time.time()
+        except Exception as e:
+            log("saved messages: %s" % e)
+            with _lock:
+                _listed["at"] = time.time()  # not again at once: the next try after LIST_TTL
+        finally:
+            _listed["busy"] = False
+            _listed["done"].set()
+
+    if stale:
+        threading.Thread(target=work, name="lyricfy-saved", daemon=True).start()
+    if wait and done is not None and not _listed.get("seen"):
+        done.wait(PAGE_TIMEOUT * 2)
+
+
+def find(track, log=lambda text: None):
+    """The song's lyrics from a file in Saved Messages, or None. The list of files is read in the background
+    (refresh): a look-up waits for it only the first time."""
+    refresh(log, wait=True)
+    _listed["seen"] = True
+    with _lock:
         files = list(_listed["files"])
     best = None
     for name, date, message, document in files:

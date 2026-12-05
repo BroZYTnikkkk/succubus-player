@@ -578,12 +578,13 @@ class Player:
 
     def mode_changed(self, mode):
         """After MusicPlayerSheet.setMode: the player's own queue mode, if anything opens it, is the Queue tab; the
-        lyrics get their corner button (set before this player existed, they had none)."""
+        lyrics get their corner button and a module's pane (set before this player existed, they had neither)."""
         if mode == MODE_LYRICS and self.effects is not None:
             try:
                 view = self.effects.view()
                 if view is not None:
                     self.effects.full_button(view)
+                    self.effects.state(view)
             except Exception as e:
                 self.plugin.report("lyrics button", e)
         if self.indicator is None or mode != MODE_QUEUE:

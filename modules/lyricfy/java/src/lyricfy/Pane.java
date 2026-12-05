@@ -86,10 +86,27 @@ public final class Pane extends View {
     private static final long SAMPLE_MS = 40;
     private static final int WINDOW_BACK = 8;
     private static final int WINDOW_FORWARD = 14;
+    private static final float GLOW_DP = 10f;  // radius of the sung words' glow
+    private float clipPad;  // how far a lit line's clip reaches past its edges: the text shadow's glow, when one is used
+
+    /** The pane on host, or null. A pane left by an earlier load of the module is another class: it goes. */
+    private static Pane find(ViewGroup host) {
+        final Object tagged = host.getTag(TAG);
+        if (tagged instanceof Pane) {
+            return (Pane) tagged;
+        }
+        if (tagged instanceof android.view.View) {
+            host.removeView((android.view.View) tagged);
+        }
+        if (tagged != null) {
+            host.setTag(TAG, null);
+        }
+        return null;
+    }
 
     /** Shows lyrics over host (the client's LyricsView); the client's own lines stay below, hidden by the caller. */
     public static void show(ViewGroup host, Object lyrics, String credit, Typeface face, float textPx, int color) {
-        Pane pane = (Pane) host.getTag(TAG);
+        Pane pane = find(host);
         if (pane == null) {
             pane = new Pane(host.getContext());
             host.setTag(TAG, pane);
@@ -101,7 +118,7 @@ public final class Pane extends View {
     }
 
     public static void hide(ViewGroup host) {
-        final Pane pane = (Pane) host.getTag(TAG);
+        final Pane pane = find(host);
         if (pane != null) {
             pane.setVisibility(GONE);
             pane.clear();
@@ -109,7 +126,7 @@ public final class Pane extends View {
     }
 
     public static void remove(ViewGroup host) {
-        final Pane pane = (Pane) host.getTag(TAG);
+        final Pane pane = find(host);
         if (pane != null) {
             pane.clear();
             host.removeView(pane);
@@ -118,12 +135,12 @@ public final class Pane extends View {
     }
 
     public static boolean showing(ViewGroup host) {
-        final Pane pane = (Pane) host.getTag(TAG);
+        final Pane pane = find(host);
         return pane != null && pane.getVisibility() == VISIBLE && pane.rows.size() > 0;
     }
 
     public static void color(ViewGroup host, int color) {
-        final Pane pane = (Pane) host.getTag(TAG);
+        final Pane pane = find(host);
         if (pane != null) {
             pane.recolor(color);
         }
@@ -202,6 +219,8 @@ public final class Pane extends View {
         StaticLayout backingLayout;
         StaticLayout subLayout;
         RenderNode node;
+        RenderNode lit;    // the lit part, recorded every frame it is lit, and its blurred copy: the glow
+        RenderNode glow;
         boolean recorded;
         float height;      // unscaled
         float x;           // left edge of the layouts
@@ -274,12 +293,18 @@ public final class Pane extends View {
         LIVE.remove(this);
     }
 
-    private void clear() {
+    private void discardAll() {
         for (Row row : rows) {
-            if (row.node != null) {
-                row.node.discardDisplayList();
+            for (RenderNode node : new RenderNode[]{row.node, row.lit, row.glow}) {
+                if (node != null) {
+                    node.discardDisplayList();
+                }
             }
         }
+    }
+
+    private void clear() {
+        discardAll();
         rows.clear();
         lyrics = null;
         active = -1;
@@ -303,11 +328,7 @@ public final class Pane extends View {
     }
 
     private void rebuild() {
-        for (Row row : rows) {
-            if (row.node != null) {
-                row.node.discardDisplayList();
-            }
-        }
+        discardAll();
         rows.clear();
         laidWidth = -1;
         if (lyrics == null || lyrics.lines == null) {
@@ -662,7 +683,8 @@ public final class Pane extends View {
                 continue;
             }
             if (hardware) {
-                if (!row.recorded) {
+                // the renderer may drop a node's display list (the sheet hidden, memory trimmed): record it again
+                if (!row.recorded || !row.node.hasDisplayList()) {
                     record(row);
                 }
                 final RenderNode node = row.node;
@@ -890,21 +912,61 @@ public final class Pane extends View {
         }
         final Layout layout = row.layout;
         final TextPaint lit = layout.getPaint();
+        // the glow is a blurred copy of what is lit, so it takes the shape of the lit letters; a text shadow would be
+        // cut by the clips into a box
+        final boolean nodes = on(P_GLOW) && Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated();
+        final int pad = nodes ? (int) Math.ceil(GLOW_DP * 2 * density) : 0;
         canvas.save();
         canvas.translate(0, top);
         canvas.scale(row.scale, row.scale, row.x + row.pivot, 0);
         canvas.translate(row.x, 0);
-        if (on(P_GLOW)) {
-            lit.setShadowLayer(10 * density, 0, 0, withAlpha(color, 0.55f * row.v));
+        Canvas target = canvas;
+        RecordingCanvas recording = null;
+        if (nodes) {
+            if (row.lit == null) {
+                row.lit = new RenderNode("lyricfy-lit");
+                row.glow = new RenderNode("lyricfy-glow");
+                final float radius = GLOW_DP * density * 0.7f;
+                row.glow.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL));
+            }
+            row.lit.setPosition(0, 0, layout.getWidth() + 2 * pad, layout.getHeight() + 2 * pad);
+            recording = row.lit.beginRecording();
+            recording.translate(pad, pad);
+            target = recording;
+            clipPad = 0f;
+        } else {
+            if (on(P_GLOW)) {
+                lit.setShadowLayer(GLOW_DP * density, 0, 0, withAlpha(color, 0.55f * row.v));
+            }
+            clipPad = on(P_GLOW) ? GLOW_DP * 1.5f * density : 0f;
         }
-        if (s(P_BRIGHTNESS) == 1) {
-            drawSweep(canvas, row, layout, lit, p);
-        } else if (on(P_WORD_FADE) && row.wordStart != null) {
-            drawWords(canvas, row, layout, lit, p);
+        try {
+            if (s(P_BRIGHTNESS) == 1) {
+                drawSweep(target, row, layout, lit, p);
+            } else if (on(P_WORD_FADE) && row.wordStart != null) {
+                drawWords(target, row, layout, lit, p);
+            }
+        } finally {
+            if (recording != null) {
+                row.lit.endRecording();
+            }
+            lit.setShader(null);
+            lit.clearShadowLayer();
+            lit.setColor(color);
         }
-        lit.setShader(null);
-        lit.clearShadowLayer();
-        lit.setColor(color);
+        if (nodes) {
+            row.glow.setPosition(0, 0, layout.getWidth() + 2 * pad, layout.getHeight() + 2 * pad);
+            final RecordingCanvas glow = row.glow.beginRecording();
+            try {
+                glow.drawRenderNode(row.lit);
+            } finally {
+                row.glow.endRecording();
+            }
+            row.glow.setAlpha(0.8f);
+            canvas.translate(-pad, -pad);
+            canvas.drawRenderNode(row.glow);
+            canvas.drawRenderNode(row.lit);
+        }
         canvas.restore();
     }
 
@@ -946,10 +1008,21 @@ public final class Pane extends View {
         lit.setColor(withAlpha(color, v));
         forEachSegment(layout, from, to, (line, left, right) -> {
             canvas.save();
-            canvas.clipRect(left, layout.getLineTop(line), right, layout.getLineBottom(line));
+            clipLine(canvas, layout, line, left, right);
             layout.draw(canvas);
             canvas.restore();
         });
+    }
+
+    /** A lit part of one line of the layout. Where it reaches the line's own edge it reaches past it by the glow, so
+     *  the glow is not cut into a box; inside the line (the sweep's front, a wrapped line's neighbour) it is exact. */
+    private void clipLine(Canvas canvas, Layout layout, int line, float left, float right) {
+        final float pad = clipPad;
+        final float top = line == 0 ? layout.getLineTop(line) - pad : layout.getLineTop(line);
+        final float bottom = line == layout.getLineCount() - 1 ? layout.getLineBottom(line) + pad : layout.getLineBottom(line);
+        final float l = left <= layout.getLineLeft(line) + 0.5f ? left - pad : left;
+        final float r = right >= layout.getLineRight(line) - 0.5f ? right + pad : right;
+        canvas.clipRect(l, top, r, bottom);
     }
 
     private void drawRamp(Canvas canvas, Layout layout, TextPaint lit, int a, int b, double t, double window, double p, float v) {
@@ -983,7 +1056,7 @@ public final class Pane extends View {
             }
             lit.setShader(new LinearGradient(rtl ? right : left, 0, rtl ? left : right, 0, colors, stops, Shader.TileMode.CLAMP));
             canvas.save();
-            canvas.clipRect(left, layout.getLineTop(line), right, layout.getLineBottom(line));
+            clipLine(canvas, layout, line, left, right);
             layout.draw(canvas);
             canvas.restore();
             lit.setShader(null);
@@ -1053,7 +1126,7 @@ public final class Pane extends View {
                 lit.setShader(null);
             }
             canvas.save();
-            canvas.clipRect(clipLeft, layout.getLineTop(line), clipRight, layout.getLineBottom(line));
+            clipLine(canvas, layout, line, clipLeft, clipRight);
             layout.draw(canvas);
             canvas.restore();
         }

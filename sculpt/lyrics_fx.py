@@ -16,6 +16,7 @@ from .common import MEDIA_CONTROLLER, Fields, _dp, _log, sculpt_method
 from .music import local_path
 
 LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
+STATE_READY = 3  # LyricsView.STATE_READY
 FROM_FILE = 0  # Lyrics.source: read from the song's own tags
 SCRIM = 0.36  # how dark the backdrop gets, so words read on a light cover
 ALIGN_LABELS = (tr("Слева"), tr("По центру"), tr("Справа"))
@@ -33,6 +34,7 @@ class LyricsEffects:
         self.density = float(player.context.getResources().getDisplayMetrics().density)
         self.clock = jclass("android.os.SystemClock")
         self.save_button = None
+        self.pane_tried = 0  # hashCode of the lyrics the pane was last offered from position()
         self.full = None  # the corner button that opens LyricFy's full-screen viewer
 
     def view(self):
@@ -54,9 +56,18 @@ class LyricsEffects:
     def position(self, view):
         """After every LyricsView.setPosition: the blur moves only when the current line or the scrolling changed."""
         pane = self.pane()
-        if pane is not None and pane.showing(view):
-            return  # the module's pane draws the lines; the client's are hidden under it
         lyrics = self.fields.get(view, "lyrics")
+        if pane is not None:
+            if pane.showing(view):
+                return  # the module's pane draws the lines; the client's are hidden under it
+            # lyrics set before this object existed (the sheet opened on a song whose lyrics were loaded) never went
+            # through lyrics_set: the pane takes them here, once per lyrics
+            key = lyrics.hashCode() if lyrics is not None else 0
+            if key and key != self.pane_tried and self.fields.int(view, "state") == STATE_READY:
+                self.pane_tried = key
+                pane.show(view)
+                if pane.showing(view):
+                    return
         user_scrolls = self.fields.field("userScrollUntil").getLong(view) > self.clock.elapsedRealtime()
         # by reflection: Lyrics also has a static synced(), and on a Java object Python finds the method, always true
         blur = lyrics is not None and self.lyrics_fields.bool(lyrics, "synced") and not user_scrolls
@@ -74,6 +85,7 @@ class LyricsEffects:
         self.align(view)
         pane = self.pane()
         if pane is not None:
+            self.pane_tried = 0
             pane.show(view)  # before the corner button, which stays above it
         self.offer_save(view)
         self.full_button(view)

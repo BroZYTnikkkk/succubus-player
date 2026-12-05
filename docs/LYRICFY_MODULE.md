@@ -47,12 +47,18 @@ Java objects through JNI. Inside a Telegram client nothing per-frame may be Pyth
 - The entry may import its own package: the module folder is put on sys.path under succubus_mod_<id>.
 - Api.settings(builder): the module's page in Settings -> Модули.
 
-## State (2026-12-05, Succubus 0.61.0, LyricFy 1.0.0)
+## State (2026-12-06, Succubus 0.61.0, LyricFy 1.0.0)
 
-Done and run on the PC: text.py, model.py (round trip through its own TTML), cache.py, search.py (LRCLIB, lrc.red,
-KuGou, NetEase, Genius answer; Unison had no text for the test song; the LyricFy server did not answer), the race
-with its late upgrade into the cache. Written, not run yet (needs the phone): saved.py, the Pane over LyricsView
-(sculpt/lyrics_fx.py calls the module's lyrics_pane), the settings page (sculpt/settings_ui.py ModulePage), the
-player's refresh after a late upgrade (lyrics_more.Upgrade.refresh), the full-screen viewer.
+Run on the PC: text.py, model.py (round trip through its own TTML), cache.py, search.py, the race with its late
+upgrade into the cache.
+Run on the phone (exteraGram 13.2.2): the module loads with its DEX; the Pane over LyricsView (on a new song, on a
+sheet opened over lyrics already loaded, while paused, after the module is reloaded under an open sheet); the cache
+of LyricFy 0.27 read as it is; a fresh look-up (lrc.red by words in 5.3 s, then the LyricFy server as a late
+upgrade); Saved Messages listed (in the background since); the settings page (choices, the sweep's own rows); the
+full-screen viewer. 1.15 % janky frames over 15 s of playback with the pane (LyricFy 0.27: 98 %).
+Fixed on the phone: rows whose display list the renderer dropped were never drawn again; the glow was cut into a box
+by the lit text's clips (now a blurred copy of the lit part); a pane of an earlier load of the module is another
+class (dropped); teardown removes the pane and shows the client's lines again.
+Not seen yet: the refresh after a late upgrade on a playing song, a lyrics file actually in Saved Messages.
 Not rewritten yet: AutoSync, Predict (word timings guessed for line-synced texts), Gestures, MoreVoices,
 VisualFeatures (backdrop, grain, vignette) — see docs/lyricfy-inventory/.
