@@ -480,9 +480,13 @@ class LyricsScreen(LookScreen):
 
     def show(self):
         self.clear_body()
-        self.choice("lyrics_engine", tr("Экран текста"), (tr("Родной экран плеера"), "LyricFy"), 1)
-        if int(self.plugin.get_setting("lyrics_engine", 1)) == 1 and (self.plugin.modules is None or self.plugin.modules.get("lyrics_viewer") is None):
-            self.note(self.body, tr("Модуль LyricFy не установлен или выключен: пока открывается родной экран. Поставить — Настройки → Модули."))
+        self.choice("lyricfy_mode", "LyricFy", (tr("Не использовать"), tr("В плеере"), tr("Свой экран")), 1)
+        if self.plugin.modules is None or self.plugin.modules.get("lyrics_source") is None:
+            self.note(self.body, tr("Модуль LyricFy не установлен или выключен. Поставить — Настройки → Модули."))
+        else:
+            self.note(self.body, tr("«В плеере»: когда плеер не нашёл текст по словам, его ищет LyricFy (кэш, .lrc в Избранном, "
+                                    "свой поиск), а показывает родной экран. Полноэкранный LyricFy — кнопка в углу экрана текста. "
+                                    "«Свой экран»: кнопка текста сразу открывает LyricFy."))
         self.native("getLyricsOnline", "setLyricsOnline", tr("Автоматический поиск текста"),
                     tr("Если в файле нет текста, он ищется сам: сначала в расширениях с текстами, затем на LRCLIB и lrcmux."), "onLyricsOnlineChanged")
         self.lyrics_progress()

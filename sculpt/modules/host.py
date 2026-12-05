@@ -9,6 +9,8 @@ its sha256) or from a .sbm file sent in a chat (a zip of the same folder). See M
 module.json:
     id, name, version, description, authors, min_player (optional),
     plugins: [.plugin files run through compat.py, in order]  (optional)
+    debug: [those of plugins that only help the module's authors debug it]  (optional): skipped unless
+        Settings -> Modules -> "Отладочные аддоны" is on. They can watch every frame of the app.
     entry: a .py file with setup(api) and optionally teardown()  (optional)
 
 Modules run with the plugin's own rights: installing one from a chat asks first."""
@@ -29,6 +31,7 @@ BRANCH = "main"
 RAW = "https://raw.githubusercontent.com/%s/%s/" % (REPO, BRANCH)
 INDEX_URL = RAW + "modules/index.json"
 MAX_FILE = 32 * 1024 * 1024
+DEBUG_HINTS = ("diagnostics",)  # file names of debug add-ons in modules made before the manifest's "debug" list
 ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
 
 
@@ -124,6 +127,7 @@ class Loaded:
         self.plugins = []  # (id, instance) of the .plugin files, in load order
         self.api = None
         self.entry = None
+        self.skipped = []  # debug add-ons left out (is_debug)
         self.error = None
 
 
@@ -184,6 +188,15 @@ class ModuleHost:
 
     # -- loading
 
+    @staticmethod
+    def is_debug(manifest, name):
+        if name in (manifest.get("debug") or []):
+            return True
+        return any(hint in os.path.basename(name).lower() for hint in DEBUG_HINTS)
+
+    def debug_on(self):
+        return bool(self.plugin.get_setting("modules_debug", False))
+
     def load_all(self):
         for manifest in self.installed():
             if self.enabled(manifest["id"]):
@@ -202,6 +215,9 @@ class ModuleHost:
             try:
                 _check_manifest(manifest)
                 for index, name in enumerate(manifest.get("plugins") or []):
+                    if self.is_debug(manifest, name) and not self.debug_on():
+                        record.skipped.append(name)
+                        continue
                     path = os.path.join(folder, _safe_name(name))
                     _, instance, plugin_id = run_plugin_file(self, path, "succubus_mod_%s_%d" % (module_id, index))
                     instance.module_id = module_id

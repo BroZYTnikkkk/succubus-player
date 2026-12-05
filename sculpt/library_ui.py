@@ -366,12 +366,16 @@ class Screen:
             outer.addView(row, LinearLayout(-1, -2))
             column.setPadding(_dp(20), _dp(2), _dp(20), _dp(8))
             outer.addView(column, LinearLayout(-1, -2))
+            if large:
+                outer.setTag("succubus_field")  # the tab's title and its close button: the mini player stays off it
             return outer
         place = LinearLayout(0, -2, 1.0)
         place.setMarginStart(_dp(8))
         row.addView(column, place)
         if trailing is not None:
             row.addView(trailing, owner.params(40, 40))
+        if large:
+            row.setTag("succubus_field")  # the tab's title and its close button: the mini player stays off it
         return row
 
     def set_subtitle(self, text):
@@ -484,6 +488,7 @@ class Screen:
         label_at.setMarginStart(_dp(12 if look.field_h >= 44 else 8))
         pill.addView(label, label_at)
         pill.setContentDescription(text)
+        pill.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over it
         self.click(pill, action)
         place = Params(-1, _dp(look.field_h))
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))

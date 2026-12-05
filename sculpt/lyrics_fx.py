@@ -33,6 +33,7 @@ class LyricsEffects:
         self.density = float(player.context.getResources().getDisplayMetrics().density)
         self.clock = jclass("android.os.SystemClock")
         self.save_button = None
+        self.full = None  # the corner button that opens LyricFy's full-screen viewer
 
     def view(self):
         return self.plugin.sheet_fields.get(self.player.sheet, "lyricsView")
@@ -58,6 +59,7 @@ class LyricsEffects:
         self.last = None
         self.align(view)
         self.offer_save(view)
+        self.full_button(view)
 
     def align(self, view=None):
         align = sculpt_method("sculpt.LyricsFx", "align")
@@ -81,9 +83,50 @@ class LyricsEffects:
 
     def dispose(self):
         """The listener holds this object and through it the player: it goes with the sheet."""
+        if self.full is not None:
+            self.full.setOnClickListener(None)
+            self.full = None
         if self.save_button is not None:
             self.save_button.setOnClickListener(None)
             self.save_button = None
+
+    # -- LyricFy's full-screen viewer
+
+    def full_button(self, view):
+        """A round button in the lyrics' top corner that opens LyricFy full screen, while the module is on and the
+        player's own screen shows the lyrics (Settings -> Lyrics -> LyricFy: В плеере)."""
+        from .lyrics_more import mode, MODE_PLAYER
+        modules = self.plugin.modules
+        wanted = modules is not None and modules.get("lyrics_viewer") is not None and mode(self.plugin) == MODE_PLAYER
+        if self.full is not None and self.full.getParent() is None:
+            self.full = None
+        if not wanted:
+            if self.full is not None:
+                self.full.setVisibility(8)
+            return
+        color = self.fields.int(view, "secondaryColor")
+        if self.full is None:
+            button = jclass("android.widget.ImageView")(self.player.context)
+            button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            button.setContentDescription(tr("Открыть текст в LyricFy на весь экран"))
+            sculpt_method("sculpt.Glyph", "apply").invoke(None, button, JInteger(4), JFloat(20.0))
+            button.setOnClickListener(OnClickListener(lambda _: self.open_full()))
+            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(40), _dp(40), 8388661)  # top | end
+            place.setMargins(0, _dp(4), _dp(12), 0)
+            view.addView(button, place)
+            self.full = button
+        plate = jclass("android.graphics.drawable.GradientDrawable")()
+        plate.setShape(1)
+        plate.setColor((color & 0x00ffffff) | 0x22000000)
+        self.full.setBackground(plate)
+        self.full.setColorFilter(color)
+        self.full.setVisibility(0)
+        self.full.bringToFront()
+
+    def open_full(self):
+        viewer = self.plugin.modules.get("lyrics_viewer") if self.plugin.modules is not None else None
+        if viewer is not None:
+            viewer()
 
     # -- keeping a text found online
 

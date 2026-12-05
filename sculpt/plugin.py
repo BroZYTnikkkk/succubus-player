@@ -21,7 +21,7 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsKeyHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -183,6 +183,15 @@ class SculptPlayerPlugin(BasePlugin):
             self.remember(self.hook_all_methods(lyrics_view, "setLyrics", profiler.wrap_hook("setLyrics", LyricsSetHook(self, "setLyrics"))))
             self.install(_java_class("com.exteragram.messenger.player.lyrics.LyricsRepository"), "requestLrclib",
                          (_java_class("com.exteragram.messenger.player.TrackQuery"),), LyricsHook(self, "requestLrclib"))
+            try:
+                from .lyrics_more import Upgrade
+                repository = _java_class("com.exteragram.messenger.player.lyrics.LyricsRepository")
+                upgrade = Upgrade(self)
+                self.remember(self.hook_all_methods(repository, "request", LyricsRequestHook(self, "lyricsRequest", upgrade)))
+                self.install(repository, "key", (_java_class("com.exteragram.messenger.player.TrackQuery"),
+                                                 _java_class("java.util.ArrayList")), LyricsKeyHook(self, "lyricsKey", upgrade))
+            except Exception as e:
+                _log("lyrics request hook: %s" % e)  # older clients: the LyricFy lookup is simply not there
             self.register_entries()
             self.read_canvas_place()
             self.start_modules()
@@ -295,8 +304,9 @@ class SculptPlayerPlugin(BasePlugin):
             self.report("install dialog", e)
 
     def open_lyrics_module(self):
-        """The lyrics button with "Экран текста: LyricFy": True when a module's viewer opened instead of the player's."""
-        if int(self.get_setting("lyrics_engine", 1)) != 1 or self.modules is None:
+        """The lyrics button with "LyricFy: свой экран": True when the module's viewer opened instead of the player's."""
+        from .lyrics_more import mode, MODE_VIEWER
+        if mode(self) != MODE_VIEWER or self.modules is None:
             return False
         viewer = self.modules.get("lyrics_viewer")
         if viewer is None:

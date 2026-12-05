@@ -391,6 +391,14 @@ class LyricsStateHook(_Hook):
         except Exception as e:
             self.fail(e)
 
+    def after_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is not None and player.effects is not None:
+                player.effects.full_button(param.thisObject)  # also over "not found": LyricFy may have it
+        except Exception as e:
+            self.fail(e)
+
 
 class LinkSourceHook(_Hook):
     """VideoPlayer.preparePlayer: a song from the computer starts from its empty marker file, and plays from the network."""
@@ -441,6 +449,41 @@ class LyricsHook(_Hook):
                 param.setResult(found)
         except Exception as e:
             _log("lyrics from extensions: %s" % e)
+
+
+class LyricsRequestHook(_Hook):
+    """LyricsRepository.request, on exteraGram's lyrics thread: LyricFy looks first, the client's search after it
+    only when LyricFy has nothing timed (lyrics_more.Upgrade)."""
+
+    def __init__(self, plugin, name, upgrade):
+        super().__init__(plugin, name)
+        self.upgrade = upgrade
+
+    def before_hooked_method(self, param):
+        try:
+            self.upgrade.before_request(param)
+        except Exception as e:
+            _log("lyricfy lookup: %s" % e)
+
+    def after_hooked_method(self, param):
+        try:
+            self.upgrade.after_request(param)
+        except Exception as e:
+            _log("lyricfy lookup: %s" % e)
+
+
+class LyricsKeyHook(_Hook):
+    """LyricsRepository.key(query, providers): with LyricFy first, its finds are cached under keys of their own."""
+
+    def __init__(self, plugin, name, upgrade):
+        super().__init__(plugin, name)
+        self.upgrade = upgrade
+
+    def after_hooked_method(self, param):
+        try:
+            self.upgrade.after_key(param)
+        except Exception as e:
+            _log("lyricfy key: %s" % e)
 
 
 class CoverTouchHook(_Hook):
@@ -776,8 +819,20 @@ class ModeHook(_Hook):
 
     def before_hooked_method(self, param):
         try:
-            if int(param.args[0]) == MODE_LYRICS and self.plugin.open_lyrics_module():
-                param.setResult(None)
+            if int(param.args[0]) != MODE_LYRICS:
+                return
+            # only a tap in a player already on screen opens the module's viewer: exteraGram also restores the lyrics
+            # mode while the sheet is being built (opened from a chat), and the viewer's window then fell under it
+            player = self.plugin.player
+            sheet = param.thisObject
+            shown = (player is not None and player.sheet.equals(sheet) and sheet.isShowing()
+                     and player.layout.isAttachedToWindow() and player.layout.getWidth() > 0)
+            from .lyrics_more import mode, MODE_VIEWER
+            if mode(self.plugin) == MODE_VIEWER and self.plugin.modules is not None and self.plugin.modules.get("lyrics_viewer"):
+                if not shown:
+                    param.args[0] = JInteger(0)  # MODE_COVER: the player opens on the cover instead
+                elif self.plugin.open_lyrics_module():
+                    param.setResult(None)
         except Exception as e:
             self.fail(e)
 

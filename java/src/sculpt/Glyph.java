@@ -16,13 +16,14 @@ import android.widget.ImageView;
 /**
  * The plugin's own transport icons, the same in every client (exteraGram and AyuGram name and draw theirs
  * differently, and some have none for previous / next): soft-cornered play, pause, previous and next on a 24-unit
- * grid. Drawn white; an ImageView's color filter tints them.
+ * grid, and "full screen" (four corners). Drawn white; an ImageView's color filter tints them.
  */
 public final class Glyph extends Drawable {
     public static final int PLAY = 0;
     public static final int PAUSE = 1;
     public static final int PREVIOUS = 2;
     public static final int NEXT = 3;
+    public static final int EXPAND = 4;  // four corners pointing out: full screen
 
     private final int kind;
     private final int size;
@@ -40,7 +41,7 @@ public final class Glyph extends Drawable {
         paint.setStrokeJoin(Paint.Join.ROUND);
     }
 
-    /** kind: PLAY, PAUSE, PREVIOUS or NEXT; sizeDp: the drawable's side. */
+    /** kind: PLAY, PAUSE, PREVIOUS, NEXT or EXPAND; sizeDp: the drawable's side. */
     public static Drawable create(int kind, float sizeDp) {
         return new Glyph(kind, sizeDp, Resources.getSystem().getDisplayMetrics().density);
     }
@@ -78,11 +79,26 @@ public final class Glyph extends Drawable {
                 triangle(x, y, s, 18.5f, 5.5f, 18.5f, 18.5f, 8f, 12f);
                 bar.set(x + 5f * s, y + 5.5f * s, x + 7.6f * s, y + 18.5f * s);
                 break;
+            case EXPAND:
+                paint.setStrokeWidth(2f * s);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setPathEffect(null);
+                corner(x, y, s, 4.5f, 9.5f, 4.5f, 4.5f, 9.5f, 4.5f);
+                corner(x, y, s, 14.5f, 4.5f, 19.5f, 4.5f, 19.5f, 9.5f);
+                corner(x, y, s, 19.5f, 14.5f, 19.5f, 19.5f, 14.5f, 19.5f);
+                corner(x, y, s, 9.5f, 19.5f, 4.5f, 19.5f, 4.5f, 14.5f);
+                break;
             default:
                 triangle(x, y, s, 5.5f, 5.5f, 16f, 12f, 5.5f, 18.5f);
                 bar.set(x + 16.4f * s, y + 5.5f * s, x + 19f * s, y + 18.5f * s);
                 break;
         }
+    }
+
+    private void corner(float x, float y, float s, float x1, float y1, float x2, float y2, float x3, float y3) {
+        path.moveTo(x + x1 * s, y + y1 * s);
+        path.lineTo(x + x2 * s, y + y2 * s);
+        path.lineTo(x + x3 * s, y + y3 * s);
     }
 
     private void triangle(float x, float y, float s, float x1, float y1, float x2, float y2, float x3, float y3) {
@@ -94,6 +110,13 @@ public final class Glyph extends Drawable {
 
     @Override
     public void draw(Canvas canvas) {
+        if (kind == EXPAND) {
+            Paint.Style style = paint.getStyle();
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawPath(path, paint);
+            paint.setStyle(style);
+            return;
+        }
         if (!path.isEmpty()) {
             canvas.drawPath(path, paint);
         }

@@ -6,7 +6,10 @@ behind its contents (setting mini_viz).
 
 Touches on the card: a tap opens the player tab; dragging up or down moves the card, which sticks to its place over
 the tab bar and to the top (setting mini_offset_dp keeps where it was left); a swipe sideways switches the song, the
-contents sliding out and in with a motion blur.
+cover and the title sliding out and in with a motion blur while the buttons stay.
+
+The visualizer follows the player's own (Settings -> Visualizer): its bar count, square or rounded style and color
+mode, in the colors of the playing song's cover.
 
 Its views are plain Android views, so Python may hold them; the visualizer is sculpt.MiniViz (own DEX), put in a
 plain FrameLayout and driven by static calls. It belongs to the tab bar (Player.panel_views): a tab covering the
@@ -30,6 +33,8 @@ TOP_LIMIT = 72.0  # dp from the top of the player that the card may be dragged u
 STICK = 26.0  # dp around a resting place where the card holds back while dragged
 SNAP = 72.0  # dp around a resting place where a released card goes to it
 THROW_S = 0.18  # how far a throw carries the card: its speed times this
+FIELD_TAG = "succubus_field"  # on the tabs' search pills and titles: kept free like the input fields
+AVOID_GAP = 8.0  # dp the card keeps from a search field it was let go over
 SWIPE_PART = 0.28  # of the card's width: a swipe further than this switches the song
 FLING_PX_S = 900.0
 BLUR_DP = 22.0  # the motion blur's strongest radius
@@ -65,6 +70,8 @@ class _Added(dynamic_proxy(jclass("android.view.ViewGroup$OnHierarchyChangeListe
     def onChildViewAdded(self, parent, child):
         try:
             self.owner.pad_tree(child, self.owner.room_now)
+            if self.owner.shown:
+                run_on_ui_thread(self.owner.step_aside, 120)  # a new screen may have a search field where the card is
         except Exception as e:
             self.owner.plugin.report("mini player room", e)
 
@@ -82,7 +89,8 @@ class MiniPlayer:
         self.plugin = player.plugin
         self.root = None  # the whole: the visualizer's room over the card, and the card
         self.card = None
-        self.row = None  # what slides on a swipe
+        self.row = None  # the card's contents: the lane, then the buttons
+        self.slider = None  # cover and texts: what slides on a swipe, inside its lane
         self.plate = None
         self.cover = None
         self.title = None
@@ -107,6 +115,7 @@ class MiniPlayer:
         self.accent = 0xffffffff
         # where the card rests: px above its place over the tab bar, and how far up it may go
         self.offset = float(_dp(float(self.plugin.get_setting("mini_offset_dp", 0.0) or 0.0)))
+        self.home = self.offset  # where the user left it; offset is where it shows, stepped off a tab's search field
         self.max_offset = 0.0
         self.base_top = 0
         self.gesture = None  # None, "tap", "drag" or "swipe" while a finger is down
@@ -118,6 +127,9 @@ class MiniPlayer:
         self.base_pads = {}  # a list's hashCode -> its own bottom padding
         self.watched = set()  # stack roots told to report new screens (_Added)
         self.scroller_types = None
+        self.palette_cover = None  # hashCode of the cover bitmap the bars' colors were read from
+        self.parts = None  # the bars' layer colors, front first
+        self.fields = []  # (top, bottom) px of the open tab's input fields, read when a drag starts
 
     def enabled(self):
         return bool(self.plugin.get_setting("mini_player", True))
@@ -176,15 +188,25 @@ class MiniPlayer:
         self.row.setPadding(_dp(8), 0, _dp(2), 0)
         self.card.addView(self.row, Params(-1, -1))
 
+        # the lane clips the slider, so a song slides out under the buttons' edge and the buttons stay
+        lane = FrameLayout(context)
+        weight = Linear(0, -1)
+        weight.weight = 1.0
+        self.row.addView(lane, weight)
+        self.slider = LinearLayout(context)
+        self.slider.setOrientation(0)
+        self.slider.setGravity(16)
+        lane.addView(self.slider, Params(-1, -1))
+
         self.cover = jclass("org.telegram.ui.Components.BackupImageView")(context)
-        self.row.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
+        self.slider.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
 
         texts = LinearLayout(context)
         texts.setOrientation(1)
         texts.setPadding(_dp(10), 0, _dp(4), 0)
         weight = Linear(0, -2)
         weight.weight = 1.0
-        self.row.addView(texts, weight)
+        self.slider.addView(texts, weight)
         self.title = TextView(context)
         self.title.setTextSize(1, 14.0)
         self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
@@ -293,15 +315,52 @@ class MiniPlayer:
             style = sculpt_method("sculpt.MiniViz", "style")
             if attach is None or style is None:
                 return
-            ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+            from java import jarray, jfloat, jint
+            from .common import VIS_BARS, VIS_LAYERS, BAR_RADIUS
+            get = self.plugin.get_setting
+            density = int(get("vis_density", 1))
+            count = int(get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1])
+            color_mode = int(get("vis_color_mode", 0))
+            parts = self.parts or self.player_parts()
+            if color_mode == 2:
+                parts = (self.accent, self.accent, self.accent)
             if mode == VIZ_TOP:
-                count, fill, color = 30, 1.0, ColorUtils.setAlphaComponent(self.accent, 220)
+                fill, alpha = 1.0, 235
             else:
-                count, fill, color = 34, VIZ_BACK_FILL[self.viz_height()], ColorUtils.setAlphaComponent(self.accent, 64)
+                fill, alpha = VIZ_BACK_FILL[self.viz_height()], 72
+            params = jarray(jfloat)([float(v) for layer in VIS_LAYERS for v in layer])
             attach.invoke(None, self.viz_top if mode == VIZ_TOP else self.viz_back)
-            style.invoke(None, JInteger(count), JFloat(float(fill)), JInteger(int(color)), JBoolean(False))
+            style.invoke(None, JInteger(count), JFloat(float(fill)), jarray(jint)([int(c) for c in parts]),
+                         JInteger(color_mode), JInteger(int(get("vis_style", 0))), JInteger(alpha), JBoolean(False),
+                         params, JFloat(float(_dp(BAR_RADIUS))))
         except Exception as e:
             self.plugin.report("mini player visualizer", e)
+
+    def player_parts(self):
+        """The player's bars' colors for this song if it has them, else ones from the accent."""
+        from .visualizer import vivid_parts
+        visualizer = getattr(self.player, "visualizer", None)
+        if visualizer is not None and visualizer.parts is not None:
+            return tuple(visualizer.parts)
+        return tuple(vivid_parts([self.accent]))
+
+    def read_palette(self):
+        """The cover on the card changed: the bars take its colors, as the player's do (visualizer.cover_palette)."""
+        receiver = self.cover.getImageReceiver()
+        bitmap = receiver.getBitmap() if receiver is not None else None
+        if bitmap is None or bitmap.isRecycled() or self.viz_mode() == VIZ_OFF:
+            return
+        key = bitmap.hashCode()
+        if key == self.palette_cover:
+            return
+        self.palette_cover = key
+        from .visualizer import cover_palette, vivid_parts
+        try:
+            self.parts = tuple(vivid_parts(cover_palette(bitmap) or [self.accent]))
+        except Exception as e:
+            self.parts = None
+            self.plugin.report("mini player colors", e)
+        self.apply_viz()
 
     def viz_changed(self):
         """Settings changed the visualizer's place or height."""
@@ -321,11 +380,13 @@ class MiniPlayer:
 
     def measure(self, measure, pane):
         if self.root is not None:
-            measure(self.root, pane - 2 * _dp(SIDE), _dp(HEIGHT) + self.extra())
+            # the bars' room first: set during this measure pass, a later setLayoutParams would wait for a pass
+            # that never comes (the layout is already being laid out), and the room kept its old height
+            extra = self.extra()
             params = self.viz_top.getLayoutParams()
-            if params.height != max(1, self.extra()):
-                params.height = max(1, self.extra())
-                self.viz_top.setLayoutParams(params)
+            if params.height != max(1, extra):
+                params.height = max(1, extra)
+            measure(self.root, pane - 2 * _dp(SIDE), _dp(HEIGHT) + extra)
 
     def place(self, put, pane_left, panel_top):
         if self.root is None:
@@ -343,7 +404,26 @@ class MiniPlayer:
     # -- shown with every tab but the player
 
     def tab_changed(self, index):
-        self.show(index != PANEL_ACTIVE and self.enabled() and self.message() is not None)
+        shown = index != PANEL_ACTIVE and self.enabled() and self.message() is not None
+        self.show(shown)
+        if shown:
+            # another tab under the card: once laid out, the card steps off its search field or back home
+            run_on_ui_thread(self.step_aside, 80)
+
+    def step_aside(self):
+        if self.disposed or not self.shown or self.gesture is not None or self.root is None:
+            return
+        try:
+            self.fields = self.input_fields()
+        except Exception as e:
+            self.plugin.report("mini player fields", e)
+            return
+        target = self.avoid(max(0.0, min(self.home, self.max_offset)))
+        if abs(target - self.offset) < 1.0:
+            return
+        self.offset = target
+        interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
+        self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(220).start()
 
     def show(self, shown):
         if self.root is None or shown == self.shown:
@@ -355,6 +435,11 @@ class MiniPlayer:
             root.setVisibility(0)
             root.bringToFront()
             self.update(force=True)
+            try:
+                self.fields = self.input_fields()
+                self.offset = self.avoid(max(0.0, min(self.home, self.max_offset)))
+            except Exception as e:
+                self.plugin.report("mini player fields", e)
             root.setTranslationY(-self.offset + _dp(8))
             root.animate().alpha(1.0).translationY(-self.offset).setDuration(FADE_MS).start()
             self.wake_viz()
@@ -386,6 +471,9 @@ class MiniPlayer:
                 root.setOnHierarchyChangeListener(listener)
                 self.watched.add(root.hashCode())
             self.pad_tree(root, room)
+        queue = getattr(self.player, "queue_screen", None)
+        if queue is not None and queue.list is not None:
+            self.pad_tree(queue.list, room)  # the queue tab is not a stack: its list gets the room too
 
     def pad_tree(self, view, room, depth=0):
         if view is None or depth > 9:
@@ -438,6 +526,7 @@ class MiniPlayer:
             self.gesture = "tap"
             self.down = (x, y)
             self.down_offset = self.offset
+            self.fields = self.input_fields()
             self.track = [(now, x, y)]
             self.root.animate().cancel()
             self.root.setAlpha(1.0)
@@ -459,8 +548,8 @@ class MiniPlayer:
             if self.gesture == "drag":
                 self.root.setTranslationY(-self.sticky(self.down_offset - dy))
             elif self.gesture == "swipe":
-                self.row.setTranslationX(dx)
-                self.row.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.card.getWidth())) * 0.8))
+                self.slider.setTranslationX(dx)
+                self.slider.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.slider.getWidth())) * 0.8))
             return True
         if action in (1, 3):  # up, cancel
             gesture, self.gesture = self.gesture, None
@@ -483,7 +572,78 @@ class MiniPlayer:
     # -- dragging: the card holds back near its resting places and goes to one when let go close to it
 
     def stops(self):
-        return (0.0, self.max_offset)
+        """Where the card rests: over the tab bar, at the top, and just above or below each search field."""
+        stops = [0.0, self.max_offset]
+        for top, bottom in self.fields:
+            for stop in self.beside(top, bottom):
+                if 0.0 <= stop <= self.max_offset:
+                    stops.append(stop)
+        return stops
+
+    def card_span(self, offset):
+        """The card's top (with the bars over it) and bottom in the player for a given offset."""
+        top = self.base_top - offset
+        return top, top + self.extra() + _dp(HEIGHT)
+
+    def beside(self, top, bottom):
+        """Offsets that put the card (and its bars) just below a field (top, bottom), then just above it."""
+        gap = _dp(AVOID_GAP)
+        return (float(self.base_top - (bottom + gap)), float(self.base_top + self.extra() + _dp(HEIGHT) - (top - gap)))
+
+    def avoid(self, offset):
+        """offset, or the nearest offset beside the fields the card would cover there."""
+        for _ in range(3):  # stepping off one field may land on the next
+            card_top, card_bottom = self.card_span(offset)
+            hit = next(((t, b) for t, b in self.fields if card_top < b and card_bottom > t), None)
+            if hit is None:
+                return offset
+            places = [o for o in self.beside(*hit) if 0.0 <= o <= self.max_offset]
+            if not places:
+                return offset
+            offset = min(places, key=lambda o: abs(o - offset))
+        return offset
+
+    def input_fields(self):
+        """The search fields (and other inputs) on the open tab's screen, (top, bottom) in the player: the card is
+        let go beside them, not over them."""
+        stack = dict(self.player.stacks()).get(self.player.active_tab)
+        root = getattr(stack, "root", None) if stack is not None else None
+        if self.player.queue_visible():
+            root = self.player.queue_screen.root
+        if root is None or not root.isShown():
+            return []
+        EditText = jclass("android.widget.EditText")
+        View = jclass("android.view.ViewGroup")
+        from java import jarray, jint
+        here = jarray(jint)(2)
+        self.player.layout.getLocationInWindow(here)
+        found = []
+
+        def walk(view, depth):
+            if depth > 14 or view.getVisibility() != 0:
+                return
+            tagged = str(view.getTag()) == FIELD_TAG if view.getTag() is not None else False
+            if tagged or isinstance(view, EditText):
+                box = view
+                parent = view.getParent()
+                # a search plate: the rounded field around the text, if it is not much taller than one
+                if not tagged and parent is not None and isinstance(parent, View) and parent.getHeight() <= _dp(72):
+                    box = parent
+                at = jarray(jint)(2)
+                box.getLocationInWindow(at)
+                top = at[1] - here[1]
+                if box.getHeight() > 0 and box.isShown():
+                    found.append((top, top + box.getHeight()))
+                return
+            if isinstance(view, View):
+                for i in range(view.getChildCount()):
+                    walk(view.getChildAt(i), depth + 1)
+
+        try:
+            walk(root, 0)
+        except Exception as e:
+            self.plugin.report("mini player fields", e)
+        return found[:8]
 
     def sticky(self, raw):
         """Where the card shows for a finger at raw (px above its place over the tab bar)."""
@@ -508,7 +668,8 @@ class MiniPlayer:
             target = nearest
         elif abs(speed) > FLING_PX_S:
             target = landing
-        self.offset = target
+        target = self.avoid(target)  # let go over a search field: it goes beside it
+        self.offset = self.home = target
         self.plugin.set_setting("mini_offset_dp", round(target / max(1.0, float(_dp(1))), 1))
         interpolator = jclass("android.view.animation.OvershootInterpolator")(1.2)
         self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(260).start()
@@ -521,19 +682,19 @@ class MiniPlayer:
         if abs(dx) > width * SWIPE_PART or flung:
             self.switch(1 if dx > 0 else -1)
         else:
-            self.slide(self.row.getTranslationX(), 0.0, 180, 0.0, None)
-            self.row.animate().alpha(1.0).setDuration(180).start()
+            self.slide(self.slider.getTranslationX(), 0.0, 180, 0.0, None)
+            self.slider.animate().alpha(1.0).setDuration(180).start()
 
     def switch(self, direction):
         """direction -1: the next song (the contents leave to the left), 1: the previous one (to the right)."""
         if self.sliding:
             return
-        width = float(max(1, self.card.getWidth()))
+        width = float(max(1, self.slider.getWidth()))
         self.sliding = True
 
         def arrived():
             self.sliding = False
-            self.row.setAlpha(1.0)
+            self.slider.setAlpha(1.0)
 
         def gone():
             controller = self.controller()
@@ -541,16 +702,16 @@ class MiniPlayer:
                 controller.playNextMessage()
             else:
                 controller.playPreviousMessage()
-            self.row.setAlpha(0.4)
-            self.row.animate().alpha(1.0).setDuration(240).start()
+            self.slider.setAlpha(0.4)
+            self.slider.animate().alpha(1.0).setDuration(240).start()
             self.slide(-direction * width * 0.55, 0.0, 240, 1.0, arrived)
             run_on_ui_thread(lambda: self.update(force=True), 60)
 
-        self.row.animate().alpha(0.5).setDuration(130).start()
-        self.slide(self.row.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
+        self.slider.animate().alpha(0.5).setDuration(130).start()
+        self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
 
     def slide(self, start, end, duration, blur, done):
-        """The row from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
+        """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
         from .gestures import Ends, Updates
         Animator = jclass("android.animation.ValueAnimator")
         from java import jarray, jfloat
@@ -560,7 +721,7 @@ class MiniPlayer:
         sdk = jclass("android.os.Build$VERSION").SDK_INT
         Effect = jclass("android.graphics.RenderEffect") if sdk >= 31 else None
         tile = jclass("android.graphics.Shader$TileMode").DECAL if sdk >= 31 else None
-        row = self.row
+        row = self.slider
         strongest = float(_dp(BLUR_DP)) * blur
 
         def step(t):
@@ -624,6 +785,7 @@ class MiniPlayer:
             if not self.glyph(self.pause, GLYPH_PLAY if paused else GLYPH_PAUSE, 24.0):
                 self.icon(self.pause, ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
             self.pause.setContentDescription(tr("Играть") if paused else tr("Пауза"))
+        self.read_palette()
         progress = max(0.0, min(1.0, float(message.audioProgress)))
         if force or abs(progress - self.progress) > 0.001:
             self.progress = progress

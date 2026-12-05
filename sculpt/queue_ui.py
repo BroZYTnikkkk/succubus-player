@@ -100,24 +100,30 @@ class QueueScreen:
         column.setOrientation(1)
         self.root.addView(column, FrameLayout.LayoutParams(-1, -1))
 
-        # which queue: "6. Все песни ⌄" in a frame, and ✕ to let it go
+        # ⌄ to close the player, as on every tab; which queue: "6. Все песни ▾"; ✕ to let it go
         head = LinearLayout(context)
         head.setOrientation(0)
         head.setGravity(16)
-        head.setPadding(_dp(MARGIN), _dp(8), _dp(4), _dp(4))
+        head.setPadding(_dp(8), _dp(8), _dp(4), _dp(4))
+        head.setTag("succubus_field")
+        self.collapse = self.icon(("arrow_more",), tr("Закрыть плеер"), lambda: self.player.collapseButton.performClick())
+        head.addView(self.collapse, LinearLayout.LayoutParams(_dp(40), _dp(40)))
         self.picker = LinearLayout(context)
         self.picker.setOrientation(0)
         self.picker.setGravity(16)
         self.picker.setPadding(_dp(16), 0, _dp(12), 0)
         self.picker_text = self.text(20, bold=True)
         self.picker.addView(self.picker_text, LinearLayout.LayoutParams(0, -2, 1.0))
-        self.chevron = self.icon(("arrow_more", "ic_arrow_drop_down", "msg_arrowright"), tr("Выбрать очередь"), None)
+        self.chevron = self.icon(("ic_arrow_drop_down", "arrow_more", "msg_arrowright"), tr("Выбрать очередь"), None)
         self.picker.addView(self.chevron, LinearLayout.LayoutParams(_dp(28), _dp(28)))
         self.on_click(self.picker, self.pick_queue)
-        head.addView(self.picker, LinearLayout.LayoutParams(0, _dp(56), 1.0))
+        place = LinearLayout.LayoutParams(0, _dp(56), 1.0)
+        place.setMarginStart(_dp(4))
+        head.addView(self.picker, place)
         self.close = self.icon(("ic_close_white", "msg_close", "ic_ab_close"), tr("Убрать очередь"), self.remove_queue)
         head.addView(self.close, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         column.addView(head, LinearLayout.LayoutParams(-1, -2))
+        search_place = column.getChildCount()  # the search goes here, under the title, as in the library
 
         # ≡   position / count, length   ⋯ (to a playlist is in it)
         bar = LinearLayout(context)
@@ -138,6 +144,7 @@ class QueueScreen:
         bar.addView(counts, LinearLayout.LayoutParams(0, -2, 1.0))
         self.more_button = self.icon(("ic_ab_other", "msg_more"), tr("Меню очереди"), self.queue_menu)
         bar.addView(self.more_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
+        bar.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over these buttons
         column.addView(bar, LinearLayout.LayoutParams(-1, _dp(60)))
         self.divider = jclass("android.view.View")(context)
         column.addView(self.divider, LinearLayout.LayoutParams(-1, max(1, _dp(1) // 2)))
@@ -181,10 +188,10 @@ class QueueScreen:
         self.watcher = Watcher(self.searched)
         self.search.addTextChangedListener(self.watcher)
         search.addView(self.search, LinearLayout.LayoutParams(0, -1, 1.0))
-        self.search_line = jclass("android.view.View")(context)
-        column.addView(self.search_line, LinearLayout.LayoutParams(-1, max(1, _dp(1) // 2)))
+        self.search_line = jclass("android.view.View")(context)  # kept for the colors; the plate needs no line
+        self.search_line.setVisibility(8)
         self.search_row = search
-        column.addView(search, LinearLayout.LayoutParams(-1, _dp(52)))
+        column.addView(search, search_place, LinearLayout.LayoutParams(-1, _dp(48)))
 
         player.layout.addOwnView(self.root)
 
@@ -279,7 +286,7 @@ class QueueScreen:
         self.root.setBackgroundColor(tab_scrim(colors))
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for view in (self.chevron, self.close, self.sort_button, self.more_button, self.search_icon):
+        for view in (self.collapse, self.chevron, self.close, self.sort_button, self.more_button, self.search_icon):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_picker(colors)
         self.picker_text.setTextColor(colors.text)
@@ -301,8 +308,8 @@ class QueueScreen:
         mode = look.queue_picker
         frame = jclass("android.graphics.drawable.GradientDrawable")()
         if mode == "frame":
-            frame.setCornerRadius(float(_dp(14)))
-            frame.setStroke(_dp(1.5), ColorUtils.setAlphaComponent(colors.icon, 110))
+            mode = "plain"  # the other tabs' titles stand free: so does this one
+            frame = None
         elif mode == "chip":
             frame.setCornerRadius(float(_dp(22)))
             frame.setStroke(max(1, _dp(1)), ColorUtils.setAlphaComponent(colors.textSecondary, 110))
@@ -314,10 +321,13 @@ class QueueScreen:
             frame.setColor(ColorUtils.setAlphaComponent(colors.text, 18))
         else:
             frame = None
+        if mode not in ("chip", "tonal", "card"):
+            frame = None
         self.picker.setBackground(frame)
-        self.picker.setPadding(_dp(4 if mode == "plain" else 16), 0, _dp(12), 0)
-        self.picker_text.setTextSize(1, float(look.queue_picker_sp))
-        self.picker_text.setTypeface(face(look.queue_picker_sp >= 24))
+        self.picker.setPadding(_dp(4 if frame is None else 16), 0, _dp(12), 0)
+        size = max(float(look.queue_picker_sp), float(look.big_sp) - 4.0)  # the tabs' big titles, a little smaller
+        self.picker_text.setTextSize(1, size)
+        self.picker_text.setTypeface(face(size >= 24 or bool(look.big_heavy)))
         params = self.picker.getLayoutParams()
         height = _dp(44 if mode == "chip" else 56)
         if params is not None and int(params.height) != height:
@@ -328,16 +338,13 @@ class QueueScreen:
         """The search at the bottom and the rows (QueueList.look) as the design draws them."""
         look = self.look
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        plate = look.queue_field == "plate"
-        self.search_line.setVisibility(8 if plate else 0)
+        # the search: a plate under the title, as the library's
         params = self.search_row.getLayoutParams()
         if params is not None:
-            side = _dp(12) if plate else 0
-            params.setMargins(side, _dp(4) if plate else 0, side, _dp(6) if plate else 0)
-            params.height = _dp(min(48, look.field_h) if plate else 52)
+            params.setMargins(_dp(16), _dp(2), _dp(16), _dp(6))
+            params.height = _dp(min(48, look.field_h))
             self.search_row.setLayoutParams(params)
-        self.search_row.setBackground(
-            rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))) if plate else None)
+        self.search_row.setBackground(rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))))
         mode = look.queue_current
         title, second = colors.accent, colors.accent
         plate_color = plate_end = 0

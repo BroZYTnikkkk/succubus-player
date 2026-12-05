@@ -723,6 +723,7 @@ class DownloadSearchScreen(RemoteRows):
         self.content.addView(self.suggest, place)
         scroller, self.filters = self.sideways()
         scroller.setPadding(_dp(16), _dp(4), _dp(16), _dp(4))
+        scroller.setTag("succubus_field")  # mini_player.FIELD_TAG: the filters stay clear of the mini player
         self.content.addView(scroller, Params(-1, -2))
         self.start_body()
         self.note(self.body, tr("Загружаю…"))
@@ -736,11 +737,15 @@ class DownloadSearchScreen(RemoteRows):
         row.setPadding(_dp(8), _dp(8), _dp(8), _dp(4))
         if not self.root_tab:
             row.addView(self.icon_button(("ic_ab_back",), tr("Назад"), owner.back), owner.params(40, 40))
+        else:
+            # as on every tab: the arrow that closes the player
+            row.addView(self.icon_button(("arrow_more",), tr("Закрыть плеер"), owner.close_player), owner.params(40, 40))
+            row.setTag("succubus_field")  # mini_player.FIELD_TAG
         look = self.look
         self.title_view = self.heavy_label(max(30.0, look.big_sp) if look.big_heavy else 30, "text", look.big_heavy)
         self.title_view.setText(tr("Поиск"))
         at = jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0)
-        at.setMarginStart(_dp(12 if self.root_tab else 8))
+        at.setMarginStart(_dp(8))
         row.addView(self.title_view, at)
         self.subtitle_view = owner.text_view(13)
         return row
