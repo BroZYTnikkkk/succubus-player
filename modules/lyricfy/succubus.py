@@ -1,173 +1,341 @@
-# LyricFy module for Succubus Player: the glue between the player and LyricFy's own code.
+# LyricFy for Succubus Player: the module's entry. Rewritten from LyricFy 0.27 and its add-ons with the author's leave.
 
 """What LyricFy gives the player.
 
-lyrics_source: LyricFy's lookup (its cache, the user's .lrc in Saved Messages, its search addon, its server) for the
-    player's own lyrics screen. The player calls it on exteraGram's lyrics thread before the client's own search; it
-    returns the lyrics as TTML, which exteraGram reads with words, voices and backing lines, and as plain text for
-    lyrics without timings (exteraGram's TTML reader drops lines that have no begin time).
-lyrics_viewer: LyricFy's full-screen viewer (the button in the player's lyrics, or "Экран текста: LyricFy").
-
-And one change to how LyricFy runs, made from here so its own file stays as its author wrote it: its preload of the
-current and next song (preload_current_and_next) is called on the UI thread several times per song change, and its
-cache_get reads and parses the TTML from disk there. Inside the player it runs once, on a thread of its own, and skips
-a song the player is already looking up; the player's lookup waits for a preload of the same song instead of searching
-twice.
+lyrics_source(title, artist, duration, cache_only=False): the lyrics for the player's own lyrics screen, before the
+    client's search (sculpt/lyrics_more.py calls it on exteraGram's lyrics thread). Its cache (LyricFy 0.27's files),
+    the user's lyrics files in Saved Messages, then seven services raced (lyricfy_py/search.py). A better text that
+    turns up after a quick one (the late upgrade) goes to the cache and the player shows it again; a total miss is
+    tried again in the background, in other forms of the name, for six minutes.
+lyrics_pane: the lines drawn by lyricfy.Pane (the module's DEX) over the client's own, every frame in Java.
+lyrics_viewer: the same pane full screen ("Свой экран").
+lyrics_settings: the module's page in the player's lyrics settings (lyricfy_py/settings.py).
 """
 
+import json
 import threading
 import time
 
-PRELOAD_DELAY = 0.35  # the burst of calls that comes with one song change (playMessage, setPlaylist...) becomes one
-JOIN_PRELOAD = 8.0  # seconds a lookup waits for LyricFy's own preload of the same song
+from .lyricfy_py import cache as cache_module, model, saved, search
+from .lyricfy_py.text import Track
 
-_undo = []
+JOIN = 8.0  # seconds a look-up waits for one already running for the same song
+SYNCED_TEXT_DP = 22.0  # the client's own size for timed lines; the pane's "text size" multiplies it
+PLAIN_TEXT_DP = 18.0
+STATE_READY = 3
+LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
+
+DEFAULTS = {
+    "order": ",".join(search.ORDER),
+    "race_wait": 1.0,  # LyricFy waited 0; a second lets a text by words beat one by lines more often. Seconds to wait for a service higher in the order once something sure has come
+    "server": True,
+    "server_url": search.SERVER_URL,
+    "saved": True,
+    "retry": True,
+    "public_copy": False,
+    "pane": True,
+    "fx": "",  # the pane's settings, JSON list in lyricfy.Pane's order (empty: its defaults)
+}
+
+_state = {}
+
+
+def app_class(name):
+    """A class of the client (java.lang.Class), from the app's own class loader."""
+    from java import jclass
+    loader = jclass("org.telegram.messenger.ApplicationLoader").applicationContext.getClassLoader()
+    return jclass("java.lang.Class").forName(name, True, loader)
 
 
 def setup(api):
-    found = {}
-    inflight = set()  # cache keys the player is looking up right now
-    state = {"queued": False}
-
-    class Namespace:
-        """LyricFy.plugin's globals as attributes. Not sys.modules[type(core).__module__]: the file sets
-        __name__ = "LyricFy" (its display name), so its classes' __module__ names no module."""
-
-        def __init__(self, globals_):
-            self.__dict__["_g"] = globals_
-
-        def __getattr__(self, name):
-            try:
-                return self._g[name]
-            except KeyError:
-                raise AttributeError(name)
-
-    def code(instance):
-        """The namespace LyricFy.plugin ran in: its TrackInfo, LyricsResult and helpers."""
-        kind = type(instance)
-        if found.get("kind") is not kind:
-            found.clear()
-            for value in vars(kind).values():
-                function = getattr(value, "__func__", value)
-                if hasattr(function, "__globals__") and "TrackInfo" in function.__globals__:
-                    found.update(kind=kind, space=Namespace(function.__globals__))
-                    break
-        return found.get("space")
-
-    def preload_off_ui(instance):
-        """LyricFy's preload_current_and_next, moved off the UI thread (see the module's doc)."""
-        if getattr(instance, "_succubus_preload", False):
-            return
-        lyricfy = code(instance)
-        if lyricfy is None:
-            return
-
-        def run():
-            time.sleep(PRELOAD_DELAY)
-            state["queued"] = False
-            try:
-                if not lyricfy.is_music():
-                    return
-                for track in (lyricfy.get_current_track_info(), lyricfy.get_next_track_info()):
-                    if track is not None and track.query and track.cache_key not in inflight:
-                        instance.preload_track(track)
-            except Exception as e:
-                api.log("preload: %s" % e)
-
-        def soon():
-            if not state["queued"]:
-                state["queued"] = True
-                threading.Thread(target=run, name="succubus-lyricfy-preload", daemon=True).start()
-
-        instance.preload_current_and_next = soon  # MediaPlayHook and the player-alert hooks call it on the instance
-        instance._succubus_preload = True
-
-        def undo():
-            try:
-                del instance.preload_current_and_next
-                instance._succubus_preload = False
-            except Exception:
-                pass
-
-        _undo.append(undo)
-
-    def core():
-        instance = api.host.plugin_instance("lyricfy", "lyricfy")
-        if instance is None:
-            api.log("the LyricFy core is not loaded")
-        else:
-            preload_off_ui(instance)
-        return instance
-
-    def open_viewer():
-        instance = core()
-        if instance is not None:
-            instance._open_lyrics_viewer_or_prompt()
-
-    def cached(instance, lyricfy, track):
-        try:
-            item = instance.cache_get(track.cache_key)
-            return lyricfy.LyricsResult.from_cache(item) if item else None
-        except Exception as e:
-            api.log("cache: %s" % e)
-            return None
-
-    def search(instance, lyricfy, track):
-        reg = lyricfy._get_registry()
-        steps = [getattr(reg, "saved_messages_lrc_provider", None) if reg is not None else None,
-                 getattr(reg, "lyrics_search_provider", None) if reg is not None else None,
-                 instance._try_vps_search]
-        for step in steps:
-            if step is None:
-                continue
-            try:
-                data = step(track)
-            except Exception as e:
-                api.log("%s: %s" % (getattr(step, "__name__", "search"), e))
-                continue
-            result = lyricfy._lyrics_result_from_search_dict(track, data) if data else None
-            if result is not None:
-                try:
-                    instance.cache_put(track.cache_key, result.to_cache())
-                except Exception:
-                    pass
-                return result
-        return None
-
-    def find(title, artist, duration, cache_only=False):
-        """{"ttml", "plain", "source", "words", "synced"} or None. Blocks: call off the UI thread."""
-        instance = core()
-        lyricfy = code(instance) if instance is not None else None
-        if lyricfy is None or not title:
-            return None
-        track = lyricfy.TrackInfo(title, artist or "", float(duration or 0))
-        key = track.cache_key
-        result = cached(instance, lyricfy, track)
-        if result is None and not cache_only:
-            preload = (getattr(instance, "_active_preloads", None) or {}).get(key)
-            if preload is not None and preload.is_alive():
-                preload.join(JOIN_PRELOAD)  # LyricFy is already looking for this song: its answer, not a second search
-                result = cached(instance, lyricfy, track)
-            else:
-                inflight.add(key)
-                try:
-                    result = search(instance, lyricfy, track)
-                finally:
-                    inflight.discard(key)
-        if result is None or not result.lines:
-            return None
-        item = result.to_cache()
-        words = bool(result.synced) and any(line.get("word_spans") for line in result.lines)
-        plain = "\n".join(str(line.get("text") or "").strip() for line in result.lines
-                          if not line.get("pause") and not line.get("bg"))
-        return {"ttml": lyricfy._lyrics_to_ttml(item), "plain": plain.strip(),
-                "source": "LyricFy · %s" % (result.source or "?"), "words": words, "synced": bool(result.synced)}
-
-    api.provide("lyrics_viewer", open_viewer)
-    api.provide("lyrics_source", find)
-    core()  # the preload moves off the UI thread now, not at the first lookup
+    lyricfy = LyricFy(api)
+    _state["lyricfy"] = lyricfy
+    api.provide("lyrics_source", lyricfy.find)
+    api.provide("lyrics_pane", PaneLink(api, lyricfy))
+    api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
+    try:
+        from .lyricfy_py import settings
+        api.provide("lyrics_settings", lambda builder: settings.page(api, lyricfy, builder))
+    except Exception as e:
+        api.log("settings: %s" % e)
+    lyricfy.configure_pane()
 
 
 def teardown():
-    while _undo:
-        _undo.pop()()
+    lyricfy = _state.pop("lyricfy", None)
+    if lyricfy is not None:
+        lyricfy.closed = True
+
+
+class Pane:
+    """lyricfy.Pane's static methods. The class is in the module's own DEX, which Chaquopy cannot wrap: its methods
+    are called through java.lang.reflect.Method, with boxed arguments."""
+
+    SIGNATURES = {
+        "show": ("android.view.ViewGroup", "java.lang.Object", "java.lang.String", "android.graphics.Typeface",
+                 "float", "int"),
+        "hide": ("android.view.ViewGroup",),
+        "remove": ("android.view.ViewGroup",),
+        "showing": ("android.view.ViewGroup",),
+        "color": ("android.view.ViewGroup", "int"),
+        "configure": ("float[]",),
+    }
+
+    def __init__(self, api):
+        self.api = api
+        self.methods = {}
+
+    def method(self, name):
+        found = self.methods.get(name)
+        if found is None:
+            from java.lang import Float, Integer
+            types = []
+            for type_name in self.SIGNATURES[name]:
+                if type_name == "float":
+                    types.append(Float.TYPE)
+                elif type_name == "int":
+                    types.append(Integer.TYPE)
+                elif type_name == "float[]":
+                    types.append(app_class("[F"))
+                else:
+                    types.append(app_class(type_name))
+            found = self.methods[name] = self.api.java_class("lyricfy.Pane").getMethod(name, *types)
+        return found
+
+    def __getattr__(self, name):
+        if name not in self.SIGNATURES:
+            raise AttributeError(name)
+        from java.lang import Float, Integer
+
+        def call(*args):
+            boxed = []
+            for type_name, value in zip(self.SIGNATURES[name], args):
+                boxed.append(Float(float(value)) if type_name == "float" else
+                             Integer(int(value)) if type_name == "int" else value)
+            return self.method(name).invoke(None, *boxed)
+
+        return call
+
+
+class LyricFy:
+    def __init__(self, api):
+        self.api = api
+        self.cache = cache_module.Cache(public_copy=lambda: bool(self.setting("public_copy")))
+        self.running = {}  # cache key -> Event of a look-up in progress
+        self.lock = threading.Lock()
+        self.retry_epoch = 0
+        self.closed = False
+        self.pane = Pane(api)
+
+    def setting(self, key):
+        return self.api.get(key, DEFAULTS[key])
+
+    def order(self):
+        names = [n.strip() for n in str(self.setting("order") or "").split(",") if n.strip() in search.SERVICES]
+        return list(dict.fromkeys(names + [n for n in search.ORDER if n not in names]))
+
+    # -- the look-up
+
+    def find(self, title, artist, duration, cache_only=False):
+        """{"ttml", "plain", "source", "words", "synced"} or None. Blocks: call off the UI thread."""
+        if not title or self.closed:
+            return None
+        track = Track(title, artist or "", duration)
+        song = self.cache.get(track.cache_key)
+        if song is None and not cache_only:
+            song = self.look(track)
+        if song is None or song.rank() == 0:
+            return None
+        song.title = song.title or track.title
+        song.artist = song.artist or track.display_artist
+        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
+                "words": bool(song.words), "synced": bool(song.synced)}
+
+    def look(self, track):
+        key = track.cache_key
+        with self.lock:
+            event = self.running.get(key)
+            mine = event is None
+            if mine:
+                event = self.running[key] = threading.Event()
+        if not mine:
+            event.wait(JOIN)
+            return self.cache.get(key)
+        try:
+            return self._look(track)
+        finally:
+            with self.lock:
+                self.running.pop(key, None)
+            event.set()
+
+    def _look(self, track):
+        started = time.time()
+        if self.setting("saved"):
+            try:
+                song = saved.find(track, self.api.log)
+                if song is not None:
+                    self.keep(track, song)
+                    return song
+            except Exception as e:
+                self.api.log("saved messages: %s" % e)
+        race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
+                           str(self.setting("server_url") or ""), bool(self.setting("server")))
+        found = race.run()
+        if found is None:
+            self.api.log("%s: nothing in %.1f s" % (track, time.time() - started))
+            if self.setting("retry"):
+                self.retry(track)
+            return None
+        name, song = found
+        self.api.log("%s: %s, rank %d in %.1f s" % (track, song.source, song.rank(), time.time() - started))
+        self.keep(track, song)
+        if race.pending():
+            threading.Thread(target=self.late, args=(race, track), name="lyricfy-late", daemon=True).start()
+        return song
+
+    def keep(self, track, song):
+        song.title = song.title or track.title
+        song.artist = song.artist or track.display_artist
+        try:
+            self.cache.put(track.cache_key, song)
+        except Exception as e:
+            self.api.log("cache: %s" % e)
+
+    def late(self, race, track):
+        """A better text from a service that was still looking when the first one was shown."""
+        try:
+            found = race.upgrade()
+        except Exception as e:
+            self.api.log("late upgrade: %s" % e)
+            return
+        if found is None or self.closed:
+            return
+        name, song = found
+        self.api.log("%s: late upgrade to %s (rank %d)" % (track, song.source, song.rank()))
+        self.keep(track, song)
+        self.show_again(track)
+
+    def show_again(self, track):
+        upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
+        if upgrade is not None:
+            upgrade.refresh(track.title, track.display_artist)
+
+    def retry(self, track):
+        """After a total miss: the name in other forms, 5 s to 3 min apart. A new miss starts over."""
+        self.retry_epoch += 1
+        epoch = self.retry_epoch
+
+        def run():
+            variants = search.retry_variants(track)
+            for attempt, delay in enumerate(search.RETRY_DELAYS):
+                until = time.time() + delay
+                while time.time() < until:
+                    if epoch != self.retry_epoch or self.closed:
+                        return
+                    time.sleep(0.5)
+                variant = variants[attempt % len(variants)]
+                try:
+                    found = search.Race(variant, self.order(), 0.0, str(self.setting("server_url") or ""),
+                                        bool(self.setting("server"))).run()
+                except Exception as e:
+                    self.api.log("retry: %s" % e)
+                    continue
+                if found is not None:
+                    self.api.log("%s: found on retry %d as %s" % (track, attempt + 1, variant))
+                    self.keep(track, found[1])
+                    self.show_again(track)
+                    return
+
+        threading.Thread(target=run, name="lyricfy-retry", daemon=True).start()
+
+    # -- the pane's settings
+
+    def fx(self):
+        try:
+            values = json.loads(self.setting("fx") or "[]")
+            return [float(v) for v in values] if isinstance(values, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    def configure_pane(self):
+        from java import jarray, jfloat
+        try:
+            values = self.fx()
+            self.pane.configure(jarray(jfloat)(values))  # a short or empty array keeps the defaults
+        except Exception as e:
+            self.api.log("pane settings: %s" % e)
+
+
+class PaneLink:
+    """What the player calls from its LyricsView hooks (sculpt/lyrics_fx.py)."""
+
+    def __init__(self, api, lyricfy):
+        self.api = api
+        self.lyricfy = lyricfy
+        self.fields = {}
+
+    def field(self, name):
+        found = self.fields.get(name)
+        if found is None:
+            found = app_class(LYRICS_VIEW).getDeclaredField(name)
+            found.setAccessible(True)
+            self.fields[name] = found
+        return found
+
+    def pane(self):
+        return self.lyricfy.pane
+
+    def show(self, view):
+        """After LyricsView.setLyrics: the pane takes the new lyrics, the client's lines go under it."""
+        if not self.lyricfy.setting("pane"):
+            self.hide(view)
+            return
+        lyrics = self.field("lyrics").get(view)
+        if lyrics is None:
+            self.hide(view)
+            return
+        credit_view = self.field("creditView").get(view)
+        credit = str(credit_view.getText()) if credit_view is not None else ""
+        from java import jclass
+        utils = jclass("org.telegram.messenger.AndroidUtilities")
+        # a Field, not lyrics.synced: Lyrics also has a static synced(...), which Chaquopy would find instead
+        synced = bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics))
+        size = float(utils.dp(SYNCED_TEXT_DP if synced else PLAIN_TEXT_DP))
+        self.pane().show(view, lyrics, credit, utils.bold(), size, int(self.field("textColor").getInt(view)))
+        self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
+
+    def hide(self, view):
+        self.pane().hide(view)
+        scroll = self.field("scrollView").get(view)
+        if int(self.field("state").getInt(view)) == STATE_READY:
+            scroll.setVisibility(0)
+
+    def state(self, view):
+        if int(self.field("state").getInt(view)) != STATE_READY:
+            self.pane().hide(view)
+
+    def showing(self, view):
+        return bool(self.pane().showing(view))
+
+
+def open_viewer(api, lyricfy):
+    """"Свой экран": the lyrics of the player's lyrics screen, full screen over black."""
+    from java import jclass
+    player = api.player()
+    effects = getattr(player, "effects", None) if player is not None else None
+    view = effects.view() if effects is not None else None
+    link = PaneLink(api, lyricfy)
+    lyrics = link.field("lyrics").get(view) if view is not None else None
+    if lyrics is None:
+        api.log("viewer: no lyrics on the player's screen")
+        return
+    context = view.getContext()
+    Dialog = jclass("android.app.Dialog")
+    dialog = Dialog(context, jclass("android.R$style").Theme_Black_NoTitleBar_Fullscreen)
+    frame = jclass("android.widget.FrameLayout")(context)
+    frame.setBackgroundColor(0xFF000000 - 0x100000000)
+    utils = jclass("org.telegram.messenger.AndroidUtilities")
+    lyricfy.pane.show(frame, lyrics, "", utils.bold(), float(utils.dp(SYNCED_TEXT_DP * 1.3)),
+                                        0xFFFFFFFF - 0x100000000)
+    dialog.setContentView(frame)
+    dialog.show()

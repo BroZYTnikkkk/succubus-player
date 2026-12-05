@@ -187,6 +187,7 @@ class SculptPlayerPlugin(BasePlugin):
                 from .lyrics_more import Upgrade
                 repository = _java_class("com.exteragram.messenger.player.lyrics.LyricsRepository")
                 upgrade = Upgrade(self)
+                self.lyrics_upgrade = upgrade  # modules ask it to show a better text found later (refresh)
                 self.remember(self.hook_all_methods(repository, "request", LyricsRequestHook(self, "lyricsRequest", upgrade)))
                 self.install(repository, "readDisk", (_java_class("java.lang.String"),),
                              LyricsCacheHook(self, "readDisk", upgrade.after_read_disk))

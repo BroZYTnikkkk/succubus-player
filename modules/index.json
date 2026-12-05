@@ -4,8 +4,8 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "0.27.61",
-   "description": "Синхронизированный текст песен: караоке по словам, автопоиск, анимации и эффекты, жесты, импорт .lrc. Ядро и аддоны LyricFy.",
+   "version": "1.0.0",
+   "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
     "@Beefba",
@@ -14,74 +14,54 @@
    "path": "modules/lyricfy",
    "files": [
     {
-     "name": "LyricFy.plugin",
-     "sha256": "b49d0d02cb5f01e061a410ce1f26ac35163dc49119853decabf69cb3332ab752",
-     "size": 439638
+     "name": "lyricfy.dex",
+     "sha256": "fbe10ef51a9555f6d33b6c1474801191de5d18461e2dccff97d30c6dca355087",
+     "size": 29268
     },
     {
      "name": "module.json",
-     "sha256": "2ef1c1480e10066fba5120bd6397d225260cf9e56b0c21502113a07d0ec3d97b",
-     "size": 952
+     "sha256": "7228d060cd2f477683b2a43fa273c680a948386968bc3965d58604f0bd9cff38",
+     "size": 581
     },
     {
      "name": "succubus.py",
-     "sha256": "d02de695c49fd8984d9ccfecfde3edd0bd526677a678d4a9cbcafe8bf6201f2b",
-     "size": 7333
+     "sha256": "514ca43e519105cf89b7e8f2bde85e172481e6795e5f80d485356957ef7a6a9f",
+     "size": 13660
     },
     {
-     "name": "addons/LFY_VPS.plugin",
-     "sha256": "833079c1ec1f479d0022081b3fc8a688695be5440585301639ebb42a3b609e3a",
-     "size": 36154
+     "name": "lyricfy_py/__init__.py",
+     "sha256": "161ad015503d914a794d1bff71c630c2335be894c312a35fc687431033a5a2a9",
+     "size": 174
     },
     {
-     "name": "addons/LFy_AnimFeatures.plugin",
-     "sha256": "c65ac8221a21627e6442dae596e99ebcf311feee38206bead002679ce14ba3cd",
-     "size": 174418
+     "name": "lyricfy_py/cache.py",
+     "sha256": "71cb3e33b9eea599aa04e5ce3b7be838f033723dfcc126a0ed2ded9cf3c89514",
+     "size": 4328
     },
     {
-     "name": "addons/LFy_AutoSync.plugin",
-     "sha256": "936534a361fc9550ba6ae7c5011e98b89dd5f49e1ab8f788e748846c8bdd8d73",
-     "size": 49969
+     "name": "lyricfy_py/model.py",
+     "sha256": "9b265fa91fa9828fbf63080bddc2a985ff2914ceba01fb57b4058e57ae0d4e38",
+     "size": 21955
     },
     {
-     "name": "addons/LFy_Diagnostics.plugin",
-     "sha256": "3d7d63f4f72a3fa19ee78c788e8fcd06d7d96136b9409bcac27eb3acfd90a34b",
-     "size": 51535
+     "name": "lyricfy_py/saved.py",
+     "sha256": "d7afa9417880ccf788ee04d7eb037e12c9645216240b1dd27d3fb6d14a266263",
+     "size": 7434
     },
     {
-     "name": "addons/LFy_Gestures.plugin",
-     "sha256": "1c7fbdca2a1748c5c698a476f0f89ee08af59495347fcf272229c0575ddd8bbf",
-     "size": 95446
+     "name": "lyricfy_py/search.py",
+     "sha256": "ccaa83b29b68a0f363df25c8f4fa41539d4e77c215d5d5e6c49ec1742f1ef6eb",
+     "size": 25805
     },
     {
-     "name": "addons/LFy_Importer.plugin",
-     "sha256": "28f839cfac67402d5079bd0fcf8566bafef466e0feadfbfb8ac4aede93c7efa5",
-     "size": 26289
+     "name": "lyricfy_py/settings.py",
+     "sha256": "8c91595f086bd6caccd7b85aebad07a1e63b9a40ca33aa321ea4a617728dbb8f",
+     "size": 8028
     },
     {
-     "name": "addons/LFy_LyricSearch.plugin",
-     "sha256": "382e9a4f4a3e7fb16136edafef01ee248b6bc0a00e2bcc850eadc857237010c4",
-     "size": 147337
-    },
-    {
-     "name": "addons/LFy_MoreVoices.plugin",
-     "sha256": "b767f58209678486526d19b27d0c7069a4413311da068272a5ccf88885efa477",
-     "size": 50025
-    },
-    {
-     "name": "addons/LFy_OnlySweep.plugin",
-     "sha256": "bd28f9ea937d3388369298c36776e30298ca2be3e7b8133ec1dc9aa1139055dd",
-     "size": 74197
-    },
-    {
-     "name": "addons/LFy_Predict.plugin",
-     "sha256": "b8bbb8b9bab919f950ab7b28ee5aadd158555bc2422ba94a40f92d3021fc2e42",
-     "size": 168962
-    },
-    {
-     "name": "addons/LFy_VisualFeatures.plugin",
-     "sha256": "f37c64b9896c66aedf0a3de0d365656001600f7180fab5b6696cac7e121b52ff",
-     "size": 276441
+     "name": "lyricfy_py/text.py",
+     "sha256": "1213f2d52526efdc235fbb4ed151272f406ce82b68d645d5ff20f13a3e31705e",
+     "size": 8791
     }
    ]
   }

@@ -172,6 +172,37 @@ class Upgrade:
         if hit is not None and rank(hit) < 3:
             self.memory.remove(key)
 
+    def refresh(self, title, artist):
+        """LyricFy found a better text after the client showed one (its late upgrade): if that song is still the
+        one playing, the client forgets what it has for it and loads again, LyricFy first. Any thread."""
+        from android_utils import run_on_ui_thread
+
+        def run():
+            try:
+                if self.ready() is None:
+                    return
+                playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+                query = jclass(TRACK_QUERY).forMessage(playing) if playing is not None else None
+                if query is None or str(query.title() or "") != title or str(query.artist() or "") != artist:
+                    return
+                key = self.key_of(query)
+                self.unsure.add(key)  # the client's disk copy is passed over once (after_read_disk)
+                self.missing.remove(key)
+                self.memory.remove(key)
+                player = self.plugin.player
+                sheet = player.sheet if player is not None else None
+                if sheet is None:
+                    return
+                load = _java_class("com.exteragram.messenger.player.MusicPlayerSheet").getDeclaredMethod(
+                    "loadLyrics", JBoolean.TYPE)
+                load.setAccessible(True)
+                load.invoke(sheet, JBoolean(True))
+                _log("lyricfy: a better text for %s - %s, shown again" % (artist, title))
+            except Exception as e:
+                _log("lyricfy refresh: %s" % e)
+
+        run_on_ui_thread(run)
+
     def after_read_disk(self, param):
         """After LyricsRepository.readDisk(key): what the client saved for a song LyricFy has not looked for counts
         only if it is timed by words."""

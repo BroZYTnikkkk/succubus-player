@@ -40,8 +40,22 @@ class LyricsEffects:
 
     # -- the lines
 
+    def pane(self):
+        """A module's own lyrics view drawn over the client's lines (LyricFy's), or None."""
+        modules = self.plugin.modules
+        return modules.get("lyrics_pane") if modules is not None else None
+
+    def state(self, view):
+        """After LyricsView.setState: loading, not found and the rest are the client's; a module's pane steps aside."""
+        pane = self.pane()
+        if pane is not None:
+            pane.state(view)
+
     def position(self, view):
         """After every LyricsView.setPosition: the blur moves only when the current line or the scrolling changed."""
+        pane = self.pane()
+        if pane is not None and pane.showing(view):
+            return  # the module's pane draws the lines; the client's are hidden under it
         lyrics = self.fields.get(view, "lyrics")
         user_scrolls = self.fields.field("userScrollUntil").getLong(view) > self.clock.elapsedRealtime()
         # by reflection: Lyrics also has a static synced(), and on a Java object Python finds the method, always true
@@ -58,6 +72,9 @@ class LyricsEffects:
         """New lines were made: they take the alignment, and the blur is worked out again."""
         self.last = None
         self.align(view)
+        pane = self.pane()
+        if pane is not None:
+            pane.show(view)  # before the corner button, which stays above it
         self.offer_save(view)
         self.full_button(view)
 

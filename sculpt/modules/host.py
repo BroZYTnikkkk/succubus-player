@@ -11,7 +11,10 @@ module.json:
     plugins: [.plugin files run through compat.py, in order]  (optional)
     debug: [those of plugins that only help the module's authors debug it]  (optional): skipped unless
         Settings -> Modules -> "Отладочные аддоны" is on. They can watch every frame of the app.
-    entry: a .py file with setup(api) and optionally teardown()  (optional)
+    entry: a .py file with setup(api) and optionally teardown()  (optional). It runs as part of the package
+        succubus_mod_<id> (the module's folder), so it may import its other files: from .search import find
+    dex: a DEX file of the module's Java code (optional): api.java_class(name). Its parent loader is the player's own
+        DEX, so the module's Java may use sculpt.* and the app's classes. Anything done every frame belongs there.
 
 Modules run with the plugin's own rights: installing one from a chat asks first."""
 
@@ -61,12 +64,34 @@ def _check_manifest(manifest):
     module_id = str(manifest.get("id") or "")
     if not module_id or set(module_id) - ID_CHARS:
         raise ValueError("manifest: bad id %r" % module_id)
-    if not manifest.get("plugins") and not manifest.get("entry"):
+    if not manifest.get("plugins") and not manifest.get("entry") and not manifest.get("dex"):
         raise ValueError("manifest: neither plugins nor entry")
     need = manifest.get("min_player")
     if need and newer(need, VERSION):
         raise ValueError("needs player %s" % need)
     return module_id
+
+
+def _package(module_id, folder):
+    """The module's folder as the package succubus_mod_<id>, so its entry can import its other files."""
+    import sys
+    import types
+    name = "succubus_mod_" + module_id
+    package = types.ModuleType(name)
+    package.__path__ = [folder]
+    package.__package__ = name
+    sys.modules[name] = package
+    return name
+
+
+def _load_dex(path):
+    from java import jclass
+    from ..common import sculpt_class
+    with open(path, "rb") as f:
+        data = f.read()
+    anchor = sculpt_class("sculpt.Glyph")  # any class of the player's DEX: its loader is the module DEX's parent
+    parent = anchor.getClassLoader() if anchor is not None else jclass("java.lang.Thread").currentThread().getContextClassLoader()
+    return jclass("dalvik.system.InMemoryDexClassLoader")(jclass("java.nio.ByteBuffer").wrap(data), parent)
 
 
 def _safe_name(name):
@@ -99,6 +124,13 @@ class Api:
         import plugin_settings
         plugin_settings.set_setting("mod_" + self.id, key, value)
 
+    def java_class(self, name):
+        """A class of the module's own DEX (module.json "dex"), loaded once per module load."""
+        record = self.host.loaded.get(self.id)
+        if record is None or record.dex is None:
+            raise RuntimeError("module %s has no dex" % self.id)
+        return record.dex.loadClass(name)
+
     def provide(self, name, value):
         """Offers something to the player under a known name, e.g. "lyrics_viewer": a function that opens lyrics."""
         self.host.provided[name] = (self.id, value)
@@ -128,6 +160,7 @@ class Loaded:
         self.api = None
         self.entry = None
         self.skipped = []  # debug add-ons left out (is_debug)
+        self.dex = None  # the class loader of the module's DEX
         self.error = None
 
 
@@ -223,9 +256,12 @@ class ModuleHost:
                     instance.module_id = module_id
                     instance.on_plugin_load()
                     record.plugins.append((plugin_id, instance))
+                if manifest.get("dex"):
+                    record.dex = _load_dex(os.path.join(folder, _safe_name(manifest["dex"])))
                 if manifest.get("entry"):
                     path = os.path.join(folder, _safe_name(manifest["entry"]))
-                    namespace = {"__file__": path, "__name__": "succubus_mod_%s_entry" % module_id}
+                    package = _package(module_id, folder)
+                    namespace = {"__file__": path, "__name__": package + "._entry", "__package__": package}
                     with open(path, encoding="utf-8") as f:
                         exec(compile(f.read(), path, "exec"), namespace)
                     record.entry = namespace
@@ -259,7 +295,8 @@ class ModuleHost:
                     self.log("%s unload: %s" % (plugin_id, e))
                 instance._release()
             import sys
-            for name in [n for n in sys.modules if n.startswith("succubus_mod_%s_" % module_id)]:
+            for name in [n for n in sys.modules if n.startswith("succubus_mod_%s_" % module_id)
+                         or n == "succubus_mod_" + module_id or n.startswith("succubus_mod_%s." % module_id)]:
                 sys.modules.pop(name, None)
             self.log("%s unloaded" % module_id)
 

@@ -1,0 +1,76 @@
+## 1) User-Visible Features ([LFy_AnimFeatures.plugin](../../reference/lyricfy-0.27/addons/LFy_AnimFeatures.plugin))
+- Continuous morph field: smoothly interpolates scale, alpha, text color, and neighbor row scale across a unified transition window (L1438–L1732).
+- Brightness transition modes: selects Fade (continuous color/alpha lerp), Sweep (delegates to `LFy_OnlySweep`), or None (instant switch at `v >= 0.5`) (L72–L76, L1454–L1486).
+- Word-level tokenization: fades word spans from upcoming to active color over each word's timing window in Fade mode, or drives sweep word axis in Sweep mode (L641–L716).
+- Per-character token ramp: fades characters inside an active word left-to-right with overlapping per-character windows (Fade mode + tokenization on) (L529–L567).
+- Post-vocal line fade-out: fades active line alpha/color and word spans back to inactive after vocal end (including pauses) over `fade_out_duration_ms` (L572–L620, L1051–L1103).
+- Late-activation catch-up & sweep fast-forward: plays a clock-based entry ramp on mid-track open/seek and passes elapsed ms (>250 ms) to `LFy_OnlySweep` (L1177–L1245, L2655).
+- Smooth chain disconnect: prevents instant snap when a chain line disconnects by keeping the morph loop running until it fades out (L2727–L2739).
+- Spacing compensation: commits row layout margins proactively (deferred while finger-scrolling, flushed on release) and eases `translationY` shifts over the boundary window (L1850–L2182).
+- Synced scroll styles: offers Kinetic (`ObjectAnimator` impulse), Morph (continuous progress-window scroll with user flick-guard), or None (suppresses auto-scroll) (L125–L135, L1914–L2045, L3270–L3370).
+- Pause-line glyph (♪) breathing: animates pause icon drawable alpha (lit, hold, dim tail) from real audio progress in all brightness modes (L2228–L2420).
+- "Wheel" (Мельница) unsynced smart scroll: auto-scrolls unsynced lyrics via `pseudo_focus_profile_provider` in Mill (3D scale), Barrel (3D scale + vertical squash), or Flat mode (L2742–L3267).
+- Animation-only sync offset: shifts morph/wheel progress relative to LyricFy word highlighting (Off, Overlay on base offset, or Replace base offset) (L97–L100, L1269–L1281).
+- Ecosystem integration & guards: forwards transitions to `text_effects_transition`, skips static `_line_meta` header rows, yields to free-scroll and `_scrub_active` (L1589–L1598, L1766–L1790, L2676–L2687).
+- Addon settings & debug log export: displays LyricFy registry status and a debug-log clipboard export button (`reg.export_debug_log`) on the plugin page (L3797–L3825).
+- LyricFy settings & clean lifecycle: injects 21 settings into `reg.settings_providers` and releases frame loop, glyph ownership, and registry slots on unload (L3372–L3796).
+
+## 2) Settings (`_af_create_settings_items` L3372–L3690, `_af_cfg` L206–L321)
+- `brightness_mode` | "Режим изменения яркости" | `0` | Selector/Input `0..2`: `["Плавное изменение", "Свип (посимвольная подсветка)", "Без анимации"]` (L72–L76, L3383–L3397)
+- `af_morph_anchor` | "Якорь морфа" | `0` | Selector/Input `0..1`: `["Центр строки (через границу)", "Начало строки (в момент смены)"]` (L89–L92, L3411–L3426)
+- `af_asymmetric_hold_pct` | "Ожидание в полной фазе (%)" | `"30"` | Input clamped `0..90` (L93–L95, L219, L3436–L3442)
+- `pause_glyph_lit_ms` | "Загорание глифа, мс" | `"0"` | Input `0` (auto) or `60..8000` (clamped `0..8000`) (L82, L291, L3452–L3459)
+- `pause_glyph_dim_ms` | "Угасание глифа, мс" | `"0"` | Input `0` (auto) or `60..8000` (clamped `0..8000`) (L83, L295, L3461–L3468)
+- `pause_glyph_lit_curve` | "Кривая загорания" | `0` | Selector/Input `0..3`: `["Свип (сглаженная)", "Линейная", "Разгон", "Затухание"]` (L84–L86, L3470–L3491)
+- `pause_glyph_dim_curve` | "Кривая угасания" | `0` | Selector/Input `0..3`: `["Свип (сглаженная)", "Линейная", "Разгон", "Затухание"]` (L85–L86, L3478–L3498)
+- `word_fade_enabled` | "Токенизация (анимация по словам)" | `True` | Switch (`bool`) (L249, L471, L3511–L3520)
+- `word_char_ramp_enabled` | "Посимвольный разгон токена" | `True` | Switch (`bool`) (L146, L515, L3522–L3531)
+- `word_char_ramp_pct` | "Проявление символа (% времени токена)" | `"60"` | Input clamped `5..100` (L147, L523, L3533–L3541)
+- `fade_out_duration_ms` | "Затухание на стыке строк (мс)" | `"350"` | Input clamped `100..2000` (L145, L259, L3543–L3551)
+- `af_sync_offset_mode` | "Режим смещения анимаций" | `0` | Selector/Input `0..2`: `["Выкл", "Поверх базового", "Вместо базового"]` (L98–L100, L3564–L3578)
+- `af_sync_offset_value` | "Смещение времени анимаций (с)" | `"0.0"` | Input clamped `-5.0..5.0` (L99, L254, L3580–L3586)
+- `af_scroll_style` | "Стиль прокрутки (синхронизированная лирика)" | `0` | Selector/Input `0..2`: `["Кинетический (импульс)", "Морф (единое окно)", "Без прокрутки (диагностика)"]` (legacy `3`->`0`) (L125–L134, L234, L3600–L3628)
+- `wheel_mode` | "Умная прокрутка без таймингов: визуал" | `0` | Selector/Input `0..2`: `["Мельница (пропорции)", "Бочка (искажение)", "Плоско"]` (L2751–L2755, L3608–L3636)
+- `scroll_curve_mode` | "Кривая анимации (...)" | `1` | Selector/Input `0..6`: `["Линейная", "Синус (плавно)", "Smoothstep (резче к краям)", "Квадратичная (ease-in-out)", "Кубическая (ease-in-out)", "Квартическая (ease-in-out, резче)", "Циркулярная (ease-in-out, самая резкая)"]` (L103–L115, L3615–L3645)
+- `slide_duration_ms_raw` | "Время скольжения прокрутки (мс)" | `"1500"` | Input clamped `300..4000` (`SLIDE_DURATION_CHOICES_MS=[800, 1500, 2500]`) (L121–L122, L239, L3648–L3654)
+- `scroll_decelerate_factor` | "Резкость замедления прокрутки" | `"2.6"` | Input clamped `0.5..5.0` (L123, L243, L3656–L3661)
+- `scroll_offset_sec` | "Смещение времени прокрутки (с)" | `"0.0"` | Input `-5.0..5.0` (base-read key exposed in AF UI) (L3664–L3670)
+- `wheel_radius_pct` | "Размер мельницы, % высоты экрана" | `"150"` | Input clamped `50..800` (L268, L2757, L3672–L3679)
+- `wheel_drift_pct` | "Дрейф колеса во время строки, %" | `"35"` | Input clamped `5..100` (L272, L2766, L3681–L3689)
+- External/base keys read internally in `_af_cfg`: `duet_align_enabled` (`True`, L279), `sweep_out_start_pct` (`60`, `0..95`, L285).
+
+## 3) Search, Matching, Sync, and Animation Algorithms & Constants
+- **Search / Matching**: none in this plugin (purely visual/animation layer over host `viewer` and `_lyricfy_registry`).
+- **Config Snapshot & Progress Clock**:
+  - `_af_cfg` (L206–L321): caches all settings + `_lyricfy_align()`, `_backing_vocal_alpha()`, `_inactive_text_color()` for `_AF_CFG_TTL_SEC = 0.25` s (L141).
+  - `_af_progress` (L2476–L2520): polls `viewer._effective_progress()` every `_AF_PROG_POLL_SEC = 0.25` s; extrapolates `p + dt * rate` in between; if `step < -0.05` or `step > _AF_PROG_SEEK_JUMP_SEC` (`0.6` s) sets `rate = 0.0`, else `rate = 1.0` if `step > 0.02` else `0.0`.
+  - `_af_morph_progress` (L1269–L1281): mode `0` -> `p`; mode `1` -> `p + so_val`; mode `2` -> `p - _sync_offset_sec() + so_val`.
+  - `_af_morph_current_index` (L1291–L1318): walks backward/forward from `_af_active_hint` against `_af_row_span(i)[0]`.
+  - Frame loop `_af_ensure_frame_loop` / `_af_frame_tick` (L2422–L2581): `ValueAnimator.ofFloat(0.0, 1.0)`, duration `1000` ms, `INFINITE`, `LinearInterpolator`; stops if `_af_viewer_detached` (first 4 rows), stalls if `|p_eff - prev| < 1e-4` for `> _FRAME_STALL_SEC` (`0.3` s, L153) unless `_af_wheel_governed`, or after `> 30` errors (L2466). `_SEEK_RESET_WINDOW_SEC = 0.7` s triggers `_af_morph_reset` in `_af_cancel_line_transition` (L154, L1323, L2588).
+- **Morph Field, Curves & Windows**:
+  - `_af_row_span` (L868–L916): `[t_start, t_end]` where `t_end` is next non-None `line_times[j] > t_start + 1e-6` (fallback `t_start + 5.0`), extended by `_chain_tie_earlier` and `_line_join_until`.
+  - `_af_half_transition` (L925–L932): `H = max(0.001, max(0.0, t1 - t0) * (100.0 - hold) / 200.0)`; `_af_boundary_half` (L982–L1005) takes `min(H_group, H_prev)` when `|pspan[1] - gspan[0]| < 0.02`.
+  - `_af_window_at` (L935–L939): Anchor `0` -> `[T - H, T + H]`; Anchor `1` -> `[T, T + 2H]`.
+  - `_af_window_shape(u, mode)` (L1133–L1166): `u` clamped `[0,1]`; `0`=`u`; `1`=`(1-cos(pi*u))/2`; `2`=`u^2*(3-2u)`; `3`=`2u^2` / `1-(-2u+2)^2/2`; `4`=`4u^3` / `1-m^3/2`; `5`=`8u^4` / `1-m^4/2`; `6`=`(1-sqrt(1-(2u)^2))/2` / `(sqrt(1-m^2)+1)/2`. `_af_g` (L946–L956): Anchor `0`=`shape(u)`; Anchor `1`=`2*shape(0.5+0.5*u)-1`.
+  - `_af_fall_window` (L1051–L1130): in Fade mode, `[vocal_end, vocal_end + max(0.05, fade_out_duration_ms/1000)]` where `vocal_end = max(span[0], max(t+dur or word_fade_end))`; else `_af_window_at(span[1], H_fall)`.
+  - `_af_morph_value` (L1248–L1266): `v = R * (1.0 - F)`, min-clamped by `_af_catchup_apply` (`_af_g((now-t0)/dur)` with `dur = max(_AF_CATCHUP_MIN_SEC=0.15, win[1]-win[0])` recorded if `v >= 1 - 1e-3` on transition, L155, L1177–L1222).
+  - `_af_glide_state` & `_af_baseline_scale` (L1381–L1402, L1520–L1552): scans `[active-3, active+5)`, computes `e(d(c0)) + sum_k (e(d(c_k)) - e(d(c_{k-1}))) * g_k`.
+  - `_af_morph_apply` (L1601–L1732): updates `[active - 8, active + 14)` (`_MORPH_WINDOW_BACK=8`, `_MORPH_WINDOW_FWD=14`, L151–L152) plus `_af_dirty` rows (skipping `_line_meta`); `INACTIVE_VIEW_ALPHA = 0.55` (L70), `COLOR_TEXT_ACTIVE = Color.WHITE` (L69); `_af_morph_pivot` cache TTL `0.5` s (L1417); per-row cache key rounds `(scale, alpha)` to 4 decimals.
+- **Word Fade, Char Ramp & Sweep**:
+  - `_af_word_fade_window` (L473–L510): `window = max(WORD_FADE_MIN_SEC=0.12, min(WORD_FADE_MAX_SEC=0.6, dur_if_pos, t_next - t))` (fallback `row_end` or `t + 1.0`, delta `> 1e-6`).
+  - `_af_char_ramp_colors` (L529–L567): for `n = end_char - start_char > 1`, `d = win * clamp(ramp_pct, 5, 100) / 100`, `step = (win - d) / (n - 1)`, char `k` fades on `[t + step*k, t + step*k + d]` via `_af_window_shape(u, mode)`.
+  - `_af_word_fade_tick` (L142–L144, L769–L849): runs in Fade mode when word mid-fade, ghost/overlap active, or `_af_fall_text_hot`; throttled by `gap = clamp(_AF_WF_COST_MULT=3.0 * ema_cost, _AF_WF_MIN_INTERVAL_SEC=0.032, _AF_WF_MAX_INTERVAL_SEC=0.12)` where `ema_cost = 0.7*old + 0.3*dt`.
+  - Sweep & TextEffects (`_af_line_transition_strategy` L2625–L2703, L356–L398, L1225–L1244): `shared_base_ms` = group interval `(t_next - t_cur)*1000` (fallback `+5.0` s), min-capped by `_line_join_until`, clamped `100..8000` ms (`DEFAULT_SWEEP_MS = 350`); `start_elapsed_ms` = `(p_adj - t_line)*1000` if `> 250.0` else `0.0`; `text_effects_transition` duration clamped `100..600` ms (fallback `320`).
+- **Spacing & Synced Scroll**:
+  - `_af_boundary_tick` / `_af_boundary_commit` (L137–L140, L1850–L2182): triggers when `p >= t_open - _AF_COMMIT_LEAD_SEC` (`0.25` s), defers during `_free_scroll_active`; commits margins; if `n_changes <= 64`, appends shift window `[max(p, t_open), max(t_close, p + _AF_LATE_WINDOW_SEC=0.05)]`; `translationY(i) = sum_k shift_k * (1 - g(u_k))`.
+  - `_af_scroll_strategy` / `_af_morph_scroll_tick` (L138–L139, L1914–L2045, L3270–L3370): Kinetic uses `ObjectAnimator` `scrollY` + `DecelerateInterpolator(decel)`. Morph superposes `y = base + sum d_k * g(u_k)`; retarget ignores `|delta| <= 2` px; catch-up window is `2*H` or `2*_AF_CATCHUP_HALF_SEC` (`0.25` s); aborts if `|y_cur - last_y| > _AF_FLICK_GUARD_PX` (`40` px); re-anchors if `p - last_p > 0.2` s.
+- **Pause Glyph (♪) Timeline**:
+  - `_af_glyph_alphas` (L2240–L2323): `base_ms = clamp((t_next - t_cur)*1000, 100, 8000)` (fallback `+5.0` s); `auto_ms = max(60.0, base_ms * (1 - g_pct/100))`; `lit_ms`/`dim_ms` default to `auto_ms` when `<= 0`; `dim_start = max(lit_ms, base_ms - dim_ms)`; `_af_glyph_curve`: `0`=smoothstep `t^2(3-2t)`, `1`=`t`, `2`=`t^2`, `3`=`1-(1-t)^2`; alpha interpolates between `dim_a` (`(inactive_text_color>>24)&0xFF` or `0x46`) and `255` onto `Drawable.setAlpha`.
+- **Wheel ("Мельница", Unsynced)**:
+  - Anchors (`_af_wheel_anchors` L2810–L2872): `_af_wheel_governed` cached `0.5` s; geometry TTL `_AF_WHEEL_GEO_TTL_SEC = 0.5` s (L2926); `min_sound` fallback `0.3` (valid `[0.05, 1.0]`), `min_activity` = `0.8` s (or `reg.line_min_activity_sec`, overridden down by `prof["min_activity_sec"] >= 0.05`), `t1 = max(e, s + n_s * min_sound, s + min_activity)`, monotonic `s >= prev_t1`.
+  - Focus (`_af_wheel_focus_y` L2885–L2919): `sig = 1.0` if `ns - e < _WHEEL_GAP_MIN_SEC` (`0.15` s) else `((e-s)/(ns-s)) * drift`; linear progress inside `[s, e]` then `[e, ns]`.
+  - Integrator (`_af_wheel_tick` L2759, L3054–L3089): `dt` clamped `[0.001, 0.1]` s; `err = target - y_cur`; if `err > 1`: `desired = min(err / 0.6, max(0.9*sh, err))` (`_WHEEL_TAU_SEC=0.6`), `a_max = max(2.0*sh, desired / 0.5)`, `v = max(0, v + clamp(desired - v, -a_max*dt, a_max*dt))`; else `v` decays by `max(4.0*sh, |v|/0.3)*dt` (`0` if `err < -1`); `step >= 1.0` monotonic forward (`y_new > y_cur`).
+  - 3D Drum (`_af_wheel_transforms` L2760–L2764, L3122–L3220): `R = max(0.05, sh * wheel_radius_pct / 100)`, `theta = clamp((y - cy)/R, -1.45, 1.45)` (`_WHEEL_THETA_MAX=1.45`), `s = 2.0 / (3.0 - cos(theta))` (`_WHEEL_VIEW_DIST_R=2.0`), `ty = R * sin(theta) * s - d`, `tx = 0.0`; Mill `sx=sy=s`, Barrel `sx=s, sy=max(0.35, s*cos(theta))` (`_WHEEL_SQUASH_MIN=0.35`), Flat `sx=sy=1.0, ty=0.0`; `alpha = 1.0 - 0.65 * min(1.0, |theta| / 1.2)` (`_WHEEL_DIM_MAX=0.65`, `_WHEEL_DIM_REACH=1.2`); culls rows beyond `sh/2 + h*0.5*max(1, sy) + h + 2*dy`.
+
+## 4) Network Endpoints & Request/Response Formats
+- None: `LFy_AnimFeatures.plugin` performs no network requests and defines no endpoints or payloads.

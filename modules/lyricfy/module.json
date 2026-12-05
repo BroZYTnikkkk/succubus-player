@@ -1,31 +1,15 @@
 {
   "id": "lyricfy",
   "name": "LyricFy",
-  "version": "0.27.61",
-  "description": "Синхронизированный текст песен: караоке по словам, автопоиск, анимации и эффекты, жесты, импорт .lrc. Ядро и аддоны LyricFy.",
+  "version": "1.0.0",
+  "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
   "authors": [
     "@mrtwentis",
     "@Beefba",
     "@whyfantiq"
   ],
   "home": "Project 20s (github.com/Twentis)",
-  "min_player": "0.58.0",
-  "plugins": [
-    "LyricFy.plugin",
-    "addons/LFY_VPS.plugin",
-    "addons/LFy_LyricSearch.plugin",
-    "addons/LFy_Importer.plugin",
-    "addons/LFy_Predict.plugin",
-    "addons/LFy_MoreVoices.plugin",
-    "addons/LFy_AnimFeatures.plugin",
-    "addons/LFy_VisualFeatures.plugin",
-    "addons/LFy_OnlySweep.plugin",
-    "addons/LFy_Gestures.plugin",
-    "addons/LFy_AutoSync.plugin",
-    "addons/LFy_Diagnostics.plugin"
-  ],
-  "debug": [
-    "addons/LFy_Diagnostics.plugin"
-  ],
+  "min_player": "0.61.0",
+  "dex": "lyricfy.dex",
   "entry": "succubus.py"
 }

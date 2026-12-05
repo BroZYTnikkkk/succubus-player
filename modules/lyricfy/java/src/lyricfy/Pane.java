@@ -1,0 +1,1279 @@
+// LyricFy for Succubus Player. The lyrics view, rewritten from LyricFy's add-ons (AnimFeatures, OnlySweep) with the
+// author's leave: what they did in Python on every frame happens here, in one View.
+package lyricfy;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RecordingCanvas;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.SystemClock;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.OverScroller;
+
+import com.exteragram.messenger.player.lyrics.Lyrics;
+
+import org.telegram.messenger.MediaController;
+import org.telegram.messenger.MessageObject;
+
+import java.util.ArrayList;
+
+/**
+ * Every line is recorded once into a RenderNode; a frame only moves, scales, fades and blurs those nodes, and draws
+ * the lit part of the current line over its own node. Python hands a song's Lyrics over once (show) and the settings
+ * when they change (configure); the song's position is read here, every frame, from MediaController.
+ */
+public final class Pane extends View {
+
+    // -- settings (configure): indices into the float[] Python sends; defaults are LyricFy's
+    public static final int P_BRIGHTNESS = 0;      // 0 fade, 1 sweep, 2 none
+    public static final int P_ANCHOR = 1;          // 0 window centred on the line's start, 1 window starting there
+    public static final int P_HOLD = 2;            // % of a line's life spent in the full state
+    public static final int P_CURVE = 3;           // morph curve 0..6 (linear, sine, smoothstep, quad, cubic, quart, circ)
+    public static final int P_FADE_OUT_MS = 4;     // the line dims this long after its last word
+    public static final int P_WORD_FADE = 5;       // words light up by their own timings
+    public static final int P_CHAR_RAMP = 6;       // ... letter by letter
+    public static final int P_CHAR_RAMP_PCT = 7;   // % of a word's window one letter takes
+    public static final int P_SCROLL = 8;          // 0 kinetic, 1 morph, 2 none
+    public static final int P_SLIDE_MS = 9;
+    public static final int P_DECELERATE = 10;
+    public static final int P_OFFSET = 11;         // seconds added to the position for the animations
+    public static final int P_WHEEL = 12;          // lyrics without timings: 0 mill, 1 barrel, 2 flat
+    public static final int P_WHEEL_RADIUS = 13;   // % of the view's height
+    public static final int P_WHEEL_DRIFT = 14;
+    public static final int P_SWEEP_OUT = 15;      // % of the line after which the sweep dims what was sung
+    public static final int P_SWEEP_EARLY = 16;    // % of the line the lighting edge finishes early
+    public static final int P_SWEEP_REVERSE = 17;  // dim back by the words' timings
+    public static final int P_SWEEP_SOFT = 18;     // soft edges
+    public static final int P_SWEEP_SOFT_DP = 19;
+    public static final int P_SWEEP_CURVE = 20;    // 0 circ, 1 quad, 2 cubic, 3 quart, 4 expo, 5 sine, 6 linear
+    public static final int P_SWEEP_WORD_CURVE = 21; // 0 vocal, 1 linear, 2 smootherstep, 3 ease-out
+    public static final int P_INACTIVE_SCALE = 22;
+    public static final int P_INACTIVE_ALPHA = 23;
+    public static final int P_BLUR = 24;           // depth blur by distance from the current line
+    public static final int P_BLUR_DP = 25;        // the blur at three lines away
+    public static final int P_ALIGN = 26;          // 0 start, 1 centre, 2 end
+    public static final int P_DUET = 27;           // the second voice on the other side
+    public static final int P_BACKING_ALPHA = 28;
+    public static final int P_FOCUS = 29;          // where the current line stands, a fraction of the height
+    public static final int P_GAP_DP = 30;
+    public static final int P_GLOW = 31;           // the lit text glows
+    public static final int P_TEXT_SCALE = 32;     // the player's text size times this
+    public static final int P_UNFILLED_ALPHA = 33; // the current line's words before they are sung
+    public static final int COUNT = 34;
+
+    private static final float[] DEFAULTS = {
+            0, 0, 30, 1, 350, 1, 1, 60, 0, 1500, 2.6f, 0, 0, 150, 35, 60, 10, 1, 0, 40, 0, 0,
+            0.92f, 0.38f, 1, 4.8f, 0, 1, 0.6f, 0.4f, 16, 1, 1, 0.45f};
+    private static final float[] SETTINGS = DEFAULTS.clone();
+    private static final ArrayList<Pane> LIVE = new ArrayList<>();
+
+    private static final int TAG = 0x4c794679;  // "LyFy": the pane on a host view
+    private static final long USER_SCROLL_MS = 3000;
+    private static final long SAMPLE_MS = 40;
+    private static final int WINDOW_BACK = 8;
+    private static final int WINDOW_FORWARD = 14;
+
+    /** Shows lyrics over host (the client's LyricsView); the client's own lines stay below, hidden by the caller. */
+    public static void show(ViewGroup host, Object lyrics, String credit, Typeface face, float textPx, int color) {
+        Pane pane = (Pane) host.getTag(TAG);
+        if (pane == null) {
+            pane = new Pane(host.getContext());
+            host.setTag(TAG, pane);
+            host.addView(pane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        pane.setVisibility(VISIBLE);
+        pane.bringToFront();
+        pane.set((Lyrics) lyrics, credit, face, textPx, color);
+    }
+
+    public static void hide(ViewGroup host) {
+        final Pane pane = (Pane) host.getTag(TAG);
+        if (pane != null) {
+            pane.setVisibility(GONE);
+            pane.clear();
+        }
+    }
+
+    public static void remove(ViewGroup host) {
+        final Pane pane = (Pane) host.getTag(TAG);
+        if (pane != null) {
+            pane.clear();
+            host.removeView(pane);
+            host.setTag(TAG, null);
+        }
+    }
+
+    public static boolean showing(ViewGroup host) {
+        final Pane pane = (Pane) host.getTag(TAG);
+        return pane != null && pane.getVisibility() == VISIBLE && pane.rows.size() > 0;
+    }
+
+    public static void color(ViewGroup host, int color) {
+        final Pane pane = (Pane) host.getTag(TAG);
+        if (pane != null) {
+            pane.recolor(color);
+        }
+    }
+
+    private static java.lang.reflect.Field hostColor;
+    private static boolean hostColorLooked;
+
+    /** Over the client's LyricsView the text takes its colour (it follows the cover); elsewhere the one given. */
+    private void followHost() {
+        final android.view.ViewParent parent = getParent();
+        if (parent == null) {
+            return;
+        }
+        try {
+            if (!hostColorLooked) {
+                hostColorLooked = true;
+                final java.lang.reflect.Field field = Class.forName("com.exteragram.messenger.player.ui.LyricsView",
+                        false, parent.getClass().getClassLoader()).getDeclaredField("textColor");
+                field.setAccessible(true);
+                hostColor = field;
+            }
+            if (hostColor != null && hostColor.getDeclaringClass().isInstance(parent)) {
+                recolor(hostColor.getInt(parent));
+            }
+        } catch (Throwable ignored) {
+            hostColor = null;
+        }
+    }
+
+    private void recolor(int value) {
+        if (value == color) {
+            return;
+        }
+        color = value;
+        for (Row row : rows) {
+            row.recorded = false;
+        }
+        invalidate();
+    }
+
+    /** New settings for every pane; null or short arrays keep the defaults for what they leave out. */
+    public static void configure(float[] values) {
+        for (int i = 0; i < COUNT; i++) {
+            SETTINGS[i] = values != null && i < values.length ? values[i] : DEFAULTS[i];
+        }
+        for (Pane pane : new ArrayList<>(LIVE)) {
+            pane.rebuild();
+        }
+    }
+
+    private static float s(int index) {
+        return SETTINGS[index];
+    }
+
+    private static boolean on(int index) {
+        return SETTINGS[index] != 0;
+    }
+
+    // -- one line of the lyrics
+
+    private static final class Row {
+        String text;
+        boolean blank;
+        double start;      // seconds
+        double end;        // when the next timed line starts
+        double vocalEnd;   // the last word's end, or end
+        double[] wordStart;
+        double[] wordEnd;
+        int[] wordFrom;
+        int[] wordTo;
+        int voice;
+        String backing;
+        String sub;
+        StaticLayout layout;
+        StaticLayout backingLayout;
+        StaticLayout subLayout;
+        RenderNode node;
+        boolean recorded;
+        float height;      // unscaled
+        float x;           // left edge of the layouts
+        float pivot;
+        int align;         // 0 start, 1 centre, 2 end
+        // this frame
+        float v;
+        float y;
+        float scale = 1f;
+        float blur = -1f;
+    }
+
+    private final ArrayList<Row> rows = new ArrayList<>();
+    private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint smallPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dots = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float density;
+    private Lyrics lyrics;
+    private String credit;
+    private StaticLayout creditLayout;
+    private Typeface face;
+    private float textPx;
+    private int color = 0xFFFFFFFF;
+    private boolean synced;
+    private int laidWidth = -1;
+
+    // the song's clock
+    private double clockBase = -1;   // ms
+    private long clockAt;
+    private long sampledAt;
+    private boolean playing;
+    private float speed = 1f;
+    private MessageObject message;
+
+    // scrolling
+    private float scrollPx;
+    private int active = -1;
+    private float glideFrom;
+    private long glideAt = -1;
+    private long userUntil;
+    private final OverScroller flinger;
+    private VelocityTracker tracker;
+    private float downX;
+    private float downY;
+    private float lastY;
+    private boolean dragging;
+    private final int slop;
+    private float wheelVelocity;
+    private long lastFrame;
+
+    private Pane(Context context) {
+        super(context);
+        density = context.getResources().getDisplayMetrics().density;
+        flinger = new OverScroller(context);
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        dots.setStyle(Paint.Style.FILL);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!LIVE.contains(this)) {
+            LIVE.add(this);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        LIVE.remove(this);
+    }
+
+    private void clear() {
+        for (Row row : rows) {
+            if (row.node != null) {
+                row.node.discardDisplayList();
+            }
+        }
+        rows.clear();
+        lyrics = null;
+        active = -1;
+    }
+
+    private void set(Lyrics lyrics, String credit, Typeface face, float textPx, int color) {
+        final boolean same = lyrics == this.lyrics;
+        this.lyrics = lyrics;
+        this.credit = credit;
+        this.face = face;
+        this.textPx = textPx;
+        this.color = color;
+        if (!same) {
+            active = -1;
+            glideAt = -1;
+            userUntil = 0;
+            clockBase = -1;
+            wheelVelocity = 0;
+        }
+        rebuild();
+    }
+
+    private void rebuild() {
+        for (Row row : rows) {
+            if (row.node != null) {
+                row.node.discardDisplayList();
+            }
+        }
+        rows.clear();
+        laidWidth = -1;
+        if (lyrics == null || lyrics.lines == null) {
+            invalidate();
+            return;
+        }
+        synced = lyrics.synced;
+        final ArrayList<Lyrics.Line> lines = lyrics.lines;
+        for (int i = 0; i < lines.size(); i++) {
+            final Lyrics.Line line = lines.get(i);
+            final Row row = new Row();
+            row.text = line.text != null ? line.text : "";
+            row.blank = row.text.trim().isEmpty();
+            row.start = line.time / 1000.0;
+            row.voice = line.voice;
+            row.backing = line.background != null && line.background.text != null && !line.background.text.isEmpty() ? line.background.text : null;
+            row.sub = line.translation != null ? line.translation : line.romanization;
+            final Lyrics.Word[] words = line.words;
+            if (words != null && words.length > 0) {
+                final int n = words.length;
+                row.wordStart = new double[n];
+                row.wordEnd = new double[n];
+                row.wordFrom = new int[n];
+                row.wordTo = new int[n];
+                for (int w = 0; w < n; w++) {
+                    row.wordStart[w] = words[w].start / 1000.0;
+                    row.wordEnd[w] = words[w].end / 1000.0;
+                    row.wordFrom[w] = Math.max(0, Math.min(row.text.length(), words[w].from));
+                    row.wordTo[w] = Math.max(row.wordFrom[w], Math.min(row.text.length(), words[w].to));
+                }
+            }
+            rows.add(row);
+        }
+        // a line lives until the next one that starts later; lines sharing a start live as one group
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            double next = -1;
+            for (int j = i + 1; j < rows.size(); j++) {
+                if (rows.get(j).start > row.start + 1e-6) {
+                    next = rows.get(j).start;
+                    break;
+                }
+            }
+            row.end = next > 0 ? next : row.start + 5.0;
+            double vocal = row.start;
+            if (row.wordEnd != null) {
+                for (double e : row.wordEnd) {
+                    vocal = Math.max(vocal, e);
+                }
+            } else {
+                vocal = row.end;
+            }
+            row.vocalEnd = Math.min(Math.max(vocal, row.start), Math.max(row.end, vocal));
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    // -- layout
+
+    private void layoutRows(int width) {
+        laidWidth = width;
+        final float size = textPx * s(P_TEXT_SCALE);
+        paint.setTypeface(face);
+        paint.setTextSize(size);
+        paint.setColor(color);
+        smallPaint.setTypeface(face);
+        final int pad = Math.round(24 * density);
+        final int inner = Math.max(1, width - pad * 2);
+        for (Row row : rows) {
+            int align = (int) s(P_ALIGN);
+            if (on(P_DUET) && row.voice == Lyrics.VOICE_SECOND) {
+                align = align == 2 ? 0 : 2;
+            }
+            if (!synced) {
+                align = (int) s(P_ALIGN);
+            }
+            row.align = align;
+            final Layout.Alignment alignment = align == 1 ? Layout.Alignment.ALIGN_CENTER
+                    : align == 2 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
+            row.x = pad;
+            row.pivot = align == 1 ? inner / 2f : align == 2 ? inner : 0;
+            if (row.blank) {
+                row.layout = null;
+                row.height = 24 * density;
+            } else {
+                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), paint, inner)
+                        .setAlignment(alignment).setIncludePad(false).build();
+                row.height = row.layout.getHeight();
+            }
+            row.backingLayout = null;
+            row.subLayout = null;
+            if (row.backing != null) {
+                final TextPaint p = new TextPaint(paint);
+                p.setTextSize(size * 0.8f);
+                row.backingLayout = StaticLayout.Builder.obtain(row.backing, 0, row.backing.length(), p, inner)
+                        .setAlignment(alignment).setIncludePad(false).build();
+                row.height += row.backingLayout.getHeight() + 2 * density;
+            }
+            if (row.sub != null && !row.sub.isEmpty()) {
+                final TextPaint p = new TextPaint(paint);
+                p.setTypeface(Typeface.create(face, Typeface.NORMAL));
+                p.setTextSize(size * 0.62f);
+                row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), p, inner)
+                        .setAlignment(alignment).setIncludePad(false).build();
+                row.height += row.subLayout.getHeight() + 3 * density;
+            }
+            row.recorded = false;
+            row.blur = -1f;
+        }
+        if (credit != null && !credit.isEmpty()) {
+            smallPaint.setTextSize(13 * density);
+            smallPaint.setColor(color);
+            creditLayout = StaticLayout.Builder.obtain(credit, 0, credit.length(), smallPaint, inner)
+                    .setAlignment(s(P_ALIGN) == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
+        } else {
+            creditLayout = null;
+        }
+    }
+
+    private void record(Row row) {
+        if (row.node == null) {
+            row.node = new RenderNode("lyricfy");
+        }
+        final int width = Math.max(1, laidWidth);
+        row.node.setPosition(0, 0, width, Math.max(1, (int) Math.ceil(row.height)));
+        final RecordingCanvas canvas = row.node.beginRecording();
+        try {
+            drawStill(canvas, row);
+        } finally {
+            row.node.endRecording();
+        }
+        row.recorded = true;
+    }
+
+    /** The parts of a line that do not change while it plays: the text, the backing vocals, the translation. */
+    private void drawStill(Canvas canvas, Row row) {
+        canvas.save();
+        canvas.translate(row.x, 0);
+        float y = 0;
+        if (row.layout != null) {
+            row.layout.getPaint().setShader(null);
+            row.layout.getPaint().setColor(color);
+            row.layout.getPaint().clearShadowLayer();
+            row.layout.draw(canvas);
+            y += row.layout.getHeight();
+        } else if (row.blank) {
+            y += row.height;
+        }
+        if (row.backingLayout != null) {
+            y += 2 * density;
+            canvas.save();
+            canvas.translate(0, y);
+            row.backingLayout.getPaint().setColor(withAlpha(color, s(P_BACKING_ALPHA)));
+            row.backingLayout.draw(canvas);
+            canvas.restore();
+            y += row.backingLayout.getHeight();
+        }
+        if (row.subLayout != null) {
+            y += 3 * density;
+            canvas.save();
+            canvas.translate(0, y);
+            row.subLayout.getPaint().setColor(withAlpha(color, 0.6f));
+            row.subLayout.draw(canvas);
+            canvas.restore();
+        }
+        canvas.restore();
+    }
+
+    // -- the clock
+
+    private double position() {
+        final long now = SystemClock.elapsedRealtime();
+        if (clockBase < 0 || now - sampledAt >= SAMPLE_MS) {
+            sampledAt = now;
+            final MediaController controller = MediaController.getInstance();
+            final MessageObject playingMessage = controller != null ? controller.getPlayingMessageObject() : null;
+            message = playingMessage;
+            if (playingMessage != null) {
+                long ms = controller.getProgressMs(playingMessage);
+                if (ms < 0) {
+                    ms = playingMessage.audioProgressMs > 0 ? playingMessage.audioProgressMs
+                            : (long) (playingMessage.audioProgress * playingMessage.getDuration() * 1000);
+                }
+                final boolean nowPlaying = !controller.isMessagePaused();
+                speed = controller.getPlaybackSpeed(true);
+                final double predicted = clockBase < 0 ? -1 : clockBase + (playing ? (now - clockAt) * speed : 0);
+                final double drift = ms - predicted;
+                if (predicted >= 0 && nowPlaying && playing && Math.abs(drift) < 250) {
+                    clockBase = predicted + drift * 0.15;  // smooth: the player's position comes in steps
+                } else {
+                    clockBase = ms;
+                }
+                clockAt = now;
+                playing = nowPlaying;
+            }
+        }
+        final double ms = clockBase < 0 ? 0 : clockBase + (playing ? (now - clockAt) * speed : 0);
+        return ms / 1000.0 + s(P_OFFSET);
+    }
+
+    // -- the morph field (LyricFy AnimFeatures: one curve drives scale, alpha, colour and scroll)
+
+    static float shape(float u, int mode) {
+        if (u <= 0f) {
+            return 0f;
+        }
+        if (u >= 1f) {
+            return 1f;
+        }
+        float m;
+        switch (mode) {
+            case 0:
+                return u;
+            case 2:
+                return u * u * (3f - 2f * u);
+            case 3:
+                if (u < 0.5f) return 2f * u * u;
+                m = -2f * u + 2f;
+                return 1f - m * m / 2f;
+            case 4:
+                if (u < 0.5f) return 4f * u * u * u;
+                m = -2f * u + 2f;
+                return 1f - m * m * m / 2f;
+            case 5:
+                if (u < 0.5f) return 8f * u * u * u * u;
+                m = -2f * u + 2f;
+                return 1f - m * m * m * m / 2f;
+            case 6:
+                if (u < 0.5f) return (1f - (float) Math.sqrt(Math.max(0f, 1f - 4f * u * u))) / 2f;
+                m = -2f * u + 2f;
+                return ((float) Math.sqrt(Math.max(0f, 1f - m * m)) + 1f) / 2f;
+            default:
+                return (1f - (float) Math.cos(Math.PI * u)) / 2f;
+        }
+    }
+
+    private static float g(double u) {
+        if (u <= 0) {
+            return 0f;
+        }
+        if (u >= 1) {
+            return 1f;
+        }
+        final int curve = (int) s(P_CURVE);
+        if (s(P_ANCHOR) == 1) {
+            return 2f * shape(0.5f + 0.5f * (float) u, curve) - 1f;
+        }
+        return shape((float) u, curve);
+    }
+
+    private static double half(Row row) {
+        return Math.max(0.001, Math.max(0.0, row.end - row.start) * (100.0 - s(P_HOLD)) / 200.0);
+    }
+
+    private double boundaryHalf(int index) {
+        final Row row = rows.get(index);
+        double h = half(row);
+        for (int j = index - 1; j >= 0; j--) {
+            final Row previous = rows.get(j);
+            if (previous.start < row.start - 1e-6) {
+                if (Math.abs(previous.end - row.start) < 0.02) {
+                    h = Math.min(h, half(previous));
+                }
+                break;
+            }
+        }
+        return h;
+    }
+
+    private static double windowU(double p, double t, double h) {
+        final double open = s(P_ANCHOR) == 1 ? t : t - h;
+        final double close = s(P_ANCHOR) == 1 ? t + 2 * h : t + h;
+        return (p - open) / Math.max(1e-6, close - open);
+    }
+
+    private float morph(int index, double p) {
+        final Row row = rows.get(index);
+        final float rise = g(windowU(p, row.start, boundaryHalf(index)));
+        if (rise <= 0f) {
+            return 0f;
+        }
+        final float fall;
+        if (s(P_BRIGHTNESS) == 0 && !row.blank) {
+            final double open = row.vocalEnd;
+            final double close = open + Math.max(0.05, s(P_FADE_OUT_MS) / 1000.0);
+            fall = g((p - open) / (close - open));
+        } else {
+            int next = -1;
+            for (int j = index + 1; j < rows.size(); j++) {
+                if (rows.get(j).start > row.start + 1e-6) {
+                    next = j;
+                    break;
+                }
+            }
+            final double h = next >= 0 ? boundaryHalf(next) : half(row);
+            fall = g(windowU(p, row.end, h));
+        }
+        return rise * (1f - fall);
+    }
+
+    private int indexAt(double p) {
+        int lo = 0;
+        int hi = rows.size() - 1;
+        int found = -1;
+        while (lo <= hi) {
+            final int mid = (lo + hi) >>> 1;
+            if (rows.get(mid).start <= p) {
+                found = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return found;
+    }
+
+    // -- drawing
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        if (rows.isEmpty() || getWidth() <= 0) {
+            return;
+        }
+        followHost();
+        if (laidWidth != getWidth()) {
+            layoutRows(getWidth());
+        }
+        final long now = SystemClock.elapsedRealtime();
+        final float dt = lastFrame > 0 ? Math.min(0.1f, Math.max(0.001f, (now - lastFrame) / 1000f)) : 0.016f;
+        lastFrame = now;
+        final double p = position();
+        final boolean animating = synced ? frameSynced(p, now) : frameWheel(p, dt);
+        final boolean hardware = Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated();
+        final float height = getHeight();
+        final float focusY = s(P_FOCUS) * height;
+        final float blurPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 && now >= userUntil ? s(P_BLUR_DP) * density : 0f;
+        float center = active >= 0 ? active : 0;
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            final float top = row.y - scrollPx;
+            final float bottom = top + row.height * row.scale;
+            if (bottom < -height * 0.25f || top > height * 1.25f) {
+                continue;
+            }
+            final float alpha = alphaOf(row, i);
+            if (alpha <= 0.003f) {
+                continue;
+            }
+            if (row.blank) {
+                drawPause(canvas, row, top, p);
+                continue;
+            }
+            if (hardware) {
+                if (!row.recorded) {
+                    record(row);
+                }
+                final RenderNode node = row.node;
+                node.setTranslationX(0);
+                node.setTranslationY(top);
+                node.setPivotX(row.x + row.pivot);
+                node.setPivotY(0);
+                node.setScaleX(row.scale);
+                node.setScaleY(row.scale);
+                node.setAlpha(alpha);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    final float distance = synced ? Math.abs(i - center) : Math.abs((top + row.height * row.scale / 2f) - focusY) / Math.max(1f, row.height);
+                    float radius = blurPx > 0 ? blurPx * Math.min(1f, distance / 3f) : 0f;
+                    radius = Math.round(radius * 2f) / 2f;
+                    if (radius != row.blur) {
+                        row.blur = radius;
+                        node.setRenderEffect(radius > 0.25f ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null);
+                    }
+                }
+                canvas.drawRenderNode(node);
+            } else {
+                canvas.save();
+                canvas.translate(0, top);
+                canvas.scale(row.scale, row.scale, row.x + row.pivot, 0);
+                canvas.saveLayerAlpha(0, 0, getWidth(), row.height, Math.round(alpha * 255));
+                drawStill(canvas, row);
+                canvas.restore();
+                canvas.restore();
+            }
+            if (synced && row.v > 0.001f && s(P_BRIGHTNESS) != 2) {
+                drawLit(canvas, row, top, p);
+            }
+        }
+        if (creditLayout != null && !rows.isEmpty()) {
+            final Row last = rows.get(rows.size() - 1);
+            final float top = last.y + last.height * last.scale + 28 * density - scrollPx;
+            if (top < height) {
+                canvas.save();
+                canvas.translate(24 * density, top);
+                creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
+                creditLayout.draw(canvas);
+                canvas.restore();
+            }
+        }
+        if (animating || dragging || !flinger.isFinished() || playing) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    private float alphaOf(Row row, int index) {
+        final float inactive = s(P_INACTIVE_ALPHA);
+        if (!synced) {
+            return row.v;
+        }
+        final boolean lit = s(P_BRIGHTNESS) != 2 && row.v > 0.001f && !row.blank
+                && (s(P_BRIGHTNESS) == 1 || on(P_WORD_FADE) && row.wordStart != null);
+        if (s(P_BRIGHTNESS) == 2) {
+            return row.v >= 0.5f ? 1f : inactive;
+        }
+        final float full = lit ? s(P_UNFILLED_ALPHA) : 1f;
+        return inactive + (Math.max(full, inactive) - inactive) * row.v;
+    }
+
+    /** Places the lines for this frame and scrolls; true while something still moves without the song moving. */
+    private boolean frameSynced(double p, long now) {
+        final float inactiveScale = s(P_INACTIVE_SCALE);
+        final int current = indexAt(p);
+        final int from = Math.max(0, (current < 0 ? 0 : current) - WINDOW_BACK);
+        final int to = Math.min(rows.size(), (current < 0 ? 0 : current) + WINDOW_FORWARD);
+        float y = 0;
+        final float gap = s(P_GAP_DP) * density;
+        float weight = 0;
+        float weighted = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            row.v = i >= from && i < to ? morph(i, p) : 0f;
+            row.scale = inactiveScale + (1f - inactiveScale) * row.v;
+            row.y = y;
+            y += row.height * row.scale + gap;
+            if (row.v > 0.001f) {
+                weight += row.v;
+                weighted += row.v * (row.y + row.height * row.scale / 2f);
+            }
+        }
+        final float content = y;
+        final float focusY = s(P_FOCUS) * getHeight();
+        final float maxScroll = Math.max(0, content - getHeight() * 0.5f);
+        int target = current;
+        if (target < 0) {
+            target = 0;
+        }
+        final Row anchorRow = rows.get(Math.min(rows.size() - 1, target));
+        final float kineticTarget = clamp(anchorRow.y + anchorRow.height * anchorRow.scale / 2f - focusY, 0, maxScroll);
+        if (!flinger.isFinished()) {
+            flinger.computeScrollOffset();
+            scrollPx = clamp(flinger.getCurrY(), 0, maxScroll);
+        }
+        if (dragging || now < userUntil) {
+            active = current;
+            return true;
+        }
+        final int style = (int) s(P_SCROLL);
+        if (style == 2) {
+            active = current;
+            return false;
+        }
+        if (style == 1 && weight > 0.001f) {
+            scrollPx = clamp(weighted / weight - focusY, 0, maxScroll);
+            active = current;
+            return false;
+        }
+        if (current != active) {
+            active = current;
+            glideFrom = scrollPx;
+            glideAt = now;
+        }
+        if (glideAt < 0) {
+            scrollPx = kineticTarget;
+            return false;
+        }
+        final float u = (now - glideAt) / Math.max(1f, s(P_SLIDE_MS));
+        if (u >= 1f) {
+            scrollPx = kineticTarget;
+            glideAt = -1;
+            return false;
+        }
+        final float eased = 1f - (float) Math.pow(1f - u, 2 * s(P_DECELERATE));  // DecelerateInterpolator(factor)
+        scrollPx = glideFrom + (kineticTarget - glideFrom) * eased;
+        return true;
+    }
+
+    /** Lyrics without timings: the "mill" scrolls with the song's progress, lines turn on a drum (AnimFeatures). */
+    private boolean frameWheel(double p, float dt) {
+        float y = 0;
+        final float gap = s(P_GAP_DP) * density;
+        for (Row row : rows) {
+            row.y = y;
+            y += row.height + gap;
+        }
+        final float content = y;
+        final float height = getHeight();
+        final double duration = message != null ? message.getDuration() : 0;
+        final float fraction = duration > 0 ? (float) Math.max(0, Math.min(1, p / duration)) : 0f;
+        final float target = clamp(fraction * content - height * 0.5f + height * 0.15f, -height * 0.4f, Math.max(0, content - height * 0.5f));
+        if (!flinger.isFinished()) {
+            flinger.computeScrollOffset();
+            scrollPx = flinger.getCurrY();
+        }
+        boolean moving = false;
+        if (!dragging && SystemClock.elapsedRealtime() >= userUntil) {
+            final float err = target - scrollPx;
+            if (err > 1f) {
+                final float desired = Math.min(err / 0.6f, Math.max(0.9f * height, err));
+                final float aMax = Math.max(2f * height, desired / 0.5f);
+                wheelVelocity = Math.max(0, wheelVelocity + clamp(desired - wheelVelocity, -aMax * dt, aMax * dt));
+                moving = true;
+            } else {
+                final float decay = Math.max(4f * height, Math.abs(wheelVelocity) / 0.3f) * dt;
+                wheelVelocity = err < -1f ? 0 : Math.max(0, wheelVelocity - decay);
+                if (err < -height) {
+                    scrollPx = target;  // a seek back
+                }
+            }
+            scrollPx += wheelVelocity * dt;
+        }
+        final int mode = (int) s(P_WHEEL);
+        final float radius = Math.max(0.05f * height, height * s(P_WHEEL_RADIUS) / 100f);
+        final float middle = height * 0.5f;
+        for (Row row : rows) {
+            final float centre = row.y + row.height / 2f - scrollPx;
+            final float d = centre - middle;
+            if (mode == 2) {
+                row.scale = 1f;
+                row.v = 1f - 0.65f * Math.min(1f, Math.abs(d) / (middle * 1.2f));
+                continue;
+            }
+            final float theta = clamp(d / radius, -1.45f, 1.45f);
+            final float sc = 2f / (3f - (float) Math.cos(theta));
+            final float ty = radius * (float) Math.sin(theta) * sc - d;
+            row.y += ty;
+            row.scale = mode == 1 ? Math.max(0.35f, sc * (float) Math.cos(theta)) : sc;
+            row.v = 1f - 0.65f * Math.min(1f, Math.abs(theta) / 1.2f);
+        }
+        return moving || wheelVelocity > 0.5f;
+    }
+
+    /** A pause between lines: three dots that light up and dim with the pause (AnimFeatures' glyph timeline). */
+    private void drawPause(Canvas canvas, Row row, float top, double p) {
+        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
+        final double auto = Math.max(0.06, base * (1 - s(P_HOLD) / 100.0));
+        final double t = p - row.start;
+        float lit;
+        if (t < 0 || t > base) {
+            lit = 0f;
+        } else if (t < auto) {
+            lit = smooth((float) (t / auto));
+        } else if (t > base - auto) {
+            lit = smooth((float) ((base - t) / auto));
+        } else {
+            lit = 1f;
+        }
+        final float dim = s(P_INACTIVE_ALPHA);
+        final float alpha = dim + (1f - dim) * Math.max(lit, row.v * 0.0f);
+        final float r = 4.5f * density * (0.8f + 0.25f * lit);
+        final float spacing = 16 * density;
+        final float cy = top + row.height / 2f;
+        final float width = spacing * 2;
+        float x0 = row.align == 1 ? row.x + row.pivot - width / 2f : row.align == 2 ? row.x + row.pivot - width : row.x + r;
+        dots.setColor(withAlpha(color, alpha));
+        for (int k = 0; k < 3; k++) {
+            canvas.drawCircle(x0 + k * spacing, cy, r, dots);
+        }
+    }
+
+    private static float smooth(float t) {
+        t = clamp(t, 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    // -- the lit part of the current line: words by their timings (fade) or a sweep
+
+    private void drawLit(Canvas canvas, Row row, float top, double p) {
+        if (row.layout == null) {
+            return;
+        }
+        final Layout layout = row.layout;
+        final TextPaint lit = layout.getPaint();
+        canvas.save();
+        canvas.translate(0, top);
+        canvas.scale(row.scale, row.scale, row.x + row.pivot, 0);
+        canvas.translate(row.x, 0);
+        if (on(P_GLOW)) {
+            lit.setShadowLayer(10 * density, 0, 0, withAlpha(color, 0.55f * row.v));
+        }
+        if (s(P_BRIGHTNESS) == 1) {
+            drawSweep(canvas, row, layout, lit, p);
+        } else if (on(P_WORD_FADE) && row.wordStart != null) {
+            drawWords(canvas, row, layout, lit, p);
+        }
+        lit.setShader(null);
+        lit.clearShadowLayer();
+        lit.setColor(color);
+        canvas.restore();
+    }
+
+    private void drawWords(Canvas canvas, Row row, Layout layout, TextPaint lit, double p) {
+        final int n = row.wordStart.length;
+        int solidTo = 0;  // characters before this are fully lit
+        for (int w = 0; w < n; w++) {
+            final double t = row.wordStart[w];
+            if (p < t) {
+                break;
+            }
+            final double next = w + 1 < n ? row.wordStart[w + 1] : row.vocalEnd;
+            double window = row.wordEnd[w] - t;
+            if (next - t > 1e-6) {
+                window = Math.min(window > 0 ? window : next - t, next - t);
+            }
+            window = Math.max(0.12, Math.min(0.6, window));
+            final int a = row.wordFrom[w];
+            final int b = row.wordTo[w];
+            if (p >= t + window) {
+                solidTo = Math.max(solidTo, b);
+                continue;
+            }
+            // the word being lit: letter by letter (char ramp) or as a whole
+            drawSolid(canvas, layout, lit, 0, solidTo, row.v);
+            solidTo = -1;
+            drawRamp(canvas, layout, lit, a, b, t, window, p, row.v);
+        }
+        if (solidTo > 0) {
+            drawSolid(canvas, layout, lit, 0, solidTo, row.v);
+        }
+    }
+
+    private void drawSolid(Canvas canvas, Layout layout, TextPaint lit, int from, int to, float v) {
+        if (to <= from) {
+            return;
+        }
+        lit.setShader(null);
+        lit.setColor(withAlpha(color, v));
+        forEachSegment(layout, from, to, (line, left, right) -> {
+            canvas.save();
+            canvas.clipRect(left, layout.getLineTop(line), right, layout.getLineBottom(line));
+            layout.draw(canvas);
+            canvas.restore();
+        });
+    }
+
+    private void drawRamp(Canvas canvas, Layout layout, TextPaint lit, int a, int b, double t, double window, double p, float v) {
+        final int n = Math.max(1, b - a);
+        final int curve = (int) s(P_CURVE);
+        final boolean letters = on(P_CHAR_RAMP) && n > 1;
+        final double d = letters ? window * clamp(s(P_CHAR_RAMP_PCT), 5, 100) / 100.0 : window;
+        final double step = letters ? (window - d) / (n - 1) : 0;
+        forEachSegment(layout, a, b, (line, left, right) -> {
+            final int lineStart = Math.max(a, layout.getLineStart(line));
+            final int lineEnd = Math.min(b, layout.getLineEnd(line));
+            final int count = Math.max(1, lineEnd - lineStart);
+            final int[] colors = new int[count + 1];
+            final float[] stops = new float[count + 1];
+            final boolean rtl = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT;
+            for (int k = 0; k <= count; k++) {
+                final int ch = Math.min(lineStart + k, lineEnd);
+                final int index = Math.min(ch - a, n - 1);
+                final double u = (p - (t + step * index)) / Math.max(1e-3, d);
+                colors[k] = withAlpha(color, v * shape((float) u, curve));
+                final float x = layout.getPrimaryHorizontal(ch);
+                stops[k] = right > left ? clamp((x - left) / (right - left), 0, 1) : 0;
+                if (rtl) {
+                    stops[k] = 1f - stops[k];
+                }
+            }
+            for (int k = 1; k < stops.length; k++) {
+                if (stops[k] < stops[k - 1]) {
+                    stops[k] = stops[k - 1];
+                }
+            }
+            lit.setShader(new LinearGradient(rtl ? right : left, 0, rtl ? left : right, 0, colors, stops, Shader.TileMode.CLAMP));
+            canvas.save();
+            canvas.clipRect(left, layout.getLineTop(line), right, layout.getLineBottom(line));
+            layout.draw(canvas);
+            canvas.restore();
+            lit.setShader(null);
+        });
+    }
+
+    // OnlySweep: the line lights up from one edge, following its words when it has them
+    private void drawSweep(Canvas canvas, Row row, Layout layout, TextPaint lit, double p) {
+        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
+        final double reveal = Math.max(0.06, base * (1 - s(P_SWEEP_EARLY) / 100.0));
+        final double dimDelay = base * s(P_SWEEP_OUT) / 100.0;
+        final double dimDuration = Math.max(0.06, base * (1 - s(P_SWEEP_OUT) / 100.0));
+        final double elapsed = p - row.start;
+        final float rt = (float) (elapsed / reveal);
+        float revealFrac;
+        float dimFrac = 0f;
+        final float[][] points = row.wordStart != null ? sweepPoints(row, reveal) : null;
+        if (points != null) {
+            revealFrac = evalPoints(points, rt);
+            if (on(P_SWEEP_REVERSE)) {
+                final double total = Math.max(reveal, dimDelay + dimDuration);
+                dimFrac = elapsed > dimDelay ? evalPoints(points, (float) ((elapsed - dimDelay) / Math.max(1e-3, total - dimDelay))) : 0f;
+            }
+        } else {
+            revealFrac = sweepCurveOut(clamp(rt, 0, 1));
+            dimFrac = elapsed > dimDelay ? Math.min(sweepCurveIn(clamp((float) ((elapsed - dimDelay) / dimDuration), 0, 1)), revealFrac) : 0f;
+        }
+        if (s(P_BRIGHTNESS) == 1 && s(P_SWEEP_OUT) >= 95) {
+            dimFrac = 0f;
+        }
+        dimFrac = Math.min(dimFrac, revealFrac);
+        final int length = Math.max(1, row.text.length());
+        final float soft = on(P_SWEEP_SOFT) ? s(P_SWEEP_SOFT_DP) * density : 0f;
+        lit.setColor(withAlpha(color, row.v));
+        int cumulative = 0;
+        for (int line = 0; line < layout.getLineCount(); line++) {
+            final int a = layout.getLineStart(line);
+            final int b = layout.getLineEnd(line);
+            final float fa = a / (float) length;
+            final float fb = b / (float) length;
+            final float sr = clamp((revealFrac - fa) / Math.max(1e-4f, fb - fa), 0, 1);
+            final float sd = clamp((dimFrac - fa) / Math.max(1e-4f, fb - fa), 0, 1);
+            cumulative = b;
+            if (sr <= sd) {
+                continue;
+            }
+            final float left = layout.getLineLeft(line);
+            final float right = layout.getLineRight(line);
+            final float span = right - left;
+            final boolean rtl = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT;
+            final float w = soft > 0.5f ? Math.min(soft, span * 0.5f) : 0f;
+            float u = span * sr + (sr > 0.85f ? w * smoother((sr - 0.85f) / 0.15f) : 0f);
+            float d0 = span * sd - (sd < 0.15f ? w * smoother((0.15f - sd) / 0.15f) : 0f);
+            u = Math.min(span, u);
+            d0 = Math.max(0, d0);
+            final float clipLeft = rtl ? right - u : left + d0;
+            final float clipRight = rtl ? right - d0 : left + u;
+            if (w > 0.5f && u - d0 > 1e-3f) {
+                final int c = withAlpha(color, row.v);
+                final int clear = c & 0x00FFFFFF;
+                final float x0 = clipLeft;
+                final float x1 = clipRight;
+                final float edge = Math.min(0.5f, w / Math.max(1f, x1 - x0));
+                lit.setShader(new LinearGradient(x0, 0, x1, 0, new int[]{clear, c, c, clear},
+                        new float[]{0, edge, 1 - edge, 1}, Shader.TileMode.CLAMP));
+            } else {
+                lit.setShader(null);
+            }
+            canvas.save();
+            canvas.clipRect(clipLeft, layout.getLineTop(line), clipRight, layout.getLineBottom(line));
+            layout.draw(canvas);
+            canvas.restore();
+        }
+        lit.setShader(null);
+    }
+
+    private float sweepCurveOut(float t) {
+        switch ((int) s(P_SWEEP_CURVE)) {
+            case 1: return 1 - (1 - t) * (1 - t);
+            case 2: return 1 - (1 - t) * (1 - t) * (1 - t);
+            case 3: return 1 - (float) Math.pow(1 - t, 4);
+            case 4: return (float) ((1 - Math.pow(2, -10 * t)) / (1 - Math.pow(2, -10)));
+            case 5: return (float) Math.sin(t * Math.PI / 2);
+            case 6: return t;
+            default: return (float) Math.sqrt(Math.max(0, 1 - (t - 1) * (t - 1)));
+        }
+    }
+
+    private float sweepCurveIn(float t) {
+        switch ((int) s(P_SWEEP_CURVE)) {
+            case 1: return t * t;
+            case 2: return t * t * t;
+            case 3: return (float) Math.pow(t, 4);
+            case 4: return (float) ((Math.pow(2, 10 * (t - 1)) - Math.pow(2, -10)) / (1 - Math.pow(2, -10)));
+            case 5: return 1 - (float) Math.cos(t * Math.PI / 2);
+            case 6: return t;
+            default: return 1 - (float) Math.sqrt(Math.max(0, 1 - t * t));
+        }
+    }
+
+    private static float smoother(float t) {
+        t = clamp(t, 0, 1);
+        return t * t * t * (t * (6 * t - 15) + 10);
+    }
+
+    /** OnlySweep's word map: (u in the reveal, fraction of the text, a pause follows) points, or null when the words
+     *  do not fit the line's reveal window well enough to steer it. */
+    private float[][] sweepPoints(Row row, double reveal) {
+        final int n = row.wordStart.length;
+        final int length = Math.max(1, row.text.length());
+        final double t0 = row.start;
+        int inWindow = 0;
+        for (int w = 0; w < n; w++) {
+            final double us = (row.wordStart[w] - t0) / reveal;
+            if (us >= -0.05 && us <= 1.05) {
+                inWindow++;
+            }
+        }
+        if (inWindow < Math.max(1, (n + 1) / 2)) {
+            return null;
+        }
+        final double firstRaw = (row.wordStart[0] - t0) / reveal;
+        final double lastRaw = (row.wordEnd[n - 1] - t0) / reveal;
+        if (firstRaw > 0.85 || lastRaw - firstRaw <= 1e-6) {
+            return null;
+        }
+        final double anchor = Math.max(0, firstRaw);
+        final double scale = Math.min(1.0, (1.0 - anchor) / (lastRaw - firstRaw));
+        final ArrayList<float[]> points = new ArrayList<>();
+        points.add(new float[]{0, 0, 0});
+        for (int w = 0; w < n; w++) {
+            final double end = row.wordEnd[w] > row.wordStart[w] ? row.wordEnd[w] : row.wordStart[w] + 0.35;
+            final boolean last = w == n - 1;
+            final double nextT = last ? Double.MAX_VALUE : row.wordStart[w + 1];
+            final boolean pause = last || nextT - end > 0.35;
+            final float us = (float) clamp((float) (anchor + ((row.wordStart[w] - t0) / reveal - firstRaw) * scale), 0, 1);
+            final float ue = (float) clamp((float) (anchor + ((end - t0) / reveal - firstRaw) * scale), 0, 1);
+            points.add(new float[]{us, row.wordFrom[w] / (float) length, pause ? 1 : 0});
+            if (!last && nextT - end > 0 && nextT - end <= 0.35) {
+                continue;  // the next syllable follows at once: no stop at this one's end
+            }
+            points.add(new float[]{ue, last ? 1f : row.wordTo[w] / (float) length, 0});
+        }
+        points.add(new float[]{1, 1, 0});
+        float u = 0;
+        float f = 0;
+        for (float[] point : points) {
+            point[0] = Math.max(point[0], u);
+            point[1] = Math.max(point[1], f);
+            u = point[0];
+            f = point[1];
+        }
+        return points.size() > 2 ? points.toArray(new float[0][]) : null;
+    }
+
+    private float evalPoints(float[][] points, float rt) {
+        rt = clamp(rt, 0, 1);
+        for (int i = 1; i < points.length; i++) {
+            final float[] a = points[i - 1];
+            final float[] b = points[i];
+            if (rt <= b[0] || i == points.length - 1) {
+                float t = b[0] > a[0] ? clamp((rt - a[0]) / (b[0] - a[0]), 0, 1) : 1f;
+                final int mode = (int) s(P_SWEEP_WORD_CURVE);
+                final boolean pause = a[2] != 0 || i == points.length - 1;
+                if (mode == 0) {
+                    t = pause ? (float) (t + 0.75 / Math.PI * Math.sin(Math.PI * t))
+                            : (float) (t + 0.75 / (2 * Math.PI) * Math.sin(2 * Math.PI * t));
+                } else if (mode == 2) {
+                    t = smoother(t);
+                } else if (mode == 3) {
+                    t = (float) (t + 0.75 / Math.PI * Math.sin(Math.PI * t));
+                }
+                return a[1] + (b[1] - a[1]) * clamp(t, 0, 1);
+            }
+        }
+        return 1f;
+    }
+
+    private interface Segment {
+        void run(int line, float left, float right);
+    }
+
+    /** The parts of characters [from, to) on each line of the layout, as horizontal extents. */
+    private static void forEachSegment(Layout layout, int from, int to, Segment segment) {
+        final int first = layout.getLineForOffset(from);
+        final int last = layout.getLineForOffset(Math.max(from, to - 1));
+        for (int line = first; line <= last; line++) {
+            final int a = Math.max(from, layout.getLineStart(line));
+            final int b = Math.min(to, layout.getLineEnd(line));
+            if (b <= a) {
+                continue;
+            }
+            float x0 = layout.getPrimaryHorizontal(a);
+            float x1 = b >= layout.getLineEnd(line) ? (layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
+                    ? layout.getLineLeft(line) : layout.getLineRight(line)) : layout.getPrimaryHorizontal(b);
+            segment.run(line, Math.min(x0, x1), Math.max(x0, x1));
+        }
+    }
+
+    // -- touch: the finger scrolls, a tap on a line seeks there
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (rows.isEmpty()) {
+            return false;
+        }
+        if (tracker == null) {
+            tracker = VelocityTracker.obtain();
+        }
+        tracker.addMovement(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getX();
+                downY = lastY = event.getY();
+                dragging = false;
+                if (!flinger.isFinished()) {
+                    flinger.forceFinished(true);
+                    dragging = true;
+                }
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                final float dy = event.getY() - lastY;
+                if (!dragging && Math.abs(event.getY() - downY) > slop) {
+                    if (event.getY() > downY && scrollPx <= 0.5f) {
+                        return false;  // pulling down at the top: the sheet closes
+                    }
+                    dragging = true;
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                if (dragging) {
+                    scrollPx = Math.max(-getHeight() * 0.3f, scrollPx - dy);
+                    userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
+                    glideAt = -1;
+                    invalidate();
+                }
+                lastY = event.getY();
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+                if (dragging) {
+                    tracker.computeCurrentVelocity(1000);
+                    flinger.fling(0, Math.round(scrollPx), 0, -Math.round(tracker.getYVelocity()), 0, 0, 0, Integer.MAX_VALUE);
+                    userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
+                    invalidate();
+                } else if (Math.abs(event.getX() - downX) < slop) {
+                    tap(event.getY());
+                }
+                dragging = false;
+                tracker.recycle();
+                tracker = null;
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                dragging = false;
+                if (tracker != null) {
+                    tracker.recycle();
+                    tracker = null;
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void tap(float y) {
+        if (!synced || message == null) {
+            return;
+        }
+        for (Row row : rows) {
+            final float top = row.y - scrollPx;
+            if (y >= top && y <= top + row.height * row.scale) {
+                final double duration = message.getDuration();
+                if (duration > 0 && !row.blank) {
+                    MediaController.getInstance().seekToProgress(message, (float) Math.max(0, Math.min(1, row.start / duration)));
+                    userUntil = 0;
+                    clockBase = -1;
+                    invalidate();
+                }
+                return;
+            }
+        }
+    }
+
+    // -- helpers
+
+    private static float clamp(float value, float low, float high) {
+        return value < low ? low : Math.min(value, high);
+    }
+
+    private static int withAlpha(int color, float alpha) {
+        final int a = Math.round(((color >>> 24) & 0xFF) * clamp(alpha, 0, 1));
+        return (a << 24) | (color & 0x00FFFFFF);
+    }
+}

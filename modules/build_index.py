@@ -15,7 +15,8 @@ DIST = os.path.join(ROOT, "dist")
 def files_of(folder):
     out = []
     for base, dirs, names in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        # java/: the sources of the module's DEX, which ships built (module.json "dex")
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not (base == folder and d == "java"))
         for name in sorted(names):
             if name.endswith(".pyc"):
                 continue

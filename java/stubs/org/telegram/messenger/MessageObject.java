@@ -5,6 +5,12 @@ import org.telegram.tgnet.TLRPC;
 
 public class MessageObject {
     public TLRPC.Message messageOwner;
+    public float audioProgress;
+    public int audioProgressMs;
+
+    public double getDuration() {
+        return 0;
+    }
 
     public int getId() {
         return 0;

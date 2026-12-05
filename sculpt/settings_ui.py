@@ -492,6 +492,59 @@ class LyricsScreen(LookScreen):
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
         self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху")), 0)
+        page = self.plugin.modules.get("lyrics_settings") if self.plugin.modules is not None else None
+        if page is not None:
+            try:
+                page(ModulePage(self))
+            except Exception as e:
+                self.plugin.report("lyrics_settings", e)
+
+
+class ModulePage:
+    """What a module's settings get to build rows with (modules: api.provide("lyrics_settings", fn(page))). Every
+    change calls the module's function; page.refresh() builds the whole screen again."""
+
+    def __init__(self, screen):
+        self.screen = screen
+
+    def section(self, title):
+        self.screen.section(self.screen.body, title)
+
+    def note(self, text):
+        self.screen.note(self.screen.body, text)
+
+    def toggle(self, title, hint, value, changed):
+        switch = self.screen.switch(bool(value), changed, title)
+        self.screen.item_row(self.screen.body, title, hint, trailing=switch)
+
+    def choice(self, title, labels, index, changed):
+        """A row with the current label; a tap opens the list. changed(i), then the screen is built again."""
+        index = int(index)
+        current = labels[index] if 0 <= index < len(labels) else ""
+        row, _, _ = self.screen.item_row(self.screen.body, title, current, None)
+        row.setBackground(self.screen.owner.selector(0))
+        self.screen.click(row, self._menu, row, labels, index, changed)
+
+    def _menu(self, row, labels, index, changed):
+        owner = self.screen.owner
+        menu = owner.make_menu(row, False)
+        later = owner.player.start_menu()
+        check = owner.resource("msg_text_check")
+        for i, label in enumerate(labels):
+            menu.add(check if i == index else 0, label, later(lambda i=i: (menu.dismiss(), changed(i), self.refresh())))
+        owner.player.show_menu(menu)
+
+    def action(self, title, hint, run):
+        """A row that does something when tapped: run()."""
+        row, _, _ = self.screen.item_row(self.screen.body, title, hint, None)
+        row.setBackground(self.screen.owner.selector(0))
+        self.screen.click(row, run)
+
+    def toast(self, text):
+        self.screen.plugin.bulletin(self.screen.owner.player.sheet, "info", text)
+
+    def refresh(self):
+        self.screen.show()
 
 
 class MiniScreen(LookScreen):

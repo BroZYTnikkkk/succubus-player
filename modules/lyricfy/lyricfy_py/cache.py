@@ -1,0 +1,123 @@
+"""Found lyrics on the phone: the same folder, file names and TTML as LyricFy 0.27, so every text the old plugin
+found is still there. <external cache>/lyricfy/lyrics_cache/<sha256 of the cache key>.ttml; a copy under
+Download/LyricFy/"Artist - Title.ttml" when the user wants one."""
+
+import hashlib
+import os
+import re
+import threading
+import time
+
+from . import model
+
+TTL_DAYS = 15
+RAM_ITEMS = 120
+
+
+def _external_cache():
+    from org.telegram.messenger import ApplicationLoader
+    return str(ApplicationLoader.applicationContext.getExternalCacheDir().getAbsolutePath())
+
+
+class Cache:
+    def __init__(self, folder=None, public_copy=lambda: False):
+        self.folder = folder or os.path.join(_external_cache(), "lyricfy", "lyrics_cache")
+        self.public_copy = public_copy
+        self.ram = {}  # key -> Song
+        self.lock = threading.Lock()
+
+    def path(self, key):
+        return os.path.join(self.folder, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".ttml")
+
+    def get(self, key):
+        with self.lock:
+            song = self.ram.get(key)
+        if song is not None:
+            return song
+        path = self.path(key)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return None
+        meta = model.read_meta(text)
+        try:
+            saved_at = float(meta.get("saved_at") or os.path.getmtime(path))
+        except (ValueError, OSError):
+            saved_at = time.time()
+        if time.time() - saved_at > TTL_DAYS * 86400:
+            self.delete(key)
+            return None
+        song = model.parse_ttml(text, meta.get("source") or "LyricFy")
+        if song is None:
+            return None
+        song.source_url = meta.get("source_url") or ""
+        song.title = meta.get("title") or ""
+        song.saved_at = saved_at
+        self._remember(key, song)
+        return song
+
+    def _remember(self, key, song):
+        with self.lock:
+            self.ram[key] = song
+            if len(self.ram) > RAM_ITEMS:
+                oldest = min(self.ram, key=lambda k: self.ram[k].saved_at)
+                self.ram.pop(oldest, None)
+
+    def put(self, key, song):
+        song.saved_at = time.time()
+        self._remember(key, song)
+        text = model.to_ttml(song)
+        os.makedirs(self.folder, exist_ok=True)
+        path = self.path(key)
+        tmp = "%s.tmp.%d" % (path, threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        if self.public_copy():
+            self._export(song, text)
+
+    def _export(self, song, text):
+        try:
+            from android.os import Environment
+            root = str(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath())
+            folder = os.path.join(root, "LyricFy")
+            os.makedirs(folder, exist_ok=True)
+            name = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", "%s - %s" % (song.artist or "Unknown", song.title or "Unknown"))
+            with open(os.path.join(folder, name.strip()[:120] + ".ttml"), "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception:
+            pass  # Android may not let the app write to Download: the copy is a convenience
+
+    def delete(self, key):
+        with self.lock:
+            self.ram.pop(key, None)
+        try:
+            os.remove(self.path(key))
+        except OSError:
+            pass
+
+    def clear(self):
+        with self.lock:
+            self.ram.clear()
+        count = 0
+        for name in os.listdir(self.folder) if os.path.isdir(self.folder) else ():
+            if name.endswith(".ttml") or name.endswith(".json"):
+                try:
+                    os.remove(os.path.join(self.folder, name))
+                    count += 1
+                except OSError:
+                    pass
+        return count
+
+    def info(self):
+        """(files, bytes)."""
+        files = size = 0
+        for name in os.listdir(self.folder) if os.path.isdir(self.folder) else ():
+            if name.endswith(".ttml"):
+                files += 1
+                try:
+                    size += os.path.getsize(os.path.join(self.folder, name))
+                except OSError:
+                    pass
+        return files, size
