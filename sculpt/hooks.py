@@ -807,3 +807,22 @@ class NewPlayerHook(_Hook):
 
     def before_hooked_method(self, param):
         param.setResult(JBoolean.TRUE)
+
+
+class OpenFileHook(_Hook):
+    """AndroidUtilities.openForView(File, name, mime, Activity, ResourcesProvider, boolean): a .sbm or .sflx opens the
+    player's install dialog instead of the system's app chooser."""
+
+    def before_hooked_method(self, param):
+        try:
+            args = param.args
+            if len(args) != 6 or args[1] is None:
+                return
+            name = str(args[1])
+            if not name.lower().endswith((".sbm", ".sflx")) or args[0] is None or not args[0].exists():
+                return
+            self.plugin.ask_install(str(args[0].getAbsolutePath()), name, args[3])
+            param.setResult(JBoolean.TRUE)
+        except Exception as e:
+            self.fail(e)
+

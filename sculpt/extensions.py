@@ -14,10 +14,6 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 from .common import PANEL_LIBRARY, _ctx, _log
 
-# shown on a message only when it is a Mornye extension package
-SFLX_CONDITION = ("message != null && message.getDocumentName() != null"
-                  " && message.getDocumentName().toLowerCase().endsWith('.sflx')")
-
 FROM_NETWORK = 1  # Lyrics.source: found online, 0 is the song's own tags
 TYPE_NAMES = {"download_provider": tr("Скачивание"),"metadata_provider": tr("Метаданные"), "lyrics_provider": tr("Тексты")}
 
@@ -325,21 +321,10 @@ class Extensions:
             except Exception:
                 pass
 
-    # -- a .sflx sent to any chat
+    # -- a .sflx tapped in any chat (plugin.OpenFileHook)
 
-    def install_message(self, context):
-        message = context.get("message") if context else None
-        if message is None:
-            return
-        from org.telegram.messenger import FileLoader
-        try:
-            file = FileLoader.getInstance(message.currentAccount).getPathToMessage(message.messageOwner)
-        except Exception:
-            file = None
-        if file is None or not file.exists():
-            BulletinHelper.show_info(tr("Сначала скачай файл расширения в чате, потом установи его."))
-            return
-        path = str(file.getAbsolutePath())
+    def install_path(self, path):
+        """An .sflx on the disk: a file tapped in a chat (plugin.OpenFileHook) or the message menu."""
 
         def installed(ext):
             manifest = self.get().manifest(ext)

@@ -15,7 +15,7 @@ from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
 from .queues import QueueStore
-from .extensions import SFLX_CONDITION, Extensions
+from .extensions import Extensions
 from . import link_share, link_stream
 from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
@@ -185,13 +185,6 @@ class SculptPlayerPlugin(BasePlugin):
                          (_java_class("com.exteragram.messenger.player.TrackQuery"),), LyricsHook(self, "requestLrclib"))
             self.register_entries()
             self.read_canvas_place()
-            self.add_menu_item(MenuItemData(
-                menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
-                text=tr("Установить расширение"),
-                icon="msg_plugins",
-                condition=SFLX_CONDITION,
-                on_click=self.extensions.install_message,
-            ))
             self.start_modules()
             from . import music as music_module
             tags = music_module.mutagen
@@ -201,9 +194,6 @@ class SculptPlayerPlugin(BasePlugin):
 
     # -- modules (modules/host.py)
 
-    SBM_CONDITION = ("message != null && message.getDocumentName() != null"
-                     " && message.getDocumentName().toLowerCase().endsWith('.sbm')")
-
     def start_modules(self):
         try:
             from .modules.host import ModuleHost
@@ -211,31 +201,37 @@ class SculptPlayerPlugin(BasePlugin):
         except Exception as e:
             self.report("modules", e)
             return
-        self.add_menu_item(MenuItemData(
-            menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
-            text=tr("Установить модуль плеера"),
-            icon="msg_plugins",
-            condition=self.SBM_CONDITION,
-            on_click=self.install_module_message,
-        ))
+        try:
+            # a .sbm or .sflx tapped in a chat installs like an .elyx: every way a file opens ends in this overload
+            from .hooks import OpenFileHook
+            self.remember(self.hook_all_methods(_java_class("org.telegram.messenger.AndroidUtilities"), "openForView",
+                                                OpenFileHook(self, "openForView")))
+        except Exception as e:
+            self.report("file open hook", e)
         import threading
         # compiling a big module takes a moment: never on the UI thread, and after the player itself is up
         threading.Thread(target=self.modules.load_all, name="succubus-modules", daemon=True).start()
 
-    def install_module_message(self, context):
-        message = context.get("message") if context else None
-        if message is None or self.modules is None:
+    def ask_install(self, path, name, activity):
+        """A file tapped in a chat: .sbm is a player module, .sflx a Mornye extension. Asks, then installs."""
+        is_module = name.lower().endswith(".sbm")
+        about = name
+        if is_module:
+            try:
+                import json, zipfile
+                with zipfile.ZipFile(path) as archive:
+                    found = [n for n in archive.namelist() if n.endswith("module.json")]
+                    manifest = json.loads(archive.read(sorted(found, key=len)[0]).decode("utf-8"))
+                about = "%s %s\n%s\n%s" % (manifest.get("name") or manifest.get("id"), manifest.get("version") or "",
+                                            ", ".join(manifest.get("authors") or []), manifest.get("description") or "")
+            except Exception as e:
+                _log("module preview: %s" % e)
+        if not is_module:
+            if self.extensions is not None:
+                self._confirm(activity, tr("Установить расширение?"), about, lambda: self.extensions.install_path(path))
             return
-        from org.telegram.messenger import FileLoader
-        try:
-            file = FileLoader.getInstance(message.currentAccount).getPathToMessage(message.messageOwner)
-        except Exception:
-            file = None
-        if file is None or not file.exists():
-            BulletinHelper.show_info(tr("Сначала скачай файл модуля в чате, потом установи его."))
+        if self.modules is None:
             return
-        path = str(file.getAbsolutePath())
-        name = str(message.getDocumentName())
 
         def install():
             import threading
@@ -253,17 +249,24 @@ class SculptPlayerPlugin(BasePlugin):
 
             threading.Thread(target=work, name="succubus-module-install", daemon=True).start()
 
+        self._confirm(activity, tr("Установить модуль?"),
+                      about + "\n\n" + tr("Модуль получит те же права, что и плеер: ставь модули только от тех, кому доверяешь."),
+                      install)
+
+    def _confirm(self, activity, title, text, action):
         try:
-            from client_utils import get_last_fragment
             from ui.alert import AlertDialogBuilder
-            builder = AlertDialogBuilder(get_last_fragment().getParentActivity())
-            builder.set_title(tr("Установить модуль?"))
-            builder.set_message(tr("«%s» получит те же права, что и плеер: ставь модули только от тех, кому доверяешь.") % name)
-            builder.set_positive_button(tr("Установить"), lambda dialog, which: install())
+            if activity is None:
+                from client_utils import get_last_fragment
+                activity = get_last_fragment().getParentActivity()
+            builder = AlertDialogBuilder(activity)
+            builder.set_title(title)
+            builder.set_message(text)
+            builder.set_positive_button(tr("Установить"), lambda dialog, which: action())
             builder.set_negative_button(tr("Отмена"), None)
             builder.show()
         except Exception as e:
-            self.report("module dialog", e)
+            self.report("install dialog", e)
 
     def open_lyrics_module(self):
         """The lyrics button with "Экран текста: LyricFy": True when a module's viewer opened instead of the player's."""
