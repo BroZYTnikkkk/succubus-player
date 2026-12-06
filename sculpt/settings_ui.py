@@ -125,6 +125,10 @@ class SettingsRoot(Screen):
                                   tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
             self.switch_row(player, title, hint, self.plugin.get_setting(key, key != "entry_pill"),
                             lambda on, k=key: self.entry_changed(k, on))
+        self.section_title(player, tr("Пресет"))
+        self.nav_row(player, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
+        self.nav_row(player, ("msg_paste", "msg_download"), tr("Вставить пресет из буфера"),
+                     lambda *_: self.guarded(self.paste_preset))
 
         mornye = self.parts[1]
         self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
@@ -140,6 +144,63 @@ class SettingsRoot(Screen):
         label.setText(text)
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
+
+    # -- the preset (sculpt/presets.py)
+
+    def notice(self, text):
+        try:
+            self.plugin.bulletin(self.owner.player.sheet, "info", text)
+        except Exception:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_info(text)
+
+    def copy_preset(self):
+        from . import presets
+        from .common import VERSION
+        preset = presets.collect(self.plugin)
+        jclass("org.telegram.messenger.AndroidUtilities").addToClipboard(presets.encode(preset, VERSION))
+        self.notice(tr("Код пресета скопирован: настроек %d. Отправь его или вставь в другом клиенте.") % presets.count(preset))
+
+    def paste_preset(self):
+        from . import presets
+        clip = None
+        try:
+            manager = self.owner.context.getSystemService("clipboard")
+            data = manager.getPrimaryClip() if manager is not None else None
+            if data is not None and data.getItemCount() > 0:
+                clip = data.getItemAt(0).coerceToText(self.owner.context)
+        except Exception:
+            clip = None
+        preset = presets.decode(str(clip) if clip is not None else "")
+        if preset is None:
+            self.notice(tr("В буфере нет кода пресета: скопируй код целиком, он начинается с SUCCUBUS-PRESET."))
+            return
+        from .ext_ui import ButtonClick
+        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
+        builder.setTitle(tr("Применить пресет?"))
+        builder.setMessage(tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
+                              "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
+                              "модули останутся как есть.") % presets.count(preset))
+        builder.setPositiveButton(tr("Применить"), ButtonClick(lambda: self.guarded(self.apply_preset, preset)))
+        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
+        builder.create().show()
+
+    def apply_preset(self, preset):
+        from . import presets
+        presets.apply(preset)
+        plugin = self.plugin
+        plugin.settings_changed()
+        try:
+            plugin.register_entries()
+        except Exception as e:
+            plugin.report("preset entries", e)
+        player = getattr(self.owner, "player", None)
+        if player is not None:
+            try:
+                player.dock_changed()
+            except Exception as e:
+                plugin.report("preset tabs", e)
+        self.notice(tr("Пресет применён. Если что-то не поменялось, закрой и открой плеер."))
 
     def entry_changed(self, key, on):
         self.plugin.set_setting(key, bool(on))
