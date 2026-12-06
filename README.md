@@ -31,7 +31,7 @@ python build.py       # упаковывает всё в succubus_player.elyx
   методы (`sculpt_method("sculpt.X", "name")`), объекты этих классов в Python не держать.
 - Тексты: русская строка в коде через `tr("…")`, переводы в `sculpt/texts.py` (`UK`, `EN`).
 - Модули (LyricFy и другие, ставятся отдельно): `sculpt/modules/`, папка `modules/`, описание — `MODULES.md`.
-- Заметки: `REDESIGN.md` (дизайны, стекло, Canvas), `NIGHT.md` (журнал), `ROADMAP.md` (план и идеи).
+- Заметки: `REDESIGN.md` (дизайны, стекло, Canvas), `NIGHT.md` (журнал), `ROADMAP.md` (задачи: баги, планы, идеи), `docs/todo-archive.md` (сделанное), `docs/notes/reference.md` (справка).
 
 ## Ловушки Chaquopy
 
