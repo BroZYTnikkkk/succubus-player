@@ -386,6 +386,51 @@ public final class Pane extends View {
         rebuild();
     }
 
+    /** Voices, backing line, translation and word timings: lyrics lines of exteraGram 13.2 on. */
+    private static final boolean RICH = hasField(Lyrics.Line.class, "voice");
+
+    private static boolean hasField(Class<?> type, String name) {
+        try {
+            type.getField(name);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static void rich(Row row, Lyrics.Line line) {
+        row.voice = line.voice;
+        row.backing = line.background != null && line.background.text != null && !line.background.text.isEmpty() ? line.background.text : null;
+        row.sub = line.translation != null ? line.translation : line.romanization;
+        if (row.backing != null && line.background.words != null && line.background.words.length > 0) {
+            final Lyrics.Word[] bw = line.background.words;
+            row.bgStart = new double[bw.length];
+            row.bgEnd = new double[bw.length];
+            row.bgFrom = new int[bw.length];
+            row.bgTo = new int[bw.length];
+            for (int w = 0; w < bw.length; w++) {
+                row.bgStart[w] = bw[w].start / 1000.0;
+                row.bgEnd[w] = bw[w].end / 1000.0;
+                row.bgFrom[w] = Math.max(0, Math.min(row.backing.length(), bw[w].from));
+                row.bgTo[w] = Math.max(row.bgFrom[w], Math.min(row.backing.length(), bw[w].to));
+            }
+        }
+        final Lyrics.Word[] words = line.words;
+        if (words != null && words.length > 0) {
+            final int n = words.length;
+            row.wordStart = new double[n];
+            row.wordEnd = new double[n];
+            row.wordFrom = new int[n];
+            row.wordTo = new int[n];
+            for (int w = 0; w < n; w++) {
+                row.wordStart[w] = words[w].start / 1000.0;
+                row.wordEnd[w] = words[w].end / 1000.0;
+                row.wordFrom[w] = Math.max(0, Math.min(row.text.length(), words[w].from));
+                row.wordTo[w] = Math.max(row.wordFrom[w], Math.min(row.text.length(), words[w].to));
+            }
+        }
+    }
+
     private void rebuild() {
         discardAll();
         rows.clear();
@@ -402,35 +447,8 @@ public final class Pane extends View {
             row.text = line.text != null ? line.text : "";
             row.blank = row.text.trim().isEmpty();
             row.start = line.time / 1000.0;
-            row.voice = line.voice;
-            row.backing = line.background != null && line.background.text != null && !line.background.text.isEmpty() ? line.background.text : null;
-            row.sub = line.translation != null ? line.translation : line.romanization;
-            if (row.backing != null && line.background.words != null && line.background.words.length > 0) {
-                final Lyrics.Word[] bw = line.background.words;
-                row.bgStart = new double[bw.length];
-                row.bgEnd = new double[bw.length];
-                row.bgFrom = new int[bw.length];
-                row.bgTo = new int[bw.length];
-                for (int w = 0; w < bw.length; w++) {
-                    row.bgStart[w] = bw[w].start / 1000.0;
-                    row.bgEnd[w] = bw[w].end / 1000.0;
-                    row.bgFrom[w] = Math.max(0, Math.min(row.backing.length(), bw[w].from));
-                    row.bgTo[w] = Math.max(row.bgFrom[w], Math.min(row.backing.length(), bw[w].to));
-                }
-            }
-            final Lyrics.Word[] words = line.words;
-            if (words != null && words.length > 0) {
-                final int n = words.length;
-                row.wordStart = new double[n];
-                row.wordEnd = new double[n];
-                row.wordFrom = new int[n];
-                row.wordTo = new int[n];
-                for (int w = 0; w < n; w++) {
-                    row.wordStart[w] = words[w].start / 1000.0;
-                    row.wordEnd[w] = words[w].end / 1000.0;
-                    row.wordFrom[w] = Math.max(0, Math.min(row.text.length(), words[w].from));
-                    row.wordTo[w] = Math.max(row.wordFrom[w], Math.min(row.text.length(), words[w].to));
-                }
+            if (RICH) {
+                rich(row, line);  // exteraGram 13.1 (AyuGram) has text and time only
             }
             rows.add(row);
         }
