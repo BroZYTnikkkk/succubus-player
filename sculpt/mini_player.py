@@ -47,6 +47,7 @@ VIZ_LABELS = (tr("Выключен"), tr("Над карточкой"), tr("На 
 VIZ_HEIGHT_LABELS = (tr("Низкий"), tr("Средний"), tr("Высокий"))
 VIZ_COLOR_LABELS = (tr("Классический"), tr("Цвета обложки"))  # setting mini_viz_color
 VIZ_CLASSIC = 0
+VIZ_COVER = 1  # the default: the bars in the cover's colors, the same as the player's own visualizer
 
 
 def _signed(color):
@@ -343,7 +344,7 @@ class MiniPlayer:
             density = int(get("vis_density", 1))
             count = int(get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1])
             color_mode = int(get("vis_color_mode", 0))
-            classic = int(get("mini_viz_color", VIZ_CLASSIC)) == VIZ_CLASSIC
+            classic = int(get("mini_viz_color", VIZ_COVER)) == VIZ_CLASSIC
             parts = self.parts or self.player_parts()
             if classic:
                 # one color, the title's, in three depths: quiet beside the cover instead of its bright colors

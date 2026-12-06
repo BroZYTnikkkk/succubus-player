@@ -11,12 +11,17 @@ What the client found before LyricFy was first (its memory, its disk cache, its 
 from ever being asked: until LyricFy has looked for a song once, its marks and anything short of word timing in its
 caches are passed over (loadLyrics, readDisk). The songs LyricFy has looked for are kept in a file, so that happens
 once per song. (LyricsRepository.key itself cannot be hooked: ART inlines it into its callers.)
+
+exteraGram 13.1 (AyuGram) has neither request(...) nor the TTML reader: there LyricFy answers requestLrclib, before
+LRCLIB is asked, and its text goes in as LRC timed by lines (that client keeps no word timings). Its key is
+TrackQuery.key().
 """
 
 import json
 import os
 import threading
 import time
+import xml.etree.ElementTree as ElementTree
 
 from java import jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
@@ -40,6 +45,46 @@ MODE_PLAYER = 1  # its lookup behind the player's lyrics screen, its viewer behi
 MODE_VIEWER = 2  # the lyrics button opens LyricFy's own viewer
 
 
+TTML = "{http://www.w3.org/ns/ttml}"
+TTML_ROLE = "{http://www.w3.org/ns/ttml#metadata}role"
+
+
+def _seconds(clock):
+    """A TTML time: "12.5s", "01:02.345" or "1:01:02.345"."""
+    clock = clock.strip()
+    if clock.endswith("s") and ":" not in clock:
+        return float(clock[:-1])
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total
+
+
+def _line_text(element):
+    """The words of a <p>, without its backing lines (<span ttm:role="x-bg">)."""
+    pieces = [element.text or ""]
+    for child in element:
+        if child.get(TTML_ROLE) != "x-bg":
+            pieces.append(_line_text(child))
+        pieces.append(child.tail or "")
+    return "".join(pieces)
+
+
+def ttml_to_lrc(ttml):
+    """LRC timed by lines from LyricFy's TTML, for a client without a TTML reader; None when the lines have no times."""
+    lines = []
+    for paragraph in ElementTree.fromstring(ttml.encode("utf-8")).iter(TTML + "p"):
+        text = " ".join(_line_text(paragraph).split())
+        begin = paragraph.get("begin")
+        if not text:
+            continue
+        if begin is None:
+            return None
+        seconds = max(0.0, _seconds(begin))
+        lines.append("[%02d:%05.2f]%s" % (int(seconds // 60), seconds % 60, text))
+    return "\n".join(lines) or None
+
+
 def mode(plugin):
     return int(plugin.get_setting("lyricfy_mode", MODE_PLAYER))
 
@@ -50,10 +95,13 @@ _FLAGS = {}
 def _flag(lyrics, name):
     """A boolean field of Lyrics. Read through java.lang.reflect.Field: Lyrics also has static methods synced(...)
     and instrumental(...), and Chaquopy's lyrics.synced is that method (always true), not the field."""
-    field = _FLAGS.get(name)
-    if field is None:
-        field = _FLAGS[name] = _java_class(LYRICS).getField(name)
-    return bool(field.getBoolean(lyrics))
+    if name not in _FLAGS:
+        try:
+            _FLAGS[name] = _java_class(LYRICS).getField(name)
+        except Exception:
+            _FLAGS[name] = None  # 13.1 has no timedWords: its lyrics are never timed by words
+    field = _FLAGS[name]
+    return field is not None and bool(field.getBoolean(lyrics))
 
 
 def rank(lyrics):
@@ -90,17 +138,20 @@ class Upgrade:
         return self.plugin.modules.get("lyrics_source")
 
     def prepare(self):
-        if self.read is None:
+        if self.parse is None:
             from java.lang import String, Class
             loader = _java_class(LYRICS).getClassLoader()
-            reader = Class.forName(READER, False, loader)
-            method = reader.getDeclaredMethod("read", String, JInteger.TYPE, String, jclass("java.util.Locale"))
-            method.setAccessible(True)
-            outcome = Class.forName(OUTCOME, False, loader)
-            constructor = outcome.getDeclaredConstructor(Class.forName(LYRICS, False, loader), JBoolean.TYPE, JBoolean.TYPE)
-            constructor.setAccessible(True)
-            field = outcome.getDeclaredField("lyrics")
-            field.setAccessible(True)
+            try:
+                reader = Class.forName(READER, False, loader)
+                method = reader.getDeclaredMethod("read", String, JInteger.TYPE, String, jclass("java.util.Locale"))
+                method.setAccessible(True)
+                outcome = Class.forName(OUTCOME, False, loader)
+                constructor = outcome.getDeclaredConstructor(Class.forName(LYRICS, False, loader), JBoolean.TYPE, JBoolean.TYPE)
+                constructor.setAccessible(True)
+                field = outcome.getDeclaredField("lyrics")
+                field.setAccessible(True)
+            except Exception:
+                method = constructor = field = None  # 13.1: LyricFy answers requestLrclib instead (legacy_lookup)
             parse = Class.forName(LYRICS, False, loader).getMethod("parse", String, JInteger.TYPE, String)
             repository = Class.forName(REPOSITORY, False, loader)
             caches = []
@@ -155,7 +206,10 @@ class Upgrade:
 
     @staticmethod
     def key_of(query):
-        return str(jclass(REPOSITORY).key(query))
+        try:
+            return str(jclass(REPOSITORY).key(query))
+        except Exception:
+            return str(query.key())  # 13.1: the key is TrackQuery's own
 
     def before_load(self, param):
         """Before MusicPlayerSheet.loadLyrics (UI thread): a song LyricFy has not looked for yet loses the client's
@@ -237,7 +291,11 @@ class Upgrade:
         if not found:
             return None
         lyrics = None
-        if found.get("synced"):
+        if found.get("synced") and self.read is None:
+            lrc = ttml_to_lrc(found["ttml"])  # 13.1: lines only
+            if lrc:
+                lyrics = self.parse.invoke(None, lrc, JInteger(FROM_NETWORK), found["source"])
+        elif found.get("synced"):
             lyrics = self.read.invoke(None, found["ttml"], JInteger(FROM_NETWORK), found["source"],
                                       jclass("java.util.Locale").getDefault())
         if lyrics is None and found.get("plain"):
@@ -254,9 +312,33 @@ class Upgrade:
         query = param.args[0] if param.args else None
         if query is None or not str(query.getClass().getName()).endswith("TrackQuery"):
             return  # another request(...) of LyricsRepository: the providers' own HTTP calls
+        first = self.look_first(query)
+        if first is None:
+            return
+        forced, lyrics = first
+        if rank(lyrics) >= 2 or (forced and lyrics is not None):
+            # a text LyricFy was asked to show (the listener's pick) stands even if the client's search does better
+            param.setResult(self.make.newInstance(lyrics, JBoolean(False), JBoolean(True)))
+        elif lyrics is not None:
+            self.pending = (threading.get_ident(), lyrics)
+
+    def legacy_lookup(self, param):
+        """Before LyricsRepository.requestLrclib(query) in exteraGram 13.1, which has no request(...): LyricFy's find
+        is the answer. A text without timings still lets the client's lrcmux look for timed lines. True: answered."""
+        if self.ready() is None or self.make is not None or not param.args:
+            return False
+        first = self.look_first(param.args[0])
+        if first is None or first[1] is None:
+            return False
+        param.setResult(first[1])
+        return True
+
+    def look_first(self, query):
+        """LyricFy's find for the query as the client's Lyrics, on the client's lyrics thread: (forced, Lyrics or
+        None), or None when LyricFy is off or still looking after LOOKUP_BUDGET."""
         find = self.ready()
         if find is None:
-            return
+            return None
         title = str(query.title() or "")
         artist = str(query.artist() or "")
         key = self.key_of(query)
@@ -279,7 +361,7 @@ class Upgrade:
             # Not marked as looked: the next time, LyricFy's cache answers (or it looks again)
             _log("lyricfy first: %s - %s: still looking after %.0f s, the client searches meanwhile" % (
                 artist, title, LOOKUP_BUDGET))
-            return
+            return None
         if "error" in box:
             raise box["error"]
         found = box.get("found")
@@ -288,11 +370,7 @@ class Upgrade:
         _log("lyricfy first: %s - %s: %s, rank %d in %.1f s" % (artist, title, "found" if found else "nothing",
                                                                   rank(lyrics), took))
         self.looked(key)
-        if rank(lyrics) >= 2 or (forced and lyrics is not None):
-            # a text LyricFy was asked to show (the listener's pick) stands even if the client's search does better
-            param.setResult(self.make.newInstance(lyrics, JBoolean(False), JBoolean(True)))
-        elif lyrics is not None:
-            self.pending = (threading.get_ident(), lyrics)
+        return forced, lyrics
 
     def after_request(self, param):
         """After the client's own search: LyricFy's plain text stays unless the client found better."""

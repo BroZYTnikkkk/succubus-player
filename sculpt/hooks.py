@@ -193,6 +193,15 @@ class TransitionsHook(_Hook):
             self.fail(e)
 
 
+class ImmersiveHook(_Hook):
+    """MusicPlayerSheet.setImmersive(value, animated): with a Spotify Canvas, a tap on the cover hid the times, the
+    play buttons and the row under the cover, and moved the title and the seek bar up to the toolbar. Here the
+    cover stays big (NoCanvasHook) and the layout does not move, so the player just lost its buttons. Never on."""
+
+    def before_hooked_method(self, param):
+        param.args[0] = JBoolean.FALSE
+
+
 class NoCanvasHook(_Hook):
     """PlayerCoverView.setCurrentCanvas(amount) and its delegate's hasCanvas(message): the cover view never turns into
     the small thumbnail of exteraGram's Canvas mode. In that mode every slot is drawn at the thumbnail's place, so a
@@ -451,6 +460,12 @@ class LyricsHook(_Hook):
     """LyricsRepository.requestLrclib, on its own thread: the extensions are asked first, LRCLIB when they have nothing."""
 
     def before_hooked_method(self, param):
+        upgrade = getattr(self.plugin, "lyrics_upgrade", None)
+        try:
+            if upgrade is not None and upgrade.legacy_lookup(param):
+                return  # exteraGram 13.1: LyricFy answered (lyrics_more.Upgrade.legacy_lookup)
+        except Exception as e:
+            _log("lyricfy lookup: %s" % e)
         try:
             found = self.plugin.extensions.lyrics_for(param.args[0])
             if found is not None:

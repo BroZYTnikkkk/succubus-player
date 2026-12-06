@@ -320,9 +320,15 @@ class Visualizer:
                 self.paint_batches = profiler.timed("vis.paint", self.paint_batches)
         if self.player.library_visible() or self.player.queue_visible():
             return  # hidden under the media library or the queue: nothing to draw, and no reason to keep redrawing
+        over = self.over_video()
         if self.bars is not None:
             # one call a frame: Java reads the player's state, paints the bars and says when to lay them out again
             player = self.player
+            if over != getattr(self, "over_sent", None):
+                method = sculpt_method("sculpt.Bars", "overVideo")
+                if method is not None:
+                    method.invoke(None, JBoolean(over))
+                    self.over_sent = over
             flags = int(self.bars[3].invoke(None, canvas, self.paint, player.sheet, player.layout, player.coverView))
             self.flags = flags & 7
             if flags & 8:
@@ -350,12 +356,15 @@ class Visualizer:
         cover = player.coverView
         offset = float(cover.getPageOffset())
         fade = 1.0
+        if player.canvas_amount() > 0.01:
+            # over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it
+            fade = max(0.0, min(1.0, float(cover.getAlpha())))
         if offset != 0.0:
             page = float(cover.getPageWidth())
             pager = self.plugin.cover_fields.float(cover, "pager")
             amount = (1.0 - pager) * min(1.0, abs(offset) / page) if page > 0 else 0.0
             shrink = 1.0 + (0.86 - 1.0) * amount
-            fade = 1.0 + (0.55 - 1.0) * amount
+            fade *= 1.0 + (0.55 - 1.0) * amount
             canvas.save()
             canvas.translate(offset, 0.0)
             canvas.scale(shrink, shrink, left + size / 2.0, top + size / 2.0)
@@ -421,11 +430,20 @@ class Visualizer:
             return float(self.bars[5].invoke(None)) if self.flags & 1 else 0.0
         return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.player.sheet, "modeProgress")))
 
+    def over_video(self):
+        """Whether the bars stay over a Spotify Canvas video (setting vis_over_canvas, on by default); read once a
+        second, it goes through Java."""
+        now = time.monotonic()
+        if now - getattr(self, "over_at", 0.0) > 1.0:
+            self.over_at = now
+            self.over = bool(self.plugin.get_setting("vis_over_canvas", True))
+        return getattr(self, "over", True)
+
     def video(self):
-        """Whether a Spotify Canvas video stands where the cover was."""
+        """Whether a Spotify Canvas video stands where the cover was and keeps the bars away."""
         if self.bars is not None:
             return bool(self.flags & 2)
-        return self.lyrics_progress() < 0.5 and self.player.canvas_amount() > 0.01
+        return not self.over_video() and self.lyrics_progress() < 0.5 and self.player.canvas_amount() > 0.01
 
     def paint_batches(self, canvas, fade):
         if self.bars is not None:

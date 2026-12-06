@@ -378,6 +378,7 @@ class LookScreen(ExtScreen):
         self.section(self.body, tr("Визуализатор"))
         self.toggle("vis_top", tr("Над обложкой"), tr("Столбики растут вверх от края обложки."))
         self.toggle("vis_bottom", tr("Под обложкой"), tr("Столбики растут вниз от края обложки."))
+        self.toggle("vis_over_canvas", tr("Поверх Spotify Canvas"), tr("Столбики видны и когда за обложкой играет видео."))
         self.choice("vis_style", tr("Форма столбиков"), VIS_STYLES, 0)
         height = get("vis_height_dp", None) or VIS_HEIGHT_DP[min(2, max(0, int(get("vis_height", 1))))]
         slider_row(self, self.body, tr("Высота"), 24, 120, 8, float(height), lambda v: "%d dp" % v,
@@ -590,7 +591,7 @@ class MiniScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_CLASSIC
+        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_COVER
         self.clear_body()
         title = tr("Мини-плеер")
         switch = self.switch(bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
@@ -600,7 +601,7 @@ class MiniScreen(LookScreen):
         self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
-            self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_CLASSIC)
+            self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_COVER)
 
     def mini_changed(self, on):
         self.plugin.set_setting("mini_player", bool(on))

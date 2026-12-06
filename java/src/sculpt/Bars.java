@@ -47,6 +47,13 @@ public final class Bars {
     // frame(): what the player's views say, read here by reflection with the lookups kept
     public static final int LYRICS = 1;  // the lyrics are opening or open: Python draws their backdrop
     public static final int VIDEO = 2;  // a Spotify Canvas video stands where the cover was: nothing over it
+
+    // the bars over a Spotify Canvas video too (setting vis_over_canvas); off: none while the video plays
+    private static boolean overVideo = true;
+
+    public static void overVideo(boolean on) {
+        overVideo = on;
+    }
     public static final int BUILD = 4;  // time to lay the bars out again (Python reads the bands and calls build)
     private static final long BUILD_MS = 24;
     private static final HashMap<String, Field> FIELDS = new HashMap<>();
@@ -264,7 +271,7 @@ public final class Bars {
             lastMode = mode;
             int flags = mode > 0.003f ? LYRICS : 0;
             // the sheet's own canvasProgress: the cover view never goes into its Canvas mode (NoCanvasHook)
-            if (mode < 0.5f && getFloat(sheet, "canvasProgress") > 0.01f) {
+            if (!overVideo && mode < 0.5f && getFloat(sheet, "canvasProgress") > 0.01f) {
                 return flags | VIDEO;
             }
             float scale = getFloat(cover, "pauseScale");
@@ -277,12 +284,16 @@ public final class Bars {
             }
             float offset = call(cover, "getPageOffset");
             float fade = 1f;
+            // over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it
+            if (getFloat(sheet, "canvasProgress") > 0.01f) {
+                fade = Math.max(0f, Math.min(1f, ((View) cover).getAlpha()));
+            }
             if (offset != 0f) {
                 float page = call(cover, "getPageWidth");
                 float pager = getFloat(cover, "pager");
                 float amount = page > 0 ? (1f - pager) * Math.min(1f, Math.abs(offset) / page) : 0f;
                 float shrink = 1f + (0.86f - 1f) * amount;
-                fade = 1f + (0.55f - 1f) * amount;
+                fade *= 1f + (0.55f - 1f) * amount;
                 canvas.save();
                 canvas.translate(offset, 0f);
                 canvas.scale(shrink, shrink, centerX, centerY);
