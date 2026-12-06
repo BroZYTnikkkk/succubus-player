@@ -1,4 +1,4 @@
-"""Looking lyrics up on the internet: seven services raced on a thread pool, the best sure answer kept.
+"""Looking lyrics up on the internet: eight services raced on a thread pool, the best sure answer kept.
 
 What LFy Lyric Search 0.5.8 did, written anew: its services, its matching rules and numbers, its order of services
 (the user's), the late upgrade (a better text found after a quick one was shown) and the retries in the background
@@ -22,11 +22,12 @@ LATE_UPGRADE = 25.0
 RETRY_DELAYS = (5, 15, 30, 60, 120, 180)
 SERVER_URL = "http://107.175.89.165:8000"  # LyricFy's own server (its author's)
 
-ORDER = ("unison", "server", "binilyrics", "kugou", "lrclib", "netease", "genius")
+ORDER = ("unison", "server", "binilyrics", "binimum", "kugou", "lrclib", "netease", "genius")
 LABELS = {"server": "Сервер LyricFy", "kugou": "KuGou (по словам)", "binilyrics": "lrc.red (по словам)",
+          "binimum": "Binimum (по словам и строкам)",
           "unison": "Unison (по словам)", "lrclib": "LRCLIB (по строкам)", "netease": "NetEase",
           "genius": "Genius (только текст)"}
-NAMES = {"server": "LyricFy", "kugou": "KuGou", "binilyrics": "lrc.red", "unison": "Unison", "lrclib": "LRCLIB",
+NAMES = {"server": "LyricFy", "kugou": "KuGou", "binilyrics": "lrc.red", "binimum": "Binimum", "unison": "Unison", "lrclib": "LRCLIB",
          "netease": "NetEase", "genius": "Genius"}
 
 UA_APP = "ExteraGram-LyricFy-Lyrics/1.0 (@mrtwentis)"
@@ -189,6 +190,39 @@ def binilyrics(track):
     if response is None or response.status_code != 200:
         return None
     return _song(model.parse_ttml(response.text), "binilyrics", best.get("title") or "", best.get("artist") or "", url)
+
+
+def binimum(track):
+    """lyrics-api.binimum.org: Apple-style TTML, by words for many western songs and by lines for many Russian ones.
+    exteraGram 13.2 asks it itself (LyricsSources.requestBinimum); 13.1 (AyuGram) has only LyricFy for it."""
+    if _cooling("binimum") or not track.artist:
+        return None
+    headers = {"User-Agent": UA_MOBILE, "Accept": "application/json"}
+    params = {"track": track.title, "artist": track.artist}
+    if track.duration:
+        params["duration"] = int(round(track.duration))
+    response = get("https://lyrics-api.binimum.org/", params=params, headers=headers)
+    if response is not None and response.status_code == 429:
+        _cooldown["binimum"] = time.time() + 120
+        return None
+    items = []
+    for hit in (_json(response) or {}).get("results") or []:
+        if not isinstance(hit, dict):
+            continue
+        url = str(hit.get("lyricsUrl") or "")
+        timing = str(hit.get("timing_type") or "").lower()
+        if url.startswith("https://") and timing in ("word", "line"):
+            items.append({"title": hit.get("track_name"), "artist": hit.get("artist_name"),
+                          "duration": hit.get("duration"), "url": url, "words": timing == "word"})
+    best = _pick(track, items, 0.65, 0.35, bonus=lambda item: 15 if item["words"] else 0)
+    if best is None:
+        return None
+    response = get(best["url"], headers={"User-Agent": UA_MOBILE,
+                                         "Accept": "application/ttml+xml, application/xml;q=0.9, */*;q=0.5"})
+    if response is None or response.status_code != 200 or "<tt" not in response.text[:2000]:
+        return None
+    return _song(model.parse_ttml(response.text), "binimum", best.get("title") or "", best.get("artist") or "",
+                 best["url"])
 
 
 def kugou(track):
@@ -403,7 +437,8 @@ def server(track, url=SERVER_URL):
     return _song(song, "server", data.get("matched_title") or track.title, data.get("matched_artist") or track.artist)
 
 
-SERVICES = {"server": server, "kugou": kugou, "binilyrics": binilyrics, "unison": unison, "lrclib": lrclib,
+SERVICES = {"server": server, "kugou": kugou, "binilyrics": binilyrics, "binimum": binimum,
+            "unison": unison, "lrclib": lrclib,
             "netease": netease, "genius": genius}
 
 
