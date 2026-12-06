@@ -6,7 +6,7 @@ exteraGram's PillRegistry through a creator from here; its words and its tap are
 
 from java import dynamic_proxy, jarray, jclass, jint
 
-from .common import _ctx, _log, sculpt_class, sculpt_method
+from .common import _ctx, _log, on_ui, sculpt_class, sculpt_method
 from .i18n import tr
 
 REGISTRY = "com.exteragram.messenger.pillstack.core.PillRegistry"
@@ -49,18 +49,21 @@ def register(plugin, on_click):
     icon = _ctx().getResources().getIdentifier("msg_played", "drawable", _ctx().getPackageName())
     Integer = jclass("java.lang.Integer")
     register_method.invoke(None, tr("Суккуб плеер"), Integer(icon), Integer(ICON_TOP), Integer(ICON_BOTTOM))
-    _show(True)
+    on_ui(lambda: _show(True))  # the stack's observers change its views
     return True
 
 
 def unregister():
+    """Called on the UI thread (plugin.on_plugin_unload): the stack's observers change its views."""
     method = sculpt_method("sculpt.MusicPill", "unregister")
+    removed = True
     try:
         if method is not None:
-            method.invoke(None)
+            removed = bool(method.invoke(None))
     except Exception:
         pass
-    _show(False)
+    if removed:  # not when the reinstalled plugin's pill is already in its place
+        _show(False)
     release = sculpt_method("sculpt.MusicPill", "release")
     if release is not None:
         try:

@@ -10,7 +10,7 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider
 
 from .i18n import tr
-from .common import CANVAS_BACKGROUNDS, CANVAS_FIELDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
+from .common import on_ui, CANVAS_BACKGROUNDS, CANVAS_FIELDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
 from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
@@ -422,15 +422,20 @@ class SculptPlayerPlugin(BasePlugin):
             BulletinHelper.show_info(tr("Эта песня уже есть в «Песни из Telegram»."))
 
     def on_plugin_unload(self):
-        try:
-            from . import bottom_tab
-            bottom_tab.unload()
-        except Exception:
-            pass
-        if getattr(self, "pill_on", False):
-            from . import pill
-            pill.unregister()
-            self.pill_on = False
+        from . import bottom_tab, pill
+        pill_on = getattr(self, "pill_on", False)
+        self.pill_on = False
+
+        def take_out():
+            # the tab and the pill are views in Telegram's own screens: changed only on the UI thread (common.on_ui)
+            try:
+                bottom_tab.unload()
+            except Exception as e:
+                _log("bottom tab unload: %s" % e)
+            if pill_on:
+                pill.unregister()
+
+        on_ui(take_out)
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
         if self._canvas_video is not None and not self._canvas_video[1]:
             try:
@@ -468,11 +473,7 @@ class SculptPlayerPlugin(BasePlugin):
                 except Exception as e:
                     _log("dispose: %s" % e)
 
-            Looper = jclass("android.os.Looper")
-            if Looper.myLooper() == Looper.getMainLooper():
-                teardown()
-            else:
-                run_on_ui_thread(teardown)
+            on_ui(teardown)
         self.player = None
         if self.listen is not None:
             self.listen.stopped = True

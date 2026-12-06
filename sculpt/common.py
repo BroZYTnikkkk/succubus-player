@@ -6,13 +6,13 @@ import os
 import re
 import traceback
 
-from android_utils import copy_to_clipboard
+from android_utils import copy_to_clipboard, run_on_ui_thread
 from java import jclass
 from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.66.1"
+VERSION = "0.66.2"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -376,6 +376,19 @@ def advanced(plugin):
 def tab_scrim(colors):
     """The background of a tab: the player's own color, see-through enough for the glow under it."""
     return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.background, TAB_SCRIM)
+
+
+def on_ui(action):
+    """Runs action now on the UI thread, or posts it there.
+
+    A view changed off the UI thread (the plugin loads and unloads on the dev server's or the loader's thread) marks
+    its parents as waiting for a layout, then fails to ask the window for one: every later request stops at those
+    parents, and nothing in the window is laid out again (the pill stack stayed empty after a reload, B4)."""
+    Looper = jclass("android.os.Looper")
+    if Looper.myLooper() == Looper.getMainLooper():
+        action()
+    else:
+        run_on_ui_thread(action)
 
 
 class Fields:

@@ -87,8 +87,19 @@ public final class MusicPill extends BasePill {
                         MusicPill::new));
     }
 
-    public static void unregister() {
+    /**
+     * Takes out this DEX's own pill only: after a reinstall the old plugin's unload runs on the UI thread, which can be
+     * later than the new plugin's register. True when it took the pill out.
+     */
+    public static boolean unregister() {
+        com.exteragram.messenger.pillstack.core.PillRegistry.PillInfo info =
+                com.exteragram.messenger.pillstack.core.PillRegistry.getPillInfo(ID);
+        if (info == null || info.creator() == null
+                || info.creator().getClass().getClassLoader() != MusicPill.class.getClassLoader()) {
+            return false;
+        }
         com.exteragram.messenger.pillstack.core.PillRegistry.unregister(ID);
+        return true;
     }
 
     /** From Python: what a tap does (posted on the UI thread by the caller's own runnable). */

@@ -15,6 +15,14 @@ public class PillRegistry {
     public static final class PillInfo {
         public PillInfo(int id, CharSequence name, int iconRes, int iconColorTop, int iconColorBottom, PillCreator creator) {
         }
+
+        public PillCreator creator() {
+            return null;
+        }
+    }
+
+    public static PillInfo getPillInfo(int id) {
+        return null;
     }
 
     public static void register(PillInfo info) {
