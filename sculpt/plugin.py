@@ -455,19 +455,24 @@ class SculptPlayerPlugin(BasePlugin):
         self.hooks = []
         if self.player is not None:
             player = self.player
-            try:
-                if not player.sheet.isDismissed():
-                    Looper = jclass("android.os.Looper")
-                    if Looper.myLooper() == Looper.getMainLooper():
+
+            def teardown():
+                # views are touched only on the UI thread; the plugin unloads on the dev server's or the loader's
+                try:
+                    if not player.sheet.isDismissed():
                         player.detach()
-                    else:
-                        run_on_ui_thread(player.detach)
-            except Exception as e:
-                _log("detach: %s" % e)
-            try:
-                player.dispose()
-            except Exception:
-                pass
+                except Exception as e:
+                    _log("detach: %s" % e)
+                try:
+                    player.dispose()
+                except Exception as e:
+                    _log("dispose: %s" % e)
+
+            Looper = jclass("android.os.Looper")
+            if Looper.myLooper() == Looper.getMainLooper():
+                teardown()
+            else:
+                run_on_ui_thread(teardown)
         self.player = None
         if self.listen is not None:
             self.listen.stopped = True
