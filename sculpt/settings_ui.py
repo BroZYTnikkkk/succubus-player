@@ -175,8 +175,9 @@ class SettingsRoot(Screen):
         from . import updater
         offered = updater.channels_offered(self.plugin)
         current = updater.channel(self.plugin)
-        names = ["%s%s — %s" % ("✓ " if c == current else "", updater.CHANNELS[c], updater.CHANNEL_HINTS[c])
-                 for c in offered]
+        # a list item is one line: the hints go above the list, where they wrap
+        names = ["%s%s" % ("✓ " if c == current else "", updater.CHANNELS[c]) for c in offered]
+        hints = "\n\n".join("%s — %s" % (updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered)
 
         def chosen(which):
             self.plugin.set_setting("update_channel", int(offered[which]))
@@ -187,6 +188,7 @@ class SettingsRoot(Screen):
         from .ext_ui import ItemClick
         builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
         builder.setTitle(tr("Канал обновлений"))
+        builder.setMessage(hints)
         from java import jarray
         builder.setItems(jarray(jclass("java.lang.CharSequence"))(names), ItemClick(chosen))
         builder.create().show()

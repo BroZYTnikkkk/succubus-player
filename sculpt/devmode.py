@@ -13,7 +13,7 @@ from java import jclass
 from .common import VERSION, _ctx, _log
 
 DEV_MODE = "dev_mode"
-PRERELEASE = "update_prerelease"
+PRERELEASE = "update_prerelease"  # the 0.66 switch, before the update channels: read once by updater.channel
 FEATURE_PREFIX = "dev_feature_"
 LOG_NAME = "sculpt_log.txt"
 LOG_TAIL = 16 * 1024
@@ -35,11 +35,6 @@ def is_on(plugin):
 def feature(plugin, feature_id):
     """Whether an experimental feature runs: developer mode on and the feature switched on in its screen."""
     return is_on(plugin) and bool(plugin.get_setting(FEATURE_PREFIX + feature_id, False))
-
-
-def prerelease(plugin):
-    """Whether the coming updater offers pre-release builds. Stored only for now."""
-    return is_on(plugin) and bool(plugin.get_setting(PRERELEASE, False))
 
 
 def log_path():
@@ -158,11 +153,13 @@ def info_text(plugin):
         "Client %s" % _client(),
         "Android %s (SDK %s), %s %s" % (build.VERSION.RELEASE, build.VERSION.SDK_INT, build.MANUFACTURER, build.MODEL),
     ]
-    flags = [key for key in (DEV_MODE, "advanced_mode", "modules_debug", PRERELEASE) if plugin.get_setting(key, False)]
+    flags = [key for key in (DEV_MODE, "advanced_mode", "modules_debug") if plugin.get_setting(key, False)]
     flags += [FEATURE_PREFIX + i for i in sorted(FEATURES) if plugin.get_setting(FEATURE_PREFIX + i, False)]
     if profiler.enabled():
         flags.append("profiler")
     lines.append("Flags: %s" % (", ".join(flags) or "none"))
+    from . import updater
+    lines.append("Updates: %s channel" % ("stable", "beta", "dev")[updater.channel(plugin)])
     host = plugin.modules
     if host is not None:
         try:

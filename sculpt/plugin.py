@@ -21,6 +21,8 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
+# at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
+from . import bottom_tab, pill
 from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
 
 
@@ -373,7 +375,6 @@ class SculptPlayerPlugin(BasePlugin):
                                on_click=lambda context: run_on_ui_thread(self.open_from_menu)))
         # the bottom bar of the chats screen: a tab of its own, as KPM has (bottom_tab follows the switch)
         try:
-            from . import bottom_tab
             bottom_tab.install(self)
         except Exception as e:
             _log("bottom tab: %s" % e)
@@ -385,7 +386,6 @@ class SculptPlayerPlugin(BasePlugin):
                 wanted.append(dict(item_id=item_id, menu_type="MESSAGE_CONTEXT_MENU", text=text, icon=icon,
                                    condition=self.MUSIC_CONDITION,
                                    on_click=lambda context, a=action: self.message_action(context, a)))
-        from . import pill
         if get("entry_pill", False):
             try:
                 self.pill_on = pill.register(self, lambda: run_on_ui_thread(self.open_from_menu))
@@ -406,7 +406,6 @@ class SculptPlayerPlugin(BasePlugin):
         """The pill beside the chats' search says what plays."""
         if not getattr(self, "pill_on", False):
             return
-        from . import pill
         playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
         pill.set_text(str(playing.getMusicTitle() or "") if playing is not None else "")
 
@@ -432,7 +431,6 @@ class SculptPlayerPlugin(BasePlugin):
             BulletinHelper.show_info(tr("Эта песня уже есть в «Песни из Telegram»."))
 
     def on_plugin_unload(self):
-        from . import bottom_tab, pill
         pill_on = getattr(self, "pill_on", False)
         self.pill_on = False
 

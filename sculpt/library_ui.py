@@ -12,6 +12,9 @@ from . import profiler
 from .common import text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, SORT_MODES, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
+# at load, not in dispose: an update through the client's install sheet replaces the files before the old version
+# lets go of its views, and a module first imported then is the new version's, or fails to load at all
+from .kit import release_sliders
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +243,6 @@ class Screen:
         self.tints = []
         self.backs = []
         self.lines = []
-        from .kit import release_sliders
         release_sliders(self)
 
     def back(self, view, role, radius):

@@ -51,12 +51,6 @@ class DevScreen(LookScreen):
             self.switch_item(tr(title), tr(hint) if hint else None, self.plugin.get_setting(key, False),
                              lambda value, k=key: self.save(k, bool(value)))
 
-        self.section(self.body, tr("Обновления"))
-        self.switch_item(tr("Предварительные версии"),
-                         tr("Предлагать pre-release сборки, когда плеер научится обновляться с GitHub."),
-                         self.plugin.get_setting(devmode.PRERELEASE, False),
-                         lambda value: self.save(devmode.PRERELEASE, bool(value)))
-
         self.section(self.body, tr("Журнал и отладка"))
         self.tool(tr("Скопировать сведения о плеере"), ("msg_info",), self.copy_info)
         self.tool(tr("Скопировать конец журнала"), ("msg_copy", "msg_link"), self.copy_log)

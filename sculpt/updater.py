@@ -67,8 +67,11 @@ def newer(a, b):
 
 
 def channel(plugin):
+    stored = plugin.get_setting("update_channel", None)
+    if stored is None:  # 0.66 had only a switch for pre-releases in developer mode
+        stored = BETA if plugin.get_setting(devmode.PRERELEASE, False) else STABLE
     try:
-        value = int(plugin.get_setting("update_channel", STABLE))
+        value = int(stored)
     except (TypeError, ValueError):
         value = STABLE
     if value == DEV and not devmode.is_on(plugin):
@@ -184,14 +187,23 @@ def _context():
     return activity if activity is not None else jclass("org.telegram.ui.LaunchActivity").instance
 
 
-def say(text, button=None, action=None):
+def _bulletins(plugin):
+    """Where a message is seen: the player's own bottom edge while it is open (a message of the screen under it
+    would be hidden by the sheet), else the screen at the top."""
+    player = getattr(plugin, "player", None) if plugin is not None else None
+    sheet = getattr(player, "sheet", None)
+    if sheet is not None and sheet.isShowing():
+        return plugin.sheet_method("bulletins").invoke(sheet)
+    return jclass("org.telegram.ui.Components.BulletinFactory").of(_fragment())
+
+
+def say(plugin, text, button=None, action=None):
     """A message at the bottom of the screen; with a button when there is something to do."""
     try:
-        fragment = _fragment()
         context = _ctx()
         animation = context.getResources().getIdentifier("msg_download" if action else "info", "raw",
                                                          context.getPackageName())
-        factory = jclass("org.telegram.ui.Components.BulletinFactory").of(fragment)
+        factory = _bulletins(plugin)
         if action is not None:
             from .library_ui import Run
             factory.createSimpleBulletin(animation, text, button, Run(action)).setDuration(6000).show()
@@ -209,7 +221,7 @@ def check(plugin, manual=False):
         return
     _state["busy"] = True
     if manual:
-        say(tr("Проверяю обновления…"))
+        say(plugin, tr("Проверяю обновления…"))
 
     def job():
         try:
@@ -222,17 +234,17 @@ def check(plugin, manual=False):
         def show():
             if error is not None:
                 if manual:
-                    say(tr("Не удалось проверить обновления: %s") % error)
+                    say(plugin, tr("Не удалось проверить обновления: %s") % error)
                 else:
                     _log("update check: %s" % error)
             elif update is None:
                 if manual:
-                    say(tr("У вас последняя версия: %s (%s).") % (VERSION, CHANNELS[channel(plugin)]))
+                    say(plugin, tr("У вас последняя версия: %s (%s).") % (VERSION, CHANNELS[channel(plugin)]))
             elif manual:
                 offer(plugin, update)
             elif _state["offered"] != update["version"]:
                 _state["offered"] = update["version"]
-                say(tr("Доступно обновление плеера: %s") % update["version"], tr("Подробнее"),
+                say(plugin, tr("Доступно обновление плеера: %s") % update["version"], tr("Подробнее"),
                     lambda: offer(plugin, update))
         on_ui(show)
 
@@ -266,13 +278,14 @@ def offer(plugin, update):
 
 def install(plugin, update):
     """Downloads the file, then opens the client's install sheet for it; the notes wait for the new version."""
-    say(tr("Скачиваю %s…") % update["version"])
+    say(plugin, tr("Скачиваю %s…") % update["version"])
 
     def job():
         try:
             path = download(update)
         except Exception as e:
-            on_ui(lambda: say(tr("Не удалось скачать обновление: %s") % e))
+            text = tr("Не удалось скачать обновление: %s") % e  # e is gone once the except block ends
+            on_ui(lambda: say(plugin, text))
             return
         plugin.set_setting("update_notes", json.dumps({"version": update["version"], "notes": update["notes"]}))
 
