@@ -212,6 +212,11 @@ class SculptPlayerPlugin(BasePlugin):
                              LyricsCacheHook(self, "readDisk", upgrade.after_read_disk))
                 self.install(_java_class("com.exteragram.messenger.player.MusicPlayerSheet"), "loadLyrics", (b,),
                              LyricsCacheHook(self, "loadLyrics", upgrade.before_load))
+                try:
+                    self.install(repository, "fromTags", (_java_class(MESSAGE_OBJECT),),
+                                 LyricsCacheHook(self, "fromTags", upgrade.skip_tags))
+                except Exception as e:
+                    _log("lyrics tags hook: %s" % e)  # the file's own text then stays over LyricFy's pick
             except Exception as e:
                 _log("lyrics request hook: %s" % e)  # older clients: the LyricFy lookup is simply not there
             self.register_entries()

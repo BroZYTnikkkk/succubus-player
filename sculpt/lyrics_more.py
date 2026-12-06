@@ -175,6 +175,21 @@ class Upgrade:
         if hit is not None and rank(hit) < 3:
             self.memory.remove(key)
 
+    def skip_tags(self, param):
+        """Before LyricsRepository.fromTags(message) (UI thread): a text written in the file's tags is shown before
+        any search, so LyricFy's buttons could never replace it. Once the listener used them for this song (or
+        LyricFy asked to show it again), LyricFy's text is shown instead."""
+        message = param.args[0] if param.args else None
+        if message is None or self.ready() is None:
+            return
+        query = jclass(TRACK_QUERY).forMessage(message)
+        if query is None:
+            return
+        title, artist = str(query.title() or ""), str(query.artist() or "")
+        chosen = self.plugin.modules.get("lyrics_chosen") if self.plugin.modules is not None else None
+        if self.key_of(query) in self.forced or (chosen is not None and chosen(title, artist, int(query.duration()))):
+            param.setResult(None)
+
     def refresh(self, title, artist):
         """LyricFy found a better text after the client showed one (its late upgrade): if that song is still the
         one playing, the client forgets what it has for it and loads again, LyricFy first. Any thread."""

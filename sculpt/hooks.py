@@ -489,7 +489,7 @@ class LyricsCacheHook(_Hook):
         self.action = action
 
     def before_hooked_method(self, param):
-        if self.name == "loadLyrics":
+        if self.name in ("loadLyrics", "fromTags"):
             try:
                 self.action(param)
             except Exception as e:

@@ -7,6 +7,8 @@ lyrics_source(title, artist, duration, cache_only=False): the lyrics for the pla
     the user's lyrics files in Saved Messages, then seven services raced (lyricfy_py/search.py). A better text that
     turns up after a quick one (the late upgrade) goes to the cache and the player shows it again; a total miss is
     tried again in the background, in other forms of the name, for six minutes.
+lyrics_chosen(title, artist, duration): True when the listener used the buttons under the lines for this song
+    (another text, keep, wrong text): the player then shows LyricFy's text over the one written in the file's tags.
 lyrics_pane: the lines drawn by lyricfy.Pane (the module's DEX) over the client's own, every frame in Java.
 lyrics_viewer: the same pane full screen ("Свой экран").
 settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_py/settings.py): effects on and off, search,
@@ -58,6 +60,7 @@ def setup(api):
     lyricfy.bar = ChoiceBar(api, lyricfy)
     _state["lyricfy"] = lyricfy
     api.provide("lyrics_source", lyricfy.find)
+    api.provide("lyrics_chosen", lyricfy.has_choice)
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
@@ -373,6 +376,10 @@ class LyricFy:
         self.keep(track, song)
         self.api.log("%s: the listener asked for another text (%s): %s" % (track, action, song.source))
         return "Текст: %s" % (song.source or search.NAMES.get(name, name))
+
+    def has_choice(self, title, artist, duration=0):
+        entry = self.choices.entry(Track(title, artist or "", duration).cache_key)
+        return any(entry.get(name) for name in ("picked", "liked", "blocked"))
 
     def is_liked(self, title, artist, duration):
         return bool(self.choices.liked(Track(title, artist or "", duration).cache_key))
