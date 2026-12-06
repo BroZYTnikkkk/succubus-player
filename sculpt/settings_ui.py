@@ -404,7 +404,7 @@ class LookScreen(ExtScreen):
                                 "«Везде»: размыт весь экран за плеером."))
         self.toggle("canvas_pause", tr("Пауза видео Canvas"),
                     tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
-        slider_row(self, self.body, tr("Обложка над Spotify Canvas"), 0, 100, 5, float(get("canvas_cover_alpha", 50)),
+        slider_row(self, self.body, tr("Обложка над Spotify Canvas"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
                     tr("Картинка из видео с однотонными полосами по краям показывается без них: только квадрат обложки."))

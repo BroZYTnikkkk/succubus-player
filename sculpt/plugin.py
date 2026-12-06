@@ -831,7 +831,7 @@ class SculptPlayerPlugin(BasePlugin):
         """How solid the big cover stays over a Spotify Canvas video, 0..1."""
         if self.canvas_alpha_live is not None:
             return self.canvas_alpha_live
-        return max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 50)))) / 100.0
+        return max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 75)))) / 100.0
 
     def cover_radius(self):
         """The big cover's corners in dp: the slider's, unless the design draws its own."""
