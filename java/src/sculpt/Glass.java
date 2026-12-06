@@ -130,6 +130,7 @@ public final class Glass {
                 }
                 remove(key);
             }
+            dropStale(parent);
             FrameLayout holder = new FrameLayout(parent.getContext());
             holder.setClipChildren(false);
             holder.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -142,6 +143,25 @@ public final class Glass {
         } catch (Throwable t) {
             why = "attach: " + t;
             return null;
+        }
+    }
+
+    /**
+     * The glass of the plugin's previous build, left in parent when the plugin was updated without restarting the
+     * app: its holder holds a Surface of the same name from another class loader. This build never knew it (its own
+     * SURFACES start empty), so it stayed there under the new glass, and Python stumbled on it when it walked the
+     * views for a touch.
+     */
+    private static void dropStale(ViewGroup parent) {
+        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+            View child = parent.getChildAt(i);
+            if (!(child instanceof FrameLayout) || ((FrameLayout) child).getChildCount() != 1) {
+                continue;
+            }
+            Class<?> inner = ((FrameLayout) child).getChildAt(0).getClass();
+            if (inner != Surface.class && inner.getName().equals(Surface.class.getName())) {
+                parent.removeViewAt(i);
+            }
         }
     }
 

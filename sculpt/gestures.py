@@ -251,7 +251,12 @@ class TabPager:
         if not group.isInstance(view):
             return None
         for i in range(view.getChildCount() - 1, -1, -1):
-            child = view.getChildAt(i)
+            try:
+                child = view.getChildAt(i)
+            except TypeError:
+                # a view of the plugin's previous build (its glass, after an update without restarting the app):
+                # its class has this build's name but not its loader, and Python cannot hold it. It takes no touch.
+                continue
             if not self.shown(child):
                 continue
             left, top, right, bottom = self.bounds(child)
