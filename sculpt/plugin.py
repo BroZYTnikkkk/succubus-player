@@ -701,6 +701,7 @@ class SculptPlayerPlugin(BasePlugin):
         # the switch of 0.54.0 ("canvas_blur_always") meant 2
         self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
         from .music import CoverCache
+        CoverCache.online = bool(self.get_setting("cover_online", True))
         crop = bool(self.get_setting("crop_bars", True))
         if crop != CoverCache.crop_bars:
             CoverCache.crop_bars = crop

@@ -92,6 +92,8 @@ def track_number(track):
 
 COVER_VERSION = 2  # 2: a cover that is not square is fitted into a square, not cut by the views that show it
 STEP_HANG = 8.0  # seconds one cover may take before the covers' queue moves to a new thread
+WEB_GAP_MS = 3000  # between two songs looked up online: iTunes answers about 20 searches a minute
+WEB_RETRY = 14 * 86400  # seconds before a song found nowhere online is looked up again
 
 
 class _Runnable(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -112,6 +114,8 @@ class CoverCache:
     # a picture with plain bars at its sides (a video's thumbnail around a square cover) is cut to what is between
     # them; setting crop_bars, on by default. Part of the kept file's name, so switching it reads the covers again.
     crop_bars = True
+    # a song whose file has no picture gets one from the internet (cover_search); setting cover_online, on by default
+    online = True
 
     def __init__(self, directory):
         self.dir = os.path.join(directory, "covers")
@@ -132,6 +136,12 @@ class CoverCache:
         # path -> jpeg path or None, for the files whose cover is read: a scrolling list asks this for every row
         self.known = {}
         self.names = {}  # path -> the cache file's base name
+        # the search online: path -> (title, author, seconds, the "unknown author" name), set by MusicData
+        self.describe = None
+        self.web_wanted = collections.deque()
+        self.web_seen = set()  # looked up, or waiting to be, since the plugin started
+        self.web_working = False
+        self.web_thread = None
 
     def _drop_older(self):
         """Covers kept by an older way of keeping them are made again, as they are shown."""
@@ -167,12 +177,17 @@ class CoverCache:
         """The file changed here (its tags or cover were written): its cover is read again."""
         self.known.pop(path, None)
         self.names.pop(path, None)
+        with self.lock:
+            self.web_seen.discard(path)
 
     def cached(self, path):
         """(known, jpeg path or None): known is False while the file has not been read yet."""
         if path in self.known:
             jpg = self.known[path]
-            if jpg is None or os.path.exists(jpg):
+            if jpg is None:
+                self.look_online(path)
+                return True, None
+            if os.path.exists(jpg):
                 return True, jpg
             # the kept square was deleted (the cache folder was cleaned): the player and the lists were pointed at
             # a missing file and stayed without a cover; now the cover is read from the song again
@@ -187,6 +202,7 @@ class CoverCache:
             return True, base + ".jpg"
         if os.path.exists(base + ".none"):
             self.known[path] = None
+            self.look_online(path)
             return True, None
         return False, None
 
@@ -277,14 +293,110 @@ class CoverCache:
     def close(self):
         with self.lock:
             thread, self.thread = self.thread, None
+            web, self.web_thread = self.web_thread, None
             self.wanted.clear()
             self.queued.clear()
+            self.web_wanted.clear()
             self.working = False
-        if thread is not None:
-            try:
-                thread.recycle()
-            except Exception:
-                pass
+            self.web_working = False
+        for queue in (thread, web):
+            if queue is not None:
+                try:
+                    queue.recycle()
+                except Exception:
+                    pass
+
+    # -- covers from the internet, for files without a picture
+
+    def look_online(self, path):
+        """Queues a song whose file has no picture for the search online, once a run; a song found nowhere waits
+        WEB_RETRY before it is asked about again. Cheap: called for list rows as they scroll."""
+        if not CoverCache.online or self.describe is None or path in self.web_seen:
+            return  # the usual answer for a scrolling row, without the lock
+        with self.lock:
+            if path in self.web_seen:
+                return
+            self.web_seen.add(path)
+        base = self._name(path)
+        if base is None:
+            return
+        try:
+            if time.time() - os.path.getmtime(base + ".noweb") < WEB_RETRY:
+                return
+        except OSError:
+            pass
+        with self.lock:
+            self.web_wanted.append(path)
+            if self.web_working:
+                return
+            self.web_working = True
+            if self.web_thread is None:
+                # its own thread: a slow answer must not hold up the covers read from files
+                self.web_thread = jclass("org.telegram.messenger.DispatchQueue")("sculptCoversWeb")
+            thread = self.web_thread
+        thread.postRunnable(_Runnable(lambda: self._web_step(thread)))
+
+    def _web_next(self):
+        """The playing song first, if it waits; else the oldest. Under the lock."""
+        try:
+            playing = local_path(jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject())
+        except Exception:
+            playing = None
+        if playing is not None and playing in self.web_wanted:
+            self.web_wanted.remove(playing)
+            return playing
+        return self.web_wanted.popleft()
+
+    def _web_step(self, thread):
+        with self.lock:
+            if thread is not self.web_thread:
+                return
+            if not self.web_wanted:
+                self.web_working = False
+                return
+            path = self._web_next()
+        asked = False
+        try:
+            asked = self._web_one(path)
+        except Exception as e:
+            _log("cover online %s: %s" % (os.path.basename(path), e))
+        # a song skipped without asking anyone goes on at once; after a search, the services get their pause
+        thread.postRunnable(_Runnable(lambda: self._web_step(thread)), WEB_GAP_MS if asked else 0)
+
+    def _web_one(self, path):
+        """Looks the song up; True when a service was asked."""
+        base = self._name(path)
+        if base is None or not CoverCache.online or not os.path.exists(base + ".none"):
+            return False  # the file was read again meanwhile, or the setting went off
+        words = self.describe(path)
+        if not words:
+            with self.lock:
+                self.web_seen.discard(path)  # not in the library yet: asked about again when it is shown
+            return False
+        from .cover_search import find
+        data, answered = find(*words)
+        saved = False
+        if data is not None:
+            with self.extracting:
+                saved = self._save_scaled(data, base + ".jpg")
+                if saved:
+                    try:
+                        os.remove(base + ".none")
+                    except OSError:
+                        pass
+                    self.known[path] = base + ".jpg"
+        if not saved:
+            if answered:
+                open(base + ".noweb", "w").close()
+            _log("cover online none %s (%s)" % (os.path.basename(path), "not found" if answered else "no answer"))
+            return True
+        _log("cover online found %s" % os.path.basename(path))
+        extracted = self.on_extracted
+        if extracted is not None:
+            extracted(path)
+        for callback in list(self.listeners):
+            callback(path)
+        return True
 
     def _extract(self, path):
         base = self._name(path)
@@ -306,6 +418,8 @@ class CoverCache:
         if data is None or not self._save_scaled(data, base + ".jpg"):
             _log("cover none %s: %s" % (os.path.basename(path), why))
             open(base + ".none", "w").close()
+            self.known[path] = None
+            self.look_online(path)
 
     @staticmethod
     def _inside_bars(bitmap):
@@ -448,6 +562,7 @@ class MusicData:
         # the plugin's data folder, not the app's cache folder: Android empties caches whenever the phone is short of
         # space, and a full phone wiped the covers every few minutes, in the middle of writing them too
         self.covers = CoverCache(self.dir)
+        self.covers.describe = self._cover_words
         self.tracks = []
         self.by_path = {}
         self.queue_settling = False  # a saved queue is being built around the song it started from
@@ -574,6 +689,14 @@ class MusicData:
         if self.rescan:
             self.rescan = False
             self.scan()
+
+    def _cover_words(self, path):
+        """What the search for a missing cover is told about a song: title, author, length, and the name a song
+        without an author has here. None for a file the library does not hold."""
+        track = self.by_path.get(path)
+        if track is None:
+            return None
+        return track.get("title") or "", track.get("artist") or "", int(track.get("duration") or 0), UNKNOWN_ARTIST
 
     def _publish(self, tracks):
         same = tracks == self.tracks

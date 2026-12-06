@@ -413,6 +413,8 @@ class LookScreen(ExtScreen):
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
                     tr("Картинка из видео с однотонными полосами по краям показывается без них: только квадрат обложки."))
+        self.toggle("cover_online", tr("Искать обложки в интернете"),
+                    tr("Песне с телефона без своей картинки обложка находится в iTunes или Deezer. Туда уходят только название и исполнитель."))
         self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerCoverColors", "setPlayerCoverColors", tr("Цвета обложки в плеере"),
                     tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged")
