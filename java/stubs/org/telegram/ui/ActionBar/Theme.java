@@ -6,6 +6,11 @@ public class Theme {
     public static int key_windowBackgroundWhiteBlackText;
 
     public interface ResourcesProvider {
+        int getColor(int key);
+    }
+
+    public static int getColor(int key) {
+        return 0;
     }
 
     public static boolean isCurrentThemeDark() {

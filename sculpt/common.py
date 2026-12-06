@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.64.0"
+VERSION = "0.64.1"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -357,6 +357,15 @@ def sculpt_class(class_name):
 
 def _dp(value):
     return int(jclass("org.telegram.messenger.AndroidUtilities").dp(float(value)))
+
+
+def text_grow():
+    """The system's text size (Settings -> Display -> Font size) as a factor, 1.0 or more. Text in the tabs and
+    settings is in sp and follows it; a row of a fixed height grows with it so two lines of text still fit."""
+    try:
+        return max(1.0, min(2.0, float(_ctx().getResources().getConfiguration().fontScale)))
+    except Exception:
+        return 1.0
 
 
 def advanced(plugin):

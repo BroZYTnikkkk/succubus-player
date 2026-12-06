@@ -126,7 +126,7 @@ class TagScreen(RemoteRows):
         artist = self.before.get("artist") or self.track.get("artist") or ""
         name = self.before.get("title") or self.track.get("title") or os.path.splitext(os.path.basename(self.path))[0]
         self.query_field.setText(("%s %s" % (artist, name)).strip() if artist != UNKNOWN_ARTIST else name)
-        self.query_field.setTextSize(1, 15.0)
+        self.query_field.setTextSize(2, 15.0)
         self.query_field.setSingleLine(True)
         self.query_field.setBackground(None)
         self.query_field.setImeOptions(3)
@@ -294,7 +294,7 @@ class TagScreen(RemoteRows):
         container.addView(was, place)
         field = jclass("android.widget.EditText")(owner.context)
         field.setText(before)
-        field.setTextSize(1, 16.0)
+        field.setTextSize(2, 16.0)
         if key in tags.MULTILINE:
             field.setSingleLine(False)
             if key == "lyrics":

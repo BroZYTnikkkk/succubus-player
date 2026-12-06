@@ -9,7 +9,7 @@ from java import dynamic_proxy, jarray, jclass, jfloat
 
 from .i18n import tr
 from . import profiler
-from .common import COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, SORT_MODES, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
+from .common import text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, SORT_MODES, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 
@@ -288,7 +288,7 @@ class Screen:
     def empty_look(self, view, icons):
         """An empty state as the design draws it: its size and weight, and for some a big faint icon over it."""
         look = self.look
-        view.setTextSize(1, float(look.empty_sp))
+        view.setTextSize(2, float(look.empty_sp))
         if look.empty_bold:
             view.setTypeface(face(True))
         if not look.empty_icon:
@@ -756,7 +756,7 @@ class SongsScreen(ListScreen):
         pill.addView(icon, owner.params(20, 20))
         field = jclass("android.widget.EditText")(owner.context)
         field.setHint(tr("Искать в списке"))
-        field.setTextSize(1, 15.0)
+        field.setTextSize(2, 15.0)
         field.setSingleLine(True)
         field.setBackground(None)
         field.setPadding(_dp(10), 0, _dp(4), 0)
@@ -1155,7 +1155,7 @@ class SearchScreen(SongsScreen):
         row.addView(self.icon_button(("ic_ab_back",), tr("Назад"), owner.back), owner.params(40, 40))
         self.field = jclass("android.widget.EditText")(owner.context)
         self.field.setHint(tr("Песня, автор или альбом"))
-        self.field.setTextSize(1, 18.0)
+        self.field.setTextSize(2, 18.0)
         self.field.setSingleLine(True)
         self.field.setBackground(None)
         self.field.setPadding(_dp(12), 0, _dp(8), 0)
@@ -1683,7 +1683,7 @@ class LibraryView:
 
     def text_view(self, size, bold=False):
         view = jclass("android.widget.TextView")(self.context)
-        view.setTextSize(1, float(size))
+        view.setTextSize(2, float(size))
         view.setSingleLine(True)
         view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         if bold:
@@ -1773,7 +1773,7 @@ class LibraryView:
         row.setOrientation(0)
         row.setGravity(16)
         row.setPadding(_dp(look.row_pad), 0, _dp(THUMB_AREA), 0)
-        row.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, _dp(height or look.row_h)))
+        row.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, int(_dp(height or look.row_h) * text_grow())))
         return row
 
     def _texts(self, row, holder):

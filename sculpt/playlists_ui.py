@@ -26,7 +26,7 @@ def ask_name(player, title, initial, done, button=tr("Сохранить")):
     field.setSelection(len(initial or ""))
     field.setHint(tr("Название"))
     field.setContentDescription(tr("Название плейлиста"))
-    field.setTextSize(1, 16.0)
+    field.setTextSize(2, 16.0)
     field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
     field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
     field.setFilters(jarray(jclass("android.text.InputFilter"))([jclass("android.text.InputFilter$LengthFilter")(NAME_MAX)]))

@@ -252,7 +252,7 @@ class LinkScreen(LinkBase):
         owner = self.owner
         view = jclass("android.widget.EditText")(owner.context)
         view.setSingleLine(True)
-        view.setTextSize(1, 16.0)
+        view.setTextSize(2, 16.0)
         view.setInputType(input_type)
         view.setTextColor(owner.color("text"))
         view.setHintTextColor(owner.color("textSecondary"))

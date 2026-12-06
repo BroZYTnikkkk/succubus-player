@@ -410,7 +410,7 @@ class CoverViewer:
 
         save = jclass("android.widget.TextView")(context)
         save.setText(tr("Сохранить в галерею"))
-        save.setTextSize(1, 16.0)
+        save.setTextSize(2, 16.0)
         save.setTextColor(-16777216)
         save.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
         save.setGravity(17)
@@ -598,7 +598,7 @@ class CoverMenu:
 
     def label(self, size, color, bold=False):
         view = jclass("android.widget.TextView")(self.context)
-        view.setTextSize(1, float(size))
+        view.setTextSize(2, float(size))
         view.setTextColor(color)
         if bold:
             view.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())

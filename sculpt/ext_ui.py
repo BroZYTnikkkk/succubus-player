@@ -93,6 +93,8 @@ class ExtScreen(Screen):
                 pass
         for switch, listener in switches:
             listener.action = None
+            if hasattr(listener, "view"):
+                listener.view = None  # the tap of an app switch (_Flip)
             try:
                 switch.setOnCheckedChangeListener(None)
             except Exception:
@@ -186,7 +188,8 @@ class ExtScreen(Screen):
             place.setMarginStart(_dp(16))
         row.addView(column, place)
         if trailing is not None:
-            at = Params(-2, -2)
+            own = trailing.getLayoutParams()  # a switch of the app's kind brings its size: it has no size of its own
+            at = Params(own.width, own.height) if own is not None else Params(-2, -2)
             at.setMarginStart(_dp(12))
             row.addView(trailing, at)
         if look.divider or look.nav_divider:
@@ -241,13 +244,7 @@ class ExtScreen(Screen):
         return head, arrow
 
     def switch(self, checked, action, description):
-        owner = self.owner
-        view = jclass("android.widget.Switch")(owner.context)
-        view.setChecked(bool(checked))
-        view.setContentDescription(description)
-        tint_switch(view, owner)
-        listener = Checked(lambda on: self.guarded(action, on))
-        view.setOnCheckedChangeListener(listener)
+        view, listener = make_switch(self.owner, checked, lambda on: self.guarded(action, on), description)
         self.switches.append((view, listener))
         return view
 
@@ -433,7 +430,7 @@ class ReposScreen(ExtScreen):
         line.setPadding(_dp(20), _dp(8), _dp(16), _dp(8))
         self.field = jclass("android.widget.EditText")(owner.context)
         self.field.setHint("https://github.com/…")
-        self.field.setTextSize(1, 15.0)
+        self.field.setTextSize(2, 15.0)
         self.field.setSingleLine(True)
         self.field.setTextColor(owner.color("text"))
         self.field.setHintTextColor(owner.color("textSecondary"))
@@ -603,7 +600,7 @@ class ExtensionScreen(ExtScreen):
         title = self.note(self.body, label, "text", 15, top=12)
         title.setSingleLine(True)
         field = jclass("android.widget.EditText")(owner.context)
-        field.setTextSize(1, 15.0)
+        field.setTextSize(2, 15.0)
         field.setSingleLine(True)
         field.setText("" if value is None else str(value))
         field.setHint(placeholder)
@@ -705,6 +702,59 @@ class ExtensionScreen(ExtScreen):
         if self.pending:
             self.save_now()
         super().dispose()
+
+
+class _Flip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
+    """Telegram's Switch does not turn itself on a tap (its cell does), and the app's build drops its change
+    listener: the tap turns it here, animated, and says so to the action."""
+
+    def __init__(self, view, action):
+        super().__init__()
+        self.view = view
+        self.action = action
+
+    def onClick(self, _):
+        view = self.view
+        if view is None:
+            return
+        on = not view.isChecked()
+        view.setChecked(on, True)
+        if self.action is not None:
+            self.action(on)
+
+
+def make_switch(owner, checked, changed, description):
+    """A switch of the app's own kind: exteraGram's Switch draws itself in the style the user picked for the app
+    (Material 3 or Telegram's), here in the player's colors (sculpt.Md3). android.widget.Switch where that is
+    missing. Returns (view, listener); changed(on) runs on every change."""
+    from .common import sculpt_method
+    make = sculpt_method("sculpt.Md3", "toggle")
+    if make is not None:
+        try:
+            from java import cast
+            Theme = jclass("org.telegram.ui.ActionBar.Theme")
+            keys = [Theme.key_switchTrack, Theme.key_switchTrackChecked, Theme.key_windowBackgroundWhite,
+                    Theme.key_switchTrackBlueThumbChecked]
+            colors = [owner.color("icon"), owner.color("accent"), owner.color("background"), owner.color("accent")]
+            Switch = jclass("org.telegram.ui.Components.Switch")
+            view = cast(Switch, make.invoke(None, owner.context, jarray(jint)(keys), jarray(jint)(colors)))
+            view.setColors(keys[0], keys[1], keys[2], keys[2])
+            view.setChecked(bool(checked), False)
+            view.setContentDescription(description)
+            flip = _Flip(view, changed)
+            view.setOnClickListener(flip)
+            view.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(46), _dp(32)))
+            return view, flip
+        except Exception as e:
+            from .common import _log
+            _log("app switch: %s" % e)  # the plain one below works the same
+    view = jclass("android.widget.Switch")(owner.context)
+    view.setChecked(bool(checked))
+    view.setContentDescription(description)
+    tint_switch(view, owner)
+    listener = Checked(changed)
+    view.setOnCheckedChangeListener(listener)
+    return view, listener
 
 
 def tint_switch(view, owner):

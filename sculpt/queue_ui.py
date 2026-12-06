@@ -123,7 +123,6 @@ class QueueScreen:
         self.close = self.icon(("ic_close_white", "msg_close", "ic_ab_close"), tr("Убрать очередь"), self.remove_queue)
         head.addView(self.close, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         column.addView(head, LinearLayout.LayoutParams(-1, -2))
-        search_place = column.getChildCount()  # the search goes here, under the title, as in the library
 
         # ≡   position / count, length   ⋯ (to a playlist is in it)
         bar = LinearLayout(context)
@@ -181,7 +180,7 @@ class QueueScreen:
         search.addView(self.search_icon, LinearLayout.LayoutParams(_dp(32), _dp(32)))
         self.search = jclass("android.widget.EditText")(context)
         self.search.setHint(tr("Искать в этой очереди…"))
-        self.search.setTextSize(1, 16.0)
+        self.search.setTextSize(2, 16.0)
         self.search.setSingleLine(True)
         self.search.setBackground(None)
         self.search.setPadding(_dp(12), 0, 0, 0)
@@ -191,7 +190,7 @@ class QueueScreen:
         self.search_line = jclass("android.view.View")(context)  # kept for the colors; the plate needs no line
         self.search_line.setVisibility(8)
         self.search_row = search
-        column.addView(search, search_place, LinearLayout.LayoutParams(-1, _dp(48)))
+        column.addView(search, LinearLayout.LayoutParams(-1, _dp(48)))  # at the bottom, under the songs, above the tabs
 
         player.layout.addOwnView(self.root)
 
@@ -199,7 +198,7 @@ class QueueScreen:
 
     def text(self, size, bold=False):
         view = jclass("android.widget.TextView")(self.context)
-        view.setTextSize(1, float(size))
+        view.setTextSize(2, float(size))
         view.setSingleLine(True)
         view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         if bold:
@@ -326,7 +325,7 @@ class QueueScreen:
         self.picker.setBackground(frame)
         self.picker.setPadding(_dp(4 if frame is None else 16), 0, _dp(12), 0)
         size = max(float(look.queue_picker_sp), float(look.big_sp) - 4.0)  # the tabs' big titles, a little smaller
-        self.picker_text.setTextSize(1, size)
+        self.picker_text.setTextSize(2, size)
         self.picker_text.setTypeface(face(size >= 24 or bool(look.big_heavy)))
         params = self.picker.getLayoutParams()
         height = _dp(44 if mode == "chip" else 56)
@@ -338,10 +337,10 @@ class QueueScreen:
         """The search at the bottom and the rows (QueueList.look) as the design draws them."""
         look = self.look
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        # the search: a plate under the title, as the library's
+        # the search: a plate like the library's, at the bottom of the tab
         params = self.search_row.getLayoutParams()
         if params is not None:
-            params.setMargins(_dp(16), _dp(2), _dp(16), _dp(6))
+            params.setMargins(_dp(16), _dp(6), _dp(16), _dp(8))
             params.height = _dp(min(48, look.field_h))
             self.search_row.setLayoutParams(params)
         self.search_row.setBackground(rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))))

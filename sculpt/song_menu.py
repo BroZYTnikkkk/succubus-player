@@ -317,7 +317,7 @@ class PlayerMenuScreen:
 
     def text(self, size, bold=False):
         view = jclass("android.widget.TextView")(self.context)
-        view.setTextSize(1, float(size))
+        view.setTextSize(2, float(size))
         view.setSingleLine(True)
         view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         if bold:

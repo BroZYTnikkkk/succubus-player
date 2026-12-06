@@ -163,13 +163,8 @@ class SettingsRoot(Screen):
             note.setText(hint)
             texts.addView(note)
         row.addView(texts, Params(0, -2, 1.0))
-        switch = jclass("android.widget.Switch")(owner.context)
-        switch.setChecked(bool(value))
-        switch.setContentDescription(title)
-        tint_switch(switch, owner)
-        from .ext_ui import Checked
-        listener = Checked(lambda on: self.guarded(changed, bool(on)))
-        switch.setOnCheckedChangeListener(listener)
+        from .ext_ui import make_switch
+        switch, listener = make_switch(owner, value, lambda on: self.guarded(changed, bool(on)), title)
         if not hasattr(self, "switch_listeners"):
             self.switch_listeners = []
         self.switch_listeners.append((switch, listener))
@@ -196,13 +191,10 @@ class SettingsRoot(Screen):
         hint.setText(tr("Форматы и качество, порядок сервисов, репозитории и журналы расширений."))
         texts.addView(hint)
         row.addView(texts, Params(0, -2, 1.0))
-        switch = jclass("android.widget.Switch")(owner.context)
-        switch.setChecked(bool(advanced(self.plugin)))
-        switch.setContentDescription(tr("Расширенный режим"))
-        tint_switch(switch, owner)
-        from .ext_ui import Checked
-        listener = Checked(lambda on: self.guarded(self.plugin.set_setting, "advanced_mode", bool(on)))
-        switch.setOnCheckedChangeListener(listener)
+        from .ext_ui import make_switch
+        switch, listener = make_switch(owner, advanced(self.plugin),
+                                       lambda on: self.guarded(self.plugin.set_setting, "advanced_mode", bool(on)),
+                                       tr("Расширенный режим"))
         self.switch_listener = (switch, listener)
         row.addView(switch)
         container.addView(row, Params(-1, -2))
