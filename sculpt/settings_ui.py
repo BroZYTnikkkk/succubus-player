@@ -12,6 +12,7 @@ from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
+from . import devmode
 
 
 SPOTIFY_REPO = "com.exteragram.messenger.player.motion.SpotifyCanvasRepository"
@@ -129,6 +130,14 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
         self.nav_row(player, ("msg_paste", "msg_download"), tr("Вставить пресет из буфера"),
                      lambda *_: self.guarded(self.paste_preset))
+        self.section_title(player, tr("Для разработчика"))
+        self.switch_row(player, tr("Режим разработчика"),
+                        tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
+                           "и инструменты для отладки."),
+                        devmode.is_on(self.plugin), self.dev_changed)
+        if devmode.is_on(self.plugin):
+            self.nav_row(player, ("msg_bots", "msg_settings"), tr("Инструменты разработчика"),
+                         lambda *_: self.guarded(self.open_dev))
 
         mornye = self.parts[1]
         self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
@@ -137,6 +146,19 @@ class SettingsRoot(Screen):
         self.advanced_row(mornye)
         self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
         self.show_part()
+
+    def dev_changed(self, on):
+        self.plugin.set_setting(devmode.DEV_MODE, bool(on))
+        self.notice(tr("Режим разработчика включён") if on else tr("Режим разработчика выключен"))
+        if on:
+            self.owner.open_dev()
+
+    def open_dev(self):
+        # the row stays until the root is built again, so it checks the switch itself
+        if not devmode.is_on(self.plugin):
+            self.notice(tr("Сначала включите режим разработчика."))
+            return
+        self.owner.open_dev()
 
     def section_title(self, container, text):
         look = self.look
@@ -797,3 +819,7 @@ class SettingsView(MornyeView):
             return
         from .modules_ui import ModulesScreen
         self.push(ModulesScreen(self))
+
+    def open_dev(self):
+        from .devmode_ui import DevScreen
+        self.push(DevScreen(self))
