@@ -114,6 +114,7 @@ class Pane:
         "inset": ("android.view.ViewGroup", "int", "int"),
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
+        "extras": ("java.lang.Object", "java.lang.String"),
     }
 
     def __init__(self, api):
@@ -454,10 +455,32 @@ class PaneLink:
         synced = bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics))
         size = float(utils.dp(SYNCED_TEXT_DP if synced else PLAIN_TEXT_DP))
         color = int(self.field("textColor").getInt(view))
+        if synced:
+            self.send_extras(lyrics)
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6)
         follow_viewer(self.api, self.lyricfy, lyrics)
+
+    def send_extras(self, lyrics):
+        """exteraGram 13.1 (AyuGram) keeps only a line's text and start: the words' timings, the second voice and the
+        backing lines are taken from LyricFy's own copy of the song, matched line by line."""
+        if not legacy_lines():
+            return
+        try:
+            query = _playing_query()
+            found = self.lyricfy.find(*query, cache_only=True) if query is not None else None
+            json_text = None
+            if found and found.get("synced") and found.get("ttml"):
+                song = model.parse_ttml(found["ttml"], found.get("source", ""))
+                lines = lyrics.lines
+                client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
+                matched = extras_for(song, client) if song is not None else None
+                if matched is not None:
+                    json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
+            self.pane().extras(lyrics, json_text)
+        except Exception as e:
+            self.api.log("extras: %s" % e)
 
     def hide(self, view):
         self.pane().hide(view)
@@ -516,6 +539,88 @@ GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK = "\u21bb", "\u2661", "\u2665",
 # The client's own outlined icons, one stroke weight (the heart is the player's like button): the glyphs above came
 # from three different fonts and are only the fallback when an icon is missing.
 ICON_NEXT, ICON_LIKE, ICON_LIKED, ICON_BLOCK = "msg_retry", "media_like", "media_like_active", "msg_block"
+
+
+_legacy = []
+
+
+def legacy_lines():
+    """Whether the client's lyric lines have no words (exteraGram 13.1, AyuGram)."""
+    if not _legacy:
+        try:
+            app_class("com.exteragram.messenger.player.lyrics.Lyrics$Line").getField("words")
+            _legacy.append(False)
+        except Exception:
+            _legacy.append(True)
+    return _legacy[0]
+
+
+def _norm(text):
+    """Letters and digits only: the client may put the punctuation of another copy into the lines (punctuate)."""
+    return "".join(ch for ch in (text or "").casefold() if ch.isalnum())
+
+
+def _place_words(song_text, words, target, end):
+    """LyricFy's words of song_text as [start ms, end ms, from, to] in target; None when they cannot be found."""
+    if not words:
+        return []
+    same = song_text == target
+    placed = []
+    cursor = 0
+    for index, (start, stop, a, b) in enumerate(words):
+        if start is None:
+            continue
+        if stop is None:
+            stop = next((w[0] for w in words[index + 1:] if w[0] is not None), end)
+        if same:
+            at, to = a, b
+        else:
+            piece = song_text[a:b].strip()
+            if not piece:
+                continue
+            at = target.find(piece, cursor)
+            if at < 0:
+                return None
+            to = at + len(piece)
+            cursor = to
+        placed.append([int(round(start * 1000)), int(round(max(start, stop or start) * 1000)), int(at), int(to)])
+    return placed
+
+
+def extras_for(song, client):
+    """Per client line (start ms, text): [voice, words, backing text, backing words] or None; None when the client's
+    lines are not this song's."""
+    mains = {}
+    backing = {}
+    last = None
+    for line in song.lines:
+        if line.time is None:
+            continue
+        if line.bg:
+            if last is not None and id(last) not in backing:
+                backing[id(last)] = line
+            continue
+        mains.setdefault(int(round(line.time * 100)), []).append(line)
+        last = line
+    result = []
+    hits = 0
+    for start_ms, text in client:
+        candidates = mains.get(int(round(start_ms / 10.0)), [])
+        line = next((c for c in candidates if _norm(c.text) == _norm(text)), None)
+        if line is None:
+            result.append(None)
+            continue
+        hits += 1
+        end = line.end if line.end is not None else line.time + 5.0
+        words = _place_words(line.text, line.words, text, end) or []
+        entry = [int(line.voice or 0), words, None, []]
+        bg = backing.get(id(line))
+        if bg is not None and bg.text.strip():
+            bg_end = bg.end if bg.end is not None else end
+            entry[2] = bg.text
+            entry[3] = _place_words(bg.text, bg.words, bg.text, bg_end) or []
+        result.append(entry)
+    return result if hits >= max(1, len(client) // 2) else None
 
 
 def _icon(context, name):

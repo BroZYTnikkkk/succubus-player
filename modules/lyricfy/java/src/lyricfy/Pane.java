@@ -388,6 +388,84 @@ public final class Pane extends View {
 
     /** Voices, backing line, translation and word timings: lyrics lines of exteraGram 13.2 on. */
     private static final boolean RICH = hasField(Lyrics.Line.class, "voice");
+    // exteraGram 13.1 (AyuGram): what its lines cannot hold, from LyricFy's own copy of the song (succubus.py)
+    private static final java.util.WeakHashMap<Object, String> EXTRAS = new java.util.WeakHashMap<>();
+
+    /**
+     * For a client without word timings: per line of these lyrics, [voice, [[start ms, end ms, from, to]...],
+     * backing text or null, [[...] the backing's words]] or null, as JSON, one entry per line of lyrics.lines.
+     */
+    public static void extras(Object lyrics, String json) {
+        if (lyrics == null) {
+            return;
+        }
+        synchronized (EXTRAS) {
+            if (json == null) {
+                EXTRAS.remove(lyrics);
+            } else {
+                EXTRAS.put(lyrics, json);
+            }
+        }
+    }
+
+    private void applyExtras() {
+        final String json;
+        synchronized (EXTRAS) {
+            json = EXTRAS.get(lyrics);
+        }
+        if (json == null) {
+            return;
+        }
+        try {
+            final org.json.JSONArray all = new org.json.JSONArray(json);
+            if (all.length() != rows.size()) {
+                return;
+            }
+            for (int i = 0; i < rows.size(); i++) {
+                final org.json.JSONArray entry = all.optJSONArray(i);
+                if (entry == null) {
+                    continue;
+                }
+                final Row row = rows.get(i);
+                row.voice = entry.optInt(0, 0);
+                final org.json.JSONArray words = entry.optJSONArray(1);
+                if (words != null && words.length() > 0) {
+                    final int n = words.length();
+                    row.wordStart = new double[n];
+                    row.wordEnd = new double[n];
+                    row.wordFrom = new int[n];
+                    row.wordTo = new int[n];
+                    fill(words, row.text.length(), row.wordStart, row.wordEnd, row.wordFrom, row.wordTo);
+                }
+                final String backing = entry.isNull(2) ? null : entry.optString(2, null);
+                if (backing != null && !backing.trim().isEmpty()) {
+                    row.backing = backing;
+                    final org.json.JSONArray bw = entry.optJSONArray(3);
+                    if (bw != null && bw.length() > 0) {
+                        final int n = bw.length();
+                        row.bgStart = new double[n];
+                        row.bgEnd = new double[n];
+                        row.bgFrom = new int[n];
+                        row.bgTo = new int[n];
+                        fill(bw, backing.length(), row.bgStart, row.bgEnd, row.bgFrom, row.bgTo);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // a malformed entry: the lines stay as the client gave them
+        }
+    }
+
+    private static void fill(org.json.JSONArray words, int length, double[] start, double[] end, int[] from, int[] to)
+            throws org.json.JSONException {
+        for (int w = 0; w < words.length(); w++) {
+            final org.json.JSONArray word = words.getJSONArray(w);
+            start[w] = word.getDouble(0) / 1000.0;
+            end[w] = word.getDouble(1) / 1000.0;
+            from[w] = Math.max(0, Math.min(length, word.getInt(2)));
+            to[w] = Math.max(from[w], Math.min(length, word.getInt(3)));
+        }
+    }
 
     private static boolean hasField(Class<?> type, String name) {
         try {
@@ -451,6 +529,9 @@ public final class Pane extends View {
                 rich(row, line);  // exteraGram 13.1 (AyuGram) has text and time only
             }
             rows.add(row);
+        }
+        if (!RICH) {
+            applyExtras();
         }
         // a line lives until the next one that starts later; lines sharing a start live as one group
         for (int i = 0; i < rows.size(); i++) {
