@@ -21,6 +21,9 @@ FLING_PX_S = 1100.0
 EDGE_PULL = 0.25  # how far a tab follows the finger where there is no tab beyond
 DRAGGED = ("Seek", "Slider")  # class names of what follows a finger sideways by itself
 OWN_TOUCHES = ("Seek", "Slider", "Controls", "EditText", "Switch", "CheckBox")
+# packages whose views read their own touches without being clickable: LyricFy's lyrics (lyricfy.Pane) seek on a tap on
+# a line and pause on a double tap; read as nothing, such a tap also closed the lyrics
+OWN_PACKAGES = ("lyricfy.",)
 OWN, STOP, DRAG = "own", "stop", "drag"
 DRAG_TAG = "succubus_drag"  # a view tagged so takes its own drags and swipes (the mini player)
 
@@ -277,12 +280,14 @@ class TabPager:
         """A view that does nothing with a touch lets it through to the ones under it, the way Android hands it on."""
         if not group.isInstance(view):
             return None
+        unknown = False
         for i in range(view.getChildCount() - 1, -1, -1):
             try:
                 child = view.getChildAt(i)
             except TypeError:
-                # a view of the plugin's previous build (its glass, after an update without restarting the app):
-                # its class has this build's name but not its loader, and Python cannot hold it. It takes no touch.
+                # a view of a previous build (the plugin's glass, a module's pane after an update without restarting
+                # the app): its class has this build's name but not its loader, and Python cannot hold it
+                unknown = True
                 continue
             if not self.shown(child):
                 continue
@@ -294,6 +299,8 @@ class TabPager:
                     or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
                     or str(child.getTag() or "") == DRAG_TAG):
                 return DRAG
+            if str(child.getClass().getName()).startswith(OWN_PACKAGES):
+                return OWN
             inside = self.scan(child, x, y, group, catchers, cover, handle)
             if inside == DRAG:
                 return DRAG
@@ -303,4 +310,5 @@ class TabPager:
                 return inside
             if child.isClickable() or child.isLongClickable() or any(part in name for part in OWN_TOUCHES):
                 return OWN
-        return None
+        # nothing here took it, but a view Python cannot hold may lie under the finger: a tap then closes nothing
+        return OWN if unknown else None
