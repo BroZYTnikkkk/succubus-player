@@ -260,8 +260,9 @@ public final class Pane extends View {
         String text;
         boolean blank;
         double start;      // seconds
-        double end;        // when the next timed line starts
-        double vocalEnd;   // the last word's end, or end
+        double end;        // when the line ends (next line's start, or later if words/TTML overlap)
+        double ownEnd;     // explicit end from TTML/extras when available
+        double vocalEnd;   // the last word/backing end, or end
         double[] wordStart;
         double[] wordEnd;
         int[] wordFrom;
@@ -289,6 +290,7 @@ public final class Pane extends View {
         float v;
         float y;
         float scale = 1f;
+        float scaleX = 1f;
         float blur = -1f;
     }
 
@@ -450,6 +452,12 @@ public final class Pane extends View {
                         fill(bw, backing.length(), row.bgStart, row.bgEnd, row.bgFrom, row.bgTo);
                     }
                 }
+                if (entry.length() > 4 && !entry.isNull(4)) {
+                    final double endSec = entry.optDouble(4, 0) / 1000.0;
+                    if (endSec > row.start) {
+                        row.ownEnd = endSec;
+                    }
+                }
             }
         } catch (Throwable ignored) {
             // a malformed entry: the lines stay as the client gave them
@@ -533,7 +541,8 @@ public final class Pane extends View {
         if (!RICH) {
             applyExtras();
         }
-        // a line lives until the next one that starts later; lines sharing a start live as one group
+        // a line lives at least until the next one that starts later, and stays alive through its own words/backing/TTML end
+        // so overlapping lines (duets, sustained notes, JOIN chains) can play simultaneously
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
             double next = -1;
@@ -543,21 +552,52 @@ public final class Pane extends View {
                     break;
                 }
             }
-            row.end = next > 0 ? next : row.start + 5.0;
+            double end = next > 0 ? next : row.start + 5.0;
+            if (row.ownEnd > end) {
+                end = row.ownEnd;
+            }
+            if (row.wordEnd != null) {
+                for (double e : row.wordEnd) {
+                    if (e > end) {
+                        end = e;
+                    }
+                }
+            }
+            if (row.bgEnd != null) {
+                for (double e : row.bgEnd) {
+                    if (e > end) {
+                        end = e;
+                    }
+                }
+            }
+            row.end = end;
         }
         if (synced) {
             predict();
         }
         for (Row row : rows) {
             double vocal = row.start;
+            boolean hasTimed = false;
             if (row.wordEnd != null) {
+                hasTimed = true;
                 for (double e : row.wordEnd) {
                     vocal = Math.max(vocal, e);
                 }
-            } else {
-                vocal = row.end;
             }
-            row.vocalEnd = Math.min(Math.max(vocal, row.start), Math.max(row.end, vocal));
+            if (row.bgEnd != null) {
+                hasTimed = true;
+                for (double e : row.bgEnd) {
+                    vocal = Math.max(vocal, e);
+                }
+            }
+            if (row.ownEnd > vocal) {
+                vocal = row.ownEnd;
+                hasTimed = true;
+            }
+            row.vocalEnd = hasTimed && vocal > row.start ? vocal : row.end;
+            if (row.vocalEnd > row.end) {
+                row.end = row.vocalEnd;
+            }
         }
         requestLayout();
         invalidate();
@@ -668,6 +708,16 @@ public final class Pane extends View {
             } else if (sounds && row.wordStart != null && !row.blank) {
                 splitWords(row);
             }
+            if (guess && row.backing != null && row.bgStart == null && !row.blank) {
+                final int[][] bgSyl = Predict.syllables(row.backing);
+                if (bgSyl.length > 0) {
+                    final double bgSing = Predict.singing(bgSyl.length, window[i], minSound[i]);
+                    final double[][] bgTiming = Predict.curve(bgSyl.length, bgSing);
+                    emitBacking(row, bgSyl, bgTiming[0], bgTiming[1], sounds);
+                }
+            } else if (sounds && row.backing != null && row.bgStart != null && !row.blank) {
+                splitBacking(row);
+            }
         }
     }
 
@@ -717,38 +767,73 @@ public final class Pane extends View {
         row.wordEnd = new double[n];
         row.wordFrom = new int[n];
         row.wordTo = new int[n];
+        fillEmit(row.start, syl, onset, shown, sounds, row.wordStart, row.wordEnd, row.wordFrom, row.wordTo);
+    }
+
+    private static void emitBacking(Row row, int[][] syl, double[] onset, double[] shown, boolean sounds) {
+        final int n = sounds ? syl.length : syl[syl.length - 1][2] + 1;
+        row.bgStart = new double[n];
+        row.bgEnd = new double[n];
+        row.bgFrom = new int[n];
+        row.bgTo = new int[n];
+        fillEmit(row.start, syl, onset, shown, sounds, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo);
+    }
+
+    private static void fillEmit(double rowStart, int[][] syl, double[] onset, double[] shown, boolean sounds,
+                                 double[] wordStart, double[] wordEnd, int[] wordFrom, int[] wordTo) {
+        final int n = wordStart.length;
         if (sounds) {
             for (int k = 0; k < n; k++) {
-                row.wordStart[k] = row.start + onset[k];
-                row.wordEnd[k] = row.start + onset[k] + shown[k];
-                row.wordFrom[k] = syl[k][0];
-                row.wordTo[k] = syl[k][1];
+                wordStart[k] = rowStart + onset[k];
+                wordEnd[k] = rowStart + onset[k] + shown[k];
+                wordFrom[k] = syl[k][0];
+                wordTo[k] = syl[k][1];
             }
             return;
         }
-        java.util.Arrays.fill(row.wordStart, -1);
+        java.util.Arrays.fill(wordStart, -1);
         for (int k = 0; k < syl.length; k++) {
             final int w = syl[k][2];
-            if (row.wordStart[w] < 0) {
-                row.wordStart[w] = row.start + onset[k];
-                row.wordFrom[w] = syl[k][0];
+            if (wordStart[w] < 0) {
+                wordStart[w] = rowStart + onset[k];
+                wordFrom[w] = syl[k][0];
             }
-            row.wordEnd[w] = row.start + onset[k] + shown[k];
-            row.wordTo[w] = syl[k][1];
+            wordEnd[w] = rowStart + onset[k] + shown[k];
+            wordTo[w] = syl[k][1];
         }
     }
 
     /** Real word timings cut into syllables, each a share of its word's time by its letters. */
     private static void splitWords(Row row) {
+        final ArrayList<double[]> out = splitArrays(row.text, row.wordStart, row.wordEnd, row.wordFrom, row.wordTo);
+        row.wordStart = new double[out.size()];
+        row.wordEnd = new double[out.size()];
+        row.wordFrom = new int[out.size()];
+        row.wordTo = new int[out.size()];
+        writeSplit(out, row.wordStart, row.wordEnd, row.wordFrom, row.wordTo);
+    }
+
+    private static void splitBacking(Row row) {
+        final ArrayList<double[]> out = splitArrays(row.backing, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo);
+        row.bgStart = new double[out.size()];
+        row.bgEnd = new double[out.size()];
+        row.bgFrom = new int[out.size()];
+        row.bgTo = new int[out.size()];
+        writeSplit(out, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo);
+    }
+
+    private static ArrayList<double[]> splitArrays(String text, double[] wordStart, double[] wordEnd,
+                                                 int[] wordFrom, int[] wordTo) {
         final ArrayList<double[]> out = new ArrayList<>();  // start, end, from, to
-        final int n = row.wordStart.length;
+        final int[][] lineGiven = Predict.given(text);
+        final int n = wordStart.length;
         for (int w = 0; w < n; w++) {
-            final int a = row.wordFrom[w];
-            final int b = row.wordTo[w];
-            final double start = row.wordStart[w];
-            final double next = w + 1 < n ? row.wordStart[w + 1] : start + 0.3;
-            final double end = row.wordEnd[w] > start ? row.wordEnd[w] : Math.max(start + 0.1, next);
-            final int[][] syl = b > a ? Predict.syllables(row.text.substring(a, b)) : new int[0][];
+            final int a = wordFrom[w];
+            final int b = wordTo[w];
+            final double start = wordStart[w];
+            final double next = w + 1 < n ? wordStart[w + 1] : start + 0.3;
+            final double end = wordEnd[w] > start ? wordEnd[w] : Math.max(start + 0.1, next);
+            final int[][] syl = syllablesForRange(text, lineGiven, a, b);
             if (syl.length <= 1) {
                 out.add(new double[]{start, end, a, b});
                 continue;
@@ -762,16 +847,35 @@ public final class Pane extends View {
                 t += d;
             }
         }
-        row.wordStart = new double[out.size()];
-        row.wordEnd = new double[out.size()];
-        row.wordFrom = new int[out.size()];
-        row.wordTo = new int[out.size()];
+        return out;
+    }
+
+    private static int[][] syllablesForRange(String text, int[][] lineGiven, int a, int b) {
+        if (b <= a) {
+            return new int[0][];
+        }
+        if (lineGiven != null) {
+            final ArrayList<int[]> sliced = new ArrayList<>();
+            for (int[] s : lineGiven) {
+                if (s[0] >= a && s[1] <= b) {
+                    sliced.add(new int[]{s[0] - a, s[1] - a, 0});
+                }
+            }
+            if (!sliced.isEmpty()) {
+                return sliced.toArray(new int[0][]);
+            }
+        }
+        return Predict.syllables(text.substring(a, b));
+    }
+
+    private static void writeSplit(ArrayList<double[]> out, double[] wordStart, double[] wordEnd,
+                                   int[] wordFrom, int[] wordTo) {
         for (int k = 0; k < out.size(); k++) {
             final double[] s = out.get(k);
-            row.wordStart[k] = s[0];
-            row.wordEnd[k] = s[1];
-            row.wordFrom[k] = (int) s[2];
-            row.wordTo[k] = (int) s[3];
+            wordStart[k] = s[0];
+            wordEnd[k] = s[1];
+            wordFrom[k] = (int) s[2];
+            wordTo[k] = (int) s[3];
         }
     }
 
@@ -787,17 +891,22 @@ public final class Pane extends View {
         final int pad = Math.round(24 * density);
         final int inner = Math.max(1, width - pad * 2);
         // MoreVoices: a second voice goes to the other side only when it sings two lines or more of its own
+        int first = 0;
         int second = 0;
         for (Row row : rows) {
-            if (row.voice == Lyrics.VOICE_SECOND && !row.blank) {
-                second++;
+            if (!row.blank) {
+                if (row.voice == Lyrics.VOICE_SECOND) {
+                    second++;
+                } else {
+                    first++;
+                }
             }
         }
-        final boolean duet = on(P_DUET) && second >= 2;
+        final boolean duet = on(P_DUET) && first >= 2 && second >= 2;
         for (Row row : rows) {
             int align = (int) s(P_ALIGN);
-            if (duet && row.voice == Lyrics.VOICE_SECOND) {
-                align = align == 2 ? 0 : 2;
+            if (duet) {
+                align = row.voice == Lyrics.VOICE_SECOND ? 2 : 0;
             }
             if (!synced) {
                 align = (int) s(P_ALIGN);
@@ -1107,7 +1216,7 @@ public final class Pane extends View {
                     break;
                 }
             }
-            final double h = next >= 0 ? boundaryHalf(next) : half(row);
+            final double h = next >= 0 && Math.abs(row.end - rows.get(next).start) < 0.02 ? boundaryHalf(next) : half(row);
             fall = g(windowU(p, row.end, h));
         }
         return rise * (1f - fall);
@@ -1181,12 +1290,13 @@ public final class Pane extends View {
                 node.setTranslationY(top);
                 node.setPivotX(row.x + row.pivot);
                 node.setPivotY(0);
-                node.setScaleX(row.scale);
+                node.setScaleX(row.scaleX);
                 node.setScaleY(row.scale);
                 node.setAlpha(alpha);
                 if (Build.VERSION.SDK_INT >= 31) {
                     final float distance = synced ? Math.abs(i - center) : Math.abs((top + row.height * row.scale / 2f) - focusY) / Math.max(1f, row.height);
-                    float radius = blurPx > 0 ? blurPx * Math.min(1f, distance / 3f) : 0f;
+                    final float blurDist = row.v > 0.1f ? 0f : Math.max(0f, distance - 1f);
+                    float radius = blurPx > 0 ? blurPx * Math.min(1f, blurDist / 3f) : 0f;
                     radius = Math.round(radius * 2f) / 2f;
                     if (radius != row.blur) {
                         row.blur = radius;
@@ -1197,7 +1307,7 @@ public final class Pane extends View {
             } else {
                 canvas.save();
                 canvas.translate(0, top);
-                canvas.scale(row.scale, row.scale, row.x + row.pivot, 0);
+                canvas.scale(row.scaleX, row.scale, row.x + row.pivot, 0);
                 canvas.saveLayerAlpha(0, 0, getWidth(), row.height, Math.round(alpha * 255));
                 drawStill(canvas, row);
                 canvas.restore();
@@ -1277,6 +1387,7 @@ public final class Pane extends View {
             final Row row = rows.get(i);
             row.v = i >= from && i < to ? morph(i, p) : 0f;
             row.scale = scrubbing && on(P_SCRUB_FLAT) ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
+            row.scaleX = row.scale;
             row.y = y;
             y += row.height * row.scale + gap;
             if (row.v > 0.001f) {
@@ -1303,11 +1414,14 @@ public final class Pane extends View {
         }
         final int style = (int) s(P_SCROLL);
         if (style == 2) {
+            scrollPx = kineticTarget;
             active = current;
             return false;
         }
-        if (style == 1 && weight > 0.001f) {
-            scrollPx = clamp(weighted / weight - focusY, 0, maxScroll);
+        if (style == 1) {
+            if (weight > 0.001f) {
+                scrollPx = clamp(weighted / weight - focusY, 0, maxScroll);
+            }
             active = current;
             return false;
         }
@@ -1373,6 +1487,7 @@ public final class Pane extends View {
             final float d = centre - middle;
             if (mode == 2) {
                 row.scale = 1f;
+                row.scaleX = 1f;
                 row.v = 1f - 0.65f * Math.min(1f, Math.abs(d) / (middle * 1.2f));
                 continue;
             }
@@ -1380,6 +1495,7 @@ public final class Pane extends View {
             final float sc = 2f / (3f - (float) Math.cos(theta));
             final float ty = radius * (float) Math.sin(theta) * sc - d;
             row.y += ty;
+            row.scaleX = sc;
             row.scale = mode == 1 ? Math.max(0.35f, sc * (float) Math.cos(theta)) : sc;
             row.v = 1f - 0.65f * Math.min(1f, Math.abs(theta) / 1.2f);
         }
@@ -1389,7 +1505,7 @@ public final class Pane extends View {
     /** A pause between lines: three dots that light up and dim with the pause (AnimFeatures' glyph timeline). */
     private void drawPause(Canvas canvas, Row row, float top, double p) {
         final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
-        final double auto = Math.max(0.06, base * (1 - s(P_HOLD) / 100.0));
+        final double auto = Math.max(0.06, base * (1 - s(P_SWEEP_OUT) / 100.0));
         final double t = p - row.start;
         float lit;
         if (t < 0 || t > base) {
@@ -1402,7 +1518,7 @@ public final class Pane extends View {
             lit = 1f;
         }
         final float dim = s(P_INACTIVE_ALPHA);
-        final float alpha = dim + (1f - dim) * Math.max(lit, row.v * 0.0f);
+        final float alpha = dim + (1f - dim) * lit;
         final float r = 4.5f * density * (0.8f + 0.25f * lit);
         final float spacing = 16 * density;
         final float cy = top + row.height / 2f;
@@ -1462,19 +1578,32 @@ public final class Pane extends View {
                 drawWords(target, layout, lit, p, row.wordStart, row.wordEnd, row.wordFrom, row.wordTo, row.vocalEnd, row.v);
             }
             // MoreVoices: the backing line lights up by its own words under the line's
-            if (row.backingLayout != null && row.bgStart != null && s(P_BRIGHTNESS) != 2 && on(P_WORD_FADE)) {
-                final StaticLayout back = row.backingLayout;
-                final TextPaint paint = back.getPaint();
-                final int saved = target.save();
-                target.translate(0, layout.getHeight() + 2 * density);
-                double end = row.start;
-                for (double e : row.bgEnd) {
-                    end = Math.max(end, e);
+            if (row.backingLayout != null && s(P_BRIGHTNESS) != 2) {
+                final float backAlpha = row.v * s(P_BACKING_ALPHA);
+                if (s(P_BRIGHTNESS) == 1) {
+                    final StaticLayout back = row.backingLayout;
+                    final TextPaint paint = back.getPaint();
+                    final int saved = target.save();
+                    target.translate(0, layout.getHeight() + 2 * density);
+                    drawSweepLayout(target, back, paint, p, row.start, row.end, row.backing,
+                            row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, backAlpha);
+                    target.restoreToCount(saved);
+                    paint.setShader(null);
+                    paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
+                } else if (row.bgStart != null && on(P_WORD_FADE)) {
+                    final StaticLayout back = row.backingLayout;
+                    final TextPaint paint = back.getPaint();
+                    final int saved = target.save();
+                    target.translate(0, layout.getHeight() + 2 * density);
+                    double end = row.start;
+                    for (double e : row.bgEnd) {
+                        end = Math.max(end, e);
+                    }
+                    drawWords(target, back, paint, p, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, end, backAlpha);
+                    target.restoreToCount(saved);
+                    paint.setShader(null);
+                    paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
                 }
-                drawWords(target, back, paint, p, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, end, row.v);
-                target.restoreToCount(saved);
-                paint.setShader(null);
-                paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
             }
         } finally {
             if (recording != null) {
@@ -1596,20 +1725,32 @@ public final class Pane extends View {
 
     // OnlySweep: the line lights up from one edge, following its words when it has them
     private void drawSweep(Canvas canvas, Row row, Layout layout, TextPaint lit, double p) {
-        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
+        drawSweepLayout(canvas, layout, lit, p, row.start, row.end, row.text,
+                row.wordStart, row.wordEnd, row.wordFrom, row.wordTo, row.v);
+    }
+
+    private void drawSweepLayout(Canvas canvas, Layout layout, TextPaint lit, double p,
+                                 double rowStart, double rowEnd, String text,
+                                 double[] wordStart, double[] wordEnd, int[] wordFrom, int[] wordTo, float alpha) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        final double base = Math.max(0.1, Math.min(8.0, rowEnd - rowStart));
         final double reveal = Math.max(0.06, base * (1 - s(P_SWEEP_EARLY) / 100.0));
         final double dimDelay = base * s(P_SWEEP_OUT) / 100.0;
         final double dimDuration = Math.max(0.06, base * (1 - s(P_SWEEP_OUT) / 100.0));
-        final double elapsed = p - row.start;
+        final double elapsed = p - rowStart;
         final float rt = (float) (elapsed / reveal);
         float revealFrac;
         float dimFrac = 0f;
-        final float[][] points = row.wordStart != null ? sweepPoints(row, reveal) : null;
+        final float[][] points = wordStart != null ? sweepPoints(text, rowStart, wordStart, wordEnd, wordFrom, wordTo, reveal) : null;
         if (points != null) {
             revealFrac = evalPoints(points, rt);
             if (on(P_SWEEP_REVERSE)) {
                 final double total = Math.max(reveal, dimDelay + dimDuration);
                 dimFrac = elapsed > dimDelay ? evalPoints(points, (float) ((elapsed - dimDelay) / Math.max(1e-3, total - dimDelay))) : 0f;
+            } else {
+                dimFrac = elapsed > dimDelay ? Math.min(sweepCurveIn(clamp((float) ((elapsed - dimDelay) / dimDuration), 0, 1)), revealFrac) : 0f;
             }
         } else {
             revealFrac = sweepCurveOut(clamp(rt, 0, 1));
@@ -1619,10 +1760,9 @@ public final class Pane extends View {
             dimFrac = 0f;
         }
         dimFrac = Math.min(dimFrac, revealFrac);
-        final int length = Math.max(1, row.text.length());
+        final int length = Math.max(1, text.length());
         final float soft = on(P_SWEEP_SOFT) ? s(P_SWEEP_SOFT_DP) * density : 0f;
-        lit.setColor(withAlpha(color, row.v));
-        int cumulative = 0;
+        lit.setColor(withAlpha(color, alpha));
         for (int line = 0; line < layout.getLineCount(); line++) {
             final int a = layout.getLineStart(line);
             final int b = layout.getLineEnd(line);
@@ -1630,7 +1770,6 @@ public final class Pane extends View {
             final float fb = b / (float) length;
             final float sr = clamp((revealFrac - fa) / Math.max(1e-4f, fb - fa), 0, 1);
             final float sd = clamp((dimFrac - fa) / Math.max(1e-4f, fb - fa), 0, 1);
-            cumulative = b;
             if (sr <= sd) {
                 continue;
             }
@@ -1651,7 +1790,7 @@ public final class Pane extends View {
             final float clipLeft = rtl ? right - to : left + from;
             final float clipRight = rtl ? right - from : left + to;
             if ((lead > 0.5f || trail > 0.5f) && to - from > 1e-3f) {
-                final int c = withAlpha(color, row.v);
+                final int c = withAlpha(color, alpha);
                 final int clear = c & 0x00FFFFFF;
                 final float length2 = to - from;
                 // stops along the light, start to end: clear, full, full, clear; a sharp side keeps its colour
@@ -1705,13 +1844,13 @@ public final class Pane extends View {
 
     /** OnlySweep's word map: (u in the reveal, fraction of the text, a pause follows) points, or null when the words
      *  do not fit the line's reveal window well enough to steer it. */
-    private float[][] sweepPoints(Row row, double reveal) {
-        final int n = row.wordStart.length;
-        final int length = Math.max(1, row.text.length());
-        final double t0 = row.start;
+    private float[][] sweepPoints(String text, double t0, double[] wordStart, double[] wordEnd,
+                                  int[] wordFrom, int[] wordTo, double reveal) {
+        final int n = wordStart.length;
+        final int length = Math.max(1, text.length());
         int inWindow = 0;
         for (int w = 0; w < n; w++) {
-            final double us = (row.wordStart[w] - t0) / reveal;
+            final double us = (wordStart[w] - t0) / reveal;
             if (us >= -0.05 && us <= 1.05) {
                 inWindow++;
             }
@@ -1719,8 +1858,8 @@ public final class Pane extends View {
         if (inWindow < Math.max(1, (n + 1) / 2)) {
             return null;
         }
-        final double firstRaw = (row.wordStart[0] - t0) / reveal;
-        final double lastRaw = (row.wordEnd[n - 1] - t0) / reveal;
+        final double firstRaw = (wordStart[0] - t0) / reveal;
+        final double lastRaw = (wordEnd[n - 1] - t0) / reveal;
         if (firstRaw > 0.85 || lastRaw - firstRaw <= 1e-6) {
             return null;
         }
@@ -1729,17 +1868,22 @@ public final class Pane extends View {
         final ArrayList<float[]> points = new ArrayList<>();
         points.add(new float[]{0, 0, 0});
         for (int w = 0; w < n; w++) {
-            final double end = row.wordEnd[w] > row.wordStart[w] ? row.wordEnd[w] : row.wordStart[w] + 0.35;
+            final double end = wordEnd[w] > wordStart[w] ? wordEnd[w] : wordStart[w] + 0.35;
             final boolean last = w == n - 1;
-            final double nextT = last ? Double.MAX_VALUE : row.wordStart[w + 1];
+            final double nextT = last ? Double.MAX_VALUE : wordStart[w + 1];
             final boolean pause = last || nextT - end > 0.35;
-            final float us = (float) clamp((float) (anchor + ((row.wordStart[w] - t0) / reveal - firstRaw) * scale), 0, 1);
+            final float us = (float) clamp((float) (anchor + ((wordStart[w] - t0) / reveal - firstRaw) * scale), 0, 1);
             final float ue = (float) clamp((float) (anchor + ((end - t0) / reveal - firstRaw) * scale), 0, 1);
-            points.add(new float[]{us, row.wordFrom[w] / (float) length, pause ? 1 : 0});
+            points.add(new float[]{us, wordFrom[w] / (float) length, pause ? 1 : 0});
             if (!last && nextT - end > 0 && nextT - end <= 0.35) {
                 continue;  // the next syllable follows at once: no stop at this one's end
             }
-            points.add(new float[]{ue, last ? 1f : row.wordTo[w] / (float) length, 0});
+            points.add(new float[]{ue, last ? 1f : wordTo[w] / (float) length, 0});
+            if (!last && nextT - end > 0.35) {
+                final float nextUs = (float) clamp((float) (anchor + ((nextT - t0) / reveal - firstRaw) * scale), 0, 1);
+                final float jumpUs = Math.max(ue, nextUs - 1e-4f);
+                points.add(new float[]{jumpUs, wordTo[w] / (float) length, 0});
+            }
         }
         points.add(new float[]{1, 1, 0});
         float u = 0;
@@ -1769,6 +1913,8 @@ public final class Pane extends View {
                     t = smoother(t);
                 } else if (mode == 3) {
                     t = (float) (t + 0.75 / Math.PI * Math.sin(Math.PI * t));
+                } else if (mode == 4) {
+                    t = sweepCurveOut(t);
                 }
                 return a[1] + (b[1] - a[1]) * clamp(t, 0, 1);
             }
@@ -2161,20 +2307,23 @@ public final class Pane extends View {
         }
         final float top = row.y - scrollPx;
         final float pivot = row.x + row.pivot;
-        final float l = pivot + (row.x + left - pivot) * row.scale - 12 * density;
-        final float r = pivot + (row.x + right - pivot) * row.scale + 12 * density;
+        final float l = pivot + (row.x + left - pivot) * row.scaleX - 12 * density;
+        final float r = pivot + (row.x + right - pivot) * row.scaleX + 12 * density;
         final float b = top + row.layout.getHeight() * row.scale + 8 * density;
         pill.set(Math.max(0, l), Math.max(0, top - 8 * density), Math.min(getWidth(), r), b);
         final float radius = Math.min(pill.height() / 2f, (row.layout.getLineBottom(0) * row.scale + 16 * density) / 2f) * 0.8f;
+        final float fillAlpha = clamp(s(P_PILL_ALPHA), 0, 1);
+        if (fillAlpha > 0f) {
+            pillPaint.setStyle(Paint.Style.FILL);
+            pillPaint.setColor(withAlpha(color, fillAlpha));
+            canvas.drawRoundRect(pill, radius, radius, pillPaint);
+        }
         if (on(P_PILL_OUTLINE)) {
             pillPaint.setStyle(Paint.Style.STROKE);
             pillPaint.setStrokeWidth(2 * density);
-            pillPaint.setColor(withAlpha(color, 0.6f));
-        } else {
-            pillPaint.setStyle(Paint.Style.FILL);
-            pillPaint.setColor(withAlpha(color, clamp(s(P_PILL_ALPHA), 0, 1)));
+            pillPaint.setColor(withAlpha(color, 1f));
+            canvas.drawRoundRect(pill, radius, radius, pillPaint);
         }
-        canvas.drawRoundRect(pill, radius, radius, pillPaint);
     }
 
     // -- helpers

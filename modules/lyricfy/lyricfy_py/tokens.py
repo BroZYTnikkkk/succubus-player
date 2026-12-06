@@ -36,7 +36,7 @@ def spans(text, log):
     last = 0
     for pair in cuts or ():
         start, end = int(pair[0]), int(pair[1])
-        if not 0 <= start < end <= len(text) or start < last:
+        if not 0 <= start <= end <= len(text) or start < last:
             return None  # what the server's own check (vps_validate_spans) would turn down
         if word < 0 or any(c.isspace() for c in text[last:start]):
             word += 1

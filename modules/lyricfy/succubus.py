@@ -613,10 +613,13 @@ def extras_for(song, client):
         hits += 1
         end = line.end if line.end is not None else line.time + 5.0
         words = _place_words(line.text, line.words, text, end) or []
-        entry = [int(line.voice or 0), words, None, []]
+        end_ms = int(round(line.end * 1000)) if line.end is not None else None
+        entry = [int(line.voice or 0), words, None, [], end_ms]
         bg = backing.get(id(line))
         if bg is not None and bg.text.strip():
             bg_end = bg.end if bg.end is not None else end
+            if bg.end is not None and (end_ms is None or int(round(bg.end * 1000)) > end_ms):
+                entry[4] = int(round(bg.end * 1000))
             entry[2] = bg.text
             entry[3] = _place_words(bg.text, bg.words, bg.text, bg_end) or []
         result.append(entry)

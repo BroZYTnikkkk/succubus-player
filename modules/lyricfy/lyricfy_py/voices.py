@@ -104,7 +104,7 @@ def _brackets(lines):
     out = []
     for index, line in enumerate(lines):
         has_backing = index + 1 < len(lines) and lines[index + 1].bg
-        if line.bg or line.time is None or has_backing or not _BRACKET.search(line.text):
+        if line.bg or line.voice > 0 or line.time is None or has_backing or not _BRACKET.search(line.text):
             out.append(line)
             continue
         text = line.text
@@ -144,8 +144,10 @@ def _brackets(lines):
             continue
         back_text = "(" + ", ".join(pieces) + ")"
         if back_words:
-            back_words[0][2] = 0  # the first word takes the "(" and the last the ")"
-            back_words[-1][3] = len(back_text)
+            if back_words[0][2] == 1:
+                back_words[0][2] = 0  # the first word takes the "(" when it starts at the first group
+            if back_words[-1][3] == len(back_text) - 1:
+                back_words[-1][3] = len(back_text)  # and the last takes ")" when it ends at the last group
         line.text = main
         line.words = _map_words(line.words, mapping, keep=lambda a: not any(rs <= a < re_ for rs, re_ in groups))
         out.append(line)

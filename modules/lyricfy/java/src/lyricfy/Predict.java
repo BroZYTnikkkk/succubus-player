@@ -42,7 +42,7 @@ final class Predict {
         for (int k = 0; k < cut.length; k++) {
             final int start = spans[3 * k];
             final int end = spans[3 * k + 1];
-            if (start < last || end <= start || end > text.length()) {
+            if (start < last || end < start || end > text.length()) {
                 return;  // not this text's cuts
             }
             cut[k] = new int[]{start, end, spans[3 * k + 2]};
@@ -52,6 +52,10 @@ final class Predict {
             GIVEN.clear();
         }
         GIVEN.put(text, cut);
+    }
+
+    static int[][] given(String text) {
+        return GIVEN.get(text);
     }
 
     static int[][] syllables(String text) {
