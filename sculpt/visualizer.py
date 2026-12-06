@@ -369,7 +369,22 @@ class Visualizer:
             canvas.translate(offset, 0.0)
             canvas.scale(shrink, shrink, left + size / 2.0, top + size / 2.0)
 
+        # the bars start under the cover to fill its rounded corners: where it is see-through they would show
+        # through it, so its shape is cut out of them
+        hole = not getattr(self, "built_strip", False) and float(cover.getAlpha()) < 0.999
+        if hole:
+            path = getattr(self, "hole_path", None)
+            if path is None:
+                path = self.hole_path = jclass("android.graphics.Path")()
+            path.reset()
+            radius = float(_dp(self.plugin.cover_radius())) * scale
+            box = jclass("android.graphics.RectF")(left, top, left + size, top + size)
+            path.addRoundRect(box, radius, radius, jclass("android.graphics.Path$Direction").CW)
+            canvas.save()
+            canvas.clipOutPath(path)
         self.paint_batches(canvas, fade)
+        if hole:
+            canvas.restore()
         if offset != 0.0:
             canvas.restore()
         # the cover redraws only itself while it slides: the layer under it is asked for each frame here
@@ -504,12 +519,14 @@ class Visualizer:
         offset = width / 2.0 - radius
         alpha = int(255 * 0.85 * max(0.0, 2.0 * mode - 1.0)) if strip else int(255 * max(0.0, 1.0 - 2.0 * mode))
         self.top_extent = float(rows[0][2]) if show_top and rows else 0.0
+        self.built_strip = strip
         if self.bars is not None:
             geometry = [left, step, inside, width, radius, offset]
             for base, sign, height in rows:
                 geometry += [base, sign, height]
             raw = self.raw or (0.0, 0.0, 0.0, mode, 1.0)
             geometry += [left + size / 2.0, rows[0][0] if strip else (top + size / 2.0)] + list(raw)
+            geometry.append(_dp(cover_radius))  # the cover's corners, for the hole cut where it is see-through
             flags = [1 if layered else 0, style, 1 if strip else 0, alpha, len(rows), count]
             colors = jarray(jint)(list(self.parts)) if layered and self.parts is not None else None
             self.bars[1].invoke(None, jarray(jfloat)([float(v) for v in geometry]), jarray(jint)(flags), colors)

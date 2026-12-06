@@ -535,7 +535,9 @@ class Player:
             path.addRoundRect(box, radius, radius, jclass("android.graphics.Path$Direction").CW)
             canvas.save()
             canvas.clipPath(path)
-            self.blur_canvas(canvas, 1.0, cover=True)
+            # as strong as the cover is solid: at the usual 75% the full blur, a cover taken away leaves none
+            amount = min(1.0, max(0.0, self.plugin.canvas_cover_alpha() / 0.75))
+            self.blur_canvas(canvas, amount, cover=True)
             canvas.restore()
         except Exception as e:
             self.plugin.report("blur_canvas_in_cover", e)

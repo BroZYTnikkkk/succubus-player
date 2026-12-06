@@ -3,6 +3,8 @@ package sculpt;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.View;
 
@@ -43,6 +45,10 @@ public final class Bars {
     private static boolean moving;
     private static float centerX;
     private static float centerY;
+    private static float coverRadius;  // px, the big cover's corners as drawn
+    private static boolean strip;  // the low strip of the lyrics: no cover over the bars there
+    private static final Path HOLE = new Path();
+    private static final RectF HOLE_RECT = new RectF();
 
     // frame(): what the player's views say, read here by reflection with the lookups kept
     public static final int LYRICS = 1;  // the lyrics are opening or open: Python draws their backdrop
@@ -120,6 +126,7 @@ public final class Bars {
         boolean layered = flags[0] != 0;
         int style = flags[1];
         boolean strip = flags[2] != 0;
+        Bars.strip = strip;
         alpha = flags[3];
         int rows = flags[4];
         int count = flags[5];
@@ -137,6 +144,7 @@ public final class Bars {
         builtTop = geometry[10 + rows * 3];
         builtMode = geometry[11 + rows * 3];
         builtScale = geometry[12 + rows * 3];
+        coverRadius = geometry.length > 13 + rows * 3 ? geometry[13 + rows * 3] : 0f;
         builtAt = SystemClock.uptimeMillis();
         square = style == 0;
         tipWidth = width - 2f * radius;
@@ -298,7 +306,24 @@ public final class Bars {
                 canvas.translate(offset, 0f);
                 canvas.scale(shrink, shrink, centerX, centerY);
             }
+            // the bars start under the cover to fill its rounded corners: where it is see-through they would show
+            // through it, so its shape is cut out of them
+            boolean hole = !strip && ((View) cover).getAlpha() < 0.999f && size > 0f;
+            if (hole) {
+                float small = size * scale;
+                float x = left + (size - small) / 2f;
+                float y = top + (size - small) / 2f;
+                float r = coverRadius * scale;
+                HOLE.reset();
+                HOLE_RECT.set(x, y, x + small, y + small);
+                HOLE.addRoundRect(HOLE_RECT, r, r, Path.Direction.CW);
+                canvas.save();
+                canvas.clipOutPath(HOLE);
+            }
             paint(canvas, paint, fade);
+            if (hole) {
+                canvas.restore();
+            }
             if (offset != 0f) {
                 canvas.restore();
             }

@@ -3,8 +3,8 @@
 """Touches of the whole player: a sideways drag pages between the tabs the way Telegram's chat folders do, the
 tab following the finger with the next one coming in beside it; a tap on an empty place closes the lyrics.
 
-A drag may start anywhere except on what is dragged itself: the seek bar, the cover (a swipe on it changes the
-song), a strip that scrolls sideways, a slider and the queue's drag handles."""
+A drag may start anywhere except on what is dragged itself: the seek bar, the cover's picture (a swipe on it
+changes the song; the bars around it page the tabs), a strip that scrolls sideways, a slider and the queue's drag handles."""
 
 import time
 
@@ -250,6 +250,29 @@ class TabPager:
         group = jclass("java.lang.Class").forName("android.view.ViewGroup")
         return self.scan(layout, x, y, group, catchers, cover, tr("Перетащить"))
 
+    def on_cover(self, view, x, y):
+        """Whether the finger is on the cover's picture itself: the cover view spans the bars around it too, but
+        takes a swipe only on the picture (PlayerCoverView.dispatchTouchEvent); around it a drag pages the tabs."""
+        try:
+            left, top, _, _ = self.bounds(view)
+            rect = view.getCoverRect()
+            if rect is not None and rect.width() > 0:
+                return rect.left <= x - left < rect.right and rect.top <= y - top < rect.bottom
+        except Exception:
+            pass
+        try:
+            # a client without getCoverRect: the cover's square as the player lays it out
+            player = self.player
+            f = player.plugin.layout_fields
+            left, top, _, _ = self.bounds(player.layout)
+            cover_left, cover_top = f.float(player.layout, "coverLeft"), f.float(player.layout, "coverTop")
+            size = f.float(player.layout, "coverSize")
+            if size > 0:
+                return cover_left <= x - left < cover_left + size and cover_top <= y - top < cover_top + size
+        except Exception:
+            pass
+        return True
+
     def scan(self, view, x, y, group, catchers, cover, handle):
         """A view that does nothing with a touch lets it through to the ones under it, the way Android hands it on."""
         if not group.isInstance(view):
@@ -267,7 +290,7 @@ class TabPager:
             if not (left <= x < right and top <= y < bottom):
                 continue
             name = str(child.getClass().getSimpleName())
-            if ((cover is not None and child.equals(cover)) or child.canScrollHorizontally(1) or child.canScrollHorizontally(-1)
+            if ((cover is not None and child.equals(cover) and self.on_cover(child, x, y)) or child.canScrollHorizontally(1) or child.canScrollHorizontally(-1)
                     or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
                     or str(child.getTag() or "") == DRAG_TAG):
                 return DRAG
