@@ -501,6 +501,16 @@ class PaneLink:
 
 
 GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK = "\u21bb", "\u2661", "\u2665", "\u2296"  # ↻ ♡ ♥ ⊖
+# The client's own outlined icons, one stroke weight (the heart is the player's like button): the glyphs above came
+# from three different fonts and are only the fallback when an icon is missing.
+ICON_NEXT, ICON_LIKE, ICON_LIKED, ICON_BLOCK = "msg_retry", "media_like", "media_like_active", "msg_block"
+
+
+def _icon(context, name):
+    try:
+        return int(context.getResources().getIdentifier(name, "drawable", context.getPackageName()))
+    except Exception:
+        return 0
 
 
 def _playing_query():
@@ -522,7 +532,7 @@ class ChoiceBar:
     def __init__(self, api, lyricfy):
         self.api = api
         self.lyricfy = lyricfy
-        self.bars = {}  # host's hashCode -> (host, bar, heart, plate)
+        self.bars = {}  # host's hashCode -> (host, bar, (heart, is icon), plate, [(button, is icon)])
         self.busy = False
 
     def put(self, host, color, bottom_dp):
@@ -530,12 +540,15 @@ class ChoiceBar:
             entry = self.bars.get(host.hashCode())
             if entry is None or entry[0] is not host:
                 entry = self.bars[host.hashCode()] = self._make(host, bottom_dp)
-            _, bar, heart, plate = entry
+            _, bar, heart, plate, buttons = entry
             from java import jclass
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             soft = ColorUtils.setAlphaComponent(int(color), 0xB4)
-            for index in range(bar.getChildCount()):
-                bar.getChildAt(index).setTextColor(soft)
+            for button, icon in buttons:
+                if icon:
+                    button.setColorFilter(soft, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
+                else:
+                    button.setTextColor(soft)
             plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
             bar.setVisibility(0)
             bar.bringToFront()
@@ -554,31 +567,44 @@ class ChoiceBar:
         plate.setCornerRadius(float(utils.dp(18)))
         bar.setBackground(plate)
         heart = None
-        for glyph, action, description in ((GLYPH_NEXT, "next", "Другой текст"), (GLYPH_LIKE, "like", "Сохранить текст"),
-                                           (GLYPH_BLOCK, "block", "Не тот текст")):
-            button = jclass("android.widget.TextView")(context)
-            button.setText(glyph)
-            button.setTextSize(19.0)
-            button.setGravity(17)
+        buttons = []
+        for glyph, name, action, description in ((GLYPH_NEXT, ICON_NEXT, "next", "Другой текст"),
+                                                 (GLYPH_LIKE, ICON_LIKE, "like", "Сохранить текст"),
+                                                 (GLYPH_BLOCK, ICON_BLOCK, "block", "Не тот текст")):
+            icon = _icon(context, name)
+            if icon:
+                button = jclass("android.widget.ImageView")(context)
+                button.setImageResource(icon)
+                button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            else:
+                button = jclass("android.widget.TextView")(context)
+                button.setText(glyph)
+                button.setTextSize(19.0)
+                button.setGravity(17)
+            buttons.append((button, bool(icon)))
             button.setContentDescription(description)
             button.setOnClickListener(OnClickListener(lambda v, action=action: self.act(action)))
             ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(0x22FFFFFF, 1)
             button.setBackground(ripple)
             bar.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(int(utils.dp(40)), int(utils.dp(36))))
             if action == "like":
-                heart = button
+                heart = (button, bool(icon))
         params = jclass("android.widget.FrameLayout$LayoutParams")(-2, -2)
         params.gravity = 0x50 | 0x800005  # BOTTOM | END
         params.bottomMargin = int(utils.dp(bottom_dp))
         params.setMarginEnd(int(utils.dp(10)))
         host.addView(bar, params)
-        return host, bar, heart, plate
+        return host, bar, heart, plate, buttons
 
     def update_heart(self):
         query = _playing_query()
         liked = bool(query) and self.lyricfy.is_liked(*query)
-        for _, _, heart, _ in self.bars.values():
-            heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
+        for _, _, (heart, icon), _, _ in self.bars.values():
+            if icon:
+                context = heart.getContext()
+                heart.setImageResource((_icon(context, ICON_LIKED) if liked else 0) or _icon(context, ICON_LIKE))
+            else:
+                heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
             heart.setContentDescription("Текст сохранён" if liked else "Сохранить текст")
 
     def act(self, action):
@@ -637,7 +663,7 @@ class ChoiceBar:
                 pass
 
     def remove_all(self):
-        for host, bar, _, _ in list(self.bars.values()):
+        for host, bar, _, _, _ in list(self.bars.values()):
             try:
                 host.removeView(bar)
             except Exception:

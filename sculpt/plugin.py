@@ -21,7 +21,7 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -166,6 +166,12 @@ class SculptPlayerPlugin(BasePlugin):
                                                     "openPluginSettings", SettingLinkHook(self, "settingLink")))
             except Exception as e:
                 _log("setting links: %s" % type(e).__name__)  # links to settings then open the SDK page
+            try:
+                self.install(_java_class("org.telegram.messenger.ImageLoader"), "preloadArtwork",
+                             (_java_class("java.lang.String"),), PreloadArtworkHook(self, "preloadArtwork"))
+                unstick_artwork(self.reload_cover)
+            except Exception as e:
+                _log("artwork preload: %s" % type(e).__name__)  # a phone's song may then show an empty cover
             try:
                 self.remember(self.hook_all_methods(self.media_fields.cls, "pauseMessage", PauseHook(self, "pauseMessage")))
             except Exception as e:
@@ -478,6 +484,15 @@ class SculptPlayerPlugin(BasePlugin):
                 run_on_ui_thread(self.open_library, 150)
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось открыть плеер"), e)
+
+    def reload_cover(self):
+        """The open player's cover, loaded again (after unstick_artwork freed a load it was waiting on)."""
+        try:
+            player = self.player
+            if player is not None:
+                player.coverView.refreshCover()
+        except Exception as e:
+            _log("reload cover: %s" % e)
 
     def open_setting_link(self, alias, tries=8):
         """A link to a setting or a module (ext_ui.setting_link): the player opens on the settings tab, at it."""

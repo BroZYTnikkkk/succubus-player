@@ -239,6 +239,8 @@ class Backdrop:
         """Under the big cover while it stands still: a swipe between songs or tabs moves the cover, not this."""
         player = self.player
         cover = player.coverView
+        # kept even when nothing is drawn, so shadow_moved does not ask for frames over and over
+        scale = self.shadow_scale = self.cover_scale()
         if player.player_shift or cover.getPageOffset() != 0.0 or cover.getTransitionAlpha() < 0.5:
             return
         sf, f = self.plugin.sheet_fields, self.plugin.layout_fields
@@ -247,10 +249,31 @@ class Backdrop:
         if alpha <= 0.01:
             return
         lay = player.layout
+        # the cover shrinks on pause (its pauseScale spring, none in compact mode): the shadow shrinks with it, about
+        # the same center, or its edge showed around the smaller cover
+        size = f.float(lay, "coverSize")
+        small = size * scale
+        left = f.float(lay, "coverLeft") + (size - small) / 2.0
+        top = f.float(lay, "coverTop") + (size - small) / 2.0
         sculpt_method("sculpt.Backdrop", "shadow").invoke(
-            None, canvas, JFloat(f.float(lay, "coverLeft")), JFloat(f.float(lay, "coverTop")), JFloat(f.float(lay, "coverSize")),
-            JFloat(float(_dp(self.plugin.cover_radius()))), JFloat(float(_dp(100)) / 100.0), JFloat(float(alpha)),
+            None, canvas, JFloat(float(left)), JFloat(float(top)), JFloat(float(small)),
+            JFloat(float(_dp(self.plugin.cover_radius())) * scale), JFloat(float(_dp(100)) / 100.0), JFloat(float(alpha)),
             JBoolean(self.is_dark(colors)))
+
+    def cover_scale(self):
+        """How far the pause spring has shrunk the big cover, the way PlayerCoverView.onDraw scales it."""
+        cover = self.player.coverView
+        cf = self.plugin.cover_fields
+        compact = min(1.0, max(0.0, cf.float(cover, "compact")))
+        pause = cf.float(cover, "pauseScale")
+        return pause + (1.0 - pause) * compact
+
+    def shadow_moved(self):
+        """The cover view is drawing itself: True when its pause spring has moved since the shadow was drawn."""
+        try:
+            return abs(self.cover_scale() - getattr(self, "shadow_scale", 1.0)) > 0.0005
+        except Exception:
+            return False
 
     def plate_shown(self):
         """Whether the tab bar sits on glass: its own divider line goes then."""

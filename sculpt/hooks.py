@@ -240,13 +240,18 @@ class CoverDrawHook(_Hook):
     def before_hooked_method(self, param):
         """"Только за обложкой": the player draws the blurred video in the cover's square (DrawHook). The cover's
         springs (pause shrink, swipes) redraw only the cover view: when they move the square, the player draws
-        again, a frame later."""
-        if getattr(self.plugin, "canvas_blur_mode", 0) != 1 or self.plugin.canvas_in_cover:
-            return
+        again, a frame later. The same for the shadow under the cover, which the player draws too: with nothing
+        else moving (a paused Canvas video) it stayed at the cover's playing size."""
         player = self.plugin.player
         if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
             return
         try:
+            backdrop = player.backdrop
+            if backdrop is not None and player.style.cover_shadow and backdrop.shadow_moved():
+                player.layout.invalidate()
+                return
+            if getattr(self.plugin, "canvas_blur_mode", 0) != 1 or self.plugin.canvas_in_cover:
+                return
             if player.canvas_amount() > 0.01 and player.tab_amount() < 1.0 and player.cover_square_moved():
                 player.layout.invalidate()
         except Exception as e:
@@ -744,6 +749,67 @@ class AudioInfoHook(_Hook):
     def before_hooked_method(self, param):
         if self.plugin.cover_from_cache:
             param.setResult(None)
+
+
+class PreloadArtworkHook(_Hook):
+    """ImageLoader.preloadArtwork(url): the cover view loads the next and previous songs' covers ahead, and this
+    takes any path for an iTunes search address. A phone's song has a kept square file there (ArtworkHook): it
+    turned into a "web" load that fails and is queued again forever, under the very key the cover view uses for
+    that file, so when the song started its cover waited on it and stayed empty. Files load as they are."""
+
+    def before_hooked_method(self, param):
+        try:
+            url = str(param.args[0] or "")
+            if not url.startswith(("athumb", "http")):
+                param.setResult(None)
+        except Exception as e:
+            self.fail(e)
+
+
+def unstick_artwork(done=None):
+    """The loads PreloadArtworkHook keeps from starting, started before it was in place (the plugin loads after the
+    app and may be reloaded): they leave ImageLoader, on its own queue, and done runs on the UI thread after."""
+    from java import dynamic_proxy
+    loader = jclass("org.telegram.messenger.ImageLoader").getInstance()
+
+    def field(obj, name):
+        f = obj.getClass().getDeclaredField(name)
+        f.setAccessible(True)
+        return f
+
+    def clean():
+        dropped = 0
+        try:
+            by_url = field(loader, "imageLoadingByUrl").get(loader)
+            tasks = field(loader, "artworkTasks").get(loader)
+            for url in list(by_url.keySet().toArray()):
+                image = by_url.get(url)
+                if image is None:
+                    continue
+                location = field(image, "imageLocation").get(image)
+                path = str(location.path) if location is not None and location.path is not None else ""
+                task_field = field(image, "artworkTask")
+                task = task_field.get(image)
+                if task is None or path.startswith(("athumb", "http")):
+                    continue
+                if not tasks.remove(task):
+                    task.cancel(True)  # running: its onCancelled frees its place among the four at a time
+                task_field.set(image, None)
+                by_url.remove(url)
+                dropped += 1
+        except Exception as e:
+            _log("artwork queue: %s" % e)
+        if dropped:
+            _log("artwork queue: %d stuck cover loads dropped" % dropped)
+        if done is not None:
+            from android_utils import run_on_ui_thread
+            run_on_ui_thread(done)
+
+    class Clean(dynamic_proxy(jclass("java.lang.Runnable"))):
+        def run(self):
+            clean()
+
+    field(loader, "imageLoadQueue").get(loader).postRunnable(Clean())
 
 
 class NeedsArtworkHook(_Hook):
