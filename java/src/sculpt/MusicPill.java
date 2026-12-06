@@ -9,6 +9,8 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.widget.FrameLayout;
@@ -94,9 +96,20 @@ public final class MusicPill extends BasePill {
         click = action;
     }
 
-    /** From Python, on the UI thread: the words on every pill shown now. */
+    /**
+     * From Python: the words on every pill shown now. Python calls it from any thread (the plugin's load, a song that
+     * starts); a TextView changed off the UI thread keeps its old size, so the pill would stay as narrow as its icon.
+     */
     public static void setText(String value) {
         text = value == null || value.isEmpty() ? "Succubus Player" : value;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            new Handler(Looper.getMainLooper()).post(MusicPill::updateShown);
+            return;
+        }
+        updateShown();
+    }
+
+    private static void updateShown() {
         for (MusicPill pill : shown.toArray(new MusicPill[0])) {
             pill.onUpdateData(true);
         }
@@ -131,12 +144,19 @@ public final class MusicPill extends BasePill {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        onUpdateData(false);  // the words may have changed while the stack had this pill off the screen
+    }
+
+    @Override
     public void onUpdateData(boolean animated) {
         if (!TextUtils.equals(textView.getText(), text)) {
             if (animated) {
                 animateSizeChange();
             }
             textView.setText(text);
+            requestLayout();  // the stack measures the pill again: its width follows the words
         }
         textView.setContentDescription(text);
     }

@@ -39,6 +39,8 @@ class Player:
         self.sheet = sheet
         self.layout = plugin.sheet_fields.get(sheet, "playerLayout")
         self.layout_id = self.layout.hashCode()
+        # the client's own views, there before build(): on unload everything else in the layout is ours (detach)
+        self.client_views = {self.layout.getChildAt(i).hashCode() for i in range(self.layout.getChildCount())}
         for name in self.NAMES:
             setattr(self, name, plugin.sheet_fields.get(sheet, name))
         self.album = None
@@ -745,6 +747,29 @@ class Player:
         release_on_dismiss(menu, self.menu_runs)
         self.menu_runs = []
         menu.show()
+
+    def detach(self):
+        """The plugin unloads with the sheet still open: its views leave the layout, the client's own come back.
+
+        Once the hooks are gone nothing places the added views, so they would pile up in the top left corner.
+        """
+        layout = self.layout
+        try:
+            own = self.plugin.layout_fields.get(layout, "ownViews")
+        except Exception:
+            own = None
+        for i in reversed(range(layout.getChildCount())):
+            child = layout.getChildAt(i)
+            if child.hashCode() in self.client_views:
+                child.setTransitionAlpha(1.0)  # a tab may have covered the player (cover_player, peek)
+                child.setTranslationX(0.0)  # a finger paging between tabs (shift_tab)
+                continue
+            child.animate().cancel()
+            layout.removeViewAt(i)
+            if own is not None:
+                own.remove(child)
+        layout.requestLayout()
+        layout.invalidate()
 
     def dispose(self):
         extensions = getattr(self.plugin, "extensions", None)

@@ -454,8 +454,18 @@ class SculptPlayerPlugin(BasePlugin):
                 pass
         self.hooks = []
         if self.player is not None:
+            player = self.player
             try:
-                self.player.dispose()
+                if not player.sheet.isDismissed():
+                    Looper = jclass("android.os.Looper")
+                    if Looper.myLooper() == Looper.getMainLooper():
+                        player.detach()
+                    else:
+                        run_on_ui_thread(player.detach)
+            except Exception as e:
+                _log("detach: %s" % e)
+            try:
+                player.dispose()
             except Exception:
                 pass
         self.player = None
