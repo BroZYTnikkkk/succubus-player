@@ -51,6 +51,7 @@ def setup(api):
     value = api.get("key", 0); api.set("key", 1)   # настройки модуля
     api.hook_method(method, MyHook())              # снимается при выключении
     player = api.player()                          # открытый плеер или None
+    api.settings(build_page)                       # свои настройки модуля (с 0.63)
 
 def teardown():
     pass
@@ -61,6 +62,16 @@ def teardown():
 | Имя | Что это | Где используется |
 |---|---|---|
 | `lyrics_viewer` | функция без аргументов, открывает экран текста | кнопка текста в плеере при «Экран текста: LyricFy» |
+| `settings:<id>` | `build(page)`, то же, что `api.settings(build)` | экран модуля: Настройки → Модули → модуль |
+
+### Экран модуля и его настройки
+
+У каждого модуля есть свой экран: нажатие на модуль в «Модулях». Там переключатель «Модуль включён», описание и
+авторы из `module.json`, настройки модуля, обновление из каталога, текст ошибки и «Удалить». Свои настройки модуль
+отдаёт через `api.settings(build)`. Плеер вызывает `build(page)` каждый раз, когда строит экран; у `page` есть
+`section(title)`, `note(text)`, `toggle(title, hint, value, changed)`, `choice(title, labels, index, changed)`,
+`action(title, hint, run)`, `toast(text)` и `refresh()` (построить экран заново). Модулю для плееров старше 0.63
+вместо `api.settings` годится `api.provide("settings:" + api.id, build)`: старый плеер его просто не спросит.
 
 ## Выпуск
 
@@ -74,8 +85,8 @@ python modules/build_index.py   # пересчитывает modules/index.json 
 
 ## Базовый набор
 
-- **LyricFy** (`modules/lyricfy`) — Project 20s: @mrtwentis, @Beefba, @whyfantiq. Ядро 0.27.57 и аддоны VPS, Lyric
-  Search, Importer, Predict, MoreVoices, Anim Features, Visual Features, OnlySweep, Gestures, AutoSync, Diagnostics.
-  PredictLite не грузится: он и Predict пишут в один слот, Predict — его полная версия. Работает со своим сервером
-  (поиск, токенизация, скрипты, журналы Diagnostics). Отдельно установленные плагины LyricFy надо выключить.
+- **LyricFy** (`modules/lyricfy`) — Project 20s: @mrtwentis, @Beefba, @whyfantiq. LyricFy 0.27 и его аддоны
+  (Lyric Search, Importer, Predict, MoreVoices, Anim Features, Visual Features, OnlySweep, Gestures, AutoSync),
+  переписанные заново одним модулем: см. docs/LYRICFY_MODULE.md. Аддоны — разделы его экрана настроек, каждый эффект
+  включается и выключается отдельно. Отдельно установленные плагины LyricFy надо выключить.
 - Дальше: части Mornye (скачивание, управление с ПК).

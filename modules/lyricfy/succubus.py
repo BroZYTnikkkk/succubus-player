@@ -9,7 +9,8 @@ lyrics_source(title, artist, duration, cache_only=False): the lyrics for the pla
     tried again in the background, in other forms of the name, for six minutes.
 lyrics_pane: the lines drawn by lyricfy.Pane (the module's DEX) over the client's own, every frame in Java.
 lyrics_viewer: the same pane full screen ("Свой экран").
-lyrics_settings: the module's page in the player's lyrics settings (lyricfy_py/settings.py).
+settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_py/settings.py): effects on and off, search,
+    text; lyrics_settings: the same page inside the lyrics settings, for players before 0.63.
 """
 
 import json
@@ -59,7 +60,9 @@ def setup(api):
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
     try:
         from .lyricfy_py import settings
-        api.provide("lyrics_settings", lambda builder: settings.page(api, lyricfy, builder))
+        build = lambda builder: settings.page(api, lyricfy, builder)  # noqa: E731
+        api.provide("lyrics_settings", build)  # players before 0.63: inside the lyrics settings
+        api.provide("settings:" + api.id, build)  # 0.63 on: the module's own screen (Api.settings)
     except Exception as e:
         api.log("settings: %s" % e)
     lyricfy.configure_pane()

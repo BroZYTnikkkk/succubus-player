@@ -83,7 +83,7 @@ class ModulesScreen(ExtScreen):
             switch = self.switch(self.host.enabled(module_id), lambda on, m=module_id: self.host.set_enabled(m, on),
                                  manifest.get("name") or module_id)
             title = "%s %s" % (manifest.get("name") or module_id, manifest.get("version") or "")
-            self.item_row(self.body, title.strip(), subtitle, lambda m=manifest: self.module_menu(m),
+            self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
                           icons=("msg_plugins", "msg_bots"), trailing=switch)
         debug = self.switch(self.host.debug_on(), self.debug_changed, tr("Отладочные аддоны"))
         self.item_row(self.body, tr("Отладочные аддоны"),
@@ -115,30 +115,91 @@ class ModulesScreen(ExtScreen):
                  lambda manifest: self.say(tr("Модуль «%s» установлен.") % manifest.get("name"), "info"),
                  lambda text: self.say(tr("Модуль не установлен: %s") % text))
 
-    def module_menu(self, manifest):
-        owner = self.owner
-        module_id = manifest["id"]
-        menu = owner.make_menu(owner.player.layout, False)
-        later = owner.player.start_menu()
-        update = {e["id"]: e for e in self.host.updates()}.get(module_id) if self.catalog is not None else None
-        if update is not None:
-            menu.add(owner.resource("msg_download"), tr("Обновить до %s") % update.get("version"),
-                     later(lambda: (menu.dismiss(), self.install(update))))
+    def open_module(self, module_id):
+        self.owner.push(ModuleScreen(self.owner, module_id, self))
+
+    def update_for(self, module_id):
+        """The catalog's newer version of the module, once the catalog is read; else None."""
+        if self.catalog is None:
+            return None
+        return {e["id"]: e for e in self.host.updates()}.get(module_id)
+
+
+class ModuleScreen(ExtScreen):
+    """One module: on or off, what it is, its own settings (Api.settings), its update and its removal."""
+
+    def __init__(self, owner, module_id, modules):
+        self.plugin = owner.plugin
+        self.host = owner.plugin.modules
+        self.module_id = module_id
+        self.modules = modules  # the list it was opened from (its catalog knows the updates), or None
+        manifest = self.host.manifest(module_id) or {}
+        super().__init__(owner, manifest.get("name") or module_id, manifest.get("version") or "")
+        self.listener = lambda: self.alive and self.show()
+        self.host.listeners.append(self.listener)
+        self.page()
+        self.start_body()
+        self.show()
+
+    def dispose(self):
+        if self.listener in self.host.listeners:
+            self.host.listeners.remove(self.listener)
+        super().dispose()
+
+    def show(self):
+        self.clear_body()
+        module_id = self.module_id
+        manifest = self.host.manifest(module_id)
+        if manifest is None:
+            self.note(self.body, tr("Модуль удалён."))
+            return
+        name = manifest.get("name") or module_id
         record = self.host.loaded.get(module_id)
+        enabled = self.host.enabled(module_id)
         if record is not None and record.error:
-            menu.add(owner.resource("msg_copy"), tr("Скопировать ошибку"),
-                     later(lambda: (menu.dismiss(), self.copy(record.error))))
-        menu.add(owner.resource("msg_delete"), tr("Удалить"), later(lambda: (menu.dismiss(), self.remove(manifest))))
-        owner.player.show_menu(menu)
+            state = tr("Не запустился: %s") % record.error.strip().splitlines()[-1]
+        else:
+            state = tr("Работает") if enabled and record is not None else tr("Выключен")
+        switch = self.switch(enabled, lambda on: self.host.set_enabled(module_id, on), name)
+        self.item_row(self.body, tr("Модуль включён"), state, trailing=switch)
+        about = manifest.get("description") or ""
+        authors = manifest.get("authors") or []
+        if authors:
+            about = (about + "\n\n" if about else "") + tr("Авторы: %s") % ", ".join(authors)
+        if about:
+            self.note(self.body, about)
+        build = self.host.settings_page(module_id) if enabled else None
+        if build is not None:
+            from .settings_ui import ModulePage
+            try:
+                build(ModulePage(self))
+            except Exception as e:
+                self.plugin.report("settings of module %s" % module_id, e)
+        elif not enabled:
+            self.note(self.body, tr("Настройки модуля появятся, когда он включён."))
+        elif record is not None and not record.error:
+            self.note(self.body, tr("У этого модуля нет своих настроек."))
+        self.section(self.body, tr("Модуль"))
+        update = self.modules.update_for(module_id) if self.modules is not None else None
+        if update is not None:
+            self.item_row(self.body, tr("Обновить до %s") % update.get("version"), None,
+                          lambda: self.modules.install(update), icons=("msg_download", "menu_download_round"))
+        if record is not None and record.error:
+            self.item_row(self.body, tr("Скопировать ошибку"), None, lambda: self.copy(record.error),
+                          icons=("msg_copy",))
+        self.item_row(self.body, tr("Удалить"), None, lambda: self.remove(name), icons=("msg_delete",))
 
     def copy(self, text):
         from android_utils import copy_to_clipboard
         copy_to_clipboard(text)
         self.say(tr("Скопировано."))
 
-    def remove(self, manifest):
-        self.host.remove(manifest["id"])
-        self.say(tr("Модуль «%s» удалён.") % (manifest.get("name") or manifest["id"]))
+    def remove(self, name):
+        self.host.remove(self.module_id)
+        self.say(tr("Модуль «%s» удалён.") % name)
+        back = getattr(self.owner, "back", None)
+        if back is not None:
+            back()
 
 
 def describe_error(error):

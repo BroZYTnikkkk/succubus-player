@@ -494,12 +494,24 @@ class LyricsScreen(LookScreen):
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
         self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху")), 0)
-        page = self.plugin.modules.get("lyrics_settings") if self.plugin.modules is not None else None
-        if page is not None:
+        host = self.plugin.modules
+        page = host.get("lyrics_settings") if host is not None else None
+        module_id = host.provided.get("lyrics_settings", (None, None))[0] if host is not None else None
+        if module_id is not None and host.settings_page(module_id) is not None:
+            # the module has its own screen now (Settings -> Модули -> it): one row leads there
+            name = (host.manifest(module_id) or {}).get("name") or module_id
+            self.item_row(self.body, tr("Настройки %s") % name, tr("Эффекты, поиск, жесты и остальное — на экране модуля."),
+                          lambda: self.open_module(module_id), icons=("msg_settings",))
+        elif page is not None:
             try:
                 page(ModulePage(self))
             except Exception as e:
                 self.plugin.report("lyrics_settings", e)
+
+
+    def open_module(self, module_id):
+        from .modules_ui import ModuleScreen
+        self.owner.push(ModuleScreen(self.owner, module_id, None))
 
 
 class ModulePage:

@@ -29,16 +29,26 @@ CURVES = ("Линейная", "Синус", "Плавная", "Квадрат", 
 SWEEP_CURVES = ("Круговая", "Квадрат", "Куб", "Четвёртая степень", "Экспонента", "Синус", "Линейная")
 
 # (title, index, [(label, value)])
-FX_CHOICES = (
-    ("Подсветка строки", P_BRIGHTNESS, [("Плавная", 0), ("Заливка по словам (Sweep)", 1), ("Без анимации", 2)]),
-    ("Прокрутка", P_SCROLL, [("Кинетическая", 0), ("Вместе со строкой", 1), ("Без анимации", 2)]),
+# under "Анимация строки" while it is on (P_BRIGHTNESS 2 is the switch's "off")
+LINE_CHOICES = (
+    ("Как загорается", P_BRIGHTNESS, [("Плавно", 0), ("Заливка по словам (Sweep)", 1)]),
     ("Кривая строки", P_CURVE, [(label, i) for i, label in enumerate(CURVES)]),
     ("Окно строки", P_ANCHOR, [("Вокруг начала", 0), ("С начала", 1)]),
     ("Полная яркость, % строки", P_HOLD, [(str(v), v) for v in (0, 15, 30, 50, 70, 90)]),
     ("Гаснет после слов, мс", P_FADE_OUT_MS, [(str(v), v) for v in (0, 150, 350, 600, 1000)]),
-    ("Скорость прокрутки, мс", P_SLIDE_MS, [(str(v), v) for v in (600, 1000, 1500, 2200)]),
+)
+SWEEP_CHOICES = (
     ("Заливка гасит спетое после, % строки", P_SWEEP_OUT, [(str(v), v) for v in (30, 45, 60, 80, 100)]),
     ("Кривая заливки", P_SWEEP_CURVE, [(label, i) for i, label in enumerate(SWEEP_CURVES)]),
+)
+# under "Анимация прокрутки" (P_SCROLL 2 is its "off")
+SCROLL_CHOICES = (
+    ("Как едут строки", P_SCROLL, [("Кинетически", 0), ("Вместе со строкой", 1)]),
+)
+SLIDE_CHOICES = (
+    ("Скорость прокрутки, мс", P_SLIDE_MS, [(str(v), v) for v in (600, 1000, 1500, 2200)]),
+)
+VIEW_CHOICES = (
     ("Текст без таймингов", P_WHEEL, [("Мельница", 0), ("Барабан", 1), ("Плоско", 2)]),
     ("Размер текста", P_TEXT_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)]),
     ("Прозрачность остальных строк", P_INACTIVE_ALPHA, [("%d%%" % round(v * 100), v) for v in (0.2, 0.3, 0.38, 0.5, 0.65)]),
@@ -47,12 +57,12 @@ FX_CHOICES = (
     ("Сдвиг анимаций, с", P_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.5)]),
     ("Выравнивание", P_ALIGN, [("Слева", 0), ("По центру", 1), ("Справа", 2)]),
 )
-FX_TOGGLES = (
-    ("Слова по их таймингам", P_WORD_FADE),
-    ("Слова по буквам", P_CHAR_RAMP),
-    ("Мягкие края заливки", P_SWEEP_SOFT),
-    ("Размытие дальних строк", P_BLUR),
-    ("Свечение спетого", P_GLOW),
+# effects that are only on or off: (title, note, index)
+ON_OFF_EFFECTS = (
+    ("Слова по их таймингам", "Каждое слово загорается в своё время, а не вся строка сразу.", P_WORD_FADE),
+    ("Слова по буквам", "Слово загорается буква за буквой.", P_CHAR_RAMP),
+    ("Свечение спетого", "Мягкий свет вокруг уже спетых слов.", P_GLOW),
+    ("Размытие дальних строк", "Чем дальше строка от текущей, тем она размытее.", P_BLUR),
 )
 
 PERCENT = lambda values: [("%d%%" % round(v * 100), v) for v in values]  # noqa: E731
@@ -87,13 +97,16 @@ SCRUB_CHOICES = (
     ("Скорость перемотки", P_SCRUB_SPEED, [("×%g" % v, v) for v in (0.5, 1.0, 1.5, 2.0, 3.0)]),
     ("Заливка плашки", P_PILL_ALPHA, PERCENT((0.05, 0.1, 0.2, 0.3))),
 )
-LOOK_CHOICES = (
-    ("Тень под текстом", P_SHADOW, [("Нет", 0), ("Лёгкая", 2), ("Обычная", 4), ("Заметная", 6), ("Сильная", 8)]),
-)
-VIEWER_CHOICES = (
-    ("Затемнение обложки", P_DIM, [("Нет", 0), ("25%", 64), ("40%", 100), ("57%", 145), ("75%", 190)]),
-    ("Виньетка", P_VIGNETTE, [("Нет", 0), ("Слабая", 30), ("Обычная", 52), ("Сильная", 75), ("Максимум", 100)]),
-    ("Зерно", P_GRAIN, [("Нет", 0), ("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)]),
+# effects with a strength: (title, note, index, the value it comes back with the first time, strength row)
+SHADOW_EFFECT = ("Тень под текстом", "Тень под строками, чтобы их было видно на светлой обложке.", P_SHADOW, 4,
+                 ("Сила тени", [("Лёгкая", 2), ("Обычная", 4), ("Заметная", 6), ("Сильная", 8)]))
+VIEWER_EFFECTS = (
+    ("Затемнение обложки", "Обложка под строками темнее.", P_DIM, 100,
+     ("Сила затемнения", [("25%", 64), ("40%", 100), ("57%", 145), ("75%", 190)])),
+    ("Виньетка", "Края экрана темнее середины.", P_VIGNETTE, 52,
+     ("Сила виньетки", [("Слабая", 30), ("Обычная", 52), ("Сильная", 75), ("Максимум", 100)])),
+    ("Зерно", "Плёночный шум поверх обложки.", P_GRAIN, 35,
+     ("Сила зерна", [("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)])),
 )
 
 
@@ -114,7 +127,101 @@ def _nearest(options, value):
 
 
 def page(api, lyricfy, ui):
-    """ui: the player's ModulePage (section, note, toggle, choice, action, toast, refresh)."""
+    """ui: the player's ModulePage (section, note, toggle, choice, action, toast, refresh). The same page serves the
+    module's own screen (Settings -> Модули -> LyricFy) and, on players before 0.63, the lyrics settings."""
+    get = lyricfy.setting
+    ui.section("LyricFy: эффекты")
+    ui.toggle("Эффекты LyricFy", "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента "
+              "и ни один эффект ниже.", get("pane"), lambda on: (api.set("pane", bool(on)), ui.refresh()))
+    if get("pane"):
+        _effects(api, lyricfy, ui)
+    _search(api, lyricfy, ui)
+    _text(api, ui, get)
+    if get("pane"):
+        def reset():
+            api.set("fx", "")
+            lyricfy.configure_pane()
+            ui.refresh()
+
+        ui.section("LyricFy: сброс")
+        ui.action("Сбросить эффекты", "Вернуть экран, голоса, жесты и фон как в LyricFy по умолчанию.", reset)
+
+
+def _effects(api, lyricfy, ui):
+    values = _fx(lyricfy)
+
+    def switch(title, note, index, off, first):
+        """An effect as a switch: off sets it to off and keeps what it was, on brings that back (or first).
+        True while it is on."""
+        on_now = abs(float(values[index]) - off) > 1e-6
+
+        def flip(on):
+            current = _fx(lyricfy)[index]
+            if on:
+                back = api.get("fx_on_%d" % index, None)
+                value = float(back) if back is not None and abs(float(back) - off) > 1e-6 else first
+            else:
+                api.set("fx_on_%d" % index, float(current))
+                value = off
+            _set_fx(api, lyricfy, index, value)
+            ui.refresh()
+
+        ui.toggle(title, note, on_now, flip)
+        return on_now
+
+    def choices(items):
+        for title, index, options in items:
+            ui.choice(title, [label for label, _ in options], _nearest(options, values[index]),
+                      lambda i, index=index, options=options: _set_fx(api, lyricfy, index, options[i][1]))
+
+    def toggles(items, refresh=False):
+        for title, note, index in items:
+            def flip(on, index=index):
+                _set_fx(api, lyricfy, index, 1 if on else 0)
+                if refresh:
+                    ui.refresh()
+
+            ui.toggle(title, note, values[index] >= 0.5, flip)
+
+    def strong(effect):
+        title, note, index, first, (label, options) = effect
+        if switch(title, note, index, 0, first):
+            choices(((label, index, options),))
+
+    if switch("Анимация строки", "Текущая строка загорается плавно или заливается по словам; выключено — сразу "
+              "целиком.", P_BRIGHTNESS, 2, 0):
+        choices(LINE_CHOICES)
+        if int(values[P_BRIGHTNESS]) == 1:
+            choices(SWEEP_CHOICES)
+            switch("Мягкие края заливки", "", P_SWEEP_SOFT, 0, 1)
+    for title, note, index in ON_OFF_EFFECTS:
+        switch(title, note, index, 0, 1)
+    if switch("Анимация прокрутки", "Строки плавно едут к текущей; выключено — переходят сразу.", P_SCROLL, 2, 0):
+        choices(SCROLL_CHOICES)
+        if int(values[P_SCROLL]) == 0:
+            choices(SLIDE_CHOICES)
+    strong(SHADOW_EFFECT)
+
+    ui.section("LyricFy: вид")
+    choices(VIEW_CHOICES)
+
+    ui.section("LyricFy: слова и голоса")
+    toggles(VOICE_TOGGLES)
+    choices(VOICE_CHOICES)
+
+    ui.section("LyricFy: жесты")
+    toggles(GESTURE_TOGGLES, refresh=True)
+    if values[P_SCRUB] >= 0.5:
+        toggles(SCRUB_TOGGLES)
+        choices(SCRUB_CHOICES)
+
+    ui.section("LyricFy: свой экран")
+    ui.note("Экран LyricFy на весь экран (кнопка в углу текста): обложка под строками и эффекты поверх неё.")
+    for effect in VIEWER_EFFECTS:
+        strong(effect)
+
+
+def _search(api, lyricfy, ui):
     get = lyricfy.setting
 
     def setter(key):
@@ -159,6 +266,11 @@ def page(api, lyricfy, ui):
     files, size = lyricfy.cache.info()
     ui.action("Очистить кэш", "%d текстов, %.1f МБ. Хранятся 15 дней." % (files, size / 1048576.0), clear)
 
+
+def _text(api, ui, get):
+    def setter(key):
+        return lambda value: api.set(key, value)
+
     ui.section("LyricFy: текст")
     ui.toggle("Скобки — в бэк-вокал", "«(yeah, yeah)» и «[oh]» внутри строки уходят под неё отдельной строкой "
               "бэк-вокала, со своими таймингами.", get("brackets"), setter("brackets"))
@@ -166,57 +278,3 @@ def page(api, lyricfy, ui):
               "бэк-вокалом.", get("same_time"), setter("same_time"))
     ui.toggle("Текст без таймингов — по длине песни", "Строки идут по песне, каждая по доле своих букв "
               "(как LFy AutoSync). Грубо: начало и паузы не угадываются.", get("autosync"), setter("autosync"))
-
-    ui.section("LyricFy: экран текста")
-    ui.toggle("Эффекты LyricFy", "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента.",
-              get("pane"), lambda on: (api.set("pane", bool(on)), ui.refresh()))
-    if not get("pane"):
-        return
-    values = _fx(lyricfy)
-    for title, index, options in FX_CHOICES:
-        if index in (P_SWEEP_OUT, P_SWEEP_CURVE) and int(values[P_BRIGHTNESS]) != 1:
-            continue
-        if index == P_SLIDE_MS and int(values[P_SCROLL]) != 0:
-            continue
-        ui.choice(title, [label for label, _ in options], _nearest(options, values[index]),
-                  lambda i, index=index, options=options: _set_fx(api, lyricfy, index, options[i][1]))
-    for title, index in FX_TOGGLES:
-        ui.toggle(title, "", values[index] >= 0.5, lambda on, index=index: _set_fx(api, lyricfy, index, 1 if on else 0))
-
-    def fx_toggles(items, refresh=False):
-        for title, note, index in items:
-            def flip(on, index=index):
-                _set_fx(api, lyricfy, index, 1 if on else 0)
-                if refresh:
-                    ui.refresh()
-
-            ui.toggle(title, note, values[index] >= 0.5, flip)
-
-    def fx_choices(items):
-        for title, index, options in items:
-            ui.choice(title, [label for label, _ in options], _nearest(options, values[index]),
-                      lambda i, index=index, options=options: _set_fx(api, lyricfy, index, options[i][1]))
-
-    fx_choices(LOOK_CHOICES)
-
-    ui.section("LyricFy: слова и голоса")
-    fx_toggles(VOICE_TOGGLES)
-    fx_choices(VOICE_CHOICES)
-
-    ui.section("LyricFy: жесты")
-    fx_toggles(GESTURE_TOGGLES, refresh=True)
-    if values[P_SCRUB] >= 0.5:
-        fx_toggles(SCRUB_TOGGLES)
-        fx_choices(SCRUB_CHOICES)
-
-    ui.section("LyricFy: свой экран")
-    ui.note("Экран LyricFy на весь экран (кнопка в углу текста): обложка под строками, затемнение, виньетка и зерно.")
-    fx_choices(VIEWER_CHOICES)
-
-    def reset():
-        api.set("fx", "")
-        lyricfy.configure_pane()
-        ui.refresh()
-
-    ui.section("LyricFy: сброс")
-    ui.action("Сбросить эффекты", "Вернуть экран, голоса, жесты и фон как в LyricFy по умолчанию.", reset)

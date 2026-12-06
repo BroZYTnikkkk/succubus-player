@@ -135,6 +135,12 @@ class Api:
         """Offers something to the player under a known name, e.g. "lyrics_viewer": a function that opens lyrics."""
         self.host.provided[name] = (self.id, value)
 
+    def settings(self, build):
+        """The module's own settings: build(page) fills its screen (Settings -> Модули -> the module) with
+        page.section / note / toggle / choice / action / toast / refresh. The same as
+        provide("settings:" + api.id, build), which also works on players before 0.63."""
+        self.provide("settings:" + self.id, build)
+
     def hook_method(self, *args, **kwargs):
         handle = self.host.plugin.hook_method(*args, **kwargs)
         if handle:
@@ -308,6 +314,10 @@ class ModuleHost:
         """Something a loaded module provides under that name, or None."""
         entry = self.provided.get(name)
         return entry[1] if entry is not None else None
+
+    def settings_page(self, module_id):
+        """The loaded module's settings builder (Api.settings), or None."""
+        return self.get("settings:" + module_id)
 
     def plugin_instance(self, module_id, plugin_id):
         record = self.loaded.get(module_id)
