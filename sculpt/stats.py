@@ -316,7 +316,7 @@ class StatsScreen(Screen):
         if bitmap is not None:
             cover.setImageBitmap(bitmap)
         else:
-            owner.set_icon(cover, ("msg_filled_musicnote", "media_music", "msg_musicnote"))
+            owner.set_icon(cover, ("files_music", "filter_note", "msg_played"))
             cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
             self.tint_icon(cover, "onTonal")
         at = Params(_dp(44), _dp(44))

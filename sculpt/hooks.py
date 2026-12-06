@@ -224,6 +224,8 @@ class CanvasBackgroundHook(_Hook):
     behind itself; CoverDrawHook draws the same frames in the cover's square."""
 
     def before_hooked_method(self, param):
+        if self.plugin.canvas_pause:
+            self.plugin.canvas_pause_check(param.thisObject)  # a pause that came by another way than the hooks
         if self.plugin.canvas_in_cover:
             param.setResult(JBoolean.FALSE)
 
@@ -762,6 +764,17 @@ class PlayHook(_Hook):
         try:
             self.plugin.listen.kick()
             self.plugin.song_started()
+            self.plugin.canvas_pause_sync()  # a resume comes through here too
+        except Exception as e:
+            self.fail(e)
+
+
+class PauseHook(_Hook):
+    """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause)."""
+
+    def after_hooked_method(self, param):
+        try:
+            self.plugin.canvas_pause_sync()
         except Exception as e:
             self.fail(e)
 

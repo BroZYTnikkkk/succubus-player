@@ -14,10 +14,12 @@ settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_p
 """
 
 import json
+import os
 import threading
 import time
 
-from .lyricfy_py import cache as cache_module, model, saved, search, voices
+from .lyricfy_py import cache as cache_module, model, saved, search, tokens, voices
+from .lyricfy_py.choices import Choices, fingerprint
 from .lyricfy_py.text import Track
 
 JOIN = 8.0  # seconds a look-up waits for one already running for the same song
@@ -53,6 +55,7 @@ def app_class(name):
 
 def setup(api):
     lyricfy = LyricFy(api)
+    lyricfy.bar = ChoiceBar(api, lyricfy)
     _state["lyricfy"] = lyricfy
     api.provide("lyrics_source", lyricfy.find)
     link = _state["link"] = PaneLink(api, lyricfy)
@@ -80,6 +83,10 @@ def teardown():
     lyricfy = _state.pop("lyricfy", None)
     if lyricfy is not None:
         lyricfy.closed = True
+        bar = getattr(lyricfy, "bar", None)
+        if bar is not None:
+            from android_utils import run_on_ui_thread
+            run_on_ui_thread(bar.remove_all)
     link = _state.pop("link", None)
     if link is not None:
         link.detach()
@@ -103,6 +110,7 @@ class Pane:
         "configure": ("float[]",),
         "inset": ("android.view.ViewGroup", "int", "int"),
         "describe": ("android.view.ViewGroup", "int"),
+        "syllables": ("java.lang.String", "int[]"),
     }
 
     def __init__(self, api):
@@ -121,6 +129,8 @@ class Pane:
                     types.append(Integer.TYPE)
                 elif type_name == "float[]":
                     types.append(app_class("[F"))
+                elif type_name == "int[]":
+                    types.append(app_class("[I"))
                 else:
                     types.append(app_class(type_name))
             found = self.methods[name] = self.api.java_class("lyricfy.Pane").getMethod(name, *types)
@@ -145,6 +155,12 @@ class LyricFy:
     def __init__(self, api):
         self.api = api
         self.cache = cache_module.Cache(public_copy=lambda: bool(self.setting("public_copy")))
+        # what the listener keeps and turns down (the buttons under the lines): in the app's files, not its cache,
+        # which Android empties when the phone is short of space
+        from file_utils import get_files_dir
+        own = os.path.join(get_files_dir(), "lyricfy")
+        self.liked = cache_module.Cache(folder=os.path.join(own, "liked"), ttl_days=None)
+        self.choices = Choices(own)
         self.running = {}  # cache key -> Event of a look-up in progress
         self.lock = threading.Lock()
         self.retry_epoch = 0
@@ -165,7 +181,11 @@ class LyricFy:
         if not title or self.closed:
             return None
         track = Track(title, artist or "", duration)
-        song = self.cache.get(track.cache_key)
+        key = track.cache_key
+        song = self.liked.get(key) or self.cache.get(key)
+        if song is not None and fingerprint(song) in self.choices.blocked(key):
+            self.cache.delete(key)  # turned down after it was kept
+            song = None
         if song is None and not cache_only:
             song = self.look(track)
         if song is None or song.rank() == 0:
@@ -177,6 +197,10 @@ class LyricFy:
             self.api.log("voices: %s" % e)
         song.title = song.title or track.title
         song.artist = song.artist or track.display_artist
+        try:
+            tokens.give(song, self.pane, self.api.log)  # LyricFy's own syllables for Predict, before the pane reads it
+        except Exception as e:
+            self.api.log("syllables: %s" % e)
         return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
                 "words": bool(song.words), "synced": bool(song.synced)}
 
@@ -199,16 +223,17 @@ class LyricFy:
 
     def _look(self, track):
         started = time.time()
+        blocked = self.choices.blocked(track.cache_key)
         if self.setting("saved"):
             try:
                 song = saved.find(track, self.api.log)
-                if song is not None:
+                if song is not None and fingerprint(song) not in blocked:
                     self.keep(track, song)
                     return song
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
         race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
-                           str(self.setting("server_url") or ""), bool(self.setting("server")))
+                           str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
         found = race.run()
         if found is None:
             self.api.log("%s: nothing in %.1f s" % (track, time.time() - started))
@@ -239,6 +264,8 @@ class LyricFy:
             return
         if found is None or self.closed:
             return
+        if self.choices.chosen(track.cache_key):
+            return  # the listener picked or kept a text for this song: it stays
         name, song = found
         self.api.log("%s: late upgrade to %s (rank %d)" % (track, song.source, song.rank()))
         self.keep(track, song)
@@ -277,6 +304,79 @@ class LyricFy:
 
         threading.Thread(target=run, name="lyricfy-retry", daemon=True).start()
 
+    # -- the buttons under the lines: another text, keep it, wrong text (lyricfy_py/choices.py)
+
+    def choose(self, action, title, artist, duration):
+        """action: "next", "block", "like" or "unlike". Blocks (a whole search for "next" and "block"): off the UI
+        thread. A line for the listener."""
+        track = Track(title, artist or "", duration)
+        key = track.cache_key
+        liked = self.liked.get(key)
+        current = liked or self.cache.get(key)
+        mark = fingerprint(current)
+        if action == "like":
+            if current is None:
+                return "Нечего сохранять: этот текст нашёл не LyricFy"
+            self.liked.put(key, current)
+            self.choices.update(key, lambda entry: entry.__setitem__("liked", mark))
+            return "Текст сохранён: его больше ничто не заменит"
+        if action == "unlike":
+            self.liked.delete(key)
+            self.choices.update(key, lambda entry: entry.pop("liked", None))
+            return "Текст больше не закреплён"
+
+        def turn_down(entry):
+            if mark:
+                if action == "block" and mark not in (entry.get("blocked") or []):
+                    entry["blocked"] = (entry.get("blocked") or []) + [mark]
+                entry["seen"] = ([m for m in entry.get("seen") or [] if m != mark] + [mark])[-30:]
+            if entry.get("liked") == mark:
+                entry.pop("liked", None)
+            entry.pop("picked", None)
+
+        self.choices.update(key, turn_down)
+        if liked is not None and fingerprint(liked) == mark:
+            self.liked.delete(key)
+        entry = self.choices.entry(key)
+        blocked = set(entry.get("blocked") or ())
+        seen = list(entry.get("seen") or ())
+        candidates = []
+        if self.setting("saved"):
+            try:
+                song = saved.find(track, self.api.log)
+                if song is not None:
+                    candidates.append(("saved", song))
+            except Exception as e:
+                self.api.log("saved messages: %s" % e)
+        race = search.Race(track, self.order(), 0.0, str(self.setting("server_url") or ""),
+                           bool(self.setting("server")), skip=blocked)
+        candidates += race.everything()
+        unique, marks = [], set()
+        for name, song in candidates:
+            found = fingerprint(song)
+            if found in blocked or found in marks:
+                continue
+            marks.add(found)
+            unique.append((found, name, song))
+        choice = next((c for c in unique if c[0] not in seen), None)
+        if choice is None:
+            # every text was shown once: round again, from the one shown longest ago
+            others = [c for c in unique if c[0] != mark]
+            choice = min(others, key=lambda c: seen.index(c[0]) if c[0] in seen else -1) if others else None
+        if choice is None:
+            if action == "block" and mark:
+                self.cache.delete(key)
+                return "Другого текста не нашлось, этот убран"
+            return "Другого текста не нашлось"
+        found, name, song = choice
+        self.choices.update(key, lambda entry: entry.__setitem__("picked", found))
+        self.keep(track, song)
+        self.api.log("%s: the listener asked for another text (%s): %s" % (track, action, song.source))
+        return "Текст: %s" % (song.source or search.NAMES.get(name, name))
+
+    def is_liked(self, title, artist, duration):
+        return bool(self.choices.liked(Track(title, artist or "", duration).cache_key))
+
     # -- the pane's settings
 
     def fx(self):
@@ -289,7 +389,14 @@ class LyricFy:
     def configure_pane(self):
         from java import jarray, jfloat
         try:
-            values = self.fx()
+            from .lyricfy_py.settings import FX_DEFAULTS, P_ALIGN
+            values = list(self.fx())
+            # the alignment is the player's own ("Выравнивание текста" in its lyrics settings), one setting for both
+            values += FX_DEFAULTS[len(values):]
+            try:
+                values[P_ALIGN] = float(int(self.api.plugin.get_setting("lyrics_align", 0)))
+            except Exception:
+                pass
             self.pane.configure(jarray(jfloat)(values))  # a short or empty array keeps the defaults
         except Exception as e:
             self.api.log("pane settings: %s" % e)
@@ -302,6 +409,10 @@ class PaneLink:
         self.api = api
         self.lyricfy = lyricfy
         self.fields = {}
+
+    def settings_changed(self):
+        """The player's settings changed (sculpt/plugin.py): its lyrics alignment is the pane's too."""
+        self.lyricfy.configure_pane()
 
     def field(self, name):
         found = self.fields.get(name)
@@ -330,12 +441,15 @@ class PaneLink:
         # a Field, not lyrics.synced: Lyrics also has a static synced(...), which Chaquopy would find instead
         synced = bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics))
         size = float(utils.dp(SYNCED_TEXT_DP if synced else PLAIN_TEXT_DP))
-        self.pane().show(view, lyrics, credit, utils.bold(), size, int(self.field("textColor").getInt(view)))
+        color = int(self.field("textColor").getInt(view))
+        self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
+        self.lyricfy.bar.put(view, color, 6)
         follow_viewer(self.api, self.lyricfy, lyrics)
 
     def hide(self, view):
         self.pane().hide(view)
+        self.lyricfy.bar.hide(view)
         scroll = self.field("scrollView").get(view)
         if int(self.field("state").getInt(view)) == STATE_READY:
             scroll.setVisibility(0)
@@ -365,6 +479,7 @@ class PaneLink:
         def run():
             try:
                 self.pane().remove(view)
+                self.lyricfy.bar.remove(view)
                 if int(self.field("state").getInt(view)) == STATE_READY:
                     self.field("scrollView").get(view).setVisibility(0)
             except Exception as e:
@@ -383,6 +498,151 @@ class PaneLink:
 
     def showing(self, view):
         return bool(self.pane().showing(view))
+
+
+GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK = "\u21bb", "\u2661", "\u2665", "\u2296"  # ↻ ♡ ♥ ⊖
+
+
+def _playing_query():
+    """(title, artist, seconds) of the playing song, as the player's lyrics search sees it; None without one."""
+    from java import jclass
+    playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+    if playing is None:
+        return None
+    query = jclass("com.exteragram.messenger.player.TrackQuery").forMessage(playing)
+    if query is None:
+        return None
+    return str(query.title() or ""), str(query.artist() or ""), int(query.duration())
+
+
+class ChoiceBar:
+    """↻ ♡ ⊖ in the lyrics' bottom corner, over LyricFy's lines (the player's lyrics screen and the full-screen
+    viewer): another text, keep this one, wrong text (LyricFy.choose)."""
+
+    def __init__(self, api, lyricfy):
+        self.api = api
+        self.lyricfy = lyricfy
+        self.bars = {}  # host's hashCode -> (host, bar, heart, plate)
+        self.busy = False
+
+    def put(self, host, color, bottom_dp):
+        try:
+            entry = self.bars.get(host.hashCode())
+            if entry is None or entry[0] is not host:
+                entry = self.bars[host.hashCode()] = self._make(host, bottom_dp)
+            _, bar, heart, plate = entry
+            from java import jclass
+            ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+            soft = ColorUtils.setAlphaComponent(int(color), 0xB4)
+            for index in range(bar.getChildCount()):
+                bar.getChildAt(index).setTextColor(soft)
+            plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
+            bar.setVisibility(0)
+            bar.bringToFront()
+            self.update_heart()
+        except Exception as e:
+            self.api.log("choice bar: %s" % e)
+
+    def _make(self, host, bottom_dp):
+        from java import jclass
+        from android_utils import OnClickListener
+        context = host.getContext()
+        utils = jclass("org.telegram.messenger.AndroidUtilities")
+        bar = jclass("android.widget.LinearLayout")(context)
+        bar.setOrientation(0)
+        plate = jclass("android.graphics.drawable.GradientDrawable")()
+        plate.setCornerRadius(float(utils.dp(18)))
+        bar.setBackground(plate)
+        heart = None
+        for glyph, action, description in ((GLYPH_NEXT, "next", "Другой текст"), (GLYPH_LIKE, "like", "Сохранить текст"),
+                                           (GLYPH_BLOCK, "block", "Не тот текст")):
+            button = jclass("android.widget.TextView")(context)
+            button.setText(glyph)
+            button.setTextSize(19.0)
+            button.setGravity(17)
+            button.setContentDescription(description)
+            button.setOnClickListener(OnClickListener(lambda v, action=action: self.act(action)))
+            ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(0x22FFFFFF, 1)
+            button.setBackground(ripple)
+            bar.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(int(utils.dp(40)), int(utils.dp(36))))
+            if action == "like":
+                heart = button
+        params = jclass("android.widget.FrameLayout$LayoutParams")(-2, -2)
+        params.gravity = 0x50 | 0x800005  # BOTTOM | END
+        params.bottomMargin = int(utils.dp(bottom_dp))
+        params.setMarginEnd(int(utils.dp(10)))
+        host.addView(bar, params)
+        return host, bar, heart, plate
+
+    def update_heart(self):
+        query = _playing_query()
+        liked = bool(query) and self.lyricfy.is_liked(*query)
+        for _, _, heart, _ in self.bars.values():
+            heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
+            heart.setContentDescription("Текст сохранён" if liked else "Сохранить текст")
+
+    def act(self, action):
+        query = _playing_query()
+        if query is None:
+            return
+        if action == "like" and self.lyricfy.is_liked(*query):
+            action = "unlike"
+        searching = action in ("next", "block")
+        if searching:
+            if self.busy:
+                self.toast("Уже ищу другой текст…")
+                return
+            self.busy = True
+            self.toast("Ищу другой текст…")
+        from android_utils import run_on_ui_thread
+
+        def work():
+            try:
+                text = self.lyricfy.choose(action, *query)
+            except Exception as e:
+                self.api.log("choose %s: %s" % (action, e))
+                text = "Не вышло: %s" % e
+            run_on_ui_thread(lambda: self.done(action, query, text))
+
+        threading.Thread(target=work, name="lyricfy-choice", daemon=True).start()
+
+    def done(self, action, query, text):
+        if action in ("next", "block"):
+            self.busy = False
+            upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
+            if upgrade is not None:
+                upgrade.refresh(query[0], query[1])  # the player loads the song's lyrics again, LyricFy first
+        self.update_heart()
+        self.toast(text)
+
+    def toast(self, text):
+        try:
+            from java import jclass
+            from org.telegram.messenger import ApplicationLoader
+            jclass("android.widget.Toast").makeText(ApplicationLoader.applicationContext, text, 0).show()
+        except Exception as e:
+            self.api.log("toast: %s" % e)
+
+    def hide(self, host):
+        entry = self.bars.get(host.hashCode())
+        if entry is not None and entry[0] is host:
+            entry[1].setVisibility(8)
+
+    def remove(self, host):
+        entry = self.bars.pop(host.hashCode(), None)
+        if entry is not None:
+            try:
+                entry[0].removeView(entry[1])
+            except Exception:
+                pass
+
+    def remove_all(self):
+        for host, bar, _, _ in list(self.bars.values()):
+            try:
+                host.removeView(bar)
+            except Exception:
+                pass
+        self.bars = {}
 
 
 VIEWER_TEXT_DP = SYNCED_TEXT_DP * 1.3
@@ -416,8 +676,49 @@ def open_viewer(api, lyricfy):
     lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
     # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
     lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
+    _state["viewer"]["close"] = _close_button(root, dialog, utils)
+    lyricfy.bar.put(root, WHITE, 44)
     dialog.setContentView(root)
     dialog.show()
+
+
+def _close_button(root, dialog, utils):
+    """A round "×" in the top corner: the viewer had only the back gesture to leave by."""
+    from java import dynamic_proxy, jclass
+    context = root.getContext()
+    resources = context.getResources()
+    icon = 0
+    for name in ("ic_close_white", "msg_close", "ic_ab_back"):
+        icon = resources.getIdentifier(name, "drawable", context.getPackageName())
+        if icon:
+            break
+
+    class Close(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
+        def onClick(self, view):
+            try:
+                dialog.dismiss()
+            except Exception:
+                pass
+
+    button = jclass("android.widget.ImageView")(context)
+    if icon:
+        button.setImageResource(icon)
+    button.setColorFilter(WHITE)
+    side = int(utils.dp(44))
+    pad = int(utils.dp(10))
+    button.setPadding(pad, pad, pad, pad)
+    circle = jclass("android.graphics.drawable.GradientDrawable")()
+    circle.setShape(1)  # OVAL
+    circle.setColor(0x55000000)
+    button.setBackground(circle)
+    button.setContentDescription("Закрыть")
+    button.setOnClickListener(Close())
+    params = jclass("android.widget.FrameLayout$LayoutParams")(side, side)
+    params.gravity = 0x30 | 0x800005  # TOP | END
+    params.topMargin = int(utils.dp(10))
+    params.setMarginEnd(int(utils.dp(12)))
+    root.addView(button, params)
+    return button
 
 
 def _viewer_cover(effects):
@@ -445,6 +746,9 @@ def follow_viewer(api, lyricfy, lyrics):
     from java import jclass
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(viewer["root"], lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    if viewer.get("close") is not None:
+        viewer["close"].bringToFront()  # above a pane put in again
+    lyricfy.bar.put(viewer["root"], WHITE, 44)
     player = api.player()
     effects = getattr(player, "effects", None) if player is not None else None
     from android_utils import run_on_ui_thread

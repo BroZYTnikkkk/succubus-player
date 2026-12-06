@@ -29,7 +29,40 @@ final class Predict {
     private static final String[] ONSETS = {"bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "sc", "sk",
             "sl", "sm", "sn", "sp", "st", "sw", "tr", "tw", "th", "ch", "sh", "ph", "wh", "wr", "qu", "kn"};
 
+    // LyricFy's own tokenizer (the module's lyricfy_py/tokens.py) for the lines of the songs it found, by text
+    private static final java.util.concurrent.ConcurrentHashMap<String, int[][]> GIVEN =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void give(String text, int[] spans) {
+        if (text == null || spans == null || spans.length < 3 || spans.length % 3 != 0) {
+            return;
+        }
+        final int[][] cut = new int[spans.length / 3][];
+        int last = 0;
+        for (int k = 0; k < cut.length; k++) {
+            final int start = spans[3 * k];
+            final int end = spans[3 * k + 1];
+            if (start < last || end <= start || end > text.length()) {
+                return;  // not this text's cuts
+            }
+            cut[k] = new int[]{start, end, spans[3 * k + 2]};
+            last = end;
+        }
+        if (GIVEN.size() > 4000) {
+            GIVEN.clear();
+        }
+        GIVEN.put(text, cut);
+    }
+
     static int[][] syllables(String text) {
+        final int[][] given = GIVEN.get(text);
+        if (given != null) {
+            final int[][] copy = new int[given.length][];  // the caller may change them: the kept ones stay
+            for (int k = 0; k < given.length; k++) {
+                copy[k] = given[k].clone();
+            }
+            return copy;
+        }
         final ArrayList<int[]> out = new ArrayList<>();
         final int length = text.length();
         int word = -1;

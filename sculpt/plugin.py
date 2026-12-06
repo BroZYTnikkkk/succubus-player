@@ -10,7 +10,7 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider
 
 from .i18n import tr
-from .common import CANVAS_BACKGROUNDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
+from .common import CANVAS_BACKGROUNDS, CANVAS_FIELDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
 from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
@@ -21,7 +21,7 @@ from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -44,6 +44,10 @@ class SculptPlayerPlugin(BasePlugin):
         self.landscape_at = 0.0
         self.canvas_delegate_hooked = False
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
+        self.canvas_pause = True  # the Canvas video stands still while the song is paused (setting canvas_pause)
+        self._canvas_video = None  # (background hash, playing) last given to CanvasFx.play
+        self._canvas_play = None  # CanvasFx.play, found when first needed
+        self._media = None  # MediaController.getInstance(), read on every frame of the Canvas
         self.canvas_alpha_live = None  # the cover's alpha over a Canvas video while a finger sets it (CoverSwipes)
         self.cover_from_cache = False  # inside PlayerCovers.setCover for a song whose square cover is kept
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
@@ -157,6 +161,10 @@ class SculptPlayerPlugin(BasePlugin):
                          CoverSourceHook(self, "coverSource"))
             self.install(covers_cls, "getPlayingAudioInfo", (message,), AudioInfoHook(self, "audioInfo"))
             self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", profiler.wrap_hook("playMessage", PlayHook(self, "playMessage"))))
+            try:
+                self.remember(self.hook_all_methods(self.media_fields.cls, "pauseMessage", PauseHook(self, "pauseMessage")))
+            except Exception as e:
+                _log("pause hook: %s" % type(e).__name__)  # the Canvas then stops at its next frame instead
             try:
                 self.install(self.media_fields.cls, "playNextMessageWithoutOrder", (b,), NextSongHook(self, "nextSong"))
             except Exception as e:
@@ -404,6 +412,13 @@ class SculptPlayerPlugin(BasePlugin):
             pill.unregister()
             self.pill_on = False
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
+        if self._canvas_video is not None and not self._canvas_video[1]:
+            try:
+                background = self._canvas_background()
+                if background is not None and self._canvas_play is not None:
+                    self._canvas_play.invoke(None, background, JBoolean(True))  # no hook will start it again
+            except Exception:
+                pass
         if self.modules is not None:
             try:
                 self.modules.unload_all()
@@ -570,6 +585,52 @@ class SculptPlayerPlugin(BasePlugin):
             return ("path", path)
         return ("message", message.getDialogId(), message.getId())
 
+    def _canvas_background(self):
+        player = self.player
+        sheet = getattr(player, "sheet", None) if player is not None else None
+        if sheet is None:
+            return None
+        f = self.sheet_fields
+        return f.get(sheet, f.pick(CANVAS_FIELDS))
+
+    def canvas_pause_check(self, background, force=False):
+        """The Canvas video plays only while the song does (setting canvas_pause): CanvasFx.play once per change.
+        Runs on every frame of the Canvas, so it asks one Java call when nothing changed."""
+        try:
+            media = self._media
+            if media is None:
+                media = self._media = jclass(MEDIA_CONTROLLER).getInstance()
+            playing = not (self.canvas_pause and bool(media.isMessagePaused()))
+            if not force and self._canvas_video is not None and self._canvas_video[1] == playing:
+                if self._canvas_video[0] == background.hashCode():
+                    return
+            method = self._canvas_play
+            if method is None:
+                method = self._canvas_play = sculpt_method("sculpt.CanvasFx", "play")
+                if method is None:
+                    self.canvas_pause = False  # no DEX: the video plays on as exteraGram has it
+                    return
+            method.invoke(None, background, JBoolean(playing))
+            self._canvas_video = (background.hashCode(), playing)
+        except Exception as e:
+            self.canvas_pause = False
+            self.report("canvas_pause", e)
+
+    def canvas_pause_sync(self):
+        """After a pause or a play: the Canvas follows at once, on the UI thread, even with no frame drawn."""
+        if self.player is None:
+            return
+
+        if not self.canvas_pause and (self._canvas_video is None or self._canvas_video[1]):
+            return  # the setting is off and nothing was stopped
+
+        def apply():
+            background = self._canvas_background()
+            if background is not None:
+                self.canvas_pause_check(background, force=True)
+
+        run_on_ui_thread(apply)
+
     def song_started(self):
         """After MediaController.playMessage: when the song marked "stop after" is over, the next one waits."""
         if self.queues is not None:
@@ -700,6 +761,11 @@ class SculptPlayerPlugin(BasePlugin):
         # 0: blurred only under the tabs, 1: only where the cover is (behind the see-through cover), 2: everywhere;
         # the switch of 0.54.0 ("canvas_blur_always") meant 2
         self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
+        pause = bool(self.get_setting("canvas_pause", True))
+        if pause != self.canvas_pause:
+            self.canvas_pause = pause
+            self._canvas_video = (0, False)  # may stand still now: the next sync looks
+            self.canvas_pause_sync()  # switched off during a pause: the video goes on at once
         from .music import CoverCache
         CoverCache.online = bool(self.get_setting("cover_online", True))
         crop = bool(self.get_setting("crop_bars", True))
@@ -781,6 +847,15 @@ class SculptPlayerPlugin(BasePlugin):
 
     def settings_changed(self):
         self.read_canvas_place()
+        if self.modules is not None:
+            # a module that draws the lyrics follows the player's lyrics settings (the alignment)
+            link = self.modules.get("lyrics_pane")
+            changed = getattr(link, "settings_changed", None)
+            if changed is not None:
+                try:
+                    changed()
+                except Exception as e:
+                    self.report("lyrics_pane settings", e)
         player = self.player
         if player is None:
             return

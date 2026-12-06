@@ -378,7 +378,7 @@ class LinkScreen(LinkBase):
         share.on_status = self.share_status
         self.section(body, tr("Компьютер"))
         self.nav_row(body, ("ic_action_play", "msg_play"), tr("Пульт компьютера"), lambda: self.open_remote(saved))
-        self.nav_row(body, ("msg_filled_music", "msg_music", "msg_audio"), tr("Песни компьютера"),
+        self.nav_row(body, ("msg2_devices", "menu_devices", "msg_played"), tr("Песни компьютера"),
                      lambda: self.owner.push(LinkSongsScreen(self.owner, saved)))
         self.connect_button = self.button(body, tr("Проверить связь"), False, self.check)
         self.button(body, tr("Забыть компьютер"), False, self.confirm_forget)

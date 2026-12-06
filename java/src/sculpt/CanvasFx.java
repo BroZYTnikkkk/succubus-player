@@ -232,6 +232,58 @@ public final class CanvasFx {
         }
     }
 
+    // -- the video stands still while the song is paused (setting canvas_pause)
+
+    private static Field poolField;
+    private static Field playReceiver;
+    private static boolean playBroken;
+
+    /**
+     * Pauses or plays every Canvas video the background holds (the current song's and the ones loaded around it).
+     * A paused receiver may not start its video by itself either, so a song loaded during the pause waits too.
+     * Returns false on a build of the app without these fields.
+     */
+    public static boolean play(Object background, boolean playing) {
+        if (playBroken || background == null) {
+            return false;
+        }
+        try {
+            if (poolField == null) {
+                try {
+                    poolField = field(background.getClass(), "pool"); // exteraGram 13.2+: every slot, in use or not
+                } catch (NoSuchFieldException e) {
+                    poolField = field(background.getClass(), "slots");
+                }
+            }
+            Object[] pool = (Object[]) poolField.get(background);
+            if (pool == null) {
+                return false;
+            }
+            for (Object slot : pool) {
+                if (slot == null) {
+                    continue;
+                }
+                if (playReceiver == null) {
+                    playReceiver = field(slot.getClass(), "receiver");
+                }
+                ImageReceiver receiver = (ImageReceiver) playReceiver.get(slot);
+                if (receiver == null) {
+                    continue;
+                }
+                receiver.setAllowStartAnimation(playing);
+                if (playing) {
+                    receiver.startAnimation();
+                } else {
+                    receiver.stopAnimation();
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            playBroken = true;  // another build of the app: the video plays on as exteraGram has it
+            return false;
+        }
+    }
+
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {
         Field found = type.getDeclaredField(name);
         found.setAccessible(true);
@@ -251,6 +303,9 @@ public final class CanvasFx {
         coverRect = null;
         pageOffset = null;
         coverBroken = false;
+        poolField = null;
+        playReceiver = null;
+        playBroken = false;
         releaseBlur();
     }
 

@@ -74,7 +74,9 @@ shows.
   five digits) and its timing model: a block's shortest sound (P10, or the song's P15), the pause after a line
   (`0.6 * (1 - occupancy)`), later sounds longer (`((i+1)/n)^0.5`), a 0.07 s floor, a 15 % gap between sounds, repeats
   sung alike and laid out after a repeat that has real words. "Подсветка по слогам" also cuts real word timings into
-  syllables. Off by default, as in LyricFy. Left out: the server tokenizer and the server's syllable pack, rhyme groups
+  syllables. Off by default, as in LyricFy. The server's syllable pack (`lyricfy_py/syllables.py`: pyphen dictionaries
+  for English and Russian, the server's engine for the rest) runs inside the module now: every line of a song LyricFy
+  finds is cut by it (`lyricfy_py/tokens.py`) and Predict uses those cuts before its own. Left out: rhyme groups
   (an experiment in LyricFy), the back-vocal curves, the evaluator, JOIN borrowing between lines.
 - **MoreVoices** (`lyricfy_py/voices.py`, `Pane.layoutRows`, `Pane.drawLit`): "(yeah, yeah)" and "[oh]" in a timed line
   become its backing line with their own word timings (on by default); a line that starts with the one before is its

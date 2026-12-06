@@ -35,4 +35,13 @@ public class ImageReceiver {
 
     public void setAlpha(float alpha) {
     }
+
+    public void setAllowStartAnimation(boolean value) {
+    }
+
+    public void startAnimation() {
+    }
+
+    public void stopAnimation() {
+    }
 }

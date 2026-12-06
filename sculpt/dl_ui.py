@@ -643,7 +643,7 @@ class DownloadSheet:
             row.setPadding(_dp(20), _dp(12), _dp(16), _dp(12))
             row.setMinimumHeight(_dp(64))
             icon = jclass("android.widget.ImageView")(owner.context)
-            owner.set_icon(icon, ("msg_filled_data_music", "msg_played"))
+            owner.set_icon(icon, ("msg_played",))
             owner.tint(icon, owner.color("accent"))
             row.addView(icon, owner.params(24, 24))
             column = jclass("android.widget.LinearLayout")(owner.context)

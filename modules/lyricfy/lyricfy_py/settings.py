@@ -55,8 +55,7 @@ VIEW_CHOICES = (
     ("Размер остальных строк", P_INACTIVE_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.86, 0.92, 0.96, 1.0)]),
     ("Где текущая строка", P_FOCUS, [("Выше", 0.3), ("Чуть выше центра", 0.4), ("По центру", 0.5)]),
     ("Сдвиг анимаций, с", P_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.5)]),
-    ("Выравнивание", P_ALIGN, [("Слева", 0), ("По центру", 1), ("Справа", 2)]),
-)
+)  # the alignment is the player's "Выравнивание текста" (succubus.LyricFy.configure_pane)
 # effects that are only on or off: (title, note, index)
 ON_OFF_EFFECTS = (
     ("Слова по их таймингам", "Каждое слово загорается в своё время, а не вся строка сразу.", P_WORD_FADE),

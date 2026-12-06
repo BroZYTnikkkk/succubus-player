@@ -325,6 +325,13 @@ class ClassicStyle:
         for view in self.faded_in_lyrics():
             view.setAlpha(view.getAlpha() * fading)
             view.setEnabled(progress < 0.5)
+        self.lyrics_button(progress)
+
+    def lyrics_button(self, progress):
+        """The lyrics button's offset from its slot in the icon row toward lyrics_back_spot. Alone, so a layout pass
+        can set it again without the rest of lyrics_layout (which works on the values applyTransitions has just set)."""
+        p = self.p
+        shift = _dp(self.lyrics_shift)
         lyrics = p.lyricsButton
         # counted from the places worked out here, not read from the views: on the first opening the player's own
         # layout still holds the ⋯ in the header, and the button would follow it there

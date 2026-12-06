@@ -520,7 +520,7 @@ class Screen:
 class ListScreen(Screen):
     """A header and a long list with a slider at the edge that jumps through it and names the place."""
 
-    EMPTY_ICONS = ("msg_filled_data_music", "msg_played")  # over the empty state, in the designs that draw one
+    EMPTY_ICONS = ("msg_played",)  # over the empty state, in the designs that draw one
 
     def divider_start(self):
         """Where the hairline between rows starts: under the text, past the cover."""
@@ -1288,7 +1288,7 @@ class RootScreen(Screen):
         if groups == "chips":
             self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
-        self.nav("all",("msg_filled_data_music", "msg_played"), tr("Все песни"), owner.open_all)
+        self.nav("all",("msg_played",), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav(None, ("msg_stats",), tr("Статистика"), owner.open_stats)
         if groups == "rows":
@@ -1694,7 +1694,7 @@ class LibraryView:
         """An image over a plain tile with a note, which is what stays when a file has no cover."""
         image = jclass("org.telegram.ui.Components.BackupImageView")(self.context)
         image.setRoundRadius(int(shaped(_dp(radius))))
-        note = self.context.getResources().getDrawable(self.resource("msg_filled_data_music") or self.resource("msg_played"), None).mutate()
+        note = self.context.getResources().getDrawable(self.resource("files_music") or self.resource("msg_played"), None).mutate()
         note.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(self.colors.textSecondary, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
         inset = jclass("android.graphics.drawable.InsetDrawable")(note, _dp(size * 0.28))
         Drawable = jclass("android.graphics.drawable.Drawable")

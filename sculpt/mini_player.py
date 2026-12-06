@@ -20,7 +20,7 @@ from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, sculpt_method
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, sculpt_class, sculpt_method
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -45,6 +45,27 @@ VIZ_TOP_DP = (14.0, 22.0, 32.0)  # bars over the card, by mini_viz_height
 VIZ_BACK_FILL = (0.45, 0.7, 1.0)  # bars behind the contents, as a part of the card's height
 VIZ_LABELS = (tr("Выключен"), tr("Над карточкой"), tr("На фоне карточки"))
 VIZ_HEIGHT_LABELS = (tr("Низкий"), tr("Средний"), tr("Высокий"))
+VIZ_COLOR_LABELS = (tr("Классический"), tr("Цвета обложки"))  # setting mini_viz_color
+VIZ_CLASSIC = 0
+
+
+def _signed(color):
+    """An ARGB int as Java's int."""
+    color &= 0xFFFFFFFF
+    return color - 0x100000000 if color >= 0x80000000 else color
+
+
+class _Done(dynamic_proxy(jclass("java.lang.Runnable"))):
+    """The end of a slide run by sculpt.Slide."""
+
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def run(self):
+        action, self.action = self.action, None
+        if action is not None:
+            action()
 
 
 class _Touch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
@@ -282,6 +303,7 @@ class MiniPlayer:
         self.plate.setCornerRadius(float(shaped(_dp(18))))
         self.title.setTextColor(colors.text)
         self.artist.setTextColor(colors.textSecondary)
+        self.text_color = int(colors.text)
         Filter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         for button in (self.prev, self.pause, self.next):
@@ -321,13 +343,22 @@ class MiniPlayer:
             density = int(get("vis_density", 1))
             count = int(get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1])
             color_mode = int(get("vis_color_mode", 0))
+            classic = int(get("mini_viz_color", VIZ_CLASSIC)) == VIZ_CLASSIC
             parts = self.parts or self.player_parts()
-            if color_mode == 2:
+            if classic:
+                # one color, the title's, in three depths: quiet beside the cover instead of its bright colors
+                text = getattr(self, "text_color", None)
+                text = int(text) if text is not None else -1
+                rgb = text & 0x00FFFFFF
+                parts = tuple(_signed(rgb | (a << 24)) for a in (0xFF, 0xB0, 0x70))
+                color_mode = 0
+            elif color_mode == 2:
                 parts = (self.accent, self.accent, self.accent)
             if mode == VIZ_TOP:
-                fill, alpha = 1.0, 235
+                # the cover's colors were drawn at 235 of 255 and shouted over the card: softer now
+                fill, alpha = 1.0, (150 if classic else 180)
             else:
-                fill, alpha = VIZ_BACK_FILL[self.viz_height()], 72
+                fill, alpha = VIZ_BACK_FILL[self.viz_height()], (56 if classic else 64)
             params = jarray(jfloat)([float(v) for layer in VIS_LAYERS for v in layer])
             attach.invoke(None, self.viz_top if mode == VIZ_TOP else self.viz_back)
             style.invoke(None, JInteger(count), JFloat(float(fill)), jarray(jint)([int(c) for c in parts]),
@@ -697,21 +728,46 @@ class MiniPlayer:
             self.slider.setAlpha(1.0)
 
         def gone():
+            if self.disposed:
+                return
             controller = self.controller()
             if direction < 0:
                 controller.playNextMessage()
             else:
                 controller.playPreviousMessage()
+            # the new song's title and cover are bound now, while the row is out of sight: done 60 ms later, it
+            # ran in the middle of the slide back in and cost it frames
+            self.update(force=True)
             self.slider.setAlpha(0.4)
             self.slider.animate().alpha(1.0).setDuration(240).start()
             self.slide(-direction * width * 0.55, 0.0, 240, 1.0, arrived)
-            run_on_ui_thread(lambda: self.update(force=True), 60)
 
         self.slider.animate().alpha(0.5).setDuration(130).start()
         self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
 
     def slide(self, start, end, duration, blur, done):
         """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
+        slide = sculpt_class("sculpt.Slide")
+        if slide is not None:
+            # every frame in Java (sculpt.Slide); the Python below is only for a DEX that did not load
+            holder = []
+
+            def ended():
+                if holder and holder[0] in self.animators:
+                    self.animators.remove(holder[0])
+                if done is not None and not self.disposed:
+                    try:
+                        done()
+                    except Exception as e:
+                        self.sliding = False
+                        self.plugin.report("mini player switch", e)
+
+            finish = _Done(ended)
+            self.runs.append(finish)
+            holder.append(slide.run(self.slider, float(start), float(end), int(duration), float(_dp(BLUR_DP)) * blur,
+                                    finish))
+            self.animators.append(holder[0])
+            return
         from .gestures import Ends, Updates
         Animator = jclass("android.animation.ValueAnimator")
         from java import jarray, jfloat

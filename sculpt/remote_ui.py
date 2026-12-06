@@ -204,7 +204,7 @@ class RemoteScreen(RemoteRows):
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         if not url:
             icon = jclass("android.widget.ImageView")(owner.context)
-            owner.set_icon(icon, ("msg_contacts", "msg_filled_data_music") if round_image else ("msg_filled_data_music", "msg_played"))
+            owner.set_icon(icon, ("msg_contacts", "msg_filled_data_music") if round_image else ("msg_played",))
             icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
             self.tint_icon(icon, "textSecondary")
             self.content.addView(icon, Params(-1, int(height * 0.6)))

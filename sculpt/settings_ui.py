@@ -92,7 +92,7 @@ class SettingsRoot(Screen):
         page.setOrientation(1)
         page.addView(self.header(True))
         self.part = int(self.plugin.get_setting("settings_tab", 0))
-        bar, self.paint_parts = segments(self, ((("tab_music", "msg_filled_data_music"), tr("Плеер")),
+        bar, self.paint_parts = segments(self, ((("msg_played", "tab_music"), tr("Плеер")),
                                                 (("menu_download_round", "msg_download"), "Mornye")), self.part, self.choose)
         page.addView(bar, Params(-1, -2))
         scroll = jclass("android.widget.ScrollView")(owner.context)
@@ -114,6 +114,7 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
         self.nav_row(player, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
         self.nav_row(player, ("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini)
+        self.nav_row(player, ("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock)
         self.section_title(player, tr("Где открывать плеер"))
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
@@ -409,6 +410,8 @@ class LookScreen(ExtScreen):
                     [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
         self.note(self.body, tr("«Только за обложкой»: видео размыто там, где сквозь него видна обложка, а вокруг остаётся чётким. "
                                 "«Везде»: размыт весь экран за плеером."))
+        self.toggle("canvas_pause", tr("Пауза видео Canvas"),
+                    tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
         slider_row(self, self.body, tr("Обложка над Spotify Canvas"), 0, 100, 5, float(get("canvas_cover_alpha", 50)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
@@ -573,7 +576,7 @@ class MiniScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK
+        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_CLASSIC
         self.clear_body()
         title = tr("Мини-плеер")
         switch = self.switch(bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
@@ -583,6 +586,7 @@ class MiniScreen(LookScreen):
         self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
+            self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_CLASSIC)
 
     def mini_changed(self, on):
         self.plugin.set_setting("mini_player", bool(on))
@@ -596,6 +600,81 @@ class MiniScreen(LookScreen):
         mini = self.owner.player.mini
         if mini is not None:
             mini.viz_changed()
+
+
+class DockScreen(LookScreen):
+    """The player's bottom panel: which tabs it shows and in what order (setting dock_tabs)."""
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Вкладки плеера"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from .common import PANEL_REQUIRED, PANEL_TABS, dock_order
+        self.clear_body()
+        order = dock_order(self.plugin)
+        self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
+                                "«Плеер» и «Настройки» остаются всегда."), top=4)
+        self.section(self.body, tr("В панели"))
+        for pos, index in enumerate(order):
+            title, icons = PANEL_TABS[index]
+            row = jclass("android.widget.LinearLayout")(self.owner.context)
+            row.setOrientation(0)
+            row.setGravity(16)
+            for side, arrow, label in ((-1, ("msg_go_up",), tr("Левее")), (1, ("msg_go_down",), tr("Правее"))):
+                button = self.icon_button(arrow, "%s: %s" % (title, label), lambda s=side, i=index: self.move(i, s))
+                usable = 0 <= pos + side < len(order)
+                button.setEnabled(usable)
+                button.setAlpha(1.0 if usable else 0.3)
+                row.addView(button, self.owner.params(40, 40))
+            if index not in PANEL_REQUIRED:
+                row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
+            self.item_row(self.body, title, None, icons=icons, trailing=row)
+        hidden = [index for index in range(len(PANEL_TABS)) if index not in order]
+        if hidden:
+            self.section(self.body, tr("Скрыты"))
+            for index in hidden:
+                title, icons = PANEL_TABS[index]
+                self.item_row(self.body, title, None, icons=icons,
+                              trailing=self.switch(False, lambda on, i=index: self.shown(i, on), title))
+        self.action_row(tr("Как было"), self.reset)
+
+    def action_row(self, title, action):
+        self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"))
+
+    def store(self, order):
+        self.plugin.set_setting("dock_tabs", ",".join(str(index) for index in order))
+        player = getattr(self.owner, "player", None)
+        if player is not None:
+            player.dock_changed()
+        run_on_ui_thread(self.show)  # not inside the switch's own callback: the rows are built again
+
+    def move(self, index, side):
+        from .common import dock_order
+        order = dock_order(self.plugin)
+        pos = order.index(index)
+        if 0 <= pos + side < len(order):
+            order[pos], order[pos + side] = order[pos + side], order[pos]
+            self.store(order)
+
+    def shown(self, index, on):
+        from .common import PANEL_TABS, dock_order
+        order = dock_order(self.plugin)
+        if on and index not in order:
+            # back at its usual place among the ones shown
+            at = len([other for other in order if other < index])
+            order.insert(at, index)
+        elif not on and index in order:
+            order.remove(index)
+        self.store(order)
+
+    def reset(self):
+        from .common import PANEL_TABS
+        self.store(list(range(len(PANEL_TABS))))
 
 
 class SettingsView(MornyeView):
@@ -612,6 +691,9 @@ class SettingsView(MornyeView):
 
     def open_mini(self):
         self.push(MiniScreen(self))
+
+    def open_dock(self):
+        self.push(DockScreen(self))
 
     def open_modules(self):
         if self.plugin.modules is None:

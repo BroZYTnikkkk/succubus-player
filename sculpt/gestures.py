@@ -11,7 +11,7 @@ import time
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
 
-from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, PANEL_TABS
+from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE
 from .i18n import tr
 
 TAP_MS = 350
@@ -141,9 +141,8 @@ class TabPager:
         self.follow_speed(x, now)
         player = self.player
         side = 1 if offset < 0 else -1  # the finger goes left: the tab on the right comes
-        target = player.active_tab + side
-        if not 0 <= target < len(PANEL_TABS):
-            target = None
+        target = player.dock_neighbor(player.active_tab, side)  # by the panel's order (Settings → the bottom panel)
+        if target is None:
             offset *= EDGE_PULL
         if target != self.neighbor:
             if self.neighbor is not None:
@@ -159,7 +158,7 @@ class TabPager:
         player = self.player
         player.shift_tab(player.active_tab, offset)
         if self.neighbor is not None:
-            side = 1 if self.neighbor > player.active_tab else -1
+            side = 1 if player.dock_pos(self.neighbor) > player.dock_pos(player.active_tab) else -1
             player.shift_tab(self.neighbor, offset + side * self.width)
         player.move_indicator(-offset / self.width)
 
@@ -169,7 +168,7 @@ class TabPager:
             return
         self.dragging = False
         neighbor = self.neighbor
-        side = 0 if neighbor is None else (1 if neighbor > self.player.active_tab else -1)
+        side = 0 if neighbor is None else (1 if self.player.dock_pos(neighbor) > self.player.dock_pos(self.player.active_tab) else -1)
         # side 1: the finger went left, offset and speed are negative while the next tab comes
         going = (not cancelled and neighbor is not None
                  and (abs(self.offset) > self.width * COMMIT_SHARE or -side * self.speed > FLING_PX_S)

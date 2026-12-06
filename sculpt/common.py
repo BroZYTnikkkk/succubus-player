@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.63.0"
+VERSION = "0.64.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -55,10 +55,10 @@ LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the pl
 # the bottom panel, left to right; ⋮ is the player's own button and takes the last slot
 PANEL_TABS = (
     (tr("Очередь"), ("player_new_queue",)),
-    (tr("Плеер"), ("tab_music", "msg_filled_data_music", "msg_played")),
+    (tr("Плеер"), ("msg_played", "tab_music")),
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
     (tr("Поиск"), ("outline_search_1_24", "msg_search")),
-    (tr("Плейлисты"), ("files_music", "filled_widget_music")),
+    (tr("Плейлисты"), ("msg_list", "files_music")),
     (tr("Загрузки"), ("menu_download_round", "msg_download")),
     (tr("Настройки"), ("msg_settings",)),
 )
@@ -70,6 +70,28 @@ PANEL_PLAYLISTS = 4
 PANEL_MORNYE = 5  # downloads (from Mornye's extensions), with the extensions on top; a count on its icon
 PANEL_SETTINGS = 6  # the gear in the panel's last place, where the player's ⋯ was; the ⋯ is beside the title now
 PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_SETTINGS)  # tabs that are a stack of screens
+PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
+
+
+def dock_order(plugin):
+    """The tabs the bottom panel shows, left to right (setting dock_tabs: "1,0,2"); hidden ones are left out.
+    The required ones come back if a saved order lost them, at their usual place."""
+    raw = plugin.get_setting("dock_tabs", None)
+    order = []
+    if raw:
+        for part in str(raw).split(","):
+            try:
+                index = int(part)
+            except ValueError:
+                continue
+            if 0 <= index < len(PANEL_TABS) and index not in order:
+                order.append(index)
+    if not order:
+        return list(range(len(PANEL_TABS)))
+    for index in PANEL_REQUIRED:
+        if index not in order:
+            order.insert(min(index, len(order)), index)
+    return order
 SEARCH_HISTORY = 8  # recent download searches kept on the Search tab
 ID_OPEN_SETTINGS = 9110  # the link from exteraGram's player settings sheet to this plugin's settings
 MODE_PLAYER, MODE_LYRICS, MODE_QUEUE = 0, 1, 2  # MusicPlayerSheet.mode

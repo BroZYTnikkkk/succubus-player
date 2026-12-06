@@ -232,6 +232,11 @@ public final class Pane extends View {
     }
 
     /** New settings for every pane; null or short arrays keep the defaults for what they leave out. */
+    /** LyricFy's own cuts of one line (start, end, word; three ints a sound), used by Predict for that text. */
+    public static void syllables(String text, int[] spans) {
+        Predict.give(text, spans);
+    }
+
     public static void configure(float[] values) {
         for (int i = 0; i < COUNT; i++) {
             SETTINGS[i] = values != null && i < values.length ? values[i] : DEFAULTS[i];
@@ -1535,20 +1540,30 @@ public final class Pane extends View {
             final float span = right - left;
             final boolean rtl = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT;
             final float w = soft > 0.5f ? Math.min(soft, span * 0.5f) : 0f;
-            float u = span * sr + (sr > 0.85f ? w * smoother((sr - 0.85f) / 0.15f) : 0f);
-            float d0 = span * sd - (sd < 0.15f ? w * smoother((0.15f - sd) / 0.15f) : 0f);
-            u = Math.min(span, u);
-            d0 = Math.max(0, d0);
-            final float clipLeft = rtl ? right - u : left + d0;
-            final float clipRight = rtl ? right - d0 : left + u;
-            if (w > 0.5f && u - d0 > 1e-3f) {
+            // Soft only where the light moves: the front while it crosses the line, the back while the line dims.
+            // The line's start is lit at full colour from the first moment, and a finished line ends at full colour:
+            // each soft edge narrows to nothing as it reaches the line's end (before, both ends stayed faded).
+            final float u = span * sr;
+            final float d0 = span * sd;
+            final float lead = sr > 0f && sr < 1f ? w * Math.min(1f, (span - u) / Math.max(1e-3f, w * 0.5f)) : 0f;
+            final float trail = sd > 0f ? w * Math.min(1f, d0 / Math.max(1e-3f, w * 0.5f)) : 0f;
+            final float from = Math.max(0f, d0 - trail * 0.5f);      // where the light starts, from the line's start
+            final float to = Math.min(span, u + lead * 0.5f);        // where it ends
+            final float clipLeft = rtl ? right - to : left + from;
+            final float clipRight = rtl ? right - from : left + to;
+            if ((lead > 0.5f || trail > 0.5f) && to - from > 1e-3f) {
                 final int c = withAlpha(color, row.v);
                 final int clear = c & 0x00FFFFFF;
-                final float x0 = clipLeft;
-                final float x1 = clipRight;
-                final float edge = Math.min(0.5f, w / Math.max(1f, x1 - x0));
-                lit.setShader(new LinearGradient(x0, 0, x1, 0, new int[]{clear, c, c, clear},
-                        new float[]{0, edge, 1 - edge, 1}, Shader.TileMode.CLAMP));
+                final float length2 = to - from;
+                // stops along the light, start to end: clear, full, full, clear; a sharp side keeps its colour
+                final float fullFrom = clamp((d0 + trail * 0.5f - from) / length2, 0f, 1f);
+                final float fullTo = Math.max(fullFrom, clamp((u - lead * 0.5f - from) / length2, 0f, 1f));
+                final int startColor = trail > 0.5f ? clear : c;
+                final int endColor = lead > 0.5f ? clear : c;
+                final float x0 = rtl ? right - from : left + from;
+                final float x1 = rtl ? right - to : left + to;
+                lit.setShader(new LinearGradient(x0, 0, x1, 0, new int[]{startColor, c, c, endColor},
+                        new float[]{0, fullFrom, fullTo, 1}, Shader.TileMode.CLAMP));
             } else {
                 lit.setShader(null);
             }

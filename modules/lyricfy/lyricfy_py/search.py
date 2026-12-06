@@ -422,8 +422,9 @@ class Race:
     """One song's search. Every service starts at once; the answer is the first sure word-level text of the
     highest service in the order, or after `wait` seconds since the first hit the best of what came."""
 
-    def __init__(self, track, order, wait=0.0, server_url=SERVER_URL, use_server=True):
+    def __init__(self, track, order, wait=0.0, server_url=SERVER_URL, use_server=True, skip=()):
         self.track = track
+        self.skip = set(skip or ())  # fingerprints (choices.fingerprint) of texts the listener turned down
         self.order = [name for name in order if name in SERVICES and (use_server or name != "server")]
         self.wait = wait
         self.server_url = server_url
@@ -447,6 +448,10 @@ class Race:
             song = None
         if song is not None and song.rank() == 0:
             song = None
+        if song is not None and self.skip:
+            from .choices import fingerprint
+            if fingerprint(song) in self.skip:
+                song = None
         with self.lock:
             self.results[name] = song
             self.lock.notify_all()
@@ -501,6 +506,22 @@ class Race:
         found = self.best()
         self.delivered = found
         return (found[0], found[1]) if found is not None else None
+
+    def everything(self, deadline=RACE_DEADLINE):
+        """Waits for every service (up to deadline seconds from the start): all the answers, best first, as
+        [(name, song)]. Sure ones by tier (words, lines, text) and the order; then the unsure ones by their score."""
+        with self.lock:
+            while self.pending() and time.time() - self.started < deadline:
+                self.lock.wait(0.2)
+            ranked = []
+            for position, name in enumerate(self.order):
+                song = self.results.get(name)
+                if song is None:
+                    continue
+                is_sure, tier, value = judge(self.track, song)
+                ranked.append(((0 if is_sure else 1, -tier if is_sure else -(value + 0.6 * tier), position), name, song))
+        ranked.sort(key=lambda item: item[0])
+        return [(name, song) for _, name, song in ranked]
 
     def upgrade(self):
         """After run(): a better sure answer from a service still running, waited for up to LATE_UPGRADE seconds

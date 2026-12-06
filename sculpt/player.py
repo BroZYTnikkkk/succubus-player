@@ -5,7 +5,7 @@ from java import jarray, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
+from .common import dock_order, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -53,7 +53,8 @@ class Player:
         self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
-        self.tabs = []
+        self.tabs = []  # by tab (PANEL_*), shown or not
+        self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
         self.panel_top = 0
         self.divider = None
         self.indicator = None
@@ -129,7 +130,7 @@ class Player:
         from .backdrop import Backdrop
         self.backdrop = Backdrop(self.plugin, self)
 
-        self.volume = self._button(context, ("filled_sound_on", "msg_call_speaker"), tr("Громкость"), self.plugin.show_volume)
+        self.volume = self._button(context, ("msg_call_speaker", "filled_sound_on"), tr("Громкость"), self.plugin.show_volume)
         self.equalizer = self._button(context, ("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), self.plugin.show_equalizer)
 
         self.remote_button = self._button(context, ("msg2_devices", "menu_devices"), tr("Пульт компьютера"), self.open_link_remote)
@@ -203,6 +204,7 @@ class Player:
         self.tabs[PANEL_SEARCH].setBackground(pill)
         self.indicator = View(context)
         self.layout.addOwnView(self.indicator)
+        self.dock = dock_order(self.plugin)
         # how many songs download now, on the Downloads tab's icon
         self.badge = jclass("android.widget.TextView")(context)
         self.badge.setTextSize(1, 10.0)
@@ -231,6 +233,26 @@ class Player:
             self.mini = None
         if self.backdrop is not None:
             self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
+
+    def dock_pos(self, index):
+        """The tab's place in the panel, -1 when it is hidden from it."""
+        return self.dock.index(index) if index in self.dock else -1
+
+    def dock_neighbor(self, index, side):
+        """The tab next to this one in the panel (side 1: on the right), None at an edge or off the panel."""
+        pos = self.dock_pos(index)
+        if pos < 0 or not 0 <= pos + side < len(self.dock):
+            return None
+        return self.dock[pos + side]
+
+    def dock_changed(self):
+        """Settings → the bottom panel: other tabs or another order. An open tab taken off goes to the player."""
+        self.dock = dock_order(self.plugin)
+        self.layout.requestLayout()
+        if self.dock_pos(self.active_tab) < 0 and self.active_tab != PANEL_QUEUE:
+            self.show_tab(PANEL_ACTIVE)
+        else:
+            self.place_indicator()
 
     def panel_views(self):
         """The tab bar's own views: they stay when a tab covers the player."""
@@ -391,7 +413,7 @@ class Player:
     def move_indicator(self, fraction):
         """The line under the open tab slides along with the finger; 1.0 is one tab to the right."""
         if self.indicator is not None:
-            slot = self.plugin.layout_fields.int(self.layout, "paneWidth") / float(len(self.tabs))
+            slot = self.plugin.layout_fields.int(self.layout, "paneWidth") / float(max(1, len(self.dock)))
             self.indicator.setTranslationX(float(fraction * slot))
 
     def cover_player(self, hidden):
@@ -633,8 +655,12 @@ class Player:
 
     def place_indicator(self):
         f = self.plugin.layout_fields
-        slot = f.int(self.layout, "paneWidth") // len(self.tabs)
-        left = f.int(self.layout, "paneLeft") + self.active_tab * slot
+        slot = f.int(self.layout, "paneWidth") // max(1, len(self.dock))
+        pos = self.dock_pos(self.active_tab)
+        if pos < 0:
+            self.indicator.layout(0, 0, 0, 0)  # a tab opened another way (the queue button) has no place to mark
+            return
+        left = f.int(self.layout, "paneLeft") + pos * slot
         backdrop = getattr(self, "backdrop", None)
         if backdrop is not None and backdrop.floating():
             # inside the floating glass capsule: a short line near its bottom edge instead of one along its top
@@ -963,11 +989,11 @@ class Player:
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
         self.style.measure_page(measure)
-        slot = pane // len(self.tabs)
-        for tab in self.tabs:
-            measure(tab, slot, _dp(PANEL_H))
-        for label in self.labels:
-            measure(label, slot - _dp(2), _dp(14))
+        slot = pane // max(1, len(self.dock))
+        for index, tab in enumerate(self.tabs):
+            measure(tab, slot if index in self.dock else 0, _dp(PANEL_H))
+        for index, label in enumerate(self.labels):
+            measure(label, slot - _dp(2) if index in self.dock else 0, _dp(14))
         measure(self.divider, pane, max(1, _dp(1) // 2))
         measure(self.indicator, slot, _dp(2))
         if getattr(self, "swipes", None) is not None:
@@ -1032,7 +1058,7 @@ class Player:
 
         self.style.place_page(put)
         pane_left = f.int(lay, "paneLeft")
-        slot = f.int(lay, "paneWidth") // len(self.tabs)
+        slot = f.int(lay, "paneWidth") // max(1, len(self.dock))
         put(self.divider, pane_left, self.panel_top)
         # on glass the tab bar has an edge of its own
         self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
@@ -1040,16 +1066,27 @@ class Player:
                                self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
         lift = _dp(8) if self.style.tab_labels else 0  # the icons make room for their names under them
         for index, tab in enumerate(self.tabs):
-            put(tab, pane_left + index * slot, self.panel_top - lift)
+            pos = self.dock_pos(index)
+            if pos < 0:
+                tab.layout(0, 0, 0, 0)  # off the panel (Settings → the bottom panel)
+                continue
+            put(tab, pane_left + pos * slot, self.panel_top - lift)
         for index, label in enumerate(self.labels):
             label.setVisibility(0 if self.style.tab_labels else 8)
-            put(label, pane_left + index * slot + _dp(1), self.panel_top + _dp(PANEL_H) - _dp(17))
-        if getattr(self, "badge", None) is not None and self.badge.getVisibility() == 0:
+            pos = self.dock_pos(index)
+            if pos < 0:
+                label.layout(0, 0, 0, 0)
+                continue
+            put(label, pane_left + pos * slot + _dp(1), self.panel_top + _dp(PANEL_H) - _dp(17))
+        badge_pos = self.dock_pos(PANEL_MORNYE)
+        if getattr(self, "badge", None) is not None and badge_pos < 0:
+            self.badge.layout(0, 0, 0, 0)
+        elif getattr(self, "badge", None) is not None and self.badge.getVisibility() == 0:
             spec = jclass("android.view.View$MeasureSpec")
             self.badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
             width = max(_dp(16), self.badge.getMeasuredWidth())
             self.badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
-            center = pane_left + PANEL_MORNYE * slot + slot // 2
+            center = pane_left + badge_pos * slot + slot // 2
             put(self.badge, center + _dp(4), self.panel_top + _dp(PANEL_H) // 2 - _dp(18) - lift)
         self.place_indicator()
         if getattr(self, "swipes", None) is not None:
@@ -1071,3 +1108,12 @@ class Player:
                                        getattr(self.mini, "root", None)])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)
+        # A layout pass with the lyrics open (a new title, the keyboard, a tab) puts the lyrics button back on its slot
+        # in the icon row, near the middle, and kept the old offset: it stayed there until the next mode change.
+        # The offset to the corner is counted again from the slot just set.
+        try:
+            progress = self.plugin.sheet_fields.float(self.sheet, "modeProgress")
+            if progress > 0.0:
+                self.style.lyrics_button(max(0.0, min(1.0, progress)))
+        except Exception as e:
+            self.plugin.report("lyrics_button", e)

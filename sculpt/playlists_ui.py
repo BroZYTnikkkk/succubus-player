@@ -83,7 +83,7 @@ class PlaylistsRoot(ExtScreen):
             self.empty_state()
             return
         if store.telegram:
-            self.item_row(self.body, TELEGRAM_TITLE, songs_label(len(store.telegram)), self.owner.open_telegram, icons=("msg_filled_data_music", "msg_played"))
+            self.item_row(self.body, TELEGRAM_TITLE, songs_label(len(store.telegram)), self.owner.open_telegram, icons=("msg_played",))
         for item in store.items:
             tracks = store.tracks(item["id"])
             image = self.owner.cover_view(8, 40)

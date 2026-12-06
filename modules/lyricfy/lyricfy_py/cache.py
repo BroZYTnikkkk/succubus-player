@@ -20,8 +20,9 @@ def _external_cache():
 
 
 class Cache:
-    def __init__(self, folder=None, public_copy=lambda: False):
+    def __init__(self, folder=None, public_copy=lambda: False, ttl_days=TTL_DAYS):
         self.folder = folder or os.path.join(_external_cache(), "lyricfy", "lyrics_cache")
+        self.ttl_days = ttl_days  # None: kept for good (the texts the listener keeps)
         self.public_copy = public_copy
         self.ram = {}  # key -> Song
         self.lock = threading.Lock()
@@ -45,7 +46,7 @@ class Cache:
             saved_at = float(meta.get("saved_at") or os.path.getmtime(path))
         except (ValueError, OSError):
             saved_at = time.time()
-        if time.time() - saved_at > TTL_DAYS * 86400:
+        if self.ttl_days is not None and time.time() - saved_at > self.ttl_days * 86400:
             self.delete(key)
             return None
         song = model.parse_ttml(text, meta.get("source") or "LyricFy")
