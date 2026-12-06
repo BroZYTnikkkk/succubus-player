@@ -1,10 +1,10 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
-"""The developer screen: experimental features, the settings for the curious and the tools for feedback."""
+"""The developer screen: which features hide behind a mode, experimental features and the tools for feedback."""
 
 from android_utils import copy_to_clipboard
 from java import jclass
 
-from . import devmode
+from . import dev_gates, devmode
 from .common import _log
 from .ext_ui import ExtScreen
 from .i18n import tr
@@ -12,7 +12,8 @@ from .settings_ui import LookScreen
 
 
 class DevScreen(LookScreen):
-    """Everything behind developer mode, gathered on one screen: what was spread over Sound and Modules too."""
+    """Tools behind developer mode. The mode itself is switched in Settings, Player part, so the root's rows
+    never go stale behind this screen; Advanced mode stays in the Mornye part of the root."""
 
     LINK = "dev"
 
@@ -26,25 +27,26 @@ class DevScreen(LookScreen):
 
     def show(self):
         self.clear_body()
-        on = devmode.is_on(self.plugin)
-        self.switch_item(tr("Режим разработчика"),
-                         tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
-                            "и инструменты для отладки."), on, self.dev_changed)
-        if not on:
-            self.note(self.body, tr("Значения настроек ниже сохраняются, пока режим выключен."))
+        if not devmode.is_on(self.plugin):
+            # reachable only through a link while the mode is off
+            self.note(self.body, tr("Режим разработчика выключен."))
             return
+        self.note(self.body, tr("Режим разработчика выключается в настройках плеера, в части «Плеер»."))
 
-        self.section(self.body, tr("Настройки для опытных"))
-        self.switch_item(tr("Расширенный режим"),
-                         tr("Форматы и качество, порядок сервисов, репозитории и журналы расширений."),
-                         self.plugin.get_setting("advanced_mode", False), self.advanced_changed)
-        self.switch_item(tr("Отладка модулей"),
-                         tr("Отладочные части модулей следят за каждым кадром приложения и замедляют его."),
-                         self.plugin.get_setting("modules_debug", False), self.debug_changed)
+        if dev_gates.shown(self.plugin, "modules_debug"):
+            self.section(self.body, tr("Настройки для опытных"))
+            self.switch_item(tr("Отладочные аддоны"),
+                             tr("Отладочные части модулей следят за каждым кадром приложения и замедляют его."),
+                             self.plugin.get_setting("modules_debug", False), self.debug_changed)
 
         self.section(self.body, tr("Экспериментальные функции"))
-        if not devmode.FEATURES:
-            self.note(self.body, tr("Сейчас экспериментальных функций нет."))
+        self.note(self.body, tr("Что прятать, решает автор плеера в файле sculpt/dev_gates.py."))
+        for gate_id in dev_gates.GATES:
+            title = dev_gates.TITLES.get(gate_id, gate_id)
+            status = self.status(dev_gates.level(gate_id))
+            if dev_gates.by_module(gate_id):
+                status += " " + tr("Модуль пока не спрашивает плеер.")
+            self.item_row(self.body, tr(title), status)
         for feature_id in sorted(devmode.FEATURES):
             title, hint = devmode.FEATURES[feature_id]
             key = devmode.FEATURE_PREFIX + feature_id
@@ -70,6 +72,14 @@ class DevScreen(LookScreen):
                   + tr("Они включаются через adb: adb shell setprop log.tag.SculptProfile VERBOSE, "
                        "затем перезапуск плагина."))
 
+    @staticmethod
+    def status(value):
+        if value == dev_gates.ADVANCED:
+            return tr("Показывается только в расширенном режиме.")
+        if value == dev_gates.DEV:
+            return tr("Показывается только в режиме разработчика.")
+        return tr("Показывается всем.")
+
     def switch_item(self, title, hint, value, changed):
         switch = self.switch(bool(value), changed, title)
         self.item_row(self.body, title, hint, trailing=switch)
@@ -83,15 +93,6 @@ class DevScreen(LookScreen):
         except Exception as e:
             _log("devmode: %s failed: %r" % (getattr(action, "__name__", action), e))
             self.say(tr("Инструмент не сработал: %s") % e)
-
-    def dev_changed(self, on):
-        self.plugin.set_setting(devmode.DEV_MODE, bool(on))
-        self.say(tr("Режим разработчика включён") if on else tr("Режим разработчика выключен"), "info")
-        self.show()
-
-    def advanced_changed(self, on):
-        self.save("advanced_mode", bool(on))
-        self.say(tr("Расширенный режим включён") if on else tr("Расширенный режим выключен"), "info")
 
     def debug_changed(self, on):
         self.plugin.set_setting("modules_debug", bool(on))

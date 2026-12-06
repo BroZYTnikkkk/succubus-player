@@ -375,8 +375,8 @@ class SculptPlayerPlugin(BasePlugin):
                 wanted.append(dict(item_id=item_id, menu_type="MESSAGE_CONTEXT_MENU", text=text, icon=icon,
                                    condition=self.MUSIC_CONDITION,
                                    on_click=lambda context, a=action: self.message_action(context, a)))
-        from . import pill
-        if get("entry_pill", False):
+        from . import dev_gates, pill
+        if get("entry_pill", False) and dev_gates.shown(self, "entry_pill"):
             try:
                 self.pill_on = pill.register(self, lambda: run_on_ui_thread(self.open_from_menu))
                 self.update_pill()

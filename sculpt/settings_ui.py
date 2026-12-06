@@ -12,7 +12,7 @@ from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
-from . import devmode
+from . import dev_gates, devmode
 
 
 SPOTIFY_REPO = "com.exteragram.messenger.player.motion.SpotifyCanvasRepository"
@@ -124,20 +124,23 @@ class SettingsRoot(Screen):
                                   tr("Пилл в ряду exteraGram рядом с поиском: что играет сейчас, нажатие открывает плеер.")),
                                  ("entry_message", tr("Меню песни в чате"),
                                   tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
+            if not dev_gates.shown(self.plugin, key):
+                continue
             self.switch_row(player, title, hint, self.plugin.get_setting(key, key != "entry_pill"),
                             lambda on, k=key: self.entry_changed(k, on))
         self.section_title(player, tr("Пресет"))
         self.nav_row(player, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
         self.nav_row(player, ("msg_paste", "msg_download"), tr("Вставить пресет из буфера"),
                      lambda *_: self.guarded(self.paste_preset))
-        self.section_title(player, tr("Для разработчика"))
-        self.switch_row(player, tr("Режим разработчика"),
-                        tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
-                           "и инструменты для отладки."),
-                        devmode.is_on(self.plugin), self.dev_changed)
-        if devmode.is_on(self.plugin):
-            self.nav_row(player, ("msg_bots", "msg_settings"), tr("Инструменты разработчика"),
-                         lambda *_: self.guarded(self.open_dev))
+        # the developer section lives in its own box, so it is built again without rebuilding the root
+        self.dev_box = jclass("android.widget.LinearLayout")(owner.context)
+        self.dev_box.setOrientation(1)
+        player.addView(self.dev_box)
+        self.fill_dev()
+        self.dev_taps = (0, 0.0)
+        from .common import VERSION
+        self.nav_row(player, ("msg_info",), tr("Суккуб плеер %s") % VERSION,
+                     lambda *_: self.guarded(self.version_tapped))
 
         mornye = self.parts[1]
         self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
@@ -147,11 +150,54 @@ class SettingsRoot(Screen):
         self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
         self.show_part()
 
-    def dev_changed(self, on):
+    def fill_dev(self):
+        """The developer section of the Player part; built again whenever the mode changes on this screen."""
+        box = self.dev_box
+        box.removeAllViews()
+        on = devmode.is_on(self.plugin)
+        if not on and dev_gates.SECRET_ENTRY:
+            return
+        self.section_title(box, tr("Для разработчика"))
+        self.switch_row(box, tr("Режим разработчика"),
+                        tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
+                           "и инструменты для отладки."),
+                        on, self.dev_changed)
+        if on:
+            self.nav_row(box, ("msg_bots", "msg_settings"), tr("Инструменты разработчика"),
+                         lambda *_: self.guarded(self.open_dev))
+
+    def set_dev(self, on):
         self.plugin.set_setting(devmode.DEV_MODE, bool(on))
+        self.plugin.settings_changed()
         self.notice(tr("Режим разработчика включён") if on else tr("Режим разработчика выключен"))
+
+    def dev_changed(self, on):
+        self.set_dev(on)
+        # once the switch has moved: with SECRET_ENTRY the section and this switch go away when the mode is off
+        run_on_ui_thread(lambda: self.guarded(self.fill_dev), 250)
         if on:
             self.owner.open_dev()
+
+    def version_tapped(self):
+        """Seven quick taps on the version line turn developer mode on (dev_gates.SECRET_ENTRY)."""
+        if not dev_gates.SECRET_ENTRY:
+            return
+        if devmode.is_on(self.plugin):
+            self.notice(tr("Режим разработчика уже включён."))
+            return
+        import time
+        now = time.time()
+        count, last = self.dev_taps
+        count = count + 1 if now - last < dev_gates.TAP_GAP else 1
+        self.dev_taps = (count, now)
+        left = dev_gates.SECRET_TAPS - count
+        if left > 0:
+            if count >= 3:
+                self.notice(tr("Осталось нажатий: %d") % left)
+            return
+        self.dev_taps = (0, 0.0)
+        self.set_dev(True)
+        self.fill_dev()
 
     def open_dev(self):
         # the row stays until the root is built again, so it checks the switch itself
@@ -805,7 +851,7 @@ class SettingsView(MornyeView):
                 top.point_at(key)
             return
         opener = {"look": self.open_look, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
-                  "dock": self.open_dock}.get(screen)
+                  "dock": self.open_dock, "dev": self.open_dev}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return

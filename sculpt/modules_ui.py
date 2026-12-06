@@ -89,11 +89,13 @@ class ModulesScreen(ExtScreen):
             row, _, _ = self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
                                       icons=("msg_plugins", "msg_bots"), trailing=switch)
             self.link_on_hold(row, "module." + module_id)  # a link to it, for someone else to install it
-        debug = self.switch(self.host.debug_on(), self.debug_changed, tr("Отладочные аддоны"))
-        self.item_row(self.body, tr("Отладочные аддоны"),
-                      tr("Аддоны, которые помогают авторам модулей искать ошибки (например LFy Diagnostics). Они "
-                         "следят за каждым кадром приложения и замедляют его, поэтому выключены. Включаются со "
-                         "следующего запуска модулей."), trailing=debug)
+        from . import dev_gates
+        if dev_gates.shown(self.plugin, "modules_debug"):
+            debug = self.switch(self.host.debug_on(), self.debug_changed, tr("Отладочные аддоны"))
+            self.item_row(self.body, tr("Отладочные аддоны"),
+                          tr("Аддоны, которые помогают авторам модулей искать ошибки (например LFy Diagnostics). Они "
+                             "следят за каждым кадром приложения и замедляют его, поэтому выключены. Включаются со "
+                             "следующего запуска модулей."), trailing=debug)
         self.section(self.body, tr("Каталог"))
         if self.reading:
             self.note(self.body, tr("Читаю каталог…"))

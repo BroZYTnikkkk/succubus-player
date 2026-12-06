@@ -1,8 +1,9 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 """Developer mode: one switch that opens unfinished features, extra settings and the tools for feedback.
 
-Unfinished code asks feature("id") before it runs; the feature appears in the developer screen once it is
-registered in FEATURES. Nothing here runs per frame.
+Which existing features hide behind it is decided in dev_gates.py. Future features without a setting of their own
+ask feature("id") before they run; they appear in the developer screen once registered in FEATURES.
+Nothing here runs per frame.
 """
 
 import os
@@ -150,7 +151,7 @@ def _client():
 
 def info_text(plugin):
     """Plain English facts for a bug report: versions, device and the switches that change behaviour."""
-    from . import profiler
+    from . import dev_gates, profiler
     build = jclass("android.os.Build")
     lines = [
         "Succubus Player %s" % VERSION,
@@ -163,6 +164,8 @@ def info_text(plugin):
     if profiler.enabled():
         flags.append("profiler")
     lines.append("Flags: %s" % (", ".join(flags) or "none"))
+    gated = ["%s=%s" % (i, dev_gates.level(i)) for i in sorted(dev_gates.GATES) if dev_gates.level(i)]
+    lines.append("Gates: %s" % (", ".join(gated) or "none"))
     host = plugin.modules
     if host is not None:
         try:

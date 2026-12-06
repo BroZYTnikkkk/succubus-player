@@ -113,6 +113,21 @@ class Api:
     def player(self):
         return self.host.plugin.player
 
+    def shown(self, gate_id):
+        """Whether the player shows a feature now (sculpt/dev_gates.py); unknown ids are shown.
+
+        Modules call it through getattr(api, "shown", None): an older player has no such method."""
+        from .. import dev_gates
+        return dev_gates.shown(self.plugin, gate_id)
+
+    def dev_mode(self):
+        from .. import devmode
+        return devmode.is_on(self.plugin)
+
+    def advanced_mode(self):
+        from ..common import advanced
+        return advanced(self.plugin)
+
     def log(self, text):
         self.host.log("%s: %s" % (self.id, text))
 
@@ -234,7 +249,9 @@ class ModuleHost:
         return any(hint in os.path.basename(name).lower() for hint in DEBUG_HINTS)
 
     def debug_on(self):
-        return bool(self.plugin.get_setting("modules_debug", False))
+        # a hidden switch also stops the debug parts; its saved value stays for when it is shown again
+        from .. import dev_gates
+        return dev_gates.shown(self.plugin, "modules_debug") and bool(self.plugin.get_setting("modules_debug", False))
 
     def load_all(self):
         for manifest in self.installed():

@@ -17,7 +17,7 @@ MAX_CODE = 64 * 1024
 # the phone's own state, not a choice of look
 OWN_KEYS = {
     "adopted_from", "settings_tab", "search_history", "mornye_imported", "permission_asked", "modules_enabled",
-    "modules_debug", "advanced_mode", "download_direct",
+    "modules_debug", "advanced_mode", "download_direct", "dev_mode", "update_prerelease",
 }
 OWN_PREFIXES = ("link_", "sort_", "mod_")
 # anything that may be a secret or point somewhere
