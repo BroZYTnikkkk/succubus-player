@@ -388,8 +388,10 @@ class Visualizer:
         if offset != 0.0:
             canvas.restore()
         # the cover redraws only itself while it slides: the layer under it is asked for each frame here
-        if playing or self.moving or offset != 0.0 or 0.941 < scale < 0.999:
+        if offset != 0.0 or 0.941 < scale < 0.999:
             lay.postInvalidateOnAnimation()
+        elif playing or self.moving:
+            lay.postInvalidateDelayed(10)  # the bars change 40 times a second: 60 fps is plenty (Bars.BARS_FRAME_MS)
 
     def measure(self, started):
         """Reads where the bars go and lays them out again when it is time; () when there is nothing to draw."""

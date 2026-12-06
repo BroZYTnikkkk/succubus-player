@@ -292,6 +292,8 @@ class DrawHook(_Hook):
             player = self.plugin.player_for(param.thisObject)
             if mark:
                 mark("draw.player_for")
+            if player is not None and getattr(player, "viewer_open", False):
+                return  # LyricFy's full-screen viewer stands over the player: nothing here shows, nothing is asked
             if player is not None and player.visualizer is not None:
                 canvas = param.args[0]
                 visualizer = player.visualizer

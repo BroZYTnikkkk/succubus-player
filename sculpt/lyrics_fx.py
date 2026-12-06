@@ -5,6 +5,7 @@ into a blurred backdrop behind them. The work done every frame is in the DEX (sc
 decided when something changed."""
 
 import threading
+import time
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
@@ -55,6 +56,8 @@ class LyricsEffects:
 
     def position(self, view):
         """After every LyricsView.setPosition: the blur moves only when the current line or the scrolling changed."""
+        if getattr(self.player, "viewer_open", False):
+            return  # LyricFy's full-screen viewer covers the player: its lines are not seen
         pane = self.pane()
         lyrics = self.fields.get(view, "lyrics")
         if pane is not None:
@@ -231,7 +234,12 @@ class LyricsEffects:
 
     # -- the backdrop
 
-    def refresh_backdrop(self):
+    def refresh_backdrop(self, force=False):
+        # read four times a second, not on every frame: four calls into Java each time
+        now = time.monotonic()
+        if not force and self.backdrop is not None and now - getattr(self, "backdrop_checked", 0.0) < 0.25:
+            return
+        self.backdrop_checked = now
         cover = self.player.coverView
         message = cover.getMessageObject()
         bitmap = cover.getImageReceiver().getBitmap()

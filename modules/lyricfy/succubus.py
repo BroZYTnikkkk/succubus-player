@@ -140,17 +140,22 @@ class Pane:
         return found
 
     def __getattr__(self, name):
+        """Made once per name and kept: showing() is asked on every frame of the lyrics, and the import here went
+        through Python's import machinery, a look at the disk, each time."""
         if name not in self.SIGNATURES:
             raise AttributeError(name)
         from java.lang import Float, Integer
+        signature = self.SIGNATURES[name]
+        method = self.method(name)
 
         def call(*args):
             boxed = []
-            for type_name, value in zip(self.SIGNATURES[name], args):
+            for type_name, value in zip(signature, args):
                 boxed.append(Float(float(value)) if type_name == "float" else
                              Integer(int(value)) if type_name == "int" else value)
-            return self.method(name).invoke(None, *boxed)
+            return method.invoke(None, *boxed)
 
+        self.__dict__[name] = call
         return call
 
 
@@ -712,7 +717,30 @@ def open_viewer(api, lyricfy):
     _state["viewer"]["close"] = _close_button(root, dialog, utils)
     lyricfy.bar.put(root, WHITE, 44)
     dialog.setContentView(root)
+    _sleep_player(player, view, dialog)
     dialog.show()
+
+
+def _sleep_player(player, view, dialog):
+    """The player under the viewer stops drawing: its lyrics screen and its layer (the bars, the backdrop, every
+    plugin's draw hook) went on at the screen's full rate behind the viewer, which covers all of it. They wake when
+    the viewer closes."""
+    from java import dynamic_proxy, jclass
+    was = int(view.getVisibility())
+    view.setVisibility(4)  # INVISIBLE: the pane under it is not drawn, and its frames stop asking for more
+    player.viewer_open = True
+
+    class Wake(dynamic_proxy(jclass("android.content.DialogInterface$OnDismissListener"))):
+        def onDismiss(self, dialog_interface):
+            try:
+                player.viewer_open = False
+                if int(view.getVisibility()) == 4:
+                    view.setVisibility(was)
+                player.layout.invalidate()
+            except Exception:
+                pass
+
+    dialog.setOnDismissListener(Wake())
 
 
 def _close_button(root, dialog, utils):
@@ -759,7 +787,9 @@ def _viewer_cover(effects):
     if viewer is None or effects is None:
         return
     try:
-        effects.refresh_backdrop()
+        effects.refresh_backdrop(force=True)
+    except TypeError:
+        effects.refresh_backdrop()  # a player from before the throttle
     except Exception:
         pass
     bitmap = getattr(effects, "backdrop", None)

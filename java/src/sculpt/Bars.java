@@ -62,6 +62,7 @@ public final class Bars {
     }
     public static final int BUILD = 4;  // time to lay the bars out again (Python reads the bands and calls build)
     private static final long BUILD_MS = 24;
+    private static final long BARS_FRAME_MS = 10;  // from one frame: the next vsync after it, 60 fps on 120 Hz
     private static final HashMap<String, Field> FIELDS = new HashMap<>();
     private static final HashMap<String, Method> METHODS = new HashMap<>();
     private static Method paused;
@@ -328,8 +329,12 @@ public final class Bars {
                 canvas.restore();
             }
             // the cover redraws only itself while it slides: the layer under it is asked for each frame here
-            if (!isPaused() || moving || offset != 0f || (scale > 0.941f && scale < 0.999f)) {
+            if (offset != 0f || (scale > 0.941f && scale < 0.999f)) {
                 ((View) layout).postInvalidateOnAnimation();
+            } else if (!isPaused() || moving) {
+                // the bars are laid out 40 times a second: a 120 Hz screen redrew the whole player, and every
+                // plugin's draw hook on it, three times per layout for nothing
+                ((View) layout).postInvalidateDelayed(BARS_FRAME_MS);
             }
             return flags;
         } catch (Throwable error) {
