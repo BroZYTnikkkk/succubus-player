@@ -432,7 +432,8 @@ class LookScreen(ExtScreen):
 
     def toggle(self, key, title, hint):
         switch = self.switch(self.plugin.get_setting(key, True), lambda on: self.save(key, on), title)
-        self.item_row(self.body, title, hint, trailing=switch)
+        row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
+        self.linked(row, key)
 
     def choice(self, key, title, labels, default):
         value = int(self.plugin.get_setting(key, default))
@@ -440,6 +441,23 @@ class LookScreen(ExtScreen):
         row, _, _ = self.item_row(self.body, title, current, None)
         row.setBackground(self.owner.selector(0))
         self.click(row, self.menu, row, key, labels, value)
+        self.linked(row, key)
+
+    LINK = "look"  # the screen's part of a setting's link (SettingsView.open_link)
+
+    def linked(self, row, key):
+        rows = getattr(self, "link_rows", None)
+        if rows is None:
+            rows = self.link_rows = {}
+        rows[key] = row
+        self.link_on_hold(row, "%s.%s" % (self.LINK, key))
+
+    def highlight(self, key):
+        row = getattr(self, "link_rows", {}).get(key)
+        if row is None:
+            self.say(tr("Такой настройки здесь нет."))
+            return
+        self.flash(row)
 
     def menu(self, row, key, labels, value):
         owner = self.owner
@@ -466,6 +484,8 @@ class LookScreen(ExtScreen):
 
 class LyricsScreen(LookScreen):
     """The lyrics: looking them up, how the line fills, where they stand, where the bars go meanwhile."""
+
+    LINK = "lyrics"
 
     def __init__(self, owner):
         ExtScreen.__init__(self, owner, tr("Текст песни"))
@@ -559,6 +579,8 @@ class ModulePage:
 class MiniScreen(LookScreen):
     """The mini player over the other tabs: on or off, and its visualizer."""
 
+    LINK = "mini"
+
     def __init__(self, owner):
         ExtScreen.__init__(self, owner, tr("Мини-плеер"))
         self.plugin = owner.plugin
@@ -596,6 +618,8 @@ class MiniScreen(LookScreen):
 
 class DockScreen(LookScreen):
     """The player's bottom panel: which tabs it shows and in what order (setting dock_tabs)."""
+
+    LINK = "dock"
 
     def __init__(self, owner):
         ExtScreen.__init__(self, owner, tr("Вкладки плеера"))
@@ -686,6 +710,24 @@ class SettingsView(MornyeView):
 
     def open_dock(self):
         self.push(DockScreen(self))
+
+    def open_link(self, screen, key):
+        """A link to a setting (look.canvas_pause) or a module (module.lyricfy): its screen, the row lit."""
+        self.to_root()
+        if screen == "module":
+            self.open_modules()
+            top = self.stack[-1] if self.stack else None
+            if top is not None and hasattr(top, "point_at"):
+                top.point_at(key)
+            return
+        opener = {"look": self.open_look, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
+                  "dock": self.open_dock}.get(screen)
+        if opener is None:
+            self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
+            return
+        opener()
+        top = self.stack[-1]
+        run_on_ui_thread(lambda: top.highlight(key), 380)  # after the screen slid in and laid out its rows
 
     def open_modules(self):
         if self.plugin.modules is None:

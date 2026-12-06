@@ -2,6 +2,8 @@
 
 """Settings -> Modules: what is installed (on/off, update, remove) and what the catalog on GitHub offers."""
 
+from android_utils import run_on_ui_thread
+
 from .i18n import tr
 from .ext_ui import ExtScreen
 
@@ -12,6 +14,7 @@ class ModulesScreen(ExtScreen):
         self.plugin = owner.plugin
         self.host = owner.plugin.modules
         self.catalog = None  # entries of index.json once read
+        self.wanted = None  # a module a link pointed at that is not installed: its catalog row is lit when it shows
         self.reading = False
         self.failed = None
         self.listener = lambda: self.alive and self.show()
@@ -83,8 +86,9 @@ class ModulesScreen(ExtScreen):
             switch = self.switch(self.host.enabled(module_id), lambda on, m=module_id: self.host.set_enabled(m, on),
                                  manifest.get("name") or module_id)
             title = "%s %s" % (manifest.get("name") or module_id, manifest.get("version") or "")
-            self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
-                          icons=("msg_plugins", "msg_bots"), trailing=switch)
+            row, _, _ = self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
+                                      icons=("msg_plugins", "msg_bots"), trailing=switch)
+            self.link_on_hold(row, "module." + module_id)  # a link to it, for someone else to install it
         debug = self.switch(self.host.debug_on(), self.debug_changed, tr("Отладочные аддоны"))
         self.item_row(self.body, tr("Отладочные аддоны"),
                       tr("Аддоны, которые помогают авторам модулей искать ошибки (например LFy Diagnostics). Они "
@@ -100,9 +104,13 @@ class ModulesScreen(ExtScreen):
             if not fresh:
                 self.note(self.body, tr("Всё из каталога уже стоит."))
             for entry in fresh:
-                self.item_row(self.body, "%s %s" % (entry.get("name") or entry["id"], entry.get("version") or ""),
-                              entry.get("description") or "", lambda e=entry: self.install(e),
-                              icons=("msg_download", "menu_download_round"))
+                row, _, _ = self.item_row(self.body, "%s %s" % (entry.get("name") or entry["id"], entry.get("version") or ""),
+                                          entry.get("description") or "", lambda e=entry: self.install(e),
+                                          icons=("msg_download", "menu_download_round"))
+                self.link_on_hold(row, "module." + entry["id"])
+                if entry["id"] == self.wanted:
+                    self.wanted = None
+                    run_on_ui_thread(lambda r=row: self.flash(r), 300)
         self.item_row(self.body, tr("Обновить каталог"), None, self.refresh, icons=("msg_retry", "msg_reset"))
 
     def debug_changed(self, on):
@@ -117,6 +125,16 @@ class ModulesScreen(ExtScreen):
 
     def open_module(self, module_id):
         self.owner.push(ModuleScreen(self.owner, module_id, self))
+
+    def point_at(self, module_id):
+        """A module's link: its own screen when it is installed, else its row in the catalog, lit once read."""
+        if any(m["id"] == module_id for m in self.host.installed()):
+            self.open_module(module_id)
+            return
+        self.wanted = module_id
+        self.say(tr("Модуль «%s» не установлен: он в каталоге ниже, нажатие ставит его.") % module_id)
+        if self.catalog is not None:
+            self.show()
 
     def update_for(self, module_id):
         """The catalog's newer version of the module, once the catalog is read; else None."""

@@ -769,6 +769,28 @@ class PlayHook(_Hook):
             self.fail(e)
 
 
+class SettingLinkHook(_Hook):
+    """PluginsController.openPluginSettings(pluginId, alias): exteraGram opens a t.me/exteraSettings?p=..&s=.. link
+    here. A link to this plugin (ext_ui.setting_link) opens the player on that setting instead of the SDK page."""
+
+    def before_hooked_method(self, param):
+        try:
+            args = param.args
+            if len(args) != 2 or args[1] is None:
+                return
+            from .common import PLUGIN_ID
+            if str(args[0]) != PLUGIN_ID:
+                return
+            alias = str(args[1])
+            if "." not in alias:
+                return  # not one of ours: the SDK page handles it
+            param.setResult(None)
+            from android_utils import run_on_ui_thread
+            run_on_ui_thread(lambda: self.plugin.open_setting_link(alias))
+        except Exception as e:
+            self.fail(e)
+
+
 class PauseHook(_Hook):
     """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause)."""
 

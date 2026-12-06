@@ -133,6 +133,61 @@ class ExtScreen(Screen):
     def say(self, text, animation="info"):
         self.owner.plugin.bulletin(self.owner.player.sheet, animation, text)
 
+    # -- links to a setting or a module, as exteraGram's own settings have them
+
+    def link_on_hold(self, row, alias):
+        """A long press on row offers its link: exteraGram's kind (t.me/exteraSettings), which opens it here."""
+        self.long_click(row, lambda view: self.link_menu(view, setting_link(alias)))
+
+    def link_menu(self, anchor, link):
+        owner = self.owner
+        menu = owner.make_menu(anchor, False)
+        later = owner.player.start_menu()
+        menu.add(owner.resource("msg_copy") or 0, tr("Копировать ссылку"),
+                 later(lambda: (menu.dismiss(), self.copy_link(link))))
+        menu.add(owner.resource("msg_share") or 0, tr("Поделиться ссылкой"),
+                 later(lambda: (menu.dismiss(), self.share_link(link))))
+        owner.player.show_menu(menu)
+        return True
+
+    def copy_link(self, link):
+        jclass("org.telegram.messenger.AndroidUtilities").addToClipboard(link)
+        self.say(tr("Ссылка скопирована."))
+
+    def share_link(self, link):
+        alert = jclass("org.telegram.ui.Components.ShareAlert").createShareAlert(self.owner.context, None, link, False,
+                                                                                link, False)
+        alert.show()
+
+    def flash(self, row):
+        """The row a link points at: scrolled into view and lit for a moment."""
+        from java import cast
+        from .common import _java_class
+        View = jclass("android.view.View")
+        scroll_class = _java_class("android.widget.ScrollView")
+        view, y = row, 0
+        for _ in range(12):
+            y += view.getTop()
+            parent = view.getParent()
+            if parent is None:
+                break
+            if scroll_class.isInstance(parent):
+                cast(jclass("android.widget.ScrollView"), parent).smoothScrollTo(0, max(0, y - _dp(96)))
+                break
+            view = cast(View, parent)
+        before = row.getBackground()
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        row.setBackground(jclass("android.graphics.drawable.ColorDrawable")(
+            ColorUtils.setAlphaComponent(self.owner.color("accent"), 60)))
+
+        def back():
+            try:
+                row.setBackground(before)
+            except Exception:
+                pass
+
+        run_on_ui_thread(back, 1600)
+
     # -- building blocks
 
     def note(self, container, text, role="textSecondary", size=14, top=8):
@@ -721,6 +776,13 @@ class _Flip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
         view.setChecked(on, True)
         if self.action is not None:
             self.action(on)
+
+
+def setting_link(alias):
+    """t.me/exteraSettings?p=<plugin>&s=<alias>: exteraGram hands such a link to PluginsController.openPluginSettings,
+    which the plugin answers itself (SettingLinkHook -> plugin.open_setting_link)."""
+    from .common import PLUGIN_ID
+    return "https://t.me/exteraSettings?p=%s&s=%s" % (PLUGIN_ID, alias)
 
 
 def make_switch(owner, checked, changed, description):
