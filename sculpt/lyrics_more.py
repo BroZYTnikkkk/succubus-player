@@ -78,6 +78,9 @@ class Upgrade:
         self.missing = None
         self.tried = None  # keys LyricFy has looked for, oldest first
         self.unsure = set()  # keys whose cached client finds wait for LyricFy's look
+        # keys LyricFy asked to show again (the listener's choice, a late upgrade): the client's copy, however well
+        # timed, is passed over once, and LyricFy's text is the answer of the next request
+        self.forced = set()
         self.broken = False
         self.pending = None  # (thread, Lyrics): LyricFy's plain text, waiting for the client's search
 
@@ -187,6 +190,7 @@ class Upgrade:
                     return
                 key = self.key_of(query)
                 self.unsure.add(key)  # the client's disk copy is passed over once (after_read_disk)
+                self.forced.add(key)  # whatever its timing: it once kept the client from asking LyricFy at all
                 self.missing.remove(key)
                 self.memory.remove(key)
                 player = self.plugin.player
@@ -206,7 +210,10 @@ class Upgrade:
     def after_read_disk(self, param):
         """After LyricsRepository.readDisk(key): what the client saved for a song LyricFy has not looked for counts
         only if it is timed by words."""
-        if self.unsure and param.args and str(param.args[0]) in self.unsure and rank(param.getResult()) < 3:
+        if not param.args:
+            return
+        key = str(param.args[0])
+        if key in self.forced or (key in self.unsure and rank(param.getResult()) < 3):
             param.setResult(None)
 
     def convert(self, found):
@@ -237,6 +244,9 @@ class Upgrade:
             return
         title = str(query.title() or "")
         artist = str(query.artist() or "")
+        key = self.key_of(query)
+        forced = key in self.forced
+        self.forced.discard(key)
         started = time.monotonic()
         box = {}
         done = threading.Event()
@@ -262,8 +272,9 @@ class Upgrade:
         took = time.monotonic() - started
         _log("lyricfy first: %s - %s: %s, rank %d in %.1f s" % (artist, title, "found" if found else "nothing",
                                                                   rank(lyrics), took))
-        self.looked(self.key_of(query))
-        if rank(lyrics) >= 2:
+        self.looked(key)
+        if rank(lyrics) >= 2 or (forced and lyrics is not None):
+            # a text LyricFy was asked to show (the listener's pick) stands even if the client's search does better
             param.setResult(self.make.newInstance(lyrics, JBoolean(False), JBoolean(True)))
         elif lyrics is not None:
             self.pending = (threading.get_ident(), lyrics)
