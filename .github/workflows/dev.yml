@@ -1,0 +1,47 @@
+# The Dev update channel (sculpt/updater.py): every push to main is built into the rolling pre-release "dev".
+# Its version is the one in metainfo.yml plus .dev<run number>, written into its notes as "version: ...".
+name: Dev build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "modules/**", "reference/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dev-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Stamp the dev version
+        run: |
+          base=$(sed -n 's/^version: "\(.*\)"/\1/p' metainfo.yml)
+          ver="${base}.dev${GITHUB_RUN_NUMBER}"
+          sed -i "s/^version: \".*\"/version: \"${ver}\"/" metainfo.yml
+          sed -i "s/^VERSION = \".*\"/VERSION = \"${ver}\"/" sculpt/common.py
+          grep -q "\"${ver}\"" metainfo.yml && grep -q "\"${ver}\"" sculpt/common.py
+          echo "VER=${ver}" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: python build.py
+
+      - name: Publish the dev pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'version: %s\ncommit: %s\n\n%s\n' "$VER" "$GITHUB_SHA" "$(git log -1 --format=%s)" > notes.txt
+          gh release delete dev --cleanup-tag --yes || true
+          gh release create dev succubus_player.elyx --prerelease --target "$GITHUB_SHA" \
+            --title "Dev $VER" --notes-file notes.txt

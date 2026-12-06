@@ -1,0 +1,66 @@
+"""Publishes the version in metainfo.yml as a GitHub release, the one the player's updater offers (sculpt/updater.py).
+
+    python release.py            check, build, then create release v<version> with succubus_player.elyx
+    python release.py --dry-run  only check and print the notes
+
+A version with a dash (0.68.0-beta.1) becomes a pre-release: the Beta channel. The notes are its section of
+CHANGELOG.md. Dev builds are not made here: GitHub Actions builds every push to main (.github/workflows/dev.yml).
+Needs the GitHub CLI (gh), signed in with write access to the repository.
+"""
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = "BroZYTnikkkk/succubus-player"
+
+
+def read(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def fail(text):
+    print("release: " + text)
+    sys.exit(1)
+
+
+def git(*args):
+    return subprocess.run(["git"] + list(args), cwd=HERE, capture_output=True, text=True).stdout.strip()
+
+
+def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # the notes are Russian; a Windows console is not UTF-8
+    dry = "--dry-run" in sys.argv
+    version = re.search(r'^version:\s*"([^"]+)"', read("metainfo.yml"), re.M).group(1)
+    code = re.search(r'^VERSION = "([^"]+)"', read("sculpt/common.py"), re.M).group(1)
+    if version != code:
+        fail("metainfo.yml says %s, sculpt/common.py says %s" % (version, code))
+    if ".dev" in version:
+        fail("%s is a dev version: dev builds come from GitHub Actions" % version)
+    section = re.search(r"^## %s[ \t]*\n(.*?)(?=^## |\Z)" % re.escape(version), read("CHANGELOG.md"), re.M | re.S)
+    if section is None or not section.group(1).strip():
+        fail("CHANGELOG.md has no section for %s" % version)
+    notes = section.group(1).strip()
+    prerelease = "-" in version
+    print("version %s (%s)\n\n%s\n" % (version, "pre-release, Beta channel" if prerelease else "release", notes))
+    if dry:
+        return
+    if git("status", "--porcelain", "--untracked-files=no"):
+        fail("commit everything first: the release is made from the pushed commit")
+    git("fetch", "-q")
+    head = git("rev-parse", "HEAD")
+    if head != git("rev-parse", "@{u}"):
+        fail("push first: the release points at a commit on GitHub")
+    subprocess.run([sys.executable, os.path.join(HERE, "build.py")], check=True)
+    command = ["gh", "release", "create", "v" + version, os.path.join(HERE, "succubus_player.elyx"), "-R", REPO,
+               "--target", head, "--title", "Succubus Player " + version, "--notes", notes]
+    if prerelease:
+        command.append("--prerelease")
+    subprocess.run(command, check=True)
+
+
+if __name__ == "__main__":
+    main()

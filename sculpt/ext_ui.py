@@ -36,6 +36,19 @@ class ButtonClick(dynamic_proxy(jclass("org.telegram.ui.ActionBar.AlertDialog$On
             action()
 
 
+class ItemClick(dynamic_proxy(jclass("android.content.DialogInterface$OnClickListener"))):
+    """A list dialog's row: action(index)."""
+
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onClick(self, dialog, which):
+        action, self.action = self.action, None
+        if action is not None:
+            action(int(which))
+
+
 class ExtScreen(Screen):
     """A header over a scrolling column; a part of the column is rebuilt from data loaded off the UI thread."""
 

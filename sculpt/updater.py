@@ -1,0 +1,312 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Updates from the GitHub repository's releases, in three channels:
+
+- stable: releases (tag v0.67.0);
+- beta: pre-releases (tag v0.67.0-beta.1), and the stable ones when newer;
+- dev: the rolling pre-release "dev", built by GitHub Actions from every push to main (.github/workflows/dev.yml),
+  offered only in developer mode, and the beta and stable ones when newer.
+
+The plugin never installs itself: it downloads the release's succubus_player.elyx and opens the client's own install
+sheet for it (PluginsController.showInstallDialog), the one a tap on a plugin file in a chat opens, with its Update
+button. The release's notes are "What's new": shown before the update, and once more after it.
+"""
+
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.request
+
+from java import jclass
+
+from . import devmode
+from .common import VERSION, _ctx, _log, on_ui, run_on_work
+from .i18n import tr
+
+REPO = "BroZYTnikkkk/succubus-player"
+RELEASES_URL = "https://api.github.com/repos/%s/releases?per_page=30" % REPO
+PAGE_URL = "https://github.com/%s/releases" % REPO
+ASSET = "succubus_player.elyx"
+DEV_TAG = "dev"
+MAX_SIZE = 32 * 1024 * 1024
+CHECK_EVERY = 12 * 3600  # seconds between the checks at start
+
+STABLE, BETA, DEV = 0, 1, 2
+CHANNELS = (tr("Стабильный"), tr("Бета"), "Dev")
+CHANNEL_HINTS = (tr("Только выпуски."), tr("Выпуски и предварительные версии: новое раньше, но бывают ошибки."),
+                 tr("Сборка каждого изменения в репозитории, для разработчиков."))
+
+_state = {"busy": False, "offered": None}
+
+
+# -- versions
+
+def version_key(text):
+    """0.67.0 < 0.67.0.dev3 (a dev build after it); 0.67.0-beta.1 < 0.67.0-beta.1.dev2 < 0.67.0-beta.2 < 0.67.0."""
+    text = str(text or "").strip().lstrip("vV")
+    dev = 0
+    match = re.search(r"[.+-]?dev\.?(\d+)$", text)
+    if match:
+        dev = int(match.group(1))
+        text = text[:match.start()]
+    pre_rank, pre_n = 1, 0  # a release ranks above its pre-releases
+    match = re.search(r"-(alpha|beta|rc)\.?(\d*)$", text)
+    if match:
+        pre_rank = {"alpha": -2, "beta": -1, "rc": 0}[match.group(1)]
+        pre_n = int(match.group(2) or 0)
+        text = text[:match.start()]
+    numbers = [int(part) if part.isdigit() else 0 for part in text.split(".")[:3]]
+    numbers += [0] * (3 - len(numbers))
+    return tuple(numbers) + (pre_rank, pre_n, dev)
+
+
+def newer(a, b):
+    return version_key(a) > version_key(b)
+
+
+def channel(plugin):
+    try:
+        value = int(plugin.get_setting("update_channel", STABLE))
+    except (TypeError, ValueError):
+        value = STABLE
+    if value == DEV and not devmode.is_on(plugin):
+        return BETA  # developer mode switched off: the nearest channel that is still offered
+    return value if value in (STABLE, BETA, DEV) else STABLE
+
+
+def channels_offered(plugin):
+    return (STABLE, BETA, DEV) if devmode.is_on(plugin) else (STABLE, BETA)
+
+
+# -- GitHub
+
+def _get(url, limit, accept="application/vnd.github+json"):
+    request = urllib.request.Request(url, headers={"User-Agent": "SuccubusPlayer/" + VERSION, "Accept": accept})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("too large")
+    return data
+
+
+def release_version(release):
+    """A release's plugin version: its tag (v0.67.0), or for the dev build the line "version: ..." in its notes."""
+    if release.get("tag_name") == DEV_TAG:
+        match = re.search(r"^version:\s*(\S+)", release.get("body") or "", re.M)
+        return match.group(1) if match else None
+    tag = str(release.get("tag_name") or "")
+    return tag[1:] if re.match(r"^v\d", tag) else None
+
+
+def in_channel(release, chosen):
+    if release.get("draft"):
+        return False
+    tag = release.get("tag_name")
+    if tag == DEV_TAG:
+        return chosen == DEV
+    if not release.get("prerelease"):
+        return True
+    return chosen in (BETA, DEV)
+
+
+def best(releases, chosen):
+    """The newest release of the channel that has the plugin's file, as {version, notes, url, size, digest, page}."""
+    found = None
+    for release in releases:
+        if not in_channel(release, chosen):
+            continue
+        version = release_version(release)
+        asset = next((a for a in release.get("assets") or () if a.get("name") == ASSET), None)
+        if version is None or asset is None:
+            continue
+        if found is None or newer(version, found["version"]):
+            found = {"version": version, "notes": notes_of(release), "url": asset.get("browser_download_url"),
+                     "size": int(asset.get("size") or 0), "digest": str(asset.get("digest") or ""),
+                     "page": release.get("html_url") or PAGE_URL, "dev": release.get("tag_name") == DEV_TAG}
+    return found
+
+
+def notes_of(release):
+    """The release's notes as plain text: no Markdown marks, bullets as dots, the dev build's service lines out."""
+    lines = []
+    for line in (release.get("body") or "").replace("\r\n", "\n").split("\n"):
+        if re.match(r"^(version|commit):", line):
+            continue
+        line = re.sub(r"^#+\s*", "", line)
+        line = re.sub(r"^\s*[-*]\s+", "• ", line)
+        line = line.replace("**", "").replace("`", "")
+        lines.append(line.rstrip())
+    return "\n".join(lines).strip()
+
+
+def fetch(plugin):
+    """On a background thread: the newest update of the chosen channel, or None when this one is the newest."""
+    releases = json.loads(_get(RELEASES_URL, 4 * 1024 * 1024).decode("utf-8"))
+    found = best(releases, channel(plugin))
+    plugin.set_setting("update_checked_at", int(time.time()))
+    if found is None or not newer(found["version"], VERSION):
+        return None
+    return found
+
+
+def download(update):
+    """On a background thread: the release's file in the cache, its size and SHA-256 checked."""
+    data = _get(update["url"], MAX_SIZE, accept="application/octet-stream")
+    if update["size"] and len(data) != update["size"]:
+        raise ValueError(tr("файл скачался не целиком"))
+    digest = update["digest"]
+    if digest.startswith("sha256:") and hashlib.sha256(data).hexdigest() != digest[7:].lower():
+        raise ValueError(tr("контрольная сумма не совпала"))
+    folder = os.path.join(str(_ctx().getCacheDir().getAbsolutePath()), "succubus_update")
+    os.makedirs(folder, exist_ok=True)
+    for name in os.listdir(folder):
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+    path = os.path.join(folder, "succubus_player-%s.elyx" % re.sub(r"[^0-9A-Za-z.\-]", "_", update["version"]))
+    with open(path, "wb") as out:
+        out.write(data)
+    return path
+
+
+# -- what the user sees
+
+def _fragment():
+    return jclass("org.telegram.ui.LaunchActivity").getLastFragment()
+
+
+def _context():
+    fragment = _fragment()
+    activity = fragment.getParentActivity() if fragment is not None else None
+    return activity if activity is not None else jclass("org.telegram.ui.LaunchActivity").instance
+
+
+def say(text, button=None, action=None):
+    """A message at the bottom of the screen; with a button when there is something to do."""
+    try:
+        fragment = _fragment()
+        context = _ctx()
+        animation = context.getResources().getIdentifier("msg_download" if action else "info", "raw",
+                                                         context.getPackageName())
+        factory = jclass("org.telegram.ui.Components.BulletinFactory").of(fragment)
+        if action is not None:
+            from .library_ui import Run
+            factory.createSimpleBulletin(animation, text, button, Run(action)).setDuration(6000).show()
+        else:
+            factory.createSimpleBulletin(animation, text).show()
+    except Exception as e:
+        _log("update bulletin: %s" % e)
+        from ui.bulletin import BulletinHelper
+        BulletinHelper.show_info(text)
+
+
+def check(plugin, manual=False):
+    """Asks GitHub; a found update is offered (a dialog when asked for, a message with a button at start)."""
+    if _state["busy"]:
+        return
+    _state["busy"] = True
+    if manual:
+        say(tr("Проверяю обновления…"))
+
+    def job():
+        try:
+            update = fetch(plugin)
+            error = None
+        except Exception as e:
+            update, error = None, e
+        _state["busy"] = False
+
+        def show():
+            if error is not None:
+                if manual:
+                    say(tr("Не удалось проверить обновления: %s") % error)
+                else:
+                    _log("update check: %s" % error)
+            elif update is None:
+                if manual:
+                    say(tr("У вас последняя версия: %s (%s).") % (VERSION, CHANNELS[channel(plugin)]))
+            elif manual:
+                offer(plugin, update)
+            elif _state["offered"] != update["version"]:
+                _state["offered"] = update["version"]
+                say(tr("Доступно обновление плеера: %s") % update["version"], tr("Подробнее"),
+                    lambda: offer(plugin, update))
+        on_ui(show)
+
+    run_on_work(job)
+
+
+def check_at_start(plugin):
+    if not plugin.get_setting("update_auto", True):
+        return
+    try:
+        last = int(plugin.get_setting("update_checked_at", 0))
+    except (TypeError, ValueError):
+        last = 0
+    if time.time() - last >= CHECK_EVERY:
+        check(plugin)
+
+
+def offer(plugin, update):
+    """The release's notes and the Update button."""
+    from .ext_ui import ButtonClick
+    builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(_context())
+    kind = tr("dev-сборка") if update["dev"] else (tr("бета") if "-" in update["version"] else "")
+    title = tr("Суккуб плеер %s") % update["version"] + (" · " + kind if kind else "")
+    builder.setTitle(title)
+    notes = update["notes"] or tr("Описания изменений нет.")
+    builder.setMessage(tr("Сейчас: %s\n\nЧто нового:\n%s") % (VERSION, notes))
+    builder.setPositiveButton(tr("Обновить"), ButtonClick(lambda: install(plugin, update)))
+    builder.setNegativeButton(tr("Позже"), ButtonClick(None))
+    builder.create().show()
+
+
+def install(plugin, update):
+    """Downloads the file, then opens the client's install sheet for it; the notes wait for the new version."""
+    say(tr("Скачиваю %s…") % update["version"])
+
+    def job():
+        try:
+            path = download(update)
+        except Exception as e:
+            on_ui(lambda: say(tr("Не удалось скачать обновление: %s") % e))
+            return
+        plugin.set_setting("update_notes", json.dumps({"version": update["version"], "notes": update["notes"]}))
+
+        def show():
+            try:
+                controller = jclass("com.exteragram.messenger.plugins.PluginsController").getInstance()
+                controller.showInstallDialog(_fragment(), path)
+            except Exception as e:
+                plugin.report("update install", e)
+        on_ui(show)
+
+    run_on_work(job)
+
+
+def whats_new(plugin):
+    """Once after an update through the player: the notes of the version that now runs."""
+    raw = plugin.get_setting("update_notes", "")
+    if not raw:
+        return
+    try:
+        saved = json.loads(raw)
+    except ValueError:
+        saved = {}
+    if saved.get("version") != VERSION:
+        if saved.get("version") and not newer(saved.get("version"), VERSION):
+            plugin.set_setting("update_notes", "")  # an older offer, passed by
+        return
+    plugin.set_setting("update_notes", "")
+
+    def show():
+        from .ext_ui import ButtonClick
+        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(_context())
+        builder.setTitle(tr("Что нового в %s") % VERSION)
+        builder.setMessage(saved.get("notes") or tr("Описания изменений нет."))
+        builder.setPositiveButton(tr("Понятно"), ButtonClick(None))
+        builder.create().show()
+    on_ui(show)

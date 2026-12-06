@@ -229,8 +229,18 @@ class SculptPlayerPlugin(BasePlugin):
             from . import music as music_module
             tags = music_module.mutagen
             _log("loaded %s, mutagen %s" % (VERSION, getattr(tags, "version_string", None) if tags else "missing"))
+            self.start_updates()
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось загрузиться"), e)
+
+    def start_updates(self):
+        """After an update through the player its notes; then, twice a day at most, a look for a newer release."""
+        try:
+            from . import updater
+            updater.whats_new(self)
+            updater.check_at_start(self)
+        except Exception as e:
+            self.report("updates", e)
 
     # -- modules (modules/host.py)
 

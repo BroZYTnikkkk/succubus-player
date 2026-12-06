@@ -130,6 +130,17 @@ class SettingsRoot(Screen):
         self.nav_row(player, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
         self.nav_row(player, ("msg_paste", "msg_download"), tr("Вставить пресет из буфера"),
                      lambda *_: self.guarded(self.paste_preset))
+        self.section_title(player, tr("Обновления"))
+        self.nav_row(player, ("msg_download", "msg_retry"), tr("Проверить обновления"),
+                     lambda *_: self.guarded(self.check_updates))
+        from . import updater
+        self.channel_count = self.nav_row(player, ("msg_channel", "msg_list"), tr("Канал обновлений"),
+                                          lambda *_: self.guarded(self.pick_channel))
+        self.show_channel()
+        self.switch_row(player, tr("Проверять при запуске"),
+                        tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
+                        bool(self.plugin.get_setting("update_auto", True)),
+                        lambda on: self.plugin.set_setting("update_auto", bool(on)))
         self.section_title(player, tr("Для разработчика"))
         self.switch_row(player, tr("Режим разработчика"),
                         tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
@@ -147,8 +158,42 @@ class SettingsRoot(Screen):
         self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
         self.show_part()
 
+    # -- updates (sculpt/updater.py)
+
+    def check_updates(self):
+        from . import updater
+        updater.check(self.plugin, manual=True)
+
+    def show_channel(self):
+        from . import updater
+        count = getattr(self, "channel_count", None)
+        if count is not None:
+            count.setText(updater.CHANNELS[updater.channel(self.plugin)])
+            count.setVisibility(0)
+
+    def pick_channel(self):
+        from . import updater
+        offered = updater.channels_offered(self.plugin)
+        current = updater.channel(self.plugin)
+        names = ["%s%s — %s" % ("✓ " if c == current else "", updater.CHANNELS[c], updater.CHANNEL_HINTS[c])
+                 for c in offered]
+
+        def chosen(which):
+            self.plugin.set_setting("update_channel", int(offered[which]))
+            self.show_channel()
+            self.notice(tr("Канал обновлений: %s") % updater.CHANNELS[offered[which]])
+            updater.check(self.plugin, manual=True)
+
+        from .ext_ui import ItemClick
+        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
+        builder.setTitle(tr("Канал обновлений"))
+        from java import jarray
+        builder.setItems(jarray(jclass("java.lang.CharSequence"))(names), ItemClick(chosen))
+        builder.create().show()
+
     def dev_changed(self, on):
         self.plugin.set_setting(devmode.DEV_MODE, bool(on))
+        self.show_channel()  # the Dev channel is offered only in developer mode
         self.notice(tr("Режим разработчика включён") if on else tr("Режим разработчика выключен"))
         if on:
             self.owner.open_dev()
