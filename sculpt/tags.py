@@ -69,6 +69,7 @@ if mutagen is not None:
     _register_keys()
 WRITE_REQUEST = 7301
 PICK_REQUEST = 7302
+FOLDER_REQUEST = 7303  # the system's folder picker (folder_ui.py)
 COVER_SIDE = 1200  # a picked picture is scaled down to about this many pixels on its long side
 _pending = {}  # request code -> action(result_code, intent), run when LaunchActivity gets that result
 
@@ -317,6 +318,29 @@ def listen(plugin):
         return True
     except Exception as e:
         _log("tags: result hook: %s" % e)
+        return False
+
+
+def pick_folder(plugin, action, start=None):
+    """The system's folder picker (the Files app); start: a document id to open at ("primary:Music/Mornye").
+    action(result_code, intent) gets the answer on the UI thread. False when it could not open."""
+    try:
+        activity = jclass("org.telegram.ui.LaunchActivity").instance
+        if activity is None or not listen(plugin):
+            return False
+        intent = jclass("android.content.Intent")("android.intent.action.OPEN_DOCUMENT_TREE")
+        if start:
+            try:
+                uri = jclass("android.provider.DocumentsContract").buildDocumentUri("com.android.externalstorage.documents", start)
+                intent.putExtra("android.provider.extra.INITIAL_URI", uri)
+            except Exception as e:
+                _log("tags: folder picker start: %s" % e)
+        _pending[FOLDER_REQUEST] = action
+        activity.startActivityForResult(intent, FOLDER_REQUEST)
+        return True
+    except Exception as e:
+        _pending.pop(FOLDER_REQUEST, None)
+        _log("tags: folder picker: %s: %s" % (type(e).__name__, e))
         return False
 
 

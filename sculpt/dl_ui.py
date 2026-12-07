@@ -1395,6 +1395,7 @@ class DownloadSettingsScreen(ExtScreen):
                              lambda on: plugin.set_setting("download_direct", bool(on)), tr("Качать сразу основным сервисом"))
         self.item_row(self.body, tr("Качать сразу основным сервисом"),
                       tr("Нажатие на песню в поиске скачивает её без вопроса «Скачать из»."), trailing=direct)
+        self.folder_setting()
         switch = self.switch(data["fallback"], lambda on: self.save("auto_fallback", on), tr("Запасные сервисы"))
         self.item_row(self.body, tr("Запасные сервисы"), tr("Если основной сервис не нашёл песню, пробовать следующие по порядку."), trailing=switch)
         if not full:
@@ -1413,6 +1414,53 @@ class DownloadSettingsScreen(ExtScreen):
             self.order(tr("Приоритет текстов"), "lyrics", data["lyrics"], name,
                        tr("У кого текст песни спрашивать первым. Если никто не нашёл, текст берётся из LRCLIB."))
         self.popularity_settings()
+
+    def folder_setting(self):
+        """Where downloaded songs go: Music/Mornye unless another folder was chosen."""
+        from .extensions import FOLDER_KEY, default_folder
+        from .folder_ui import FolderScreen, pretty
+        plugin = self.owner.plugin
+        chosen = str(plugin.get_setting(FOLDER_KEY, "") or "")
+        current = chosen or default_folder()
+
+        def picked(path):
+            plugin.set_setting(FOLDER_KEY, "" if path == default_folder() else path)
+            self.say(tr("Папка для новых песен: %s. Уже скачанные остаются на месте.") % pretty(path), "info")
+            self.refresh()
+
+        def browse():
+            self.owner.push(FolderScreen(self.owner, current, picked))
+
+        def answered(code, intent):
+            if not self.alive or code != -1 or intent is None or intent.getData() is None:
+                return
+            from .extensions import writable
+            from .folder_ui import tree_path
+            path = tree_path(intent.getData())
+            if path is None:
+                self.say(tr("Эту папку плеер не может открыть. Выбери её в списке папок плеера."), "info")
+                browse()
+                return
+            try:
+                writable(path)
+            except Exception:
+                self.say(tr("Android не даёт плееру писать в эту папку. Выбери папку внутри Music или Download."), "info")
+                return
+            picked(path)
+
+        def system_picker():
+            from . import tags
+            from .folder_ui import start_id
+            if not tags.pick_folder(plugin, lambda code, intent: self.guarded(answered, code, intent), start_id(current)):
+                browse()
+
+        self.item_row(self.body, tr("Папка для скачанного"), pretty(current) + ("" if chosen else tr(" (по умолчанию)")),
+                      system_picker)
+        self.item_row(self.body, tr("Выбрать в списке плеера"),
+                      tr("Если системное окно не даёт выбрать нужную папку (корень памяти, Download)."), browse)
+        if chosen:
+            self.item_row(self.body, tr("Вернуть папку по умолчанию"), pretty(default_folder()),
+                          lambda: picked(default_folder()))
 
     def popularity_settings(self):
         """Where the popularity of found authors and songs comes from, when the extension gives none."""

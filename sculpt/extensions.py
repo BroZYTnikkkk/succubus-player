@@ -145,16 +145,37 @@ class ScanDone(dynamic_proxy(jclass("android.media.MediaScannerConnection$OnScan
             action()
 
 
-def download_dir():
-    """Music/Mornye, the folder Mornye Player uses too; the app's own folder when that one cannot be written."""
+FOLDER_KEY = "download_folder"  # the folder chosen in the download settings (folder_ui.py); empty: DEFAULT_FOLDER
+
+
+def default_folder():
+    """Music/Mornye, the folder Mornye Player uses too."""
     Environment = jclass("android.os.Environment")
-    path = os.path.join(str(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getAbsolutePath()), "Mornye")
+    return os.path.join(str(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getAbsolutePath()), "Mornye")
+
+
+def writable(path):
+    """Raises when the player cannot put a song there."""
+    os.makedirs(path, exist_ok=True)
+    # without "all files" access Android lets an app make only media files in Music/: a probe without an audio
+    # extension would be refused there
+    probe = os.path.join(path, "sculpt-write-check.mp3")
+    open(probe, "w").close()
+    os.remove(probe)
+
+
+def download_dir(plugin=None):
+    """The chosen folder; else Music/Mornye; the app's own folder when neither can be written."""
+    chosen = str(plugin.get_setting(FOLDER_KEY, "") or "") if plugin is not None else ""
+    if chosen:
+        try:
+            writable(chosen)
+            return chosen
+        except Exception as e:
+            _log("download folder %s: %s" % (chosen, e))  # an SD card taken out, a folder deleted: the default one
+    path = default_folder()
     try:
-        os.makedirs(path, exist_ok=True)
-        # Android lets an app make only media files in Music/: a probe without an audio extension is refused there
-        probe = os.path.join(path, "sculpt-write-check.mp3")
-        open(probe, "w").close()
-        os.remove(probe)
+        writable(path)
         return path
     except Exception:
         fallback = os.path.join(str(_ctx().getExternalFilesDir(None).getAbsolutePath()), "Music")
@@ -209,7 +230,7 @@ class Extensions:
         with self.lock:
             if self.queue is None:
                 from .ext.downloads import DownloadQueue
-                self.queue = DownloadQueue(manager, download_dir, on_change=self.changed, on_done=self.done)
+                self.queue = DownloadQueue(manager, lambda: download_dir(self.plugin), on_change=self.changed, on_done=self.done)
             return self.queue
 
     def active_count(self):
