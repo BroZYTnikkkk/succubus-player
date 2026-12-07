@@ -12,6 +12,7 @@ Sources for the designs are listed in REDESIGN.md next to the plugin.
 from java import jclass
 from java.lang import Integer as JInteger
 
+from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
                      STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp)
@@ -24,9 +25,12 @@ BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, B
 BACKDROP_LABELS = ("По дизайну", "Свечение exteraGram", "Размытие по Гауссу", "Яркое размытие (Mornye)",
                    "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)")
 
-DESIGN_SCULPT, DESIGN_CLASSIC, DESIGN_M3E, DESIGN_MORNYE, DESIGN_SPOTIFY, DESIGN_YTMUSIC, DESIGN_APPLE = range(7)
-DESIGN_LABELS = ("Sculpt", "Sculpt 0.52 (как было)", "Material 3 Expressive", "Mornye", "Как в Spotify", "Как в YouTube Music",
-                 "Как в Apple Music")
+# the numbers are what the setting player_design keeps: 1 was "Sculpt 0.52 (как было)", gone in 0.72 (Sculpt now)
+DESIGN_SCULPT, DESIGN_CLASSIC, DESIGN_M3E, DESIGN_MORNYE, DESIGN_SPOTIFY, DESIGN_YTMUSIC, DESIGN_APPLE, DESIGN_SUCCUBUS = range(8)
+# the designs in the order "Дизайн" lists them: (setting value, label)
+DESIGN_CHOICES = ((DESIGN_SCULPT, "Sculpt"), (DESIGN_SUCCUBUS, "Succubus"), (DESIGN_M3E, "Material 3 Expressive"),
+                  (DESIGN_MORNYE, "Mornye"), (DESIGN_SPOTIFY, "Как в Spotify"), (DESIGN_YTMUSIC, "Как в YouTube Music"),
+                  (DESIGN_APPLE, "Как в Apple Music"))
 
 _switcher_fields = None
 
@@ -72,6 +76,10 @@ class ClassicStyle:
     tab_labels = False  # names under the tab bar's icons
     tab_marker = "line"  # how the open tab shows: "line" under it, "pill" behind its icon, "none" (its color only)
     look = ClassicLook  # the tabs' screens: headers, rows, chips, buttons, the queue (looks.py)
+    shade = False  # a dark shade over the blurred backdrop, heavier toward the bottom (backdrop.py)
+    round_play = False  # the play button as a circle with a shadow under it (RoundPlayHook), not the client's pill
+    now_playing = False  # the header says "Сейчас играет" in small capitals over the name of the list
+    tool_names = ()  # names under the bottom row's buttons: (attribute, label), start to end
 
     def __init__(self, player):
         self.p = player
@@ -96,6 +104,81 @@ class ClassicStyle:
             except Exception as e:
                 p.plugin.report("style.apply", e)
         p.album.setVisibility(0 if self.shows_album else 8)
+        if p.like is not None:
+            p.like.setVisibility(0)  # MornyeStyle hides it under the lyrics button
+        try:
+            self.show_tool_names()
+            self.dress_header()
+        except Exception as e:
+            p.plugin.report("style.apply", e)
+        p.controlsView.invalidate()  # round_play
+
+    def show_tool_names(self):
+        """The names under the bottom row's buttons: made the first time a design wants them, hidden in the rest."""
+        p = self.p
+        labels = getattr(p, "tool_labels", None)
+        wanted = dict(self.tool_names)
+        if labels is None:
+            if not wanted:
+                return
+            labels = p.tool_labels = {}
+        TextView = jclass("android.widget.TextView")
+        for name, text in self.tool_names:
+            label = labels.get(name)
+            if label is None:
+                label = TextView(p.context)
+                label.setTextSize(1, 11.0)
+                label.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+                label.setSingleLine(True)
+                label.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+                label.setGravity(17)  # center
+                label.setImportantForAccessibility(2)  # the button says it already
+                p.layout.addOwnView(label)
+                labels[name] = label
+            label.setText(tr(text))
+        for name, label in labels.items():
+            label.setVisibility(0 if name in wanted else 8)
+        colors = p.plugin.sheet_fields.get(p.sheet, "colors")
+        if colors is not None:
+            self.color_tool_names(colors)
+
+    def color_tool_names(self, colors):
+        color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153)  # 60 %
+        for label in (getattr(self.p, "tool_labels", None) or {}).values():
+            label.setTextColor(color)
+
+    def dress_header(self):
+        """The header's two lines: the client's own sizes, or small capitals over the list's name (now_playing).
+        The client writes the header again, and HeaderHook hands it to header()."""
+        p = self.p
+        caps = bool(self.now_playing)
+        title, subtitle = p.headerTitle, p.headerSubtitle
+        title.setTextSize(1, 12.0 if caps else 16.0)
+        title.setLetterSpacing(0.1 if caps else 0.0)
+        title.setAllCaps(caps)
+        title.setAlpha(0.7 if caps else 1.0)
+        subtitle.setTextSize(1, 11.5 if caps else 13.0)
+        utilities = jclass("org.telegram.messenger.AndroidUtilities")
+        subtitle.setTypeface(utilities.bold() if caps else utilities.regular())
+        subtitle.setAlpha(0.85 if caps else 1.0)
+        p.plugin.sheet_method("updateHeader").invoke(p.sheet)
+        self.header()
+
+    def header(self):
+        """After the client's updateHeader (and the library's names, Plugin.library_header)."""
+        if not self.now_playing:
+            return
+        p = self.p
+        title, subtitle = p.headerTitle, p.headerSubtitle
+        label = tr("Сейчас играет")
+        source = title.getText()
+        if source is not None and str(source) == label:
+            return
+        subtitle.setText(source)
+        title.setText(label)
+        if subtitle.getVisibility() != 0:
+            subtitle.setVisibility(0)
+            p.layout.requestLayout()
 
     def cover_radius(self, chosen):
         """The big cover's corners in dp: the user's slider, or the one the design is drawn with."""
@@ -581,6 +664,79 @@ class MornyeStyle(ExpressiveStyle):
     def faded_in_lyrics(self):
         return (self.p.like,)
 
+    def lyrics_layout(self, progress):
+        ExpressiveStyle.lyrics_layout(self, progress)
+        # the lyrics button waits where the heart was: a disabled heart still takes the taps meant for it
+        like = self.p.like
+        if like is not None:
+            hidden = progress >= 0.6
+            if (like.getVisibility() != 0) != hidden:
+                like.setVisibility(4 if hidden else 0)
+
+
+class SuccubusStyle(MornyeStyle):
+    """The player as Succubus drew it in its webview days (app.html of mornye_player), made of the native views:
+    the cover's colors blurred behind under a dark shade, "Сейчас играет" in small capitals over the list's name,
+    a big cover with 22 dp corners and a deep shadow, a heavy title at the start with the heart at the end of its
+    row, a thin flat line with the times under it, shuffle and repeat at the ends of the transport around a round
+    solid play button with a shadow, and a row of tools spread over the width with their names under them."""
+    look = MornyeLook
+
+    key = DESIGN_SUCCUBUS
+    margin = 26.0
+    title_sp = 23.0
+    artist_sp = 16.0
+    backdrop = BACKDROP_VIVID
+    shade = True
+    round_play = True
+    now_playing = True
+    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
+                  ("equalizer", "Звук"))
+    NAME_H = 14.0  # a name under its button
+    NAME_W = 64.0
+
+    def geometry(self, height):
+        p = self.p
+        # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
+        toolbar_top = p.panel_top - _dp(6) - (_dp(self.NAME_H) - _dp(6)) - _dp(BUTTON)
+        transport_top = toolbar_top - _dp(10) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(8) - _dp(18)
+        line_center = times_top - _dp(12)
+        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(18))
+
+    def row_x(self, index, count=5):
+        """The tools spread with even room around each (flex's space-around in the webview)."""
+        left, right, _ = self.edges()
+        center = left + (index + 0.5) * (right - left) / float(count)
+        return int(round(center - _dp(BUTTON) / 2.0))
+
+    def decorate(self, colors):
+        MornyeStyle.decorate(self, colors)
+        self.color_tool_names(colors)
+
+    def measure_page(self, measure):
+        MornyeStyle.measure_page(self, measure)
+        for label in (getattr(self.p, "tool_labels", None) or {}).values():
+            measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
+
+    def place_page(self, put):
+        MornyeStyle.place_page(self, put)
+        p = self.p
+        labels = getattr(p, "tool_labels", None) or {}
+        top = p.plugin.layout_fields.int(p.layout, "toolbarTop") + _dp(BUTTON) - _dp(6)
+        for index, (name, _) in enumerate(self.tool_names):
+            label = labels.get(name)
+            if label is not None:
+                center = self.row_x(index) + _dp(BUTTON) // 2
+                put(label, center - _dp(self.NAME_W) // 2, top)
+
+    def lyrics_layout(self, progress):
+        MornyeStyle.lyrics_layout(self, progress)
+        label = (getattr(self.p, "tool_labels", None) or {}).get("lyricsButton")
+        if label is not None:
+            label.setAlpha(max(0.0, 1.0 - progress * 1.6))  # its button goes up to the title's row
+
 
 class _StartRowStyle(ExpressiveStyle):
     """Common to the streaming services' layouts: text at the start, buttons in the title's row, a thin flat line with
@@ -801,7 +957,8 @@ class AppleMusicStyle(_StartRowStyle):
         put(p.controlsView, self.edges()[0], p.plugin.layout_fields.int(p.layout, "transportTop"))
 
 
-STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_CLASSIC: ClassicStyle, DESIGN_M3E: ExpressiveStyle, DESIGN_MORNYE: MornyeStyle,
+# ClassicStyle stays as the others' base, but is no longer a design of its own: its old value falls back to Sculpt
+STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_SUCCUBUS: SuccubusStyle, DESIGN_M3E: ExpressiveStyle, DESIGN_MORNYE: MornyeStyle,
           DESIGN_SPOTIFY: SpotifyStyle, DESIGN_YTMUSIC: YouTubeMusicStyle, DESIGN_APPLE: AppleMusicStyle}
 
 

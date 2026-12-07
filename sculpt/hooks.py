@@ -119,6 +119,39 @@ class ControlsColorsHook(_Hook):
             self.fail(e)
 
 
+class RoundPlayHook(_Hook):
+    """PlayerControlsView.drawPlay(canvas, rect, radius): in the designs with round_play the play button is a circle
+    the height of the client's pill, a little smaller while pressed, with a soft shadow under it."""
+
+    shadow = None
+
+    def before_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is None or not player.style.round_play:
+                return
+            rect = param.args[1]
+            radius = float(param.args[2])
+            # the client's pressed radius is 16 dp, the resting ones 24 (playing) and 36 (paused): the circle
+            # shrinks to 92 % on the way down to 16, as the webview's button did on :active
+            press = max(0.0, min(1.0, (radius - _dp(16)) / float(_dp(8))))
+            side = rect.height() * (0.92 + 0.08 * press)
+            cx, cy = rect.centerX(), rect.centerY()
+            rect.set(cx - side / 2.0, cy - side / 2.0, cx + side / 2.0, cy + side / 2.0)
+            param.args[2] = JFloat(float(side))
+            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
+            if colors is None:
+                return
+            if self.shadow is None:
+                paint = jclass("android.graphics.Paint")(1)
+                paint.setShadowLayer(float(_dp(14)), 0.0, float(_dp(10)), jint(-0x67000000))  # 60 % black
+                self.shadow = paint
+            self.shadow.setColor(jint(int(colors.text)))  # setColor(long) is a color in another space
+            param.args[0].drawCircle(cx, cy, side / 2.0 - 1.0, self.shadow)
+        except Exception as e:
+            self.fail(e)
+
+
 class CoverRectHook(_Hook):
     """PlayerCoverView.setCoverRect(left, top, size, radius, compact): the big cover's corners."""
 
@@ -1188,6 +1221,9 @@ class HeaderHook(_Hook):
     def after_hooked_method(self, param):
         try:
             self.plugin.library_header(param.thisObject)
+            player = self.plugin.player
+            if player is not None and player.sheet == param.thisObject:
+                player.style.header()  # "Сейчас играет" over the list's name, in the designs that say it
         except Exception as e:
             self.fail(e)
 

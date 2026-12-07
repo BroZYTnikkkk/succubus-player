@@ -2,7 +2,7 @@
 """The player's backdrop and the glass under its tab bar, drawn in PlayerLayout.onDraw over the player's own
 background and under its views (DrawHook). The pictures are made once per cover in sculpt.Backdrop."""
 
-from java import jclass
+from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .common import PANEL_H, _dp, _log, sculpt_method
@@ -28,6 +28,8 @@ class Backdrop:
         self.holder = None
         self.glass_shown = False
         self.passing = False
+        self.shade_paints = None
+        self.shade_key = None
         self.base_color = None
         self.painted = False
 
@@ -111,6 +113,8 @@ class Backdrop:
                         None, canvas, self.bitmap, JInteger(width), JInteger(height), JInteger(kind), JFloat(float(shown)),
                         JInteger(int(colors.background)))
                     painted = True
+                    if player.style.shade and self.is_dark(colors):
+                        self.draw_shade(canvas, width, height, shown)
             # the live glass needs no cover and stays over a Canvas video too: it is a part of the interface
             self.pending = (width, height, shown, colors) if kind in PLATES and not player.panel_hidden else None
             if painted != self.painted:
@@ -125,6 +129,37 @@ class Backdrop:
         except Exception as e:
             self.failed = True  # one report, then the player goes on without it
             self.plugin.report("backdrop", e)
+
+    def draw_shade(self, canvas, width, height, amount):
+        """The webview player's .pshade: an ellipse from the top center going dark toward its edge (5 % to 55 % at
+        70 % of its radii, 120 % of the width by 80 % of the height), and over it a fall from 15 % to 65 % black."""
+        if self.shade_key != (width, height):
+            self.shade_key = (width, height)
+            from java import jarray, jfloat
+            clamp = jclass("android.graphics.Shader$TileMode").CLAMP
+            Paint = jclass("android.graphics.Paint")
+
+            def black(alpha):
+                value = int(round(alpha * 255)) << 24
+                return jint(value - (1 << 32) if value >= (1 << 31) else value)
+
+            rx = max(1.0, 1.2 * width)
+            ry = max(1.0, 0.8 * height)
+            radial = jclass("android.graphics.RadialGradient")(width / 2.0, 0.0, rx, jarray(jint)([black(0.05), black(0.55)]),
+                                                               jarray(jfloat)([0.0, 0.7]), clamp)
+            stretch = jclass("android.graphics.Matrix")()
+            stretch.setScale(1.0, ry / rx, width / 2.0, 0.0)
+            radial.setLocalMatrix(stretch)
+            linear = jclass("android.graphics.LinearGradient")(0.0, 0.0, 0.0, float(max(1, height)), black(0.15), black(0.65), clamp)
+            self.shade_paints = []
+            for shader in (radial, linear):
+                paint = Paint(1)
+                paint.setShader(shader)
+                self.shade_paints.append(paint)
+        alpha = int(255 * max(0.0, min(1.0, amount)))
+        for paint in self.shade_paints:
+            paint.setAlpha(alpha)
+            canvas.drawRect(0.0, 0.0, float(width), float(height), paint)
 
     # -- the live glass
 

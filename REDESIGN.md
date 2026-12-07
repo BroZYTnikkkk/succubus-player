@@ -10,7 +10,8 @@
 |---|---|
 | Выбор дизайна: Вид плеера → «Дизайн» | сделано, проверено на телефоне, переключается без перезапуска |
 | Sculpt (обновлённый оригинал) | сделано, проверено |
-| Sculpt 0.52 (как было) | сделано: раскладка 0.52.7 перенесена без изменений чисел |
+| Sculpt 0.52 (как было) | убран из выбора в 0.72: `ClassicStyle` остался основой остальных, значение 1 открывает Sculpt |
+| Succubus (0.72) | старый вебвью-плеер `mornye_player` нативно: тень на фоне, «Сейчас играет», круглая Play, подписи у кнопок |
 | Material 3 Expressive | сделано, проверено |
 | Mornye | сделано, проверено (обычный режим и текст песни) |
 | Фон: свечение exteraGram, Гаусс, яркое (Mornye), матовое стекло, жидкое стекло, стекло ColorOS | сделано, все виды проверены на телефоне |
@@ -34,7 +35,7 @@
 
 Вкладка «Настройки» (шестерёнка внизу) → «Вид плеера» → раздел «Дизайн плеера»:
 
-- **Дизайн**: Sculpt / Sculpt 0.52 (как было) / Material 3 Expressive / Mornye / Как в Spotify / Как в YouTube Music / Как в Apple Music.
+- **Дизайн**: Sculpt / Succubus / Material 3 Expressive / Mornye / Как в Spotify / Как в YouTube Music / Как в Apple Music.
 - **Фон и размытие**: По дизайну / Свечение exteraGram / Размытие по Гауссу / Яркое размытие (Mornye) / Матовое стекло /
   Жидкое стекло / Стекло ColorOS.
 - **Сила размытия**: 0–100%, по умолчанию 50%.
@@ -228,7 +229,16 @@ Motion (пружины).
 `queues_check.py`, указанных в NIGHT.md, в scratchpad больше нет. Для `getChildAdapterPosition`/`ItemDecoration`
 дополнена заглушка `java/stubs/androidx/recyclerview/widget/RecyclerView.java` (сверено с декомпиляцией exteraGram).
 
-### Sculpt 0.52 (как было)
+### Succubus (0.72)
+
+`SuccubusStyle(MornyeStyle)` — плеер из `assets/app.html` старого вебвью-плагина `mornye_player`, собранный из родных View.
+Сверх Mornye: `shade` — затемнение поверх яркого размытия, как `.pshade` (эллипс от верха 5→55% и спад 15→65% чёрного,
+только на тёмной палитре, `Backdrop.draw_shade`); `now_playing` — шапка «СЕЙЧАС ИГРАЕТ» 12sp капителью над названием
+списка (`dress_header`/`header`, после `updateHeader` через `HeaderHook`); `round_play` — Play кругом высотой с родную
+кнопку, с тенью и сжатием до 92% при нажатии (`RoundPlayHook` на `PlayerControlsView.drawPlay`); `tool_names` — подписи
+11sp под кнопками нижнего ряда, ряд по `space-around`. Остальное — числа Mornye: поля 26 dp, название 23sp, углы 22 dp.
+
+### Sculpt 0.52 (как было) — убран в 0.72
 
 `ClassicStyle` — раскладка 0.52.7 (`Player.geometry/measure/place`), перенесённая в класс без изменения чисел. Ширину кнопок
 управления не трогает, как и раньше (её задаёт exteraGram).
@@ -349,11 +359,12 @@ Spotify Canvas: видео во весь экран плавно заменяе�
 
 Как добавить дизайн: унаследовать `ClassicStyle` (или `ExpressiveStyle` для текста слева), переопределить `geometry` (числа
 снизу вверх: панель → ряд → управление → время → полоса → название; обложка займёт остаток) и `place_page`, при надобности
-`controls_colors`, `decorate`, `lyrics_back_spot`, `faded_in_lyrics`; добавить в `STYLES` и `DESIGN_LABELS`, строку — в
+`controls_colors`, `decorate`, `lyrics_back_spot`, `faded_in_lyrics`; добавить в `STYLES` и `DESIGN_CHOICES`, строку — в
 `texts.py`. Всё, что дизайн меняет у View (выравнивание, шрифт, альбом, фоны кнопок), он обязан выставлять целиком в
 `apply()`/`decorate()`, иначе при переключении останутся следы прошлого дизайна.
 
-Настройки (`plugin.get_setting`): `player_design` (0 Sculpt, 1 Sculpt 0.52, 2 M3E, 3 Mornye; по умолчанию 0), `backdrop`
+Настройки (`plugin.get_setting`): `player_design` (0 Sculpt, 1 был Sculpt 0.52 — теперь открывает Sculpt, 2 M3E, 3 Mornye, 4 Spotify, 5 YouTube Music,
+6 Apple Music, 7 Succubus; по умолчанию 0), `backdrop`
 (0 по дизайну … 6 ColorOS), `blur_strength` (0–100, по умолчанию 50).
 
 ## Проверки

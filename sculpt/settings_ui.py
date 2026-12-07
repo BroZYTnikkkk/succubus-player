@@ -522,9 +522,10 @@ class LookScreen(ExtScreen):
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
-        from .styles import BACKDROP_LABELS, DESIGN_LABELS, DESIGN_SCULPT, design_of
+        from .styles import BACKDROP_LABELS, DESIGN_CHOICES, DESIGN_SCULPT, design_of
         self.section(self.body, tr("Дизайн плеера"))
-        self.choice("player_design", tr("Дизайн"), [tr(label) for label in DESIGN_LABELS], DESIGN_SCULPT)
+        self.choice("player_design", tr("Дизайн"), [tr(label) for _, label in DESIGN_CHOICES], DESIGN_SCULPT,
+                    values=[value for value, _ in DESIGN_CHOICES], current=design_of(self.plugin))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
         slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
                    lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)))
@@ -551,7 +552,7 @@ class LookScreen(ExtScreen):
             radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
         slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
                    lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
-        if design_of(self.plugin) not in (DESIGN_SCULPT, 1):
+        if design_of(self.plugin) != DESIGN_SCULPT:
             self.note(self.body, tr("В этом дизайне углы обложки свои: ползунок действует в дизайнах Sculpt."))
         self.choice("canvas_place", tr("Spotify Canvas"), [tr("На весь экран"), tr("В обложке")], 0)
         old = 2 if get("canvas_blur_always", False) else 0
@@ -585,7 +586,7 @@ class LookScreen(ExtScreen):
         self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."), "onRhythmBackgroundChanged")
         self.section(self.body, tr("Прогресс"))
         self.toggle("flat_seek", tr("Ровная линия"), tr("Выключено: волна, как в обычном плеере exteraGram."))
-        if design_of(self.plugin) not in (DESIGN_SCULPT, 1):
+        if design_of(self.plugin) != DESIGN_SCULPT:
             self.note(self.body, tr("Material 3 Expressive всегда рисует волну, Mornye — ровную линию."))
         self.spotify()
 
@@ -594,12 +595,14 @@ class LookScreen(ExtScreen):
         row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
         self.linked(row, key)
 
-    def choice(self, key, title, labels, default):
-        value = int(self.plugin.get_setting(key, default))
-        current = labels[value] if 0 <= value < len(labels) else labels[default]
-        row, _, _ = self.item_row(self.body, title, current, None)
+    def choice(self, key, title, labels, default, values=None, current=None):
+        """A setting picked from a menu. values: what each label saves, when it is not the label's place in the list."""
+        values = list(values) if values is not None else list(range(len(labels)))
+        value = int(self.plugin.get_setting(key, default)) if current is None else int(current)
+        index = values.index(value) if value in values else values.index(default) if default in values else 0
+        row, _, _ = self.item_row(self.body, title, labels[index], None)
         row.setBackground(self.owner.selector(0))
-        self.click(row, self.menu, row, key, labels, value)
+        self.click(row, self.menu, row, key, labels, index, values)
         self.linked(row, key)
 
     LINK = "look"  # the screen's part of a setting's link (SettingsView.open_link)
@@ -618,13 +621,15 @@ class LookScreen(ExtScreen):
             return
         self.flash(row)
 
-    def menu(self, row, key, labels, value):
+    def menu(self, row, key, labels, chosen, values=None):
         owner = self.owner
         menu = owner.make_menu(row, False)
         later = owner.player.start_menu()
         check = owner.resource("msg_text_check")
+        values = values if values is not None else list(range(len(labels)))
         for index, label in enumerate(labels):
-            menu.add(check if index == value else 0, label, later(lambda i=index: (menu.dismiss(), self.save(key, i), self.show())))
+            menu.add(check if index == chosen else 0, label,
+                     later(lambda v=values[index]: (menu.dismiss(), self.save(key, v), self.show())))
         owner.player.show_menu(menu)
 
     def save(self, key, value):

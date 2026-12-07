@@ -22,7 +22,7 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -139,6 +139,11 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("rhythm hook: %s" % type(e).__name__)  # the glow then goes on under a blurred backdrop
             self.install(controls, "setColors", (i, i, i, i), ControlsColorsHook(self, "setColors"))
+            try:
+                self.install(controls, "drawPlay", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f),
+                             RoundPlayHook(self, "drawPlay"))
+            except Exception as e:
+                _log("round play hook: %s" % type(e).__name__)  # Succubus then keeps the client's pill
             self.install(cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
             self.install(cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
             self.install(cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
@@ -935,6 +940,14 @@ class SculptPlayerPlugin(BasePlugin):
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        try:
+            colors = self.sheet_fields.get(sheet, "colors")
+            if colors is not None:
+                # the sheet gave the controls their colors in its constructor, before there was a design to ask
+                # (ControlsColorsHook): the design's play button and toggles get theirs now
+                self.sheet_method("applyColors", _java_class(COLORS)).invoke(sheet, colors)
+        except Exception as e:
+            self.report("open_player colors", e)
         if not self.canvas_delegate_hooked:
             # the cover's delegate is an anonymous class of the sheet: its hasCanvas is hooked once it exists
             try:
