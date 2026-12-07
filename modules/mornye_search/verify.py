@@ -4,6 +4,7 @@
 
 """A service's session check: its page in a full-screen WebView, the grant it hands back, the downloads retried."""
 
+from .player import names, part
 from urllib.parse import parse_qs, urlsplit
 
 from android_utils import run_on_ui_thread
@@ -11,8 +12,8 @@ from base_plugin import MethodHook
 from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean
 
-from .i18n import tr
-from .common import _log
+tr = part("i18n").tr
+_log = part("common")._log
 
 GRANT = "mornye://session-grant"
 TICK_MS = 400

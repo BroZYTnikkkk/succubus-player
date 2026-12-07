@@ -15,7 +15,9 @@ import shutil
 import threading
 import time
 from urllib.parse import urlsplit
-from ..i18n import tr
+from ..player import part
+
+tr = part("i18n").tr
 from .logs import log
 from .ext_runtime import (
     ExtError,

@@ -249,7 +249,7 @@ class UpdateSheet:
     def show(self):
         self.sheet = jclass("org.telegram.ui.ActionBar.BottomSheet")(self.context, False)
         self.sheet.setCustomView(self.build())
-        from .dl_ui import SheetClosed
+        from .rows import SheetClosed
         self.sheet.setOnDismissListener(SheetClosed(self.close))  # swiped away: the listeners go too
         self.sheet.show()
 

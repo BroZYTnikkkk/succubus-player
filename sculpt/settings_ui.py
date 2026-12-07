@@ -151,8 +151,12 @@ class SettingsRoot(Screen):
                          lambda *_: self.guarded(self.open_dev))
 
         mornye = self.parts[1]
-        self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
-        self.nav_row(mornye, ("msg_download",), tr("Скачивание"), owner.open_download_settings)
+        if owner.mornye_search() is not None:
+            self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
+            self.nav_row(mornye, ("msg_download",), tr("Скачивание"), owner.open_download_settings)
+        else:  # search through the services and downloads are the module mornye_search: its row in the catalog
+            self.nav_row(mornye, ("msg_download",), tr("Поиск и загрузки"),
+                         lambda *_: self.plugin.open_setting_link("module.mornye_search"))
         self.nav_row(mornye, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
         self.advanced_row(mornye)
         self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
@@ -781,7 +785,8 @@ class DockScreen(LookScreen):
             if index not in PANEL_REQUIRED:
                 row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
             self.item_row(self.body, title, None, icons=icons, trailing=row)
-        hidden = [index for index in range(len(PANEL_TABS)) if index not in order]
+        from .common import tab_available
+        hidden = [index for index in range(len(PANEL_TABS)) if index not in order and tab_available(self.plugin, index)]
         if hidden:
             self.section(self.body, tr("Скрыты"))
             for index in hidden:
@@ -801,16 +806,19 @@ class DockScreen(LookScreen):
         run_on_ui_thread(self.show)  # not inside the switch's own callback: the rows are built again
 
     def move(self, index, side):
+        """Swaps with the neighbor shown; a tab of a module that is not there keeps its place in the saved order."""
         from .common import dock_order
-        order = dock_order(self.plugin)
-        pos = order.index(index)
-        if 0 <= pos + side < len(order):
-            order[pos], order[pos + side] = order[pos + side], order[pos]
+        shown = dock_order(self.plugin)
+        order = dock_order(self.plugin, saved=True)
+        pos = shown.index(index)
+        if 0 <= pos + side < len(shown):
+            a, b = order.index(index), order.index(shown[pos + side])
+            order[a], order[b] = order[b], order[a]
             self.store(order)
 
     def shown(self, index, on):
-        from .common import PANEL_TABS, dock_order
-        order = dock_order(self.plugin)
+        from .common import dock_order
+        order = dock_order(self.plugin, saved=True)
         if on and index not in order:
             # back at its usual place among the ones shown
             at = len([other for other in order if other < index])

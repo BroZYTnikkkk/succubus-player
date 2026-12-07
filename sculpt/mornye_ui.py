@@ -5,10 +5,8 @@ from java import jclass
 
 from .i18n import tr
 from .common import _dp
-from .dl_ui import DownloadSearchScreen, DownloadSettingsScreen, DownloadsRoot, DownloadsScreen
-from .ext_ui import CatalogScreen, ExtensionScreen, ExtensionsScreen, ReposScreen
-from .library_ui import LibraryView, Screen
-from .remote_ui import RemoteScreen
+from .ext_ui import ExtScreen
+from .library_ui import LibraryView, Screen, SearchScreen
 
 MORNYE_LINKS = (
     (tr("Mornye на GitHub"), "https://github.com/mornyeapp/Mornye"),
@@ -121,41 +119,55 @@ class AboutScreen(Screen):
 
 
 class MornyeView(LibraryView):
-    """The Downloads tab: the same stack of screens as the library; first the downloads, the extensions on top."""
-
+    """The Downloads tab: the same stack of screens as the library; first the downloads, the extensions on top.
+    Its screens are the module mornye_search's (succubus.py there): without it the tab is not in the panel, and an
+    opener left on the screen leads to the module's row in Settings -> Modules."""
 
     def first_screen(self):
-        return DownloadsRoot(self)
+        opener = self.mornye_search("downloads_root")
+        return opener(self) if opener is not None else NoDownloads(self)
 
     def shown(self):
         self.data_changed()
 
+    def mornye_search(self, name="search_screen"):
+        """What the module mornye_search provides under this name, None without the module."""
+        modules = getattr(self.plugin, "modules", None)
+        return modules.get(name) if modules is not None else None
+
+    def open_module_screen(self, name, *args):
+        opener = self.mornye_search(name)
+        if opener is None:
+            self.plugin.open_setting_link("module.mornye_search")
+            return
+        self.push(opener(self, *args))
+
     def open_extensions(self):
-        self.push(ExtensionsScreen(self))
+        self.open_module_screen("extensions_screen")
 
     def open_catalog(self):
-        self.push(CatalogScreen(self))
+        self.open_module_screen("catalog")
 
     def open_repos(self):
-        self.push(ReposScreen(self))
+        self.open_module_screen("repos")
 
     def open_extension(self, ext):
-        self.push(ExtensionScreen(self, ext))
+        self.open_module_screen("extension_screen", ext)
 
     def open_download_search(self):
-        self.push(DownloadSearchScreen(self))
+        self.open_module_screen("search_screen")
 
     def open_remote(self, kind, ext, item_id, preview=None, loaded=None):
         if not ext or not item_id:
             self.plugin.bulletin(self.player.sheet, "info", tr("Сервис не дал ссылку на это."))
             return
-        self.push(RemoteScreen(self, kind, ext, item_id, preview, loaded))
+        self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
     def open_downloads(self):
-        self.push(DownloadsScreen(self))
+        self.open_module_screen("downloads")
 
     def open_download_settings(self):
-        self.push(DownloadSettingsScreen(self))
+        self.open_module_screen("download_settings")
 
     def edit_tags(self, path):
         from .tag_ui import TagScreen
@@ -184,11 +196,44 @@ class MornyeView(LibraryView):
         jclass("org.telegram.messenger.browser.Browser").openUrl(self.context, url)
 
 
+class NoDownloads(ExtScreen):
+    """The Downloads tab's root without the module mornye_search (the tab is off the panel then, but Mornye Link's
+    remote still opens over it): the way to the module."""
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Загрузки"))
+        self.page()
+        self.start_body()
+        self.note(self.body, tr("Поиск в сервисах и скачивание — в модуле «Mornye: поиск и загрузки»."), top=4)
+        self.item_row(self.body, tr("Поставить модуль"), None, icons=("msg_download",),
+                      action=lambda *_: owner.plugin.open_setting_link("module.mornye_search"))
+
+
+class LibrarySearch(SearchScreen):
+    """The Search tab without the module mornye_search: the library's search, its root. The keyboard waits for a tap
+    on the field: the tab is passed through on the way to others."""
+
+    def open_keyboard(self):
+        pass
+
+    def search(self):
+        """The player's "search online" (player_taps.search_online): the library has it or nothing."""
+        self.searched(str(self.field.getText()) if self.field is not None else "")
+
+    def header(self, large=False, trailing=None):
+        row = super().header(large, trailing)
+        if row is not None and row.getChildCount() > 0:
+            row.getChildAt(0).setVisibility(8)  # no way back from the root
+        return row
+
+
 class SearchView(MornyeView):
-    """The Search tab: Mornye's search for songs to download as its first screen, albums and authors above it."""
+    """The Search tab: Mornye's search for songs to download as its first screen, albums and authors above it;
+    without the module mornye_search, the library's search."""
 
     def first_screen(self):
-        return DownloadSearchScreen(self, root=True)
+        opener = self.mornye_search("search_screen")
+        return opener(self, True) if opener is not None else LibrarySearch(self)
 
     def open_download_search(self):
         self.to_root()

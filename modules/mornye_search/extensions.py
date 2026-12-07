@@ -4,6 +4,7 @@
 
 """Mornye extensions for the whole plugin: one manager, work off the UI thread, a .sflx from any chat."""
 
+from .player import names, part
 import os
 import threading
 
@@ -11,8 +12,8 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
 from ui.bulletin import BulletinHelper
 
-from .i18n import tr
-from .common import PANEL_LIBRARY, _ctx, _log
+tr = part("i18n").tr
+PANEL_LIBRARY, _ctx, _log = names("common", "PANEL_LIBRARY", "_ctx", "_log")
 
 FROM_NETWORK = 1  # Lyrics.source: found online, 0 is the song's own tags
 TYPE_NAMES = {"download_provider": tr("Скачивание"),"metadata_provider": tr("Метаданные"), "lyrics_provider": tr("Тексты")}
@@ -309,6 +310,13 @@ class Extensions:
             return Lyrics.instrumental(FROM_NETWORK, name)
         text = lyrics_text(value)
         return Lyrics.parse(text, FROM_NETWORK, name) if text else None
+
+    def find_lyrics(self, title, artist, album, duration):
+        """The tag editor's lyrics search (the player's tag_ui): (text, provider) from the lyrics extensions, or None.
+        Off the UI thread."""
+        value = self.get().lyrics(title, artist, album, duration)
+        text = lyrics_text(value) if value else ""
+        return (text, str(value.get("provider") or tr("расширения"))) if text else None
 
     def work(self, task, done=None, failed=None):
         """task(manager) on its own thread; done(result) or failed(message) back on the UI thread."""

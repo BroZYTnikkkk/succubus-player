@@ -92,4 +92,9 @@ python modules/build_index.py   # пересчитывает modules/index.json 
 - **Mornye Link** (`modules/mornye_link`) — связь с Mornye на компьютере (Mornye by zarzet, LGPL-3.0): библиотека
   компьютера в плеере, песни телефона на компьютере, пульт. До 0.68.0 был частью плеера; кто им пользовался, получает
   модуль сам при первом запуске 0.68 (`SPLIT_MODULES` в `sculpt/plugin.py`).
-- Дальше: поиск и скачивание Mornye.
+- **Mornye: поиск и загрузки** (`modules/mornye_search`) — расширения Mornye (Mornye by zarzet, LGPL-3.0): поиск
+  в сервисах, скачивание, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. До 0.69.0 был частью
+  плеера; у кого есть расширения, получает модуль сам при первом запуске 0.69 (`SPLIT_MODULES`: проверка
+  `plugin.has_mornye_extensions`). Даёт плееру `plugin.extensions` и экраны (`search_screen`, `downloads_root`,
+  `download_settings`, `remote`, `download_sheet` и др., см. его `succubus.py`). Без него вкладка «Поиск» ищет по
+  медиатеке, а «Загрузок» нет в панели (`common.tab_available`).

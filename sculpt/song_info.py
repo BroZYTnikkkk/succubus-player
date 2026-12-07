@@ -262,7 +262,7 @@ class SongInfo:
 
 
 def _info_base():
-    from .dl_ui import RemoteRows
+    from .rows import RemoteRows
     return RemoteRows
 
 

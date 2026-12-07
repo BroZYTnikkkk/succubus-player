@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.68.0"
+VERSION = "0.69.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -73,9 +73,23 @@ PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANE
 PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
 
 
-def dock_order(plugin):
+def tab_available(plugin, index):
+    """Downloads come with the module mornye_search: without it the tab is not in the panel or its settings."""
+    if index != PANEL_MORNYE:
+        return True
+    modules = getattr(plugin, "modules", None)
+    return modules is not None and modules.get("downloads_root") is not None
+
+
+def dock_order(plugin, saved=False):
     """The tabs the bottom panel shows, left to right (setting dock_tabs: "1,0,2"); hidden ones are left out.
-    The required ones come back if a saved order lost them, at their usual place."""
+    The required ones come back if a saved order lost them, at their usual place.
+    saved: the order as stored, with the tabs of modules that are not there now (written back by the settings)."""
+    order = saved_order(plugin)
+    return order if saved else [index for index in order if tab_available(plugin, index)]
+
+
+def saved_order(plugin):
     raw = plugin.get_setting("dock_tabs", None)
     order = []
     if raw:

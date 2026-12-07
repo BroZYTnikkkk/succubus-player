@@ -5,14 +5,15 @@
 """An author, an album or a playlist from a service, laid out the way Mornye shows them: a large picture fading
 into the page, the name over its lower edge, round buttons, then the songs and the releases."""
 
+from .player import names, part
 import random
 
 from java import dynamic_proxy, jarray, jclass, jfloat, jint
 
-from .i18n import plural, tr
-from .common import _dp, advanced
-from .dl_ui import KINDS, RemoteRows, mark_local, tracks_label
-from .music import find_group
+plural, tr = names("i18n", "plural", "tr")
+_dp, advanced = names("common", "_dp", "advanced")
+KINDS, RemoteRows, mark_local, tracks_label = names("rows", "KINDS", "RemoteRows", "mark_local", "tracks_label")
+find_group = part("music").find_group
 
 RELEASE_TYPES = {"album": tr("Альбом"), "single": tr("Сингл"), "ep": "EP", "compilation": tr("Сборник")}
 SHELVES = (("album", tr("Альбомы")), ("single", tr("Синглы и EP")), ("compilation", tr("Сборники")))
@@ -333,7 +334,7 @@ class RemoteScreen(RemoteRows):
                     # when it answers; Last.fm or Deezer fill the line when the service gave nothing (dl_ui.popular)
 
                     def apply(found, label=label):
-                        from . import popularity
+                        popularity = part("popularity")
                         words = popularity.describe(found)
                         if words:
                             label.setText(words)

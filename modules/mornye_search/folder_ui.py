@@ -6,13 +6,14 @@ Paths, not the system's document picker: downloads are written as files (sculpt/
 hold "all files" access. Without it Android lets an app make audio files only in Music/, Download/ and the like: the
 chosen folder is tried with a file before it is taken (extensions.writable)."""
 
+from .player import names, part
 import os
 
 from java import jclass
 
-from .common import _dp
-from .ext_ui import ButtonClick, ExtScreen
-from .i18n import tr
+_dp = part("common")._dp
+ButtonClick, ExtScreen = names("ext_ui", "ButtonClick", "ExtScreen")
+tr = part("i18n").tr
 
 
 def storage_root():

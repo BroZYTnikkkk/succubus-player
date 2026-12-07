@@ -142,6 +142,134 @@
      "size": 3672
     }
    ]
+  },
+  {
+   "id": "mornye_search",
+   "name": "Mornye: поиск и загрузки",
+   "version": "1.0.0",
+   "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
+   "authors": [
+    "@BroZYTnikkkk",
+    "zarzet (Mornye)"
+   ],
+   "path": "modules/mornye_search",
+   "files": [
+    {
+     "name": "dl_ui.py",
+     "sha256": "99193ded7e1be23b31b62dbf0d1873b042c5cdfdfd0f4ce0a774afb8321a2c4e",
+     "size": 57364
+    },
+    {
+     "name": "ext_screens.py",
+     "sha256": "0bd0e5ea5734b8adf6f97bc7f577be3cf1c4fd6de2e5eb4f2a8aa7a8c08e6e1e",
+     "size": 21309
+    },
+    {
+     "name": "extensions.py",
+     "sha256": "91a5137b2caee53c1cf13792bcadec5dd572b2f15deadb306fe654ffcc86eeca",
+     "size": 16456
+    },
+    {
+     "name": "folder_ui.py",
+     "sha256": "afad0629e26a1fb0222889b31fa7086194350947f576d67c150df1e16509d3ad",
+     "size": 6651
+    },
+    {
+     "name": "module.json",
+     "sha256": "0b34944bbd42071ebcf9ca6ec58c545e5f34b3b8df864cb6c548f30654a0b3fc",
+     "size": 681
+    },
+    {
+     "name": "player.py",
+     "sha256": "a18aa8a6b7e2456a7f367cfc41601fa1f24e97d037343e3d8167431ab9eeb258",
+     "size": 1058
+    },
+    {
+     "name": "remote_ui.py",
+     "sha256": "b65c989c24da4687f7b414f8c73787591429fc2ae84475c1ff8c66c037d831e9",
+     "size": 29365
+    },
+    {
+     "name": "succubus.py",
+     "sha256": "e9a090422e6848203054f45a93de52b9b2f4c9b2b32cfed740253b29ec0ae7ac",
+     "size": 4270
+    },
+    {
+     "name": "verify.py",
+     "sha256": "131e06c24c8b78921074b4c42720f1297bf09edb256de73f39e0185b582e31e1",
+     "size": 7998
+    },
+    {
+     "name": "assets/bridge.html",
+     "sha256": "91f7b6fc08d7db8a343415787da9703b116d701fd81555cdb1e84ff9b22b84b4",
+     "size": 1421
+    },
+    {
+     "name": "assets/prelude.js",
+     "sha256": "a80abe44f7fa08848b23a8d696ac02bdd9134538695cd6400db57456540adbb9",
+     "size": 42562
+    },
+    {
+     "name": "assets/provider.js",
+     "sha256": "444fc3da0dc8f2e4d92506dc733d41889f0d5d2c6b45504dad9ba20222af9d4e",
+     "size": 20139
+    },
+    {
+     "name": "assets/worker.js",
+     "sha256": "9967e52b9fbc04d8aeda82d2e12f7228dd1b0914ddc580191ef3ca85e910888f",
+     "size": 16930
+    },
+    {
+     "name": "ext/__init__.py",
+     "sha256": "0461dd9c55df1bb4986b5264d30511a1204b26ce7ccdbe3df990a07a82484324",
+     "size": 421
+    },
+    {
+     "name": "ext/deps.py",
+     "sha256": "27d6c2904d6e36fb5920db6ffa7859fb2a406c6d404f8a68d80c449089166fa6",
+     "size": 267
+    },
+    {
+     "name": "ext/downloads.py",
+     "sha256": "e25af5ede241b75e26c8a95d7a7b375b6e750bdf6bf3affda7abb328e7d7c5d9",
+     "size": 32956
+    },
+    {
+     "name": "ext/ext_manager.py",
+     "sha256": "a37af1ba752c53a85ea723c5e0be6f885b4ef68e36f6b2a42ad3357f6347baef",
+     "size": 28877
+    },
+    {
+     "name": "ext/ext_runtime.py",
+     "sha256": "5e54171b9b89815398bfa369dba8861007fd1cfe72cecaf37acd1dfd20f8317e",
+     "size": 59586
+    },
+    {
+     "name": "ext/ext_sessions.py",
+     "sha256": "57132040039019fc161a5bf1335c7096e8c6bf93af041dfbb9ce92478fd0e93e",
+     "size": 23873
+    },
+    {
+     "name": "ext/logs.py",
+     "sha256": "2174a7354565af226cb7a46425f1410a8f99971e6f196401fcacfaf77539f48a",
+     "size": 370
+    },
+    {
+     "name": "ext/lyrics.py",
+     "sha256": "e70ef9a51f4800c0851e73bcdc4d4edce4b14cb99a43d6490fa37074ff449dd2",
+     "size": 1174
+    },
+    {
+     "name": "ext/platform_android.py",
+     "sha256": "51026f5631ec10feb9c82853e8dad8ecb0cb2bebc275e35de70667ac056d3cd9",
+     "size": 6042
+    },
+    {
+     "name": "ext/resources.py",
+     "sha256": "ae7792e4f07d73de9d5c8403af055a5fa14a721565f41b07cf445218b3ddc991",
+     "size": 910
+    }
+   ]
   }
  ]
 }

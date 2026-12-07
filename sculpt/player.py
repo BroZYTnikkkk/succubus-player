@@ -217,13 +217,12 @@ class Player:
         self.badge.setVisibility(8)
         self.badge.setImportantForAccessibility(2)  # the tab's own description says it (update_badge)
         self.layout.addOwnView(self.badge)
-        extensions = getattr(self.plugin, "extensions", None)
-        if extensions is not None:
-            self.badge_listener = lambda: self.update_badge()
-            extensions.listeners.append(self.badge_listener)
+        self.badge_listener = lambda: self.update_badge()
+        self.watch_downloads()
+        self.has_search_module = self.search_module()
         modules = getattr(self.plugin, "modules", None)
-        if modules is not None:  # Mornye Link put in or taken out: the remote button follows
-            self.modules_listener = lambda: self.update_remote_button()
+        if modules is not None:  # a module put in or taken out: the remote button and the Mornye tabs follow
+            self.modules_listener = lambda: self.modules_changed()
             modules.listeners.append(self.modules_listener)
         self.moreButton.bringToFront()
         try:
@@ -777,9 +776,7 @@ class Player:
         layout.invalidate()
 
     def dispose(self):
-        extensions = getattr(self.plugin, "extensions", None)
-        if getattr(self, "badge_listener", None) is not None and extensions is not None and self.badge_listener in extensions.listeners:
-            extensions.listeners.remove(self.badge_listener)
+        self.unwatch_downloads()
         self.badge_listener = None
         modules = getattr(self.plugin, "modules", None)
         if getattr(self, "modules_listener", None) is not None and modules is not None and self.modules_listener in modules.listeners:
@@ -1079,6 +1076,46 @@ class Player:
         except ValueError:
             return None
         return (opener, saved) if isinstance(saved, dict) and saved.get("apiKey") else None
+
+    def search_module(self):
+        """Whether the module mornye_search is there: the Search tab's services and the Downloads tab."""
+        modules = getattr(self.plugin, "modules", None)
+        return modules is not None and modules.get("search_screen") is not None
+
+    def watch_downloads(self):
+        """The Downloads badge follows the download queue of the module mornye_search (plugin.extensions)."""
+        extensions = getattr(self.plugin, "extensions", None)
+        self.badge_source = extensions
+        if extensions is not None and getattr(self, "badge_listener", None) is not None:
+            extensions.listeners.append(self.badge_listener)
+
+    def unwatch_downloads(self):
+        source = getattr(self, "badge_source", None)
+        if source is not None and getattr(self, "badge_listener", None) in source.listeners:
+            source.listeners.remove(self.badge_listener)
+        self.badge_source = None
+
+    def modules_changed(self):
+        """A module put in or taken out. mornye_search came or went: the Search tab's first screen and the Downloads
+        tab are made again from what is there now (the open Search tab stays as it is until the player closes)."""
+        self.update_remote_button()
+        if getattr(self.plugin, "extensions", None) is not getattr(self, "badge_source", None):
+            self.unwatch_downloads()
+            self.watch_downloads()
+            self.update_badge()
+        has = self.search_module()
+        if has == getattr(self, "has_search_module", has):
+            return
+        self.has_search_module = has
+        self.dock_changed()  # Downloads open and gone from the panel: the player comes back first
+        for name in ("search_tab", "mornye"):
+            stack = getattr(self, name, None)
+            if stack is not None and not stack.visible:
+                setattr(self, name, None)
+                try:
+                    stack.dispose()
+                except Exception as e:
+                    self.plugin.report("mornye tabs", e)
 
     def update_remote_button(self):
         """Only with a computer to steer."""

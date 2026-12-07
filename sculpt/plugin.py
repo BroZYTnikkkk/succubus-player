@@ -1,5 +1,6 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
+import os
 import time
 
 from android_utils import run_on_ui_thread
@@ -15,7 +16,6 @@ from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
 from .queues import QueueStore
-from .extensions import Extensions
 from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
@@ -57,7 +57,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.stats = None
         self.media_fields = None
         self.sheet_methods = {}
-        self.extensions = None
+        self.extensions = None  # the module mornye_search puts its extensions.Extensions here
         self.modules = None  # modules/host.py: LyricFy and other parts installed on their own
 
     def adopt_old_settings(self):
@@ -193,7 +193,6 @@ class SculptPlayerPlugin(BasePlugin):
                          SettingsFillHook(self, "fillItems"))
             self.install(settings, "onItemClick", (_java_class("org.telegram.ui.Components.UItem"), _java_class("android.view.View")),
                          SettingsClickHook(self, "onItemClick"))
-            self.extensions = Extensions(self)
             lyrics_view = _java_class("com.exteragram.messenger.player.ui.LyricsView")
             self.install(lyrics_view, "setState", (i, _java_class("java.lang.CharSequence"), _java_class("java.lang.CharSequence"),
                                                    _java_class("java.lang.CharSequence")), LyricsStateHook(self, "setState"))
@@ -260,7 +259,24 @@ class SculptPlayerPlugin(BasePlugin):
         threading.Thread(target=self.load_modules, name="succubus-modules", daemon=True).start()
 
     # parts of the player that became modules, and the settings that show someone used them
-    SPLIT_MODULES = (("mornye_link", ("link_server", "link_share")),)
+    # (module, its old settings or a test): whoever used the part gets the module (adopt_split_modules)
+    SPLIT_MODULES = (("mornye_link", ("link_server", "link_share")),
+                     ("mornye_search", lambda plugin: plugin.has_mornye_extensions()))
+
+    def has_mornye_extensions(self):
+        """Mornye extensions installed while search and downloads were the player's own (up to 0.68)."""
+        try:
+            pkgs = os.path.join(self.music.dir, "extensions", "pkgs")
+            return os.path.isdir(pkgs) and any(os.path.isfile(os.path.join(pkgs, name, "manifest.json"))
+                                               for name in os.listdir(pkgs))
+        except Exception as e:
+            _log("mornye extensions: %s" % e)
+            return False
+
+    def used_part(self, keys):
+        if callable(keys):
+            return bool(keys(self))
+        return any(self.get_setting(key, None) not in (None, "", False) for key in keys)
 
     def load_modules(self):
         self.modules.load_all()
@@ -276,7 +292,7 @@ class SculptPlayerPlugin(BasePlugin):
         have = {m["id"] for m in host.installed()}
         wanted = [module_id for module_id, keys in self.SPLIT_MODULES
                   if module_id not in have and not self.get_setting("adopted_" + module_id, False)
-                  and any(self.get_setting(key, None) not in (None, "", False) for key in keys)]
+                  and self.used_part(keys)]
         if not wanted:
             return
         entries = {entry["id"]: entry for entry in host.read_catalog()}
@@ -334,8 +350,12 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("module preview: %s" % e)
         if not is_module:
-            if self.extensions is not None:
-                self._confirm(activity, tr("Установить расширение?"), about, lambda: self.extensions.install_path(path))
+            install_extension = self.modules.get("install_extension") if self.modules is not None else None
+            if install_extension is not None:
+                self._confirm(activity, tr("Установить расширение?"), about, lambda: install_extension(path))
+            else:  # extensions are the module mornye_search's: its row in the catalog
+                BulletinHelper.show_info(tr("Расширения Mornye ставит модуль «Mornye: поиск и загрузки». Поставь его, потом открой файл снова."))
+                self.open_setting_link("module.mornye_search")
             return
         if self.modules is None:
             return

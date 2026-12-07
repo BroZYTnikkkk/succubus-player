@@ -453,8 +453,11 @@ class LyricsHook(_Hook):
                 return  # exteraGram 13.1: LyricFy answered (lyrics_more.Upgrade.legacy_lookup)
         except Exception as e:
             _log("lyricfy lookup: %s" % e)
+        extensions = self.plugin.extensions  # the module mornye_search
+        if extensions is None:
+            return
         try:
-            found = self.plugin.extensions.lyrics_for(param.args[0])
+            found = extensions.lyrics_for(param.args[0])
             if found is not None:
                 param.setResult(found)
         except Exception as e:

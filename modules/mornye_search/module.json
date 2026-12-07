@@ -1,0 +1,13 @@
+{
+  "id": "mornye_search",
+  "name": "Mornye: поиск и загрузки",
+  "version": "1.0.0",
+  "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
+  "authors": [
+    "@BroZYTnikkkk",
+    "zarzet (Mornye)"
+  ],
+  "home": "Mornye by zarzet (github.com/mornyeapp/Mornye), LGPL-3.0",
+  "min_player": "0.69.0",
+  "entry": "succubus.py"
+}

@@ -4,7 +4,8 @@
 
 """The extensions' log lines go to logcat under Succubus Player's tag."""
 
-from ..common import _log
+from ..player import names, part
+_log = part("common")._log
 
 
 def log(text):

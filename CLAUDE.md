@@ -42,8 +42,9 @@
   без них плагин не грузится; остальные пишут в лог и работают без них).
 - `sculpt/hooks.py` — классы хуков; `sculpt/player.py` — сам плеер поверх листа; `sculpt/styles.py` — дизайны
   (где какой вид стоит), `sculpt/looks.py` — вид экранов вкладок в каждом дизайне; `backdrop.py` — фон и стекло.
-- Вкладки: `library_ui.py`, `queue_ui.py` + `queues.py`, `playlists_ui.py`, `dl_ui.py` + `ext_ui.py` + `sculpt/ext/`
-  (расширения Mornye: WebView-воркер, мост к Python), `settings_ui.py`, `mini_player.py`.
+- Вкладки: `library_ui.py`, `queue_ui.py` + `queues.py`, `playlists_ui.py`, `mornye_ui.py` (Поиск и Загрузки: экраны
+  из модуля), `settings_ui.py`, `mini_player.py`. `ext_ui.py` — общий вид экранов настроек; `rows.py` — строки
+  песен и альбомов сервисов (редактор тегов, «О песне», модуль поиска).
 - Тексты песен: `lyrics_fx.py` (экран текста клиента), `lyrics_more.py` (LyricFy перед поиском клиента).
 - Модули: `sculpt/modules/host.py` (установка, обновление, каталог `modules/index.json` на GitHub raw, файлы `.sbm`
   из чата), `compat.py` (запуск обычных `.plugin` внутри модуля), `modules_ui.py`. Как писать модуль — `MODULES.md`.
@@ -53,6 +54,10 @@
   `VideoPlayer.preparePlayer`, `plugin.link_share`, экраны `link_screen` / `link_remote_screen`), `player.py` (файлы
   плеера через `part("common")`: имя пакета плеера у клиента своё). Настройки `link_*` остаются у плеера; Java
   `sculpt.LinkProxy` — в DEX плеера. Кто пользовался Link, получает модуль сам (`plugin.adopt_split_modules`).
+- Поиск и загрузки Mornye — `modules/mornye_search/` (с 0.69.0, раньше `sculpt/dl_ui.py`, `sculpt/ext/` и др.):
+  `succubus.py` (вход: `plugin.extensions` и экраны), `ext/` (расширения: WebView-воркер, мост к Python), `assets/`
+  (страница и скрипты воркера), `dl_ui.py`, `ext_screens.py`, `remote_ui.py`, `folder_ui.py`. Без модуля
+  `plugin.extensions` = None: каждое обращение плеера проверяет это. Кто ставил расширения, получает модуль сам.
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
 - Строки: русский текст в коде — ключ, `tr("…")` из `sculpt/i18n.py`; перевод в `sculpt/texts.py` в оба словаря

@@ -2,15 +2,15 @@
 # Mornye extensions in Succubus Player. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Based on Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
-"""Texts shipped in assets/: the worker bridge page, Mornye's prelude.js and provider.js."""
+"""Texts shipped in the module's assets/: the worker bridge page, Mornye's prelude.js and provider.js."""
 
 import os
 
-from ..common import _asset_paths
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 
 
 def _asset_text(filename):
-    candidates = _asset_paths(filename)
+    candidates = [os.path.join(ASSETS, filename)]
     for path in candidates:
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as f:

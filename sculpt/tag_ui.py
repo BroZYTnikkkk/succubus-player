@@ -14,7 +14,7 @@ from java import jarray, jbyte, jclass
 from .i18n import tr
 from . import tags
 from .common import UNKNOWN_ARTIST, _dp, _log
-from .dl_ui import EditorAction, RemoteRows, seconds_of
+from .rows import EditorAction, RemoteRows, seconds_of
 from .library_ui import TextChanged
 
 SEARCH_PROVIDERS = 2  # metadata providers asked, in priority order, until this many answered
@@ -22,6 +22,27 @@ CANDIDATES = 8
 PILL_KEYS = ("title", "artist", "album", "albumartist", "date", "genre", "tracknumber", "discnumber", "isrc", "cover")
 PILL_NAMES = {"title": tr("Название"), "artist": tr("Исполнитель"), "album": tr("Альбом"), "albumartist": tr("Исполнитель альбома"),
               "date": tr("Год"), "genre": tr("Жанр"), "tracknumber": tr("Дорожка"), "discnumber": tr("Диск"), "isrc": "ISRC", "cover": tr("Обложка")}
+
+
+def lrclib(title, artist, duration):
+    """LRCLIB's lyrics for the song, None when it has none. Off the UI thread."""
+    import requests
+    headers = {"User-Agent": "SuccubusPlayer (exteraGram plugin)"}
+    params = {"track_name": title, "artist_name": artist}
+    if duration:
+        params["duration"] = int(duration)
+    try:
+        answer = requests.get("https://lrclib.net/api/get", params=params, headers=headers, timeout=12)
+        data = answer.json() if answer.status_code == 200 else None
+        if not data:
+            answer = requests.get("https://lrclib.net/api/search", params={"q": "%s %s" % (artist, title)}, headers=headers, timeout=12)
+            items = answer.json() if answer.status_code == 200 else []
+            data = items[0] if items else None
+    except Exception as e:
+        _log("lrclib: %s" % e)
+        return None
+    text = (data.get("syncedLyrics") or data.get("plainLyrics") or "") if isinstance(data, dict) else ""
+    return text or None
 
 
 def background(task, done, failed):
@@ -223,6 +244,9 @@ class TagScreen(RemoteRows):
         except Exception:
             pass
         self.hints.removeAllViews()
+        if getattr(self.owner.plugin, "extensions", None) is None:  # the services are the module mornye_search's
+            self.note(self.hints, tr("Подсказки из сервисов — в модуле «Mornye: поиск и загрузки»: Настройки → Модули."))
+            return
         self.note(self.hints, tr("Ищу «%s» в сервисах…") % query)
         length = int(self.track.get("duration") or 0)
 
@@ -320,7 +344,8 @@ class TagScreen(RemoteRows):
         self.lyrics_arrow.setRotation(180.0 if opened else 0.0)
 
     def find_lyrics(self):
-        """The lyrics extensions first, then LRCLIB; the text lands in the field, and is written with "Save"."""
+        """The lyrics extensions first (the module mornye_search), then LRCLIB; the text lands in the field, and is
+        written with "Save"."""
         title = str(self.fields["title"].getText()).strip()
         artist = str(self.fields["artist"].getText()).strip()
         album = str(self.fields["album"].getText()).strip()
@@ -330,15 +355,13 @@ class TagScreen(RemoteRows):
             return
         self.say(tr("Ищу текст…"))
 
-        def task(manager):
-            from .ext.lyrics import fetch_lyrics_raw
-            from .extensions import lyrics_text
-            value = manager.lyrics(title, artist, album, duration)
-            text = lyrics_text(value) if value else ""
-            if text:
-                return text, str(value.get("provider") or tr("расширения"))
-            data = fetch_lyrics_raw(title, artist, duration)
-            text = (data.get("syncedLyrics") or data.get("plainLyrics") or "") if data else ""
+        extensions = self.owner.plugin.extensions
+
+        def task(_):
+            found = extensions.find_lyrics(title, artist, album, duration) if extensions is not None else None
+            if found:
+                return found
+            text = lrclib(title, artist, duration)
             return (text, "LRCLIB") if text else None
 
         def done(found):
