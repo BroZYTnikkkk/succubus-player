@@ -9,37 +9,12 @@ sticker the client shows for the plugin (metainfo.yml: icon), loaded the way its
 from android_utils import OnClickListener
 from java import jclass
 
-from .common import _dp, _log
+from .common import _dp
 from .i18n import tr
+from .sheets import player_icon, pressable as _pressable, rounded as _rounded, theme_color as _theme
+from .sheets import with_alpha as _with_alpha
 
-ICON_PACK, ICON_INDEX = "MeruTheSuccubus7", 44  # metainfo.yml: icon
 NOTES_FOLDED = 4  # lines of the notes shown before "What's new" opens them
-
-
-def _theme(name, fallback):
-    try:
-        theme = jclass("org.telegram.ui.ActionBar.Theme")
-        return int(theme.getColor(getattr(theme, name)))
-    except Exception:
-        return fallback
-
-
-def _rounded(color, radius):
-    plate = jclass("android.graphics.drawable.GradientDrawable")()
-    plate.setColor(color)
-    plate.setCornerRadius(float(radius))
-    return plate
-
-
-def _with_alpha(color, alpha):
-    return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(color, alpha)
-
-
-def _pressable(view, color, radius, ripple):
-    """A rounded plate that answers a touch with the theme's ripple."""
-    mask = _rounded(-1, radius)
-    states = jclass("android.content.res.ColorStateList").valueOf(ripple)
-    view.setBackground(jclass("android.graphics.drawable.RippleDrawable")(states, _rounded(color, radius), mask))
 
 
 def _size_text(size):
@@ -110,15 +85,7 @@ class UpdateSheet:
         self.listeners.append(view)
 
     def icon(self):
-        image = jclass("org.telegram.ui.Components.BackupImageView")(self.context)
-        image.setRoundRadius(_dp(16))
-        try:
-            account = jclass("org.telegram.messenger.UserConfig").selectedAccount
-            controller = jclass("org.telegram.messenger.MediaDataController").getInstance(account)
-            controller.setPlaceholderImageByIndex(image, ICON_PACK, ICON_INDEX, "150_150")
-        except Exception as e:
-            _log("update sheet icon: %s" % e)
-        return image
+        return player_icon(self.context, 76)
 
     def chip(self, text, color, fill):
         view = self.label(13, color, bold=True, center=True)

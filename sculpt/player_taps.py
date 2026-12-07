@@ -570,103 +570,86 @@ def save_to_gallery(context, bitmap, name):
 # -- the long press: what to do with the cover, and what a tap on it does -------------------------------------
 
 
-class DialogButton(dynamic_proxy(jclass("org.telegram.ui.ActionBar.AlertDialog$OnButtonClickListener"))):
-    def __init__(self, action):
-        super().__init__()
-        self.action = action
-
-    def onClick(self, dialog, which):
-        action, self.action = self.action, None
-        if action is not None:
-            action()
-
-
 class CoverMenu:
-    """Two things to do with the cover, then what a tap on it does; "Save" keeps that choice, "Cancel" does not."""
+    """Two things to do with the cover, then what a tap on it does; "Save" keeps that choice, "Cancel" does not.
+    A sheet of the player's own (sculpt/sheets.py), in the colors of the cover."""
 
     def __init__(self, taps):
         self.taps = taps
         self.context = taps.player.context
-        self.dialog = None
+        self.sheet = None
         self.chosen = cover_action(taps.plugin)
-        self.listeners = []
         self.marks = []
-        Theme = jclass("org.telegram.ui.ActionBar.Theme")
-        self.text = Theme.getColor(Theme.key_dialogTextBlack)
-        self.second = Theme.getColor(Theme.key_dialogTextGray3)
-        self.accent = Theme.getColor(Theme.key_dialogTextLink)
-
-    def label(self, size, color, bold=False):
-        view = jclass("android.widget.TextView")(self.context)
-        view.setTextSize(2, float(size))
-        view.setTextColor(color)
-        if bold:
-            view.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
-        return view
+        self.choices = []
 
     def row(self, column, icon_names, title, action, tint=None):
+        from .sheets import drawable, pressable, with_alpha
+        colors = self.sheet.colors
         context = self.context
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         row = jclass("android.widget.LinearLayout")(context)
         row.setOrientation(0)
         row.setGravity(16)
-        row.setPadding(_dp(24), 0, _dp(24), 0)
-        row.setBackground(jclass("org.telegram.ui.ActionBar.Theme").getSelectorDrawable(False))
+        row.setPadding(_dp(16), 0, _dp(16), 0)
         icon = jclass("android.widget.ImageView")(context)
-        resources = context.getResources()
-        for name in icon_names:
-            res = resources.getIdentifier(name, "drawable", context.getPackageName())
-            if res:
-                icon.setImageResource(res)
-                break
-        icon.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(tint if tint is not None else self.second,
-                                                                             jclass("android.graphics.PorterDuff$Mode").SRC_IN))
+        image = drawable(context, icon_names)
+        if image is not None:
+            image.setTint(tint if tint is not None else colors.accent)
+            icon.setImageDrawable(image)
         row.addView(icon, Params(_dp(24), _dp(24)))
-        name = self.label(16, self.text)
+        name = self.sheet.label(16, colors.text)
         name.setText(title)
         at = Params(0, -2, 1.0)
-        at.setMarginStart(_dp(20))
+        at.setMarginStart(_dp(16))
         row.addView(name, at)
         row.setContentDescription(title)
-        row.setOnClickListener(OnClickListener(lambda _: self.taps.guarded(action)))
-        self.listeners.append(row)
-        column.addView(row, Params(-1, _dp(52)))
+        pressable(row, colors.plate, _dp(14), with_alpha(colors.text, 40))
+        self.sheet.click(row, lambda: self.taps.guarded(action))
+        at = Params(-1, _dp(52))
+        at.topMargin = _dp(8) if column.getChildCount() else 0
+        column.addView(row, at)
         return row
 
     def show(self):
+        from .sheets import Sheet
+        self.sheet = Sheet(self.context, self.taps.player, on_close=self.release)
+        sheet = self.sheet
         context = self.context
         Params = jclass("android.widget.LinearLayout$LayoutParams")
+        sheet.icon(("msg_photos", "msg_gallery", "msg_media"))
+        sheet.title(tr("Обложка"))
         column = jclass("android.widget.LinearLayout")(context)
         column.setOrientation(1)
-        column.setPadding(0, _dp(4), 0, _dp(4))
         self.row(column, ("msg_photos", "msg_gallery", "msg_media"), tr("Посмотреть обложку"),
                  lambda: (self.close(), self.taps.view_cover()))
         self.row(column, ("msg_edit", "menu_tag_edit"), tr("Изменить обложку альбома"),
                  lambda: (self.close(), self.taps.edit_cover()))
-        head = self.label(14, self.accent, True)
+        head = sheet.label(14, sheet.colors.accent, True)
         head.setText(tr("Нажатие на обложку"))
-        head.setPadding(_dp(24), _dp(16), _dp(24), _dp(4))
+        head.setPadding(_dp(4), _dp(18), _dp(4), _dp(2))
         column.addView(head, Params(-1, -2))
         for index, title in enumerate(COVER_ACTIONS):
-            row = self.row(column, ("msg_text_check",), title, lambda i=index: self.choose(i), self.accent)
+            row = self.row(column, ("msg_text_check", "msg_check"), title, lambda i=index: self.choose(i))
             self.marks.append(row.getChildAt(0))
+            self.choices.append(row)
         self.paint()
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context)
-        builder.setTitle(tr("Обложка"))
-        builder.setView(column)
-        builder.setNegativeButton(tr("Отмена"), DialogButton(None))
-        builder.setPositiveButton(tr("Сохранить"), DialogButton(self.save))
-        self.dialog = builder.create()
-        self.dialog.setOnDismissListener(Dismissed(self.release))
-        self.dialog.show()
+        sheet.view(column, top=16)
+        sheet.button(tr("Сохранить"), self.save)
+        sheet.button(tr("Отмена"), None, kind="tonal")
+        sheet.show()
 
     def choose(self, index):
         self.chosen = index
         self.paint()
 
     def paint(self):
+        from .sheets import pressable, with_alpha
+        colors = self.sheet.colors
         for index, mark in enumerate(self.marks):
-            mark.setVisibility(0 if index == self.chosen else 4)  # invisible keeps the room
+            on = index == self.chosen
+            mark.setVisibility(0 if on else 4)  # invisible keeps the room
+            pressable(self.choices[index], with_alpha(colors.accent, 34) if on else colors.plate, _dp(14),
+                      with_alpha(colors.text, 40))
 
     def save(self):
         plugin = self.taps.plugin
@@ -675,15 +658,10 @@ class CoverMenu:
             self.taps.say(tr("Нажатие на обложку: %s") % COVER_ACTIONS[self.chosen].lower())
 
     def close(self):
-        if self.dialog is not None:
-            self.dialog.dismiss()
+        if self.sheet is not None:
+            self.sheet.close()
 
     def release(self):
-        for view in self.listeners:
-            try:
-                view.setOnClickListener(None)
-            except Exception:
-                pass
-        self.listeners = []
         self.marks = []
-        self.dialog = None
+        self.choices = []
+        self.sheet = None

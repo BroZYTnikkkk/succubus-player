@@ -123,14 +123,11 @@ class DevScreen(LookScreen):
         self.say(tr("Модули перезапущены: %d") % count, "info")
 
     def ask_clear_cache(self):
-        from .ext_ui import ButtonClick
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Очистить кэш плеера?"))
-        builder.setMessage(tr("Обложки, тексты и другие временные файлы плеера будут удалены, "
-                              "плеер скачает их заново."))
-        builder.setPositiveButton(tr("Удалить файлы"), ButtonClick(lambda: self.run(self.clear_cache)))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        builder.create().show()
+        from .sheets import confirm
+        confirm(self.owner.context, tr("Очистить кэш плеера?"),
+                tr("Обложки, тексты и другие временные файлы плеера будут удалены, плеер скачает их заново."),
+                tr("Удалить файлы"), lambda: self.run(self.clear_cache), owner=self.owner,
+                icons=("msg_clear", "msg_delete"), danger=True)
 
     def clear_cache(self):
         freed = devmode.clear_cache()

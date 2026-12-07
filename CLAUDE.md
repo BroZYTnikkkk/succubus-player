@@ -45,6 +45,11 @@
 - Вкладки: `library_ui.py`, `queue_ui.py` + `queues.py`, `playlists_ui.py`, `mornye_ui.py` (Поиск и Загрузки: экраны
   из модуля), `settings_ui.py`, `mini_player.py`. `ext_ui.py` — общий вид экранов настроек; `rows.py` — строки
   песен и альбомов сервисов (редактор тегов, «О песне», модуль поиска).
+- Окна-вопросы и ввод: `sheets.py` (с 0.70.0) — свой нижний лист в цветах обложки: `confirm` (опасное — `danger=True`,
+  красная кнопка, `wait=` секунд до работы кнопки), `ask_text` (поле), `pick` (выбор из нескольких), `Sheet` (свой
+  состав). Голый `AlertDialog.Builder` в плеере и модулях не заводить. `update_sheet.py` — лист обновления на тех же
+  деталях. `about_ui.py` — экран «О плеере», карточки авторов и страница плагина в настройках клиента
+  (`plugin.create_settings`). Приёмы описаны в навыке etg-dev (`references/patterns-ui.md`).
 - Тексты песен: `lyrics_fx.py` (экран текста клиента), `lyrics_more.py` (LyricFy перед поиском клиента).
 - Модули: `sculpt/modules/host.py` (установка, обновление, каталог `modules/index.json` на GitHub raw, файлы `.sbm`
   из чата), `compat.py` (запуск обычных `.plugin` внутри модуля), `modules_ui.py`. Как писать модуль — `MODULES.md`.

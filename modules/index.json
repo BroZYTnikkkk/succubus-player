@@ -88,7 +88,7 @@
   {
    "id": "mornye_link",
    "name": "Mornye Link",
-   "version": "1.0.0",
+   "version": "1.0.1",
    "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -123,12 +123,12 @@
     },
     {
      "name": "link_ui.py",
-     "sha256": "ff89abeb800151f2ea46b46302f32879f621cbf6d1f785460d659993e89e4ee9",
-     "size": 17777
+     "sha256": "548e17f66113b6ac1f416bd6a406b0089e0ab01be0672fd8fc208877b7cd5263",
+     "size": 17390
     },
     {
      "name": "module.json",
-     "sha256": "51aab99e9ffd8b341deb918edf0870457d244baa758d3ab2b50f1498a07b56b2",
+     "sha256": "ff2f5043be7544cb3c3fe7e6ce1028f095233cb0ecb3931706e4a5515d6d514d",
      "size": 544
     },
     {
@@ -146,7 +146,7 @@
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.0",
+   "version": "1.0.1",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -156,13 +156,13 @@
    "files": [
     {
      "name": "dl_ui.py",
-     "sha256": "99193ded7e1be23b31b62dbf0d1873b042c5cdfdfd0f4ce0a774afb8321a2c4e",
-     "size": 57364
+     "sha256": "c46232e050553afa2b72455e7db145ca51e268ee3d4e2b64354557a390bdc305",
+     "size": 56693
     },
     {
      "name": "ext_screens.py",
-     "sha256": "0bd0e5ea5734b8adf6f97bc7f577be3cf1c4fd6de2e5eb4f2a8aa7a8c08e6e1e",
-     "size": 21309
+     "sha256": "7310aee8786609bd8b32aedc0fed5c93794d7d7b40b062840ea08b1678ad6411",
+     "size": 20470
     },
     {
      "name": "extensions.py",
@@ -171,12 +171,12 @@
     },
     {
      "name": "folder_ui.py",
-     "sha256": "afad0629e26a1fb0222889b31fa7086194350947f576d67c150df1e16509d3ad",
-     "size": 6651
+     "sha256": "897e106e9789db1e22fa0be8ab358a1e2c005159855f5f20c205382032f3bbc4",
+     "size": 5850
     },
     {
      "name": "module.json",
-     "sha256": "0b34944bbd42071ebcf9ca6ec58c545e5f34b3b8df864cb6c548f30654a0b3fc",
+     "sha256": "d1db33300713c2ef8e3dd805ca190ba2b875f5b89839f5483d81c72f20909d9a",
      "size": 681
     },
     {

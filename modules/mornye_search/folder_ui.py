@@ -12,7 +12,7 @@ import os
 from java import jclass
 
 _dp = part("common")._dp
-ButtonClick, ExtScreen = names("ext_ui", "ButtonClick", "ExtScreen")
+(ExtScreen,) = names("ext_ui", "ExtScreen")
 tr = part("i18n").tr
 
 
@@ -120,21 +120,7 @@ class FolderScreen(ExtScreen):
         self.owner.back()
 
     def ask_name(self):
-        context = self.owner.context
-        Theme = jclass("org.telegram.ui.ActionBar.Theme")
-        field = jclass("android.widget.EditText")(context)
-        field.setSingleLine(True)
-        field.setHint(tr("Название папки"))
-        field.setTextSize(2, 16.0)
-        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
-        frame = jclass("android.widget.FrameLayout")(context)
-        place = jclass("android.widget.FrameLayout$LayoutParams")(-1, -2)
-        place.setMargins(_dp(24), _dp(8), _dp(24), 0)
-        frame.addView(field, place)
-
-        def make():
-            name = str(field.getText()).strip()
+        def make(name):
             if not name or name in (".", "..") or "/" in name:
                 self.say(tr("Такое название папки не подходит."), "info")
                 return
@@ -147,9 +133,5 @@ class FolderScreen(ExtScreen):
             self.path = path
             self.show()
 
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context)
-        builder.setTitle(tr("Новая папка"))
-        builder.setView(frame)
-        builder.setPositiveButton(tr("Создать"), ButtonClick(make))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        builder.show()
+        part("sheets").ask_text(self.owner.context, tr("Новая папка"), "", tr("Создать"), make, owner=self.owner,
+                                hint=tr("Название папки"), icons=("msg_folders", "msg_folder", "msg_addfolder"))

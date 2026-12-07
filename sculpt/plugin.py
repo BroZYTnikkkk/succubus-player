@@ -586,7 +586,7 @@ class SculptPlayerPlugin(BasePlugin):
             return
         player.show_tab(PANEL_SETTINGS)
         stack = getattr(player, "settings", None)
-        if stack is None:
+        if stack is None or not alias:  # no alias: the settings tab itself
             return
         stack.open_link(screen, key)
 
@@ -1027,7 +1027,68 @@ class SculptPlayerPlugin(BasePlugin):
             self.player.show_tab(PANEL_SETTINGS)
 
     def create_settings(self):
-        return [
-            Divider(text=tr("Все настройки теперь в самом плеере: ⚙ в нижней панели. "
-                         "Пока плагин включён, в exteraGram работает новый плеер, даже если его переключатель выключен.")),
+        """The player's page in the client's plugin settings: who it is, the way into its own settings (they all live
+        in the player), the authors and the links. Custom views need the client's newer SDK: without them, rows."""
+        import ui.settings as kinds
+        from . import about_ui
+
+        def row(kind, **fields):
+            try:
+                return kind(**fields)
+            except TypeError:  # an older SDK without subtext or link_alias
+                fields.pop("subtext", None)
+                fields.pop("link_alias", None)
+                return kind(**fields)
+
+        Custom = getattr(kinds, "Custom", None)
+        Header, Text = kinds.Header, kinds.Text
+        context = self.settings_context()
+        items = []
+        if Custom is not None and context is not None:
+            try:
+                items.append(Custom(view=about_ui.client_header(context)))
+            except Exception as e:
+                self.report("settings header", e)
+        items += [
+            row(Text, text=tr("Открыть настройки плеера"), icon="msg_settings", accent=True, link_alias="open",
+                on_click=lambda _: self.open_setting_link("")),
+            row(Text, text=tr("О плеере и авторах"), icon="msg_info", link_alias="about",
+                on_click=lambda _: self.open_setting_link("about")),
+            row(Text, text=tr("Модули"), icon="msg_plugins", link_alias="modules",
+                subtext=tr("LyricFy, поиск и загрузки Mornye, Mornye Link"),
+                on_click=lambda _: self.open_setting_link("module.")),
+            Header(text=tr("Разработчики")),
         ]
+        if Custom is not None and context is not None:
+            try:
+                view, _ = about_ui.authors_view(context, about_ui.client_palette(), self.open_url)
+                items.append(Custom(view=view))
+            except Exception as e:
+                self.report("settings authors", e)
+        else:
+            for name, username, role in about_ui.AUTHORS:
+                items.append(row(Text, text="%s (@%s)" % (name, username), subtext=role, icon="msg_contacts",
+                                 on_click=lambda _, u=username: self.open_url("https://t.me/" + u)))
+        items += [
+            row(Text, text=tr("Исходный код на GitHub"), icon="msg_link", link_alias="source",
+                on_click=lambda _: self.open_url(about_ui.REPO_URL)),
+            Divider(text=tr("Все настройки — в самом плеере: ⚙ в нижней панели. Пока плагин включён, в клиенте "
+                            "работает этот плеер, даже если его переключатель выключен.")),
+        ]
+        return items
+
+    def settings_context(self):
+        try:
+            from client_utils import get_last_fragment
+            fragment = get_last_fragment()
+            return fragment.getParentActivity() if fragment is not None else None
+        except Exception:
+            return None
+
+    def open_url(self, url):
+        def go():
+            context = self.settings_context()
+            if context is not None:
+                jclass("org.telegram.messenger.browser.Browser").openUrl(context, url)
+
+        run_on_ui_thread(go)

@@ -1058,32 +1058,16 @@ class DownloadSettingsScreen(ExtScreen):
                       self.ask_lastfm, icons=("msg_link", "msg_info"))
 
     def ask_lastfm(self):
-        ButtonClick = part("ext_ui").ButtonClick
         owner = self.owner
-        context = owner.context
-        Theme = jclass("org.telegram.ui.ActionBar.Theme")
-        field = jclass("android.widget.EditText")(context)
-        field.setSingleLine(True)
-        field.setText(str(owner.plugin.get_setting("lastfm_key", "") or ""))
-        field.setHint(tr("Ключ API"))
-        field.setTextSize(2, 16.0)
-        field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-        field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
-        frame = jclass("android.widget.FrameLayout")(context)
-        place = jclass("android.widget.FrameLayout$LayoutParams")(-1, -2)
-        place.setMargins(_dp(24), _dp(8), _dp(24), 0)
-        frame.addView(field, place)
 
-        def save():
-            owner.plugin.set_setting("lastfm_key", str(field.getText()).strip())
+        def save(key):
+            owner.plugin.set_setting("lastfm_key", key)
             self.refresh()
 
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context)
-        builder.setTitle(tr("Ключ API Last.fm"))
-        builder.setView(frame)
-        builder.setPositiveButton(tr("Сохранить"), ButtonClick(save))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        builder.show()
+        part("sheets").ask_text(owner.context, tr("Ключ API Last.fm"),
+                                str(owner.plugin.get_setting("lastfm_key", "") or ""), tr("Сохранить"), save,
+                                owner=owner, hint=tr("Ключ API"), icons=("msg_link", "msg_info"),
+                                text=tr("Свой ключ с last.fm/api даёт настоящие числа слушателей и прослушиваний."))
 
     def choice(self, label, current, options, value, chosen):
         row, _, _ = self.item_row(self.body, label, current, None)

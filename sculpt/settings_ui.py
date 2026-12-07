@@ -20,9 +20,6 @@ SPOTIFY_AUTH = "com.exteragram.messenger.player.motion.SpotifyAuth"
 LYRICS_PROGRESS = (tr("Выключен"), tr("По горизонтали"), tr("По вертикали"))
 
 
-WARNING_RED = 0xFFE53935 - (1 << 32)  # ARGB as a signed Java int
-
-
 class SpotifyLogin(dynamic_proxy(jclass(SPOTIFY_AUTH + "$Callback"))):
     def __init__(self, action):
         super().__init__()
@@ -153,6 +150,9 @@ class SettingsRoot(Screen):
         if devmode.is_on(self.plugin):
             self.nav_row(player, ("msg_bots", "msg_settings"), tr("Инструменты разработчика"),
                          lambda *_: self.guarded(self.open_dev))
+        self.section_title(player, tr("О плеере"))
+        self.nav_row(player, ("msg_info", "msg_help"), tr("О плеере и авторах"),
+                     lambda *_: self.guarded(owner.open_about_player))
 
         mornye = self.parts[1]
         if owner.mornye_search() is not None:
@@ -183,9 +183,6 @@ class SettingsRoot(Screen):
         from . import updater
         offered = updater.channels_offered(self.plugin)
         current = updater.channel(self.plugin)
-        # a list item is one line: the hints go above the list, where they wrap
-        names = ["%s%s" % ("✓ " if c == current else "", updater.CHANNELS[c]) for c in offered]
-        hints = "\n\n".join("%s — %s" % (updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered)
 
         def apply(picked):
             self.plugin.set_setting("update_channel", int(picked))
@@ -200,57 +197,33 @@ class SettingsRoot(Screen):
             else:
                 apply(picked)
 
-        from .ext_ui import ItemClick
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Канал обновлений"))
-        builder.setMessage(hints)
-        from java import jarray
-        builder.setItems(jarray(jclass("java.lang.CharSequence"))(names), ItemClick(chosen))
-        builder.create().show()
+        from .sheets import pick
+        pick(self.owner.context, tr("Канал обновлений"),
+             [(updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered], offered.index(current)
+             if current in offered else -1, chosen, owner=self.owner, icons=("msg_download", "msg_retry"),
+             text=tr("Откуда плеер берёт новые версии."))
 
     DEV_WAIT = 10  # seconds the Dev warning stays before its button works: time to read it
 
     def warn_dev(self, enable):
         """Dev builds are untested: a hard warning, and the way on only after it has been there DEV_WAIT seconds."""
-        from .ext_ui import ButtonClick
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Dev-сборки: без гарантий"))
-        builder.setMessage(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
-                              "Его никто не проверял, даже автор.\n\n"
-                              "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
-                              "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
-                              "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
-                              "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
-                              "или переустановкой вручную.\n\n"
-                              "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
-                              "отчёты об ошибках."))
-        label = tr("Всё равно включить")
-        builder.setPositiveButton(label, ButtonClick(enable))
-        builder.setNegativeButton(tr("Не включать"), ButtonClick(None))
-        dialog = builder.create()
-        dialog.show()
-        try:
-            button = dialog.getButton(-1)  # DialogInterface.BUTTON_POSITIVE
-        except Exception:
-            button = None
-        if button is None:
-            return
-        button.setTextColor(WARNING_RED)  # not the theme's red: some themes make it purple, and this must look like danger
-
-        def tick(left):
-            if not dialog.isShowing():
-                return
-            if left <= 0:
-                button.setEnabled(True)
-                button.setAlpha(1.0)
-                button.setText(label)
-                return
-            button.setEnabled(False)
-            button.setAlpha(0.4)
-            button.setText("%s (%d)" % (label, left))
-            run_on_ui_thread(lambda: tick(left - 1), 1000)
-
-        tick(self.DEV_WAIT)
+        from .sheets import Sheet
+        sheet = Sheet(self.owner.context, self.owner)
+        sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
+        sheet.title(tr("Dev-сборки: без гарантий"))
+        sheet.text(tr("Прочитай до конца: кнопка заработает через %d секунд.") % self.DEV_WAIT)
+        sheet.plate(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
+                       "Его никто не проверял, даже автор.\n\n"
+                       "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
+                       "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
+                       "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
+                       "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
+                       "или переустановкой вручную.\n\n"
+                       "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
+                       "отчёты об ошибках."))
+        sheet.button(tr("Не включать"), None, kind="primary")
+        sheet.button(tr("Всё равно включить"), enable, kind="danger", wait=self.DEV_WAIT)
+        sheet.show()
 
     def dev_changed(self, on):
         self.plugin.set_setting(devmode.DEV_MODE, bool(on))
@@ -303,15 +276,13 @@ class SettingsRoot(Screen):
         if preset is None:
             self.notice(tr("В буфере нет кода пресета: скопируй код целиком, он начинается с SUCCUBUS-PRESET."))
             return
-        from .ext_ui import ButtonClick
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Применить пресет?"))
-        builder.setMessage(tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
-                              "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
-                              "модули останутся как есть.") % presets.count(preset))
-        builder.setPositiveButton(tr("Применить"), ButtonClick(lambda: self.guarded(self.apply_preset, preset)))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        builder.create().show()
+        from .sheets import confirm
+        confirm(self.owner.context, tr("Применить пресет?"),
+                tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
+                   "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
+                   "модули останутся как есть.") % presets.count(preset),
+                tr("Применить"), lambda: self.guarded(self.apply_preset, preset), owner=self.owner,
+                icons=("msg_customize", "msg_palette", "msg_theme"), long_text=True)
 
     def apply_preset(self, preset):
         from . import presets
@@ -532,13 +503,11 @@ class LookScreen(ExtScreen):
             jclass(dialog).show(self.owner.context, None, login_callback(dialog + "$Callback", answered))
 
     def canvas_logout(self, source):
-        from .player_taps import DialogButton
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(source["logout"] + "?")
-        builder.setMessage(tr("Canvas из этого источника выключится, пока ты не войдёшь снова."))
-        builder.setPositiveButton(tr("Выйти"), DialogButton(lambda: self.guarded(lambda: self.canvas_left(source))))
-        builder.setNegativeButton(tr("Отмена"), DialogButton(None))
-        builder.show()
+        from .sheets import confirm
+        confirm(self.owner.context, source["logout"] + "?",
+                tr("Canvas из этого источника выключится, пока ты не войдёшь снова."), tr("Выйти"),
+                lambda: self.guarded(lambda: self.canvas_left(source)), owner=self.owner,
+                icons=("msg_leave", "msg_block"), danger=True)
 
     def canvas_left(self, source):
         jclass("com.exteragram.messenger.player.motion." + source["repository"]).logout()
@@ -909,23 +878,28 @@ class SettingsView(MornyeView):
         from .versions_ui import VersionsScreen
         self.push(VersionsScreen(self))
 
+    def open_about_player(self):
+        from .about_ui import AboutScreen
+        self.push(AboutScreen(self))
+
     def open_link(self, screen, key):
         """A link to a setting (look.canvas_pause) or a module (module.lyricfy): its screen, the row lit."""
         self.to_root()
         if screen == "module":
             self.open_modules()
             top = self.stack[-1] if self.stack else None
-            if top is not None and hasattr(top, "point_at"):
+            if key and top is not None and hasattr(top, "point_at"):
                 top.point_at(key)
             return
         opener = {"look": self.open_look, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
-                  "dock": self.open_dock}.get(screen)
+                  "dock": self.open_dock, "about": self.open_about_player}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return
         opener()
         top = self.stack[-1]
-        run_on_ui_thread(lambda: top.highlight(key), 380)  # after the screen slid in and laid out its rows
+        if key and hasattr(top, "highlight"):
+            run_on_ui_thread(lambda: top.highlight(key), 380)  # after the screen slid in and laid out its rows
 
     def open_modules(self):
         if self.plugin.modules is None:

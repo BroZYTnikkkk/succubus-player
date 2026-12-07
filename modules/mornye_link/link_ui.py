@@ -17,7 +17,7 @@ from .link_stream import SERVER_KEY, device_id, saved_server
 from .player import part, tr
 
 _dp, _log = part("common")._dp, part("common")._log
-ButtonClick, ExtScreen = part("ext_ui").ButtonClick, part("ext_ui").ExtScreen
+ExtScreen = part("ext_ui").ExtScreen
 
 NSD = "android.net.nsd.NsdManager"
 PROTOCOL_DNS_SD = 1
@@ -428,17 +428,9 @@ class LinkScreen(LinkBase):
 
     def confirm_forget(self):
         saved = saved_server(self.plugin)
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Забыть «%s»?") % saved["name"])
-        builder.setMessage(tr("Телефон отключится от этого компьютера. В списке устройств на компьютере он останется, убрать его можно там."))
-        builder.setPositiveButton(tr("Забыть"), ButtonClick(self.forget))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        dialog = builder.create()
-        dialog.show()
-        button = dialog.getButton(-1)
-        if button is not None:
-            Theme = jclass("org.telegram.ui.ActionBar.Theme")
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold))
+        part("sheets").confirm(self.owner.context, tr("Забыть «%s»?") % saved["name"],
+                               tr("Телефон отключится от этого компьютера. В списке устройств на компьютере он останется, убрать его можно там."),
+                               tr("Забыть"), self.forget, owner=self.owner, icons=("msg_leave", "msg_delete"), danger=True)
 
     def forget(self):
         share = self.share

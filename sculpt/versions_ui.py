@@ -47,7 +47,7 @@ class VersionsScreen(ExtScreen):
                 self.item_row(self.body, item["version"], self.describe(item),
                               action=lambda *_, i=item: self.guarded(self.pick, i), icons=self.icons(item))
         self.item_row(self.body, tr("Все выпуски на GitHub"), updater.PAGE_URL.replace("https://", ""),
-                      action=lambda *_: self.guarded(self.owner.open_link, updater.PAGE_URL), icons=("msg_link",))
+                      action=lambda *_: self.guarded(self.owner.open_url, updater.PAGE_URL), icons=("msg_link",))
 
     @staticmethod
     def describe(item):
@@ -70,4 +70,4 @@ class VersionsScreen(ExtScreen):
         return ("msg_download",)
 
     def pick(self, item):
-        updater.offer_version(self.plugin, item, self.owner.context)
+        updater.offer_version(self.plugin, item, self.owner.context, self.owner)

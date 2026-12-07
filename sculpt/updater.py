@@ -315,7 +315,7 @@ def offer(plugin, update):
 FIRST_UPDATER = "0.67.0"  # the first version that updates itself (Settings -> Updates)
 
 
-def offer_version(plugin, item, context=None):
+def offer_version(plugin, item, context=None, owner=None):
     """A version picked in the archive: its notes, then install it; an older one is a rollback, asked once more."""
     from .update_sheet import UpdateSheet
     version = item["version"]
@@ -325,13 +325,13 @@ def offer_version(plugin, item, context=None):
     elif version == VERSION:
         mode, action = "reinstall", lambda: install(plugin, item)
     else:
-        mode, action = "rollback", lambda: confirm_rollback(plugin, item, context)
+        mode, action = "rollback", lambda: confirm_rollback(plugin, item, context, owner)
     UpdateSheet(_context(), version, item["notes"], current=VERSION, kind=kind, size=item["size"],
                 on_update=action, mode=mode).show()
 
 
-def confirm_rollback(plugin, item, context=None):
-    from .ext_ui import ButtonClick
+def confirm_rollback(plugin, item, context=None, owner=None):
+    from .sheets import confirm
     version = item["version"]
     text = tr("Плеер скачает версию %s и откроет окно установки клиента поверх %s. Медиатека, плейлисты и "
               "настройки останутся. Модули, которым нужна версия новее, не запустятся, пока не обновишься.\n\n"
@@ -340,12 +340,9 @@ def confirm_rollback(plugin, item, context=None):
     if newer(FIRST_UPDATER, version):
         text += "\n\n" + tr("В версии %s ещё нет обновлений из плеера: вернуться на новую можно будет только файлом "
                              "с GitHub.") % version
-    builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context or _context())
-    builder.setTitle(tr("Откатиться на %s?") % version)
-    builder.setMessage(text)
-    builder.setPositiveButton(tr("Откатиться"), ButtonClick(lambda: install(plugin, item, rollback=True)))
-    builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-    builder.create().show()
+    confirm(context or _context(), tr("Откатиться на %s?") % version, text, tr("Откатиться"),
+            lambda: install(plugin, item, rollback=True), owner=owner, icons=("msg_retry", "msg_download"),
+            long_text=True)
 
 
 def install(plugin, update, rollback=False):

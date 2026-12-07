@@ -12,7 +12,7 @@ tr = part("i18n").tr
 _dp, advanced = names("common", "_dp", "advanced")
 from .extensions import describe, type_names
 Screen, TextChanged = names("library_ui", "Screen", "TextChanged")
-ButtonClick, ExtScreen, ItemClick, SAVE_DELAY_MS, make_switch, setting_link = names("ext_ui", "ButtonClick", "ExtScreen", "ItemClick", "SAVE_DELAY_MS", "make_switch", "setting_link")
+ExtScreen, ItemClick, SAVE_DELAY_MS, make_switch, setting_link = names("ext_ui", "ExtScreen", "ItemClick", "SAVE_DELAY_MS", "make_switch", "setting_link")
 
 
 class ExtensionsScreen(ExtScreen):
@@ -270,7 +270,7 @@ class ExtensionScreen(ExtScreen):
         self.note(self.body, data["description"], "text", 15, top=4)
         if data["homepage"]:
             self.item_row(self.body, tr("Сайт расширения"), data["homepage"].replace("https://", ""),
-                          lambda: self.owner.open_link(data["homepage"]), icons=("msg_link", "msg_link2"))
+                          lambda: self.owner.open_url(data["homepage"]), icons=("msg_link", "msg_link2"))
         switch = self.switch(data["enabled"], self.toggle, tr("Расширение включено"))
         self.item_row(self.body, tr("Включено"), tr("Выключенное расширение не ищет и не скачивает."), trailing=switch)
         if data["signed"]:
@@ -405,20 +405,11 @@ class ExtensionScreen(ExtScreen):
         self.run(lambda m: m.action(self.ext, name), done)
 
     def confirm_remove(self):
-        owner = self.owner
         name = str(self.title_view.getText())
-        Builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")
-        builder = Builder(owner.context)
-        builder.setTitle(tr("Удалить «%s»?") % name)
-        builder.setMessage(tr("Расширение, его настройки и данные удалятся с телефона. Вернуть его можно, только установив заново."))
-        builder.setPositiveButton(tr("Удалить"), ButtonClick(lambda: self.remove(name)))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        dialog = builder.create()
-        dialog.show()
-        button = dialog.getButton(-1)
-        if button is not None:
-            Theme = jclass("org.telegram.ui.ActionBar.Theme")
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold))
+        part("sheets").confirm(self.owner.context, tr("Удалить «%s»?") % name,
+                               tr("Расширение, его настройки и данные удалятся с телефона. Вернуть его можно, только установив заново."),
+                               tr("Удалить"), lambda: self.remove(name), owner=self.owner, icons=("msg_delete",),
+                               danger=True)
 
     def remove(self, name):
         ext = self.ext

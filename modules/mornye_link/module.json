@@ -1,13 +1,13 @@
 {
   "id": "mornye_link",
   "name": "Mornye Link",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
   "authors": [
     "@BroZYTnikkkk",
     "zarzet (Mornye)"
   ],
   "home": "Mornye by zarzet (github.com/mornyeapp/Mornye), LGPL-3.0",
-  "min_player": "0.68.0",
+  "min_player": "0.70.0",
   "entry": "succubus.py"
 }

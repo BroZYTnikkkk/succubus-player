@@ -190,7 +190,11 @@ class MornyeView(LibraryView):
             self.plugin.open_setting_link("module.mornye_link")
 
     def open_link(self, url):
-        """A Telegram link opens its chat, which lies under the player: the player steps aside first."""
+        self.open_url(url)
+
+    def open_url(self, url):
+        """A Telegram link opens its chat, which lies under the player: the player steps aside first. (The settings
+        stack has an open_link of its own, for links to settings: URLs go through this name there.)"""
         if url.startswith("https://t.me/"):
             self.close_player()
         jclass("org.telegram.messenger.browser.Browser").openUrl(self.context, url)

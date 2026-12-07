@@ -4,12 +4,12 @@
 
 import random
 
-from java import jarray, jclass
+from java import jclass
 
 from .i18n import tr
 from . import chat_songs
 from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
-from .ext_ui import ButtonClick, ExtScreen
+from .ext_ui import ExtScreen
 from .library_ui import LibraryView, SongsScreen, format_time, songs_label
 
 NAME_MAX = 100
@@ -17,38 +17,11 @@ TELEGRAM_TITLE = tr("Песни из Telegram")
 
 
 def ask_name(player, title, initial, done, button=tr("Сохранить")):
-    """A dialog with one field; done(name) with what was typed, when it is not empty."""
-    context = player.context
-    Theme = jclass("org.telegram.ui.ActionBar.Theme")
-    field = jclass("android.widget.EditText")(context)
-    field.setSingleLine(True)
-    field.setText(initial or "")
-    field.setSelection(len(initial or ""))
-    field.setHint(tr("Название"))
-    field.setContentDescription(tr("Название плейлиста"))
-    field.setTextSize(2, 16.0)
-    field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-    field.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
-    field.setFilters(jarray(jclass("android.text.InputFilter"))([jclass("android.text.InputFilter$LengthFilter")(NAME_MAX)]))
-    frame = jclass("android.widget.FrameLayout")(context)
-    place = jclass("android.widget.FrameLayout$LayoutParams")(-1, -2)
-    place.setMargins(_dp(24), _dp(8), _dp(24), 0)
-    frame.addView(field, place)
-
-    def confirmed():
-        name = str(field.getText()).strip()
-        if name:
-            done(name)
-        else:
-            player.plugin.bulletin(player.sheet, "info", tr("Плейлисту нужно название."))
-
-    builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context)
-    builder.setTitle(title)
-    builder.setView(frame)
-    builder.setPositiveButton(button, ButtonClick(confirmed))
-    builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-    builder.create().show()
-    field.requestFocus()
+    """A sheet with one field; done(name) with what was typed, when it is not empty."""
+    from .sheets import ask_text
+    ask_text(player.context, title, initial, button, done, owner=player, hint=tr("Название"),
+             icons=("msg_playlists", "msg_list", "msg_media"), empty=tr("Плейлисту нужно название."),
+             max_length=NAME_MAX)
 
 
 class PlaylistsRoot(ExtScreen):
@@ -141,18 +114,11 @@ class PlaylistScreen(SongsScreen):
         ask_name(self.owner.player, tr("Переименовать плейлист"), item["name"], renamed)
 
     def confirm_delete(self):
+        from .sheets import confirm
         item = self.store.find(self.playlist_id)
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
-        builder.setTitle(tr("Удалить «%s»?") % item["name"])
-        builder.setMessage(tr("Удалится только этот список. Сами песни останутся на телефоне."))
-        builder.setPositiveButton(tr("Удалить"), ButtonClick(self.delete))
-        builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
-        dialog = builder.create()
-        dialog.show()
-        button = dialog.getButton(-1)
-        if button is not None:
-            Theme = jclass("org.telegram.ui.ActionBar.Theme")
-            button.setTextColor(Theme.getColor(Theme.key_text_RedBold))
+        confirm(self.owner.context, tr("Удалить «%s»?") % item["name"],
+                tr("Удалится только этот список. Сами песни останутся на телефоне."), tr("Удалить"), self.delete,
+                owner=self.owner, icons=("msg_delete",), danger=True)
 
     def delete(self):
         self.owner.back()
