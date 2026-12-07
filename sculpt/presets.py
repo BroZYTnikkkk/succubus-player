@@ -19,7 +19,7 @@ OWN_KEYS = {
     "adopted_from", "settings_tab", "search_history", "mornye_imported", "permission_asked", "modules_enabled",
     "modules_debug", "advanced_mode", "download_direct",
 }
-OWN_PREFIXES = ("link_", "sort_", "mod_")
+OWN_PREFIXES = ("link_", "sort_", "mod_", "adopted_")
 # anything that may be a secret or point somewhere
 PRIVATE = re.compile(r"key|token|secret|cookie|auth|passw|session|login|account|device|server|url|path|dir|folder"
                      r"|history|email|phone", re.IGNORECASE)

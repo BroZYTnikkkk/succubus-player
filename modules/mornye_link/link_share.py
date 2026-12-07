@@ -17,11 +17,12 @@ import threading
 from android_utils import run_on_ui_thread
 from java import jclass
 
-from .i18n import tr
 from . import link
-from .common import VERSION, _log
 from .link_remote import Remote
 from .link_stream import device_id, saved_server
+from .player import part, tr
+
+VERSION, _log = part("common").VERSION, part("common")._log
 
 SETTING = "link_share"
 PAGE = 500
@@ -259,7 +260,7 @@ class Share:
         name = message.get("name")
         reply = {"type": "files.lyrics", "requestId": message.get("requestId"), "name": name}
         try:
-            from . import tags
+            tags = part("tags")
             path = self.files.get(name)
             if path is None:
                 reply["error"] = "not_found"

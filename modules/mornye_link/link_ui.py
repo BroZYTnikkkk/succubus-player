@@ -12,11 +12,12 @@ import threading
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
 
-from .i18n import tr
 from . import link, link_share, link_stream
-from .common import _dp, _log
-from .ext_ui import ButtonClick, ExtScreen
 from .link_stream import SERVER_KEY, device_id, saved_server
+from .player import part, tr
+
+_dp, _log = part("common")._dp, part("common")._log
+ButtonClick, ExtScreen = part("ext_ui").ButtonClick, part("ext_ui").ExtScreen
 
 NSD = "android.net.nsd.NsdManager"
 PROTOCOL_DNS_SD = 1
@@ -180,6 +181,7 @@ class LinkScreen(LinkBase):
         super().__init__(owner, "Mornye Link")
         self.page()
         self.plugin = owner.plugin
+        self.share = owner.plugin.link_share  # this load of the module's: the screen may outlive it
         self.found = {}
         self.chosen = None
         self.busy = False
@@ -199,8 +201,8 @@ class LinkScreen(LinkBase):
         self.start_search()
 
     def dispose(self):
-        if self.plugin.link_share.on_status == self.share_status:
-            self.plugin.link_share.on_status = None
+        if self.share is not None and self.share.on_status == self.share_status:
+            self.share.on_status = None
         if self.finder is not None:
             self.finder.stop()
             self.finder = None
@@ -372,7 +374,7 @@ class LinkScreen(LinkBase):
         self.item_row(body, saved["name"], address_of(saved), icons=ICONS)
         self.status_label = self.note(body, self.status or tr("Проверяю связь…"), top=4)
         self.section(body, tr("Песни телефона"))
-        share = self.plugin.link_share
+        share = self.share
         switch = self.switch(share.enabled(), self.toggle_share, tr("Показывать песни на компьютере"))
         _, _, self.share_label = self.item_row(body, tr("Показывать песни на компьютере"), share.status, trailing=switch)
         share.on_status = self.share_status
@@ -398,7 +400,7 @@ class LinkScreen(LinkBase):
             self.share_label.setText(text)
 
     def toggle_share(self, enabled):
-        share = self.plugin.link_share
+        share = self.share
         self.plugin.set_setting(link_share.SETTING, bool(enabled))
         if enabled:
             share.start()
@@ -439,7 +441,7 @@ class LinkScreen(LinkBase):
             button.setTextColor(Theme.getColor(Theme.key_text_RedBold))
 
     def forget(self):
-        share = self.plugin.link_share
+        share = self.share
         if share.enabled():
             share.stop(clear=True)
             self.plugin.set_setting(link_share.SETTING, False)

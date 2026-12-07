@@ -89,4 +89,7 @@ python modules/build_index.py   # пересчитывает modules/index.json 
   (Lyric Search, Importer, Predict, MoreVoices, Anim Features, Visual Features, OnlySweep, Gestures, AutoSync),
   переписанные заново одним модулем: см. docs/LYRICFY_MODULE.md. Аддоны — разделы его экрана настроек, каждый эффект
   включается и выключается отдельно. Отдельно установленные плагины LyricFy надо выключить.
-- Дальше: части Mornye (скачивание, управление с ПК).
+- **Mornye Link** (`modules/mornye_link`) — связь с Mornye на компьютере (Mornye by zarzet, LGPL-3.0): библиотека
+  компьютера в плеере, песни телефона на компьютере, пульт. До 0.68.0 был частью плеера; кто им пользовался, получает
+  модуль сам при первом запуске 0.68 (`SPLIT_MODULES` в `sculpt/plugin.py`).
+- Дальше: поиск и скачивание Mornye.

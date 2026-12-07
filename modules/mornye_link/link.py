@@ -25,7 +25,7 @@ import urllib.parse
 
 import requests
 from requests.adapters import HTTPAdapter
-from .i18n import tr
+from .player import tr
 
 PORT = 47710
 SERVICE_TYPE = "_mornye._tcp"

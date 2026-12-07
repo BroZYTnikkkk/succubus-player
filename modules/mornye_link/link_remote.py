@@ -11,8 +11,10 @@ import time
 from android_utils import run_on_ui_thread
 from java import jclass
 
-from .common import MEDIA_CONTROLLER, _log
-from .music import local_path
+from .player import part
+
+MEDIA_CONTROLLER, _log = part("common").MEDIA_CONTROLLER, part("common")._log
+local_path = part("music").local_path
 
 QUEUE_WINDOW = 200  # songs around the current one, as Mornye sends
 POLL = 1.0

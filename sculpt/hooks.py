@@ -8,7 +8,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
 from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, RHYTHM_TAP, _dp, _log
-from . import link_stream, profiler
+from . import profiler
 from .music import local_path
 
 
@@ -415,21 +415,6 @@ class LyricsStateHook(_Hook):
             if player is not None and player.effects is not None:
                 player.effects.full_button(param.thisObject)  # also over "not found": LyricFy may have it
                 player.effects.state(param.thisObject)
-        except Exception as e:
-            self.fail(e)
-
-
-class LinkSourceHook(_Hook):
-    """VideoPlayer.preparePlayer: a song from the computer starts from its empty marker file, and plays from the network."""
-
-    def before_hooked_method(self, param):
-        try:
-            uri = param.args[0]
-            if uri is None or str(uri.getScheme()) != "file":
-                return
-            url = link_stream.stream_url(self.plugin, str(uri.getPath()))
-            if url is not None:
-                param.args[0] = jclass("android.net.Uri").parse(url)
         except Exception as e:
             self.fail(e)
 

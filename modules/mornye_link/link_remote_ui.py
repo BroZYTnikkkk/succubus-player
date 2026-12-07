@@ -9,12 +9,13 @@ import time
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 
-from .i18n import tr
 from . import link
-from .common import _dp
 from .link_stream import saved_server
 from .link_ui import LinkBase
-from .queue_ui import clock
+from .player import part, tr
+
+_dp = part("common")._dp
+clock = part("queue_ui").clock
 
 COVER_DP = 220
 SEEK_STEPS = 1000

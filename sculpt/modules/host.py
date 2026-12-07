@@ -240,6 +240,8 @@ class ModuleHost:
         for manifest in self.installed():
             if self.enabled(manifest["id"]):
                 self.load(manifest["id"])
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(self.changed)  # a player opened meanwhile learns what the modules give (its remote button)
 
     def load(self, module_id):
         with self.lock:

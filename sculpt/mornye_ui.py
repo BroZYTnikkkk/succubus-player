@@ -164,14 +164,18 @@ class MornyeView(LibraryView):
     def open_about(self):
         self.push(AboutScreen(self))
 
-    def open_link_remote(self, saved):
-        from .link_remote_ui import LinkRemoteScreen
+    def open_link_remote(self, opener, saved):
         self.to_root()
-        self.push(LinkRemoteScreen(self, saved))
+        self.push(opener(self, saved))
 
     def open_mornye_link(self):
-        from .link_ui import LinkScreen
-        self.push(LinkScreen(self))
+        """Mornye Link lives in the module mornye_link: without it, its row in Settings -> Modules."""
+        modules = getattr(self.plugin, "modules", None)
+        opener = modules.get("link_screen") if modules is not None else None
+        if opener is not None:
+            self.push(opener(self))
+        else:
+            self.plugin.open_setting_link("module.mornye_link")
 
     def open_link(self, url):
         """A Telegram link opens its chat, which lies under the player: the player steps aside first."""

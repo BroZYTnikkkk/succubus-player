@@ -16,14 +16,13 @@ from .library_ui import Run
 from .player import Player
 from .queues import QueueStore
 from .extensions import Extensions
-from . import link_share, link_stream
 from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, LinkSourceHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -36,7 +35,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.reported = set()
         self.callbacks = []
         self.music = None
-        self.link_share = None
+        self.link_share = None  # the module mornye_link's Share while it is loaded (music.py tells it of changes)
         self.queues = None
         self.playlists = None
         # "stop after this song": the song's identity, and the one that played last
@@ -195,11 +194,6 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(settings, "onItemClick", (_java_class("org.telegram.ui.Components.UItem"), _java_class("android.view.View")),
                          SettingsClickHook(self, "onItemClick"))
             self.extensions = Extensions(self)
-            self.link_share = link_share.Share(self)
-            if self.link_share.enabled():
-                self.link_share.start()
-            self.install(_java_class("org.telegram.ui.Components.VideoPlayer"), "preparePlayer",
-                         (_java_class("android.net.Uri"), _java_class("java.lang.String")), LinkSourceHook(self, "preparePlayer"))
             lyrics_view = _java_class("com.exteragram.messenger.player.ui.LyricsView")
             self.install(lyrics_view, "setState", (i, _java_class("java.lang.CharSequence"), _java_class("java.lang.CharSequence"),
                                                    _java_class("java.lang.CharSequence")), LyricsStateHook(self, "setState"))
@@ -263,7 +257,42 @@ class SculptPlayerPlugin(BasePlugin):
         self.register_file_icons()
         import threading
         # compiling a big module takes a moment: never on the UI thread, and after the player itself is up
-        threading.Thread(target=self.modules.load_all, name="succubus-modules", daemon=True).start()
+        threading.Thread(target=self.load_modules, name="succubus-modules", daemon=True).start()
+
+    # parts of the player that became modules, and the settings that show someone used them
+    SPLIT_MODULES = (("mornye_link", ("link_server", "link_share")),)
+
+    def load_modules(self):
+        self.modules.load_all()
+        try:
+            self.adopt_split_modules()
+        except Exception as e:
+            _log("split modules: %s" % e)
+
+    def adopt_split_modules(self):
+        """Whoever used a part that left the player for a module gets the module once, from the catalog, by itself.
+        Taken out later, it stays out (adopted_<id>); a failed try is tried again at the next start."""
+        host = self.modules
+        have = {m["id"] for m in host.installed()}
+        wanted = [module_id for module_id, keys in self.SPLIT_MODULES
+                  if module_id not in have and not self.get_setting("adopted_" + module_id, False)
+                  and any(self.get_setting(key, None) not in (None, "", False) for key in keys)]
+        if not wanted:
+            return
+        entries = {entry["id"]: entry for entry in host.read_catalog()}
+        for module_id in wanted:
+            entry = entries.get(module_id)
+            if entry is None:
+                continue
+            try:
+                manifest = host.install_from_catalog(entry)
+            except Exception as e:
+                _log("split module %s: %s" % (module_id, e))
+                continue
+            self.set_setting("adopted_" + module_id, True)
+            name = manifest.get("name") or module_id
+            run_on_ui_thread(lambda name=name: BulletinHelper.show_info(
+                tr("%s теперь отдельный модуль плеера. Он поставлен сам, всё работает как раньше.") % name))
 
     FILE_ICONS = ("sbm", "sflx")
 
@@ -496,9 +525,6 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception:
                 pass
         if self.extensions is not None:
-            if self.link_share is not None:
-                self.link_share.stop()
-            link_stream.stop()
             self.extensions.close()
 
     def open_from_menu(self):

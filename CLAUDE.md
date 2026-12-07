@@ -49,6 +49,10 @@
   из чата), `compat.py` (запуск обычных `.plugin` внутри модуля), `modules_ui.py`. Как писать модуль — `MODULES.md`.
 - LyricFy — `modules/lyricfy/`: `succubus.py` (вход), `lyricfy_py/` (поиск: гонка сервисов в `search.py`, кэш,
   Избранное, слоги), `java/src/lyricfy/Pane.java` (панель текста на Java). Подробно — `docs/LYRICFY_MODULE.md`.
+- Mornye Link — `modules/mornye_link/` (с 0.68.0, раньше `sculpt/link*.py`): `succubus.py` (вход: хук
+  `VideoPlayer.preparePlayer`, `plugin.link_share`, экраны `link_screen` / `link_remote_screen`), `player.py` (файлы
+  плеера через `part("common")`: имя пакета плеера у клиента своё). Настройки `link_*` остаются у плеера; Java
+  `sculpt.LinkProxy` — в DEX плеера. Кто пользовался Link, получает модуль сам (`plugin.adopt_split_modules`).
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
 - Строки: русский текст в коде — ключ, `tr("…")` из `sculpt/i18n.py`; перевод в `sculpt/texts.py` в оба словаря

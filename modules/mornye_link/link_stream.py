@@ -3,7 +3,7 @@
 # Mornye Link comes from Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
 """Songs that live on the computer. MediaController plays only files, so each gets an empty marker file: Telegram
-starts it like any song on the phone, and LinkSourceHook swaps the file for an address of sculpt.LinkProxy."""
+starts it like any song on the phone, and the module's preparePlayer hook (succubus.py) swaps the file for an address of sculpt.LinkProxy."""
 
 import json
 import os
@@ -13,7 +13,10 @@ import uuid
 from java.lang import Integer as JInteger
 
 from . import link
-from .common import _ctx, _log, sculpt_method
+from .player import part
+
+_common = part("common")
+_ctx, _log, sculpt_method = _common._ctx, _common._log, _common.sculpt_method
 
 SERVER_KEY = "link_server"
 DEVICE_KEY = "link_device"

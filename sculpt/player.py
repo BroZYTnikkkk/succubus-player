@@ -1,5 +1,7 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
+import json
+
 from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
@@ -13,7 +15,6 @@ from .cover_swipes import CoverSwipes
 from .quality import QualityPill
 from .lyrics_fx import LyricsEffects
 from .gestures import TabPager
-from .link_stream import saved_server
 from .music import local_path
 from .library_ui import LibraryView, Run, release_on_dismiss
 from .queue_ui import QueueScreen
@@ -220,6 +221,10 @@ class Player:
         if extensions is not None:
             self.badge_listener = lambda: self.update_badge()
             extensions.listeners.append(self.badge_listener)
+        modules = getattr(self.plugin, "modules", None)
+        if modules is not None:  # Mornye Link put in or taken out: the remote button follows
+            self.modules_listener = lambda: self.update_remote_button()
+            modules.listeners.append(self.modules_listener)
         self.moreButton.bringToFront()
         try:
             self.mini = MiniPlayer(self)
@@ -776,6 +781,10 @@ class Player:
         if getattr(self, "badge_listener", None) is not None and extensions is not None and self.badge_listener in extensions.listeners:
             extensions.listeners.remove(self.badge_listener)
         self.badge_listener = None
+        modules = getattr(self.plugin, "modules", None)
+        if getattr(self, "modules_listener", None) is not None and modules is not None and self.modules_listener in modules.listeners:
+            modules.listeners.remove(self.modules_listener)
+        self.modules_listener = None
         """The sheet is gone: its buttons and the library let go of their listeners.
 
         Each listener's closure holds this player, and a cycle through Java and Python is never collected:
@@ -1059,16 +1068,30 @@ class Player:
 
         run_on_ui_thread(show, MENU_SWAP_MS)
 
+    def link_remote(self):
+        """The module mornye_link's remote screen and the computer it steers, or None."""
+        modules = getattr(self.plugin, "modules", None)
+        opener = modules.get("link_remote_screen") if modules is not None else None
+        if opener is None:
+            return None
+        try:  # the module's setting link_server (modules/mornye_link/link_stream.py: saved_server)
+            saved = json.loads(self.plugin.get_setting("link_server", "") or "null")
+        except ValueError:
+            return None
+        return (opener, saved) if isinstance(saved, dict) and saved.get("apiKey") else None
+
     def update_remote_button(self):
         """Only with a computer to steer."""
-        self.remote_button.setVisibility(0 if saved_server(self.plugin) is not None else 8)
+        if getattr(self, "remote_button", None) is not None:
+            self.remote_button.setVisibility(0 if self.link_remote() is not None else 8)
 
     def open_link_remote(self):
-        saved = saved_server(self.plugin)
-        if saved is None:
+        found = self.link_remote()
+        if found is None:
             return
+        opener, saved = found
         self.show_tab(PANEL_MORNYE)
-        self.mornye.open_link_remote(saved)
+        self.mornye.open_link_remote(opener, saved)
 
     def step(self):
         return self.style.step()
