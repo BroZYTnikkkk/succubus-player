@@ -1,13 +1,14 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
+import os
 import time
 
 from base_plugin import MethodHook
-from java import jclass
+from java import jclass, jint, jlong
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
-from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, RHYTHM_TAP, _dp, _log
+from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
 from . import profiler
 from .music import local_path
 
@@ -579,6 +580,7 @@ class BindHook(_Hook):
                 player.update_album()
                 player.update_like()
                 self.empty_cover(player)
+                want_neighbor_covers(self.plugin, player)
                 if getattr(player, "quality", None) is not None:
                     player.quality.update()
                 if player.queue_visible():
@@ -716,6 +718,87 @@ class ArtworkHook(_Hook):
             self.fail(e)
 
 
+def audio_file(message):
+    """The song's file on the phone: a library song's own, or a Telegram song's once it is downloaded; else None."""
+    path = local_path(message)
+    if path is not None:
+        return path
+    try:
+        if message is None or not message.isMusic():
+            return None
+        attach = str(message.messageOwner.attachPath or "")
+        if attach and os.path.exists(attach):
+            return attach
+        loader = jclass("org.telegram.messenger.FileLoader").getInstance(message.currentAccount)
+        file = loader.getPathToMessage(message.messageOwner)
+        return str(file.getAbsolutePath()) if file is not None and file.exists() else None
+    except Exception:
+        return None
+
+
+def want_big_covers(plugin, paths):
+    """Big covers for these songs' files; the song in the cover view's middle is drawn again once its own is made."""
+
+    def made(path):
+        def redraw():
+            """Each slot of the cover view showing this song loads it again: the middle one, and a swipe's neighbor
+            that came in with the small thumbnail while its file was still being read."""
+            try:
+                player = plugin.player
+                if player is None:
+                    return
+                f = plugin.cover_fields
+                cover = player.coverView
+                messages = f.get(cover, "messages")
+                current = f.int(cover, "current")
+                for slot in range(len(messages)):
+                    if messages[slot] is None or audio_file(messages[slot]) != path:
+                        continue
+                    if slot == current:
+                        cover.refreshCover()
+                    else:
+                        # PlayerCoverView.COVER_SIZE_DP, the size the cover view asks for
+                        shown = jclass(PLAYER_COVERS).setCover(f.get(cover, "receivers")[slot], messages[slot], jint(360), True)
+                        f.get(cover, "placeholders")[slot] = not shown
+                        cover.invalidate()
+            except Exception as e:
+                _log("big cover redraw: %s" % e)
+
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(redraw)
+
+    plugin.music.covers.want_big(paths, made)
+
+
+def want_neighbor_covers(plugin, player):
+    """The playing song's neighbors get their big covers ahead: the cover view loads a neighbor only when a swipe
+    starts, and then it shows whatever is ready. A Telegram song not downloaded yet has no file to read: its
+    picture from the web (the big artwork) is fetched ahead instead, where the client fetched only the small one."""
+    try:
+        cover = player.coverView
+        f = plugin.cover_fields
+        delegate = f.get(cover, "delegate")
+        if delegate is not None:
+            # the sheet's delegate is an anonymous class: called through its public interface
+            from java import cast
+            delegate = cast(jclass("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), delegate)
+        songs = [f.get(cover, "messages")[f.int(cover, "current")]]
+        if delegate is not None:
+            songs += [delegate.getNeighbor(d) for d in (1, -1)]
+        paths = []
+        for song in songs:
+            path = audio_file(song)
+            if path is not None:
+                paths.append(path)
+            elif song is not None:
+                url = song.getArtworkUrl(False)
+                if url:
+                    jclass("org.telegram.messenger.ImageLoader").getInstance().preloadArtwork(url)
+        want_big_covers(plugin, paths)
+    except Exception as e:
+        _log("neighbor covers: %s" % e)
+
+
 class CoverSourceHook(_Hook):
     """PlayerCovers.setCover: the playing song's big cover would come from the file's own picture, cut to a square
     by the view; a song from the phone shows the square cover kept by this plugin instead, the whole picture in it."""
@@ -725,6 +808,11 @@ class CoverSourceHook(_Hook):
         self.told = set()  # songs whose missing cover was written to the log once
 
     def before_hooked_method(self, param):
+        try:
+            if bool(param.args[3]) and self.big_cover(param):
+                return
+        except Exception as e:
+            self.fail(e)
         try:
             message = param.args[1]
             path = local_path(message) if bool(param.args[3]) else None
@@ -745,6 +833,39 @@ class CoverSourceHook(_Hook):
 
     def after_hooked_method(self, param):
         self.plugin.cover_from_cache = False
+
+    def big_cover(self, param):
+        """The big cover (the playing song and a swipe's neighbor alike) from the song's file, at most 1080 px: the
+        client showed a neighbor's small Telegram thumbnail stretched over the screen, and the playing song's own
+        picture up to 1280 px. Not made yet: the client's way this time, the file is read for the next."""
+        receiver, message = param.args[0], param.args[1]
+        path = audio_file(message)
+        if path is None:
+            return False
+        covers = self.plugin.music.covers
+        jpg = covers.big(path)
+        if jpg is None:
+            want_big_covers(self.plugin, [path])
+            return False
+        ImageLocation = jclass("org.telegram.messenger.ImageLocation")
+        size = "%d_%d" % (int(param.args[2]), int(param.args[2]))
+        thumb = jclass(PLAYER_COVERS).getThumbLocation(message)
+        receiver.setImage(ImageLocation.getForPath(jpg), size, thumb, size, jlong(0), None, message, jint(1))
+        param.setResult(JBoolean.TRUE)
+        return True
+
+
+class FileLoadedHook(_Hook):
+    """PlayerCovers.onFileLoaded(name): a song finished downloading, maybe a neighbor that had no file when the
+    playing song started: its big cover is read now, before a swipe shows it."""
+
+    def after_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is not None:
+                want_neighbor_covers(self.plugin, player)
+        except Exception as e:
+            self.fail(e)
 
 
 class AudioInfoHook(_Hook):

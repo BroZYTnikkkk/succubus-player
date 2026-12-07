@@ -15,7 +15,7 @@ from java.lang import Integer as JInteger, Long as JLong
 
 from . import storage
 from .i18n import plural, tr
-from .common import ARTIST_SEP, COVER_SIZE, GENERIC_FOLDERS, HISTORY_MAX, LISTEN_SECONDS, LISTEN_TICK_MS, NO_TRACK_NUMBER, QUEUE_MAX, UNKNOWN_ARTIST, _ctx, _log, sculpt_method, MEDIA_CONTROLLER, QUEUE_HEAD, QUEUE_CHUNK, run_on_work
+from .common import ARTIST_SEP, BIG_COVER_SIZE, BIG_COVERS_KEPT, COVER_SIZE, GENERIC_FOLDERS, HISTORY_MAX, LISTEN_SECONDS, LISTEN_TICK_MS, NO_TRACK_NUMBER, QUEUE_MAX, UNKNOWN_ARTIST, _ctx, _log, sculpt_method, MEDIA_CONTROLLER, QUEUE_HEAD, QUEUE_CHUNK, run_on_work
 
 try:
     import mutagen
@@ -136,6 +136,10 @@ class CoverCache:
         # path -> jpeg path or None, for the files whose cover is read: a scrolling list asks this for every row
         self.known = {}
         self.names = {}  # path -> the cache file's base name
+        # the player's big covers (BIG_COVER_SIZE), made only for the playing song and its neighbors: path -> the
+        # file, or None when the song's file has no picture of its own (the small kept one is all there is)
+        self.big_known = {}
+        self.big_wanted = set()
         # the search online: path -> (title, author, seconds, the "unknown author" name), set by MusicData
         self.describe = None
         self.web_wanted = collections.deque()
@@ -398,6 +402,82 @@ class CoverCache:
             callback(path)
         return True
 
+    # -- the player's big covers
+
+    def big(self, path):
+        """The big cover kept for a song's file (a library song or a downloaded Telegram one), or None: the client's
+        cover is shown until want_big has made it."""
+        if path in self.big_known:
+            return self.big_known[path]
+        base = self._name(path)
+        if base is None:
+            return None
+        jpg = os.path.join(self.dir, "big", os.path.basename(base) + ".jpg")
+        if os.path.exists(jpg):
+            self.big_known[path] = jpg
+            return jpg
+        return None
+
+    def want_big(self, paths, made=None):
+        """Big covers for these songs, read from their files on the plugin's work thread; made(path) runs there for
+        each one made. The player's cover view is up to 1080 px wide: the 640 px list covers looked soft in it."""
+        paths = [p for p in paths if p and p not in self.big_known and p not in self.big_wanted]
+        if not paths:
+            return
+        self.big_wanted.update(paths)
+
+        def work():
+            for path in paths:
+                try:
+                    if self._make_big(path) and made is not None:
+                        made(path)
+                except Exception as e:
+                    _log("big cover %s: %s" % (os.path.basename(path), e))
+                finally:
+                    self.big_wanted.discard(path)
+
+        run_on_work(work)
+
+    def _make_big(self, path):
+        if self.big(path) is not None:
+            return False
+        base = self._name(path)
+        if base is None:
+            return False
+        folder = os.path.join(self.dir, "big")
+        os.makedirs(folder, exist_ok=True)
+        retriever = jclass("android.media.MediaMetadataRetriever")()
+        try:
+            retriever.setDataSource(path)
+            data = retriever.getEmbeddedPicture()
+        except Exception:
+            data = None
+        finally:
+            retriever.release()
+        jpg = os.path.join(folder, os.path.basename(base) + ".jpg")
+        # a picture under 640 px is no better than what the client shows (its own search finds a bigger one then)
+        if data is None or not self._save_scaled(data, jpg, BIG_COVER_SIZE, COVER_SIZE):
+            self.big_known[path] = None  # no big picture in the file: the client's cover stays
+            return False
+        self.big_known[path] = jpg
+        self._trim_big(folder)
+        return True
+
+    def _trim_big(self, folder):
+        try:
+            files = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".jpg")]
+            if len(files) <= BIG_COVERS_KEPT:
+                return
+            files.sort(key=os.path.getmtime)
+            for old in files[:len(files) - BIG_COVERS_KEPT]:
+                os.remove(old)
+            gone = set(files[:len(files) - BIG_COVERS_KEPT])
+            for path, jpg in list(self.big_known.items()):
+                if jpg in gone:
+                    del self.big_known[path]
+        except OSError as e:
+            _log("big covers: %s" % e)
+
     def _extract(self, path):
         base = self._name(path)
         if base is None:
@@ -481,17 +561,17 @@ class CoverCache:
         return (start, 0, size, height) if wide else (0, start, width, size)
 
     @staticmethod
-    def _save_scaled(data, out):
+    def _save_scaled(data, out, size=COVER_SIZE, smallest=0):
         Factory = jclass("android.graphics.BitmapFactory")
         Options = jclass("android.graphics.BitmapFactory$Options")
         Bitmap = jclass("android.graphics.Bitmap")
         options = Options()
         options.inJustDecodeBounds = True
         Factory.decodeByteArray(data, 0, len(data), options)
-        if options.outWidth <= 0 or options.outHeight <= 0:
+        if options.outWidth <= 0 or options.outHeight <= 0 or min(options.outWidth, options.outHeight) < smallest:
             return False
         sample = 1
-        while min(options.outWidth, options.outHeight) // (sample * 2) >= COVER_SIZE:
+        while min(options.outWidth, options.outHeight) // (sample * 2) >= size:
             sample *= 2
         options = Options()
         options.inSampleSize = sample
@@ -506,7 +586,7 @@ class CoverCache:
                     bitmap.recycle()
                 bitmap = cut
         width, height = bitmap.getWidth(), bitmap.getHeight()
-        scale = float(COVER_SIZE) / max(1, min(width, height))
+        scale = float(size) / max(1, min(width, height))
         if scale < 1.0:
             small = Bitmap.createScaledBitmap(bitmap, max(1, int(width * scale)), max(1, int(height * scale)), True)
             if small is not bitmap:
@@ -514,7 +594,7 @@ class CoverCache:
             bitmap = small
             width, height = bitmap.getWidth(), bitmap.getHeight()
         if abs(width - height) > max(width, height) * 0.02:
-            square = CoverCache._squared(bitmap, width, height)
+            square = CoverCache._squared(bitmap, width, height, size)
             bitmap.recycle()
             bitmap = square
         temp = "%s.%d.tmp" % (out, threading.get_ident())
@@ -529,11 +609,11 @@ class CoverCache:
         return True
 
     @staticmethod
-    def _squared(bitmap, width, height):
+    def _squared(bitmap, width, height, size=COVER_SIZE):
         """The whole picture in a square, the rest of it filled with the same picture blurred, the way players show
         a cover that is not square: every view cuts its cover to a square, which loses the sides."""
         Bitmap = jclass("android.graphics.Bitmap")
-        side = min(max(width, height), COVER_SIZE)
+        side = min(max(width, height), size)
         middle = min(width, height)
         crop = Bitmap.createBitmap(bitmap, (width - middle) // 2, (height - middle) // 2, middle, middle)
         tiny = Bitmap.createScaledBitmap(crop, 12, 12, True)
