@@ -20,6 +20,9 @@ SPOTIFY_AUTH = "com.exteragram.messenger.player.motion.SpotifyAuth"
 LYRICS_PROGRESS = (tr("Выключен"), tr("По горизонтали"), tr("По вертикали"))
 
 
+WARNING_RED = 0xFFE53935 - (1 << 32)  # ARGB as a signed Java int
+
+
 class SpotifyLogin(dynamic_proxy(jclass(SPOTIFY_AUTH + "$Callback"))):
     def __init__(self, action):
         super().__init__()
@@ -183,11 +186,18 @@ class SettingsRoot(Screen):
         names = ["%s%s" % ("✓ " if c == current else "", updater.CHANNELS[c]) for c in offered]
         hints = "\n\n".join("%s — %s" % (updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered)
 
-        def chosen(which):
-            self.plugin.set_setting("update_channel", int(offered[which]))
+        def apply(picked):
+            self.plugin.set_setting("update_channel", int(picked))
             self.show_channel()
-            self.notice(tr("Канал обновлений: %s") % updater.CHANNELS[offered[which]])
+            self.notice(tr("Канал обновлений: %s") % updater.CHANNELS[picked])
             updater.check(self.plugin, manual=True)
+
+        def chosen(which):
+            picked = offered[which]
+            if picked == updater.DEV and current != updater.DEV:
+                self.warn_dev(lambda: self.guarded(apply, picked))
+            else:
+                apply(picked)
 
         from .ext_ui import ItemClick
         builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
@@ -196,6 +206,50 @@ class SettingsRoot(Screen):
         from java import jarray
         builder.setItems(jarray(jclass("java.lang.CharSequence"))(names), ItemClick(chosen))
         builder.create().show()
+
+    DEV_WAIT = 10  # seconds the Dev warning stays before its button works: time to read it
+
+    def warn_dev(self, enable):
+        """Dev builds are untested: a hard warning, and the way on only after it has been there DEV_WAIT seconds."""
+        from .ext_ui import ButtonClick
+        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(self.owner.context)
+        builder.setTitle(tr("Dev-сборки: без гарантий"))
+        builder.setMessage(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
+                              "Его никто не проверял, даже автор.\n\n"
+                              "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
+                              "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
+                              "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
+                              "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
+                              "или переустановкой вручную.\n\n"
+                              "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
+                              "отчёты об ошибках."))
+        label = tr("Всё равно включить")
+        builder.setPositiveButton(label, ButtonClick(enable))
+        builder.setNegativeButton(tr("Не включать"), ButtonClick(None))
+        dialog = builder.create()
+        dialog.show()
+        try:
+            button = dialog.getButton(-1)  # DialogInterface.BUTTON_POSITIVE
+        except Exception:
+            button = None
+        if button is None:
+            return
+        button.setTextColor(WARNING_RED)  # not the theme's red: some themes make it purple, and this must look like danger
+
+        def tick(left):
+            if not dialog.isShowing():
+                return
+            if left <= 0:
+                button.setEnabled(True)
+                button.setAlpha(1.0)
+                button.setText(label)
+                return
+            button.setEnabled(False)
+            button.setAlpha(0.4)
+            button.setText("%s (%d)" % (label, left))
+            run_on_ui_thread(lambda: tick(left - 1), 1000)
+
+        tick(self.DEV_WAIT)
 
     def dev_changed(self, on):
         self.plugin.set_setting(devmode.DEV_MODE, bool(on))
