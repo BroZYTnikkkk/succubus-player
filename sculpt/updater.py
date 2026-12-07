@@ -137,6 +137,9 @@ def notes_of(release):
     for line in (release.get("body") or "").replace("\r\n", "\n").split("\n"):
         if re.match(r"^(version|commit):", line):
             continue
+        if lines and lines[-1] and re.match(r"^\s+\S", line) and not re.match(r"^\s*[-*]\s", line):
+            lines[-1] += " " + line.strip().replace("**", "").replace("`", "")  # a bullet wrapped in CHANGELOG.md: one paragraph, the screen wraps it
+            continue
         line = re.sub(r"^#+\s*", "", line)
         line = re.sub(r"^\s*[-*]\s+", "• ", line)
         line = line.replace("**", "").replace("`", "")
@@ -201,7 +204,7 @@ def say(plugin, text, button=None, action=None):
     """A message at the bottom of the screen; with a button when there is something to do."""
     try:
         context = _ctx()
-        animation = context.getResources().getIdentifier("msg_download" if action else "info", "raw",
+        animation = context.getResources().getIdentifier("info", "raw",
                                                          context.getPackageName())
         factory = _bulletins(plugin)
         if action is not None:
@@ -242,6 +245,8 @@ def check(plugin, manual=False):
                     say(plugin, tr("У вас последняя версия: %s (%s).") % (VERSION, CHANNELS[channel(plugin)]))
             elif manual:
                 offer(plugin, update)
+            elif skipped(plugin, update["version"]):
+                _log("update %s skipped by the user" % update["version"])
             elif _state["offered"] != update["version"]:
                 _state["offered"] = update["version"]
                 say(plugin, tr("Доступно обновление плеера: %s") % update["version"], tr("Подробнее"),
@@ -262,18 +267,23 @@ def check_at_start(plugin):
         check(plugin)
 
 
+def skipped(plugin, version):
+    """The user chose "Skip this version" for it, or for a newer one: the check at start says nothing."""
+    mark = str(plugin.get_setting("update_skipped", "") or "")
+    return bool(mark) and not newer(version, mark)
+
+
 def offer(plugin, update):
-    """The release's notes and the Update button."""
-    from .ext_ui import ButtonClick
-    builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(_context())
+    """The sheet with the notes: Update, Later, Skip this version."""
+    from .update_sheet import UpdateSheet
     kind = tr("dev-сборка") if update["dev"] else (tr("бета") if "-" in update["version"] else "")
-    title = tr("Суккуб плеер %s") % update["version"] + (" · " + kind if kind else "")
-    builder.setTitle(title)
-    notes = update["notes"] or tr("Описания изменений нет.")
-    builder.setMessage(tr("Сейчас: %s\n\nЧто нового:\n%s") % (VERSION, notes))
-    builder.setPositiveButton(tr("Обновить"), ButtonClick(lambda: install(plugin, update)))
-    builder.setNegativeButton(tr("Позже"), ButtonClick(None))
-    builder.create().show()
+
+    def skip():
+        plugin.set_setting("update_skipped", update["version"])
+        say(plugin, tr("Версия %s пропущена. Проверить вручную: Настройки → Обновления.") % update["version"])
+
+    UpdateSheet(_context(), update["version"], update["notes"], current=VERSION, kind=kind, size=update["size"],
+                on_update=lambda: install(plugin, update), on_skip=skip).show()
 
 
 def install(plugin, update):
@@ -316,10 +326,6 @@ def whats_new(plugin):
     plugin.set_setting("update_notes", "")
 
     def show():
-        from .ext_ui import ButtonClick
-        builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(_context())
-        builder.setTitle(tr("Что нового в %s") % VERSION)
-        builder.setMessage(saved.get("notes") or tr("Описания изменений нет."))
-        builder.setPositiveButton(tr("Понятно"), ButtonClick(None))
-        builder.create().show()
+        from .update_sheet import UpdateSheet
+        UpdateSheet(_context(), VERSION, saved.get("notes")).show()
     on_ui(show)
