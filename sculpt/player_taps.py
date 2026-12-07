@@ -266,7 +266,13 @@ class Taps:
         name = ""
         if message is not None:
             name = " - ".join(p for p in (str(message.getMusicAuthor() or ""), str(message.getMusicTitle() or "")) if p)
-        CoverViewer(self, bitmap, name).show()
+        viewer = CoverViewer(self, bitmap, name)
+        viewer.show()
+        from .hooks import audio_file
+        path = audio_file(message)
+        if path is not None:
+            threading.Thread(target=lambda: full_cover(path, bitmap.getWidth(), viewer), name="sculpt-full-cover",
+                             daemon=True).start()
 
     def edit_cover(self):
         path = local_path(self.playing())
@@ -280,6 +286,39 @@ class Taps:
 
 
 # -- the full-screen cover ------------------------------------------------------------------------------------
+
+FULL_MAX = 4096  # px: the file's own picture as it is (4K too), only a bigger one is halved to stay a drawable texture
+
+
+def full_cover(path, shown, viewer):
+    """The picture in the song's file at its own size, read while the viewer already shows the client's copy (the
+    client cuts every cover to 1280 px): it takes the viewer's place when it is bigger."""
+    try:
+        retriever = jclass("android.media.MediaMetadataRetriever")()
+        try:
+            retriever.setDataSource(path)
+            data = retriever.getEmbeddedPicture()
+        finally:
+            retriever.release()
+        if data is None:
+            return
+        Factory = jclass("android.graphics.BitmapFactory")
+        options = jclass("android.graphics.BitmapFactory$Options")()
+        options.inJustDecodeBounds = True
+        Factory.decodeByteArray(data, 0, len(data), options)
+        if max(options.outWidth, options.outHeight) <= shown:
+            return
+        sample = 1
+        while max(options.outWidth, options.outHeight) // sample > FULL_MAX:
+            sample *= 2
+        options = jclass("android.graphics.BitmapFactory$Options")()
+        options.inSampleSize = sample
+        bitmap = Factory.decodeByteArray(data, 0, len(data), options)
+        if bitmap is not None:
+            run_on_ui_thread(lambda: viewer.sharpen(bitmap))
+    except Exception as e:
+        _log("full cover: %s" % e)
+
 
 
 class TouchListener(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
@@ -428,6 +467,19 @@ class CoverViewer:
         self.dialog.setOnDismissListener(Dismissed(self.release))
         self.dialog.show()
         self.image.post(Run(lambda: self.taps.guarded(self.fit)))
+
+    def sharpen(self, bitmap):
+        """The file's own bigger picture in place of the shown one, at the same place and zoom on the screen."""
+        if self.image is None or bitmap.getWidth() <= self.bitmap.getWidth():
+            return
+        k = float(bitmap.getWidth()) / self.bitmap.getWidth()
+        self.matrix.preScale(1.0 / k, 1.0 / k)
+        self.base /= k
+        self.scale /= k
+        self.bitmap = bitmap
+        self.image.setImageBitmap(bitmap)
+        self.apply()
+        _log("cover viewer: the file's picture, %dx%d" % (bitmap.getWidth(), bitmap.getHeight()))
 
     def on_click(self, view, action):
         listener = OnClickListener(lambda _: self.taps.guarded(action))
