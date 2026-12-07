@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.71.3"
+VERSION = "0.71.4"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -159,6 +159,7 @@ SORT_MODES = (("title", tr("По названию")), ("artist", tr("По авт
 NO_TRACK_NUMBER = 1 << 30
 COVER_SIZE = 640  # px of a cached cover
 BIG_COVER_SIZE = 1080  # px of the player's big cover: as sharp as a Full HD screen shows it, never a 4K decode
+FULL_COVER_MAX = 4096  # px: the playing song's cover as the file has it (4K too); a bigger one is halved to stay drawable
 BIG_COVERS_KEPT = 40  # big covers kept on disk: the playing song, its neighbors, the last ones played
 TILE_SIZE = 112  # dp of a cover in a row that scrolls sideways
 TILE_RADIUS = 12

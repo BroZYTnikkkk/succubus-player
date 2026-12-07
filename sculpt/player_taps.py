@@ -287,34 +287,16 @@ class Taps:
 
 # -- the full-screen cover ------------------------------------------------------------------------------------
 
-FULL_MAX = 4096  # px: the file's own picture as it is (4K too), only a bigger one is halved to stay a drawable texture
-
-
 def full_cover(path, shown, viewer):
     """The picture in the song's file at its own size, read while the viewer already shows the client's copy (the
-    client cuts every cover to 1280 px): it takes the viewer's place when it is bigger."""
+    client cuts every cover to 1280 px): it takes the viewer's place when it is bigger. The player's own full copy
+    of the playing song is taken as it is, without reading the file again."""
     try:
-        retriever = jclass("android.media.MediaMetadataRetriever")()
-        try:
-            retriever.setDataSource(path)
-            data = retriever.getEmbeddedPicture()
-        finally:
-            retriever.release()
-        if data is None:
-            return
-        Factory = jclass("android.graphics.BitmapFactory")
-        options = jclass("android.graphics.BitmapFactory$Options")()
-        options.inJustDecodeBounds = True
-        Factory.decodeByteArray(data, 0, len(data), options)
-        if max(options.outWidth, options.outHeight) <= shown:
-            return
-        sample = 1
-        while max(options.outWidth, options.outHeight) // sample > FULL_MAX:
-            sample *= 2
-        options = jclass("android.graphics.BitmapFactory$Options")()
-        options.inSampleSize = sample
-        bitmap = Factory.decodeByteArray(data, 0, len(data), options)
-        if bitmap is not None:
+        from .common import FULL_COVER_MAX
+        from .hooks import full_cover_of
+        from .music import decode_picture
+        bitmap = full_cover_of(path) or decode_picture(path, FULL_COVER_MAX)
+        if bitmap is not None and bitmap.getWidth() > shown:
             run_on_ui_thread(lambda: viewer.sharpen(bitmap))
     except Exception as e:
         _log("full cover: %s" % e)

@@ -581,6 +581,7 @@ class BindHook(_Hook):
                 player.update_like()
                 self.empty_cover(player)
                 want_neighbor_covers(self.plugin, player)
+                recheck_colors(self.plugin)
                 if getattr(player, "quality", None) is not None:
                     player.quality.update()
                 if player.queue_visible():
@@ -842,17 +843,115 @@ class CoverSourceHook(_Hook):
         path = audio_file(message)
         if path is None:
             return False
+        if _is_playing(message):
+            # the playing song in full, the file's own size (4K too): sharper than any copy, and only one is kept
+            full = full_cover_of(path)
+            if full is not None:
+                receiver.setImageBitmap(full)
+                param.setResult(JBoolean.TRUE)
+                return True
+            load_full_cover(self.plugin, path)
         covers = self.plugin.music.covers
         jpg = covers.big(path)
         if jpg is None:
             want_big_covers(self.plugin, [path])
             return False
         ImageLocation = jclass("org.telegram.messenger.ImageLocation")
-        size = "%d_%d" % (int(param.args[2]), int(param.args[2]))
+        # the client's filter (360 dp) has ImageLoader shrink the picture to about 540 px: asked for at the big
+        # cover's own size instead, so the 1080 px copy is drawn as it is
+        from .common import BIG_COVER_SIZE
+        density = float(jclass("org.telegram.messenger.AndroidUtilities").density) or 1.0
+        side = max(int(param.args[2]), int(BIG_COVER_SIZE / density) + 1)
+        size = "%d_%d" % (side, side)
         thumb = jclass(PLAYER_COVERS).getThumbLocation(message)
         receiver.setImage(ImageLocation.getForPath(jpg), size, thumb, size, jlong(0), None, message, jint(1))
         param.setResult(JBoolean.TRUE)
         return True
+
+
+# the playing song's cover at the file's own size (up to FULL_COVER_MAX): one at a time, the last song's is let go
+_full = {"path": None, "bitmap": None, "loading": None}
+
+
+def full_cover_of(path):
+    return _full["bitmap"] if path is not None and _full["path"] == path else None
+
+
+def _is_playing(message):
+    playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+    return (playing is not None and message is not None and playing.getId() == message.getId()
+            and playing.getDialogId() == message.getDialogId())
+
+
+def load_full_cover(plugin, path):
+    """Reads the playing song's picture in full on its own thread, then puts it in the cover view's middle slot
+    if that still shows this song. The 1080 px copy is shown meanwhile."""
+    if full_cover_of(path) is not None or _full["loading"] == path:
+        return
+    _full["loading"] = path
+    import threading
+    from android_utils import run_on_ui_thread
+    from .common import FULL_COVER_MAX
+    from .music import decode_picture
+
+    def work():
+        try:
+            bitmap = decode_picture(path, FULL_COVER_MAX)
+        except Exception as e:
+            bitmap = None
+            _log("full player cover: %s" % e)
+
+        def done():
+            if _full["loading"] == path:
+                _full["loading"] = None
+            if bitmap is None:
+                return
+            _full["path"], _full["bitmap"] = path, bitmap
+            try:
+                player = plugin.player
+                if player is None:
+                    return
+                f = plugin.cover_fields
+                cover = player.coverView
+                if audio_file(f.get(cover, "messages")[f.int(cover, "current")]) == path:
+                    cover.refreshCover()  # CoverSourceHook.big_cover hands it the full picture now
+            except Exception as e:
+                _log("full player cover shown: %s" % e)
+
+        run_on_ui_thread(done)
+
+    threading.Thread(target=work, name="sculpt-full-cover", daemon=True).start()
+
+
+def recheck_colors(plugin):
+    """MusicPlayerSheet takes the new song's colors only if the extraction of its cover ends while the sheet still
+    holds the very MessageObject that started it, and only after waiting a second for it. A cover that came in as a
+    swipe's neighbor (another MessageObject of the same song), or was read later than that second, left the old
+    song's colors or the theme's on the screen. Asked again a few times: updateCoverColors takes the cached colors
+    of the playing song and does nothing when they are already shown."""
+    from android_utils import run_on_ui_thread
+
+    def check():
+        try:
+            player = plugin.player
+            if player is not None:
+                plugin.sheet_method("updateCoverColors", jclass("java.lang.Boolean").TYPE).invoke(player.sheet, True)
+        except Exception as e:
+            _log("colors recheck: %s" % e)
+
+    for delay in (400, 1300, 3000):
+        run_on_ui_thread(check, delay)
+
+
+class CoverColorsHook(_Hook):
+    """MusicPlayerSheet.onCoverBitmapLoaded: a cover came in, its colors are asked for again a moment later."""
+
+    def after_hooked_method(self, param):
+        try:
+            if self.plugin.player is not None:
+                recheck_colors(self.plugin)
+        except Exception as e:
+            self.fail(e)
 
 
 class FileLoadedHook(_Hook):
