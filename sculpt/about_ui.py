@@ -9,13 +9,13 @@ from java import jclass, jlong
 from .common import VERSION, _dp, _log
 from .ext_ui import ExtScreen
 from .i18n import tr
-from .sheets import player_icon
+from .sheets import glowing, player_icon
 
 REPO_URL = "https://github.com/BroZYTnikkkk/succubus-player"
 
-# (name, username, what they do); the avatar comes from Telegram by the username
-AUTHORS = (("BroNik", "BroZYTnikkkk", tr("Автор плеера")),
-           ("Project 20s", "Twentis", tr("Соавтор, автор LyricFy")))
+# (name, Telegram username, GitHub name, what they do); the avatar and the tap come from the Telegram one
+AUTHORS = (("BroNik", "BroZYTnikkkk", "BroZYTnikkkk", tr("Автор плеера")),
+           ("Project 20s", "mrtwentis", "Twentis", tr("Соавтор, автор LyricFy")))
 
 _users = {}  # username -> TLRPC.User, once resolved: a screen opened again does not ask Telegram again
 
@@ -80,7 +80,7 @@ def authors_view(context, colors, open_url):
     row.setOrientation(0)
     row.setPadding(_dp(16), _dp(6), _dp(16), _dp(6))
     cards = []
-    for index, (name, username, role) in enumerate(AUTHORS):
+    for index, (name, username, github, role) in enumerate(AUTHORS):
         card = LinearLayout(context)
         card.setOrientation(1)
         card.setGravity(1)
@@ -91,7 +91,8 @@ def authors_view(context, colors, open_url):
         load_avatar(avatar, username, name)
         card.addView(avatar, Params(_dp(64), _dp(64)))
         for text, size, color, bold, top in ((name, 16, colors.text, True, 10), ("@" + username, 13, colors.accent, False, 0),
-                                             (role, 13, colors.gray, False, 6)):
+                                             (role, 13, colors.gray, False, 6),
+                                             ("GitHub · " + github, 12, colors.gray, False, 4)):
             label = jclass("android.widget.TextView")(context)
             label.setText(text)
             label.setTextSize(2, float(size))
@@ -102,7 +103,7 @@ def authors_view(context, colors, open_url):
             at = Params(-1, -2)
             at.topMargin = _dp(top)
             card.addView(label, at)
-        card.setContentDescription("%s, @%s. %s" % (name, username, role))
+        card.setContentDescription("%s, @%s. %s. GitHub %s" % (name, username, role, github))
         card.setOnClickListener(OnClickListener(lambda _, u=username: open_url("https://t.me/" + u)))
         cards.append(card)
         at = Params(0, -2, 1.0)
@@ -142,13 +143,15 @@ class AboutScreen(ExtScreen):
         column = LinearLayout(self.owner.context)
         column.setOrientation(1)
         column.setGravity(1)
-        column.setPadding(_dp(20), _dp(16), _dp(20), _dp(4))
-        column.addView(player_icon(self.owner.context, 96), Params(_dp(96), _dp(96)))
+        column.setPadding(_dp(20), 0, _dp(20), _dp(4))
+        from .sheets import Palette
+        column.addView(glowing(self.owner.context, player_icon(self.owner.context, 96), 96, 156,
+                               Palette(self.owner).accent), Params(_dp(156), _dp(156)))
         name = self.label(24, "text", True)
         name.setText(tr("Суккуб плеер"))
         name.setGravity(17)
         at = Params(-1, -2)
-        at.topMargin = _dp(12)
+        at.topMargin = -_dp(16)
         column.addView(name, at)
         from . import updater
         line = self.label(14, "accent", True)
@@ -225,10 +228,10 @@ def client_header(context):
     column = LinearLayout(context)
     column.setOrientation(1)
     column.setGravity(1)
-    column.setPadding(_dp(24), _dp(20), _dp(24), _dp(18))
-    column.addView(player_icon(context, 88), Params(_dp(88), _dp(88)))
+    column.setPadding(_dp(24), _dp(4), _dp(24), _dp(18))
+    column.addView(glowing(context, player_icon(context, 88), 88, 144, colors.accent), Params(_dp(144), _dp(144)))
     bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
-    for text, size, color, is_bold, top in ((tr("Суккуб плеер"), 22, colors.text, True, 12),
+    for text, size, color, is_bold, top in ((tr("Суккуб плеер"), 22, colors.text, True, -14),
                                             (tr("Версия %s") % VERSION, 14, colors.accent, True, 2),
                                             (describe(), 14, colors.gray, False, 10)):
         label = jclass("android.widget.TextView")(context)

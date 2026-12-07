@@ -1066,7 +1066,7 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 self.report("settings authors", e)
         else:
-            for name, username, role in about_ui.AUTHORS:
+            for name, username, _github, role in about_ui.AUTHORS:
                 items.append(row(Text, text="%s (@%s)" % (name, username), subtext=role, icon="msg_contacts",
                                  on_click=lambda _, u=username: self.open_url("https://t.me/" + u)))
         items += [

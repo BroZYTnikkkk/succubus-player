@@ -49,6 +49,7 @@ class UpdateSheet:
         self.on_update = on_update
         self.on_skip = on_skip
         self.sheet = None
+        self.backdrop = None
         self.notes_view = None
         self.fold_arrow = None
         self.fold_head = None
@@ -231,7 +232,10 @@ class UpdateSheet:
         self.sheet.setCustomView(self.build())
         from .rows import SheetClosed
         self.sheet.setOnDismissListener(SheetClosed(self.close))  # swiped away: the listeners go too
+        from .sheets import Backdrop
+        self.backdrop = Backdrop(self.context, _theme("key_dialogBackground", -1))  # before the sheet: not in it
         self.sheet.show()
+        self.backdrop.under_sheet(self.sheet)
 
     def close(self):
         sheet, self.sheet = self.sheet, None
@@ -239,6 +243,9 @@ class UpdateSheet:
             view.setOnClickListener(None)  # the listeners hold this sheet: let both go
         self.listeners = []
         self.notes_view = None
+        backdrop, self.backdrop = self.backdrop, None
+        if backdrop is not None:
+            backdrop.release()
         if sheet is not None:
             sheet.dismiss()
 

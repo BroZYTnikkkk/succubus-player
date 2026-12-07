@@ -1,10 +1,12 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
-"""The player's own sheets, in place of the client's plain AlertDialog: a big icon in a soft circle, a title, the text
-(long text in a plate), any view (a field, a list) and wide buttons at the bottom.
+"""The player's own sheets, in place of the client's plain AlertDialog: a big icon in a soft halo, a title, the text
+(long text in a plate), any view (a field, a list) and wide buttons. Behind them the screen is blurred and tinted in
+the sheet's colors, unless blur is off in the client's power saving (then the client's plain dim).
 
-Opened from a player screen (owner given) they take the player's colors, the ones of the cover; opened over the chats
-they take Telegram's theme. Modules get this file through player.part("sheets").
+Two shapes: a panel from the bottom (questions, lists) and a card in the middle of the screen (center=True; ask_text
+uses it: one line to type). Opened from a player screen (owner given) they take the player's colors, the ones of the
+cover; opened over the chats they take Telegram's theme. Modules get this file through player.part("sheets").
 
     confirm(context, title, text, button, action, owner=owner, icons=("msg_delete",), danger=True)
     ask_text(context, title, value, button, done, owner=owner, hint=tr("Название"))
@@ -12,13 +14,17 @@ they take Telegram's theme. Modules get this file through player.part("sheets").
 """
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import jclass
+from java import cast, dynamic_proxy, jarray, jclass, jint
 
 from .common import _dp, _log
 from .i18n import tr
 
 PLAYER_ICON = ("MeruTheSuccubus7", 44)  # metainfo.yml: icon
 WARNING_RED = 0xFFE53935 - (1 << 32)  # not the theme's red: some themes make it purple, and danger must look like it
+BLACK = -16777216
+PRESSED = 16842919  # android.R.attr.state_pressed
+FOCUSED = 16842908  # android.R.attr.state_focused
+TRANSLUCENT = 16973840  # android.R.style.Theme_Translucent_NoTitleBar: the card's window, no frame of its own
 
 
 def theme_color(name, fallback):
@@ -29,10 +35,24 @@ def theme_color(name, fallback):
         return fallback
 
 
-def rounded(color, radius):
+def rounded(color, radius, stroke=0, stroke_color=0):
     plate = jclass("android.graphics.drawable.GradientDrawable")()
     plate.setColor(color)
     plate.setCornerRadius(float(radius))
+    if stroke:
+        plate.setStroke(stroke, stroke_color)
+    return plate
+
+
+def shaded(colors, radius=0, oval=False):
+    """A plate shaded from its top-left corner to the bottom-right one: colors are the two ends."""
+    GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+    corner = jclass("android.graphics.drawable.GradientDrawable$Orientation").TL_BR
+    plate = GradientDrawable(corner, jarray(jint)([int(color) for color in colors]))
+    if oval:
+        plate.setShape(1)
+    else:
+        plate.setCornerRadius(float(radius))
     return plate
 
 
@@ -40,11 +60,41 @@ def with_alpha(color, alpha):
     return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(color, alpha)
 
 
-def pressable(view, color, radius, ripple):
-    """A rounded plate that answers a touch with a ripple."""
+def lighter(color, amount=0.16):
+    return jclass("androidx.core.graphics.ColorUtils").blendARGB(color, -1, amount)
+
+
+def springy(view, scale=0.97):
+    """The view gives a little under the finger and springs back."""
+    try:
+        holder = jclass("android.animation.PropertyValuesHolder")
+        animator = jclass("android.animation.ObjectAnimator")
+
+        def to(value, duration):
+            move = animator.ofPropertyValuesHolder(view, holder.ofFloat("scaleX", value),
+                                                   holder.ofFloat("scaleY", value))
+            move.setDuration(duration)
+            return move
+
+        states = jclass("android.animation.StateListAnimator")()
+        states.addState(jarray(jint)([PRESSED]), to(scale, 90))
+        states.addState(jarray(jint)([]), to(1.0, 180))
+        view.setStateListAnimator(states)
+    except Exception as e:
+        _log("springy: %s" % e)
+
+
+def pressable(view, color, radius, ripple, shine=False, outline=0):
+    """A rounded plate that answers a touch with a ripple and gives under the finger. shine: the plate lightens
+    toward its top-left corner (filled buttons). outline: a thin border of this color (the chosen row)."""
     mask = rounded(-1, radius)
+    if shine:
+        plate = shaded((lighter(color), color), radius)
+    else:
+        plate = rounded(color, radius, _dp(1) if outline else 0, outline)
     states = jclass("android.content.res.ColorStateList").valueOf(ripple)
-    view.setBackground(jclass("android.graphics.drawable.RippleDrawable")(states, rounded(color, radius), mask))
+    view.setBackground(jclass("android.graphics.drawable.RippleDrawable")(states, plate, mask))
+    springy(view)
 
 
 def drawable(context, names):
@@ -58,6 +108,19 @@ def drawable(context, names):
     return None
 
 
+def glowing(context, view, size, box, color):
+    """view (size dp) in the middle of a soft round glow of color, box dp across."""
+    glow = jclass("android.graphics.drawable.GradientDrawable")()
+    glow.setShape(1)
+    glow.setGradientType(1)  # radial
+    glow.setGradientRadius(float(_dp(box) / 2))
+    glow.setColors(jarray(jint)([with_alpha(color, 96), with_alpha(color, 0)]))
+    frame = jclass("android.widget.FrameLayout")(context)
+    frame.setBackground(glow)
+    frame.addView(view, jclass("android.widget.FrameLayout$LayoutParams")(_dp(size), _dp(size), 17))
+    return frame
+
+
 def player_icon(context, size):
     """The player's sticker (the one the client shows for the plugin), loaded the way its install sheet loads it."""
     image = jclass("org.telegram.ui.Components.BackupImageView")(context)
@@ -69,6 +132,201 @@ def player_icon(context, size):
     except Exception as e:
         _log("player icon: %s" % e)
     return image
+
+
+def _field(obj, name):
+    """A field of obj's class or a class above it, made readable. Not jclass(...).getDeclaredField: a jclass is
+    the class's Python face, not a java.lang.Class."""
+    cls = obj.getClass()
+    while cls is not None:
+        try:
+            field = cls.getDeclaredField(name)
+            field.setAccessible(True)
+            return field
+        except Exception:
+            cls = cls.getSuperclass()
+    raise LookupError(name)
+
+
+# -- the blur behind a sheet
+
+try:
+    class _Bitmap(dynamic_proxy(jclass("org.telegram.messenger.Utilities$Callback"))):
+        def __init__(self):
+            super().__init__()
+            self.bitmap = None
+
+        def run(self, bitmap):
+            self.bitmap = bitmap
+except Exception:  # a client without it: no blur, the plain dim
+    _Bitmap = None
+
+
+class _Frame(dynamic_proxy(jclass("android.view.ViewTreeObserver$OnPreDrawListener"))):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onPreDraw(self):
+        action = self.action
+        if action is not None:
+            try:
+                action()
+            except Exception as e:
+                self.action = None
+                _log("sheet frame: %s" % e)
+        return True
+
+
+def blur_allowed():
+    """Off when the user turned blur off in the client's power saving (Settings > Power saving > Blur)."""
+    try:
+        lite = jclass("org.telegram.messenger.LiteMode")
+        return bool(lite.isEnabled(lite.FLAG_CHAT_BLUR))
+    except Exception:
+        return True
+
+
+class Backdrop:
+    """The screen as it is now (every window of the app, the player too), blurred, tinted toward the sheet's
+    background and dimmed, in a view that lies behind a sheet. Made before the sheet shows, so the sheet is not in
+    it. view stays None when blur is off or could not be made: the sheet keeps the client's plain dim then."""
+
+    def __init__(self, context, tint):
+        self.view = None
+        self.bitmap = None
+        self.spot = None
+        self.host = None
+        self.frame = None
+        if _Bitmap is None or not blur_allowed():
+            return
+        try:
+            done = _Bitmap()
+            jclass("org.telegram.messenger.AndroidUtilities").makeGlobalBlurBitmap(done, 8.0)  # 1/8 of the screen
+            bitmap, done.bitmap = done.bitmap, None
+            if bitmap is None:
+                return
+            canvas = jclass("android.graphics.Canvas")(bitmap)
+            canvas.drawColor(jint(with_alpha(tint, 96)))  # jint: else drawColor(long), a color with a color space
+            canvas.drawColor(jint(with_alpha(BLACK, 64)))
+            view = jclass("android.widget.ImageView")(context)
+            view.setScaleType(jclass("android.widget.ImageView$ScaleType").MATRIX)
+            view.setImageBitmap(bitmap)
+            view.setImportantForAccessibility(2)  # no
+            self.bitmap, self.view = bitmap, view
+        except Exception as e:
+            _log("sheet blur: %s" % e)
+
+    def place(self):
+        """The blurred screen is 1/8 of it: scale it back and shift it by where the view sits on screen."""
+        view = self.view
+        if view is None:
+            return
+        at = jarray(jint)([0, 0])
+        view.getLocationOnScreen(at)
+        spot = (int(at[0]), int(at[1]))
+        if spot == self.spot:
+            return
+        self.spot = spot
+        try:
+            screen = jclass("org.telegram.messenger.AndroidUtilities")
+            across = float(screen.displaySize.x) / self.bitmap.getWidth()
+            down = float(screen.displaySize.y + screen.statusBarHeight + screen.navigationBarHeight) \
+                / self.bitmap.getHeight()
+        except Exception:
+            across = down = 8.0
+        matrix = jclass("android.graphics.Matrix")()
+        matrix.setScale(across, down)
+        matrix.postTranslate(float(-spot[0]), float(-spot[1]))
+        view.setImageMatrix(matrix)
+
+    def follow(self, host, action):
+        """action before every frame of host's window."""
+        self.host = host
+        self.frame = _Frame(action)
+        host.getViewTreeObserver().addOnPreDrawListener(self.frame)
+
+    def under_sheet(self, sheet):
+        """Behind a client BottomSheet, under its panel; it shows and goes with the sheet's dim (a swipe down too),
+        which it covers."""
+        if self.view is None:
+            return
+        try:
+            container = cast(jclass("android.view.ViewGroup"), _field(sheet, "container").get(sheet))
+            back = cast(jclass("android.graphics.drawable.Drawable"), _field(sheet, "backDrawable").get(sheet))
+            try:
+                dim = int(_field(sheet, "dimBehindAlpha").getInt(sheet)) or 51
+            except Exception:
+                dim = 51
+            self.view.setAlpha(0.0)
+            container.addView(self.view, 0, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        except Exception as e:
+            _log("sheet blur: %s" % e)
+            self.view = None
+            return
+        view = self.view
+
+        def frame():
+            view.setAlpha(min(1.0, back.getAlpha() / float(dim)))
+            self.place()
+
+        self.follow(container, frame)
+
+    def release(self):
+        frame, self.frame = self.frame, None
+        if frame is not None:
+            frame.action = None
+            try:
+                observer = self.host.getViewTreeObserver()
+                if observer.isAlive():
+                    observer.removeOnPreDrawListener(frame)
+            except Exception:
+                pass
+        self.host = None
+
+
+# -- the card's window
+
+class _Insets(dynamic_proxy(jclass("android.view.View$OnApplyWindowInsetsListener"))):
+    """The card's window covers the whole screen: the status bar, the navigation bar and the keyboard become
+    padding of the frame the card is centered in, so the card stays clear of them."""
+
+    def __init__(self, target):
+        super().__init__()
+        self.target = target
+
+    def onApplyWindowInsets(self, view, insets):
+        target = self.target
+        if target is not None:
+            target.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                              insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom())
+        return insets
+
+
+class _Keys(dynamic_proxy(jclass("android.content.DialogInterface$OnKeyListener"))):
+    """Back closes the card the way a tap around it does: animated."""
+
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onKey(self, dialog, code, event):
+        if code != 4:  # KEYCODE_BACK
+            return False
+        if event.getAction() == 1 and self.action is not None:
+            self.action()
+        return True
+
+
+class _Done(dynamic_proxy(jclass("android.widget.TextView$OnEditorActionListener"))):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onEditorAction(self, view, action_id, event):
+        if self.action is not None:
+            self.action()
+        return True
 
 
 class Palette:
@@ -95,28 +353,38 @@ class Palette:
                 _log("sheet palette: %s" % e)
         if not self.own:
             self.background = theme_color("key_dialogBackground", -1)
-            self.text = theme_color("key_dialogTextBlack", -16777216)
+            self.text = theme_color("key_dialogTextBlack", BLACK)
             self.accent = theme_color("key_featuredStickers_addButton", -11097861)
         light = float(ColorUtils.calculateLuminance(self.accent)) > 0.5
-        self.on_accent = -16777216 if light else -1
+        self.on_accent = BLACK if light else -1
         if not self.own:
             self.on_accent = theme_color("key_featuredStickers_buttonText", self.on_accent)
         self.gray = with_alpha(self.text, 150)
         self.soft = with_alpha(self.text, 205)  # long text: the theme's gray is too faint to read
         self.plate = with_alpha(self.text, 14)
+        self.edge = with_alpha(self.text, 22)
         self.danger = WARNING_RED
 
 
 class Sheet:
     """Built top to bottom: icon, title, text, plate, view, buttons; then show(). Every button closes the sheet
-    before its action, unless close=False. on_close runs once, however the sheet goes (a button, a swipe, back)."""
+    before its action, unless close=False. on_close runs once, however the sheet goes (a button, a swipe, back).
+    center: a card in the middle of the screen, its buttons side by side, instead of a panel from the bottom."""
 
-    def __init__(self, context, owner=None, focus=False, on_close=None):
+    def __init__(self, context, owner=None, focus=False, on_close=None, center=False):
         self.context = context
         self.colors = Palette(owner)
         self.focus = focus  # a field in it: the keyboard may open
         self.on_close = on_close
+        self.center = center
         self.sheet = None
+        self.card = None
+        self.veil = None
+        self.root = None
+        self.keys = None
+        self.backdrop = None
+        self.badge = None  # the icon: it pops in
+        self.closing = False
         self.listeners = []
         self.timers = []
         self.bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
@@ -124,10 +392,15 @@ class Sheet:
         self.column = LinearLayout(context)
         self.column.setOrientation(1)
         self.column.setGravity(1)
-        self.column.setPadding(_dp(20), _dp(22), _dp(20), _dp(14))
         self.buttons = LinearLayout(context)
-        self.buttons.setOrientation(1)
-        self.buttons.setPadding(_dp(20), _dp(4), _dp(20), _dp(16))
+        if center:
+            self.column.setPadding(_dp(22), _dp(26), _dp(22), _dp(10))
+            self.buttons.setOrientation(0)
+            self.buttons.setPadding(_dp(16), _dp(10), _dp(16), _dp(18))
+        else:
+            self.column.setPadding(_dp(20), _dp(14), _dp(20), _dp(14))
+            self.buttons.setOrientation(1)
+            self.buttons.setPadding(_dp(20), _dp(4), _dp(20), _dp(16))
 
     # -- pieces
 
@@ -151,9 +424,10 @@ class Sheet:
         self.listeners.append(view)
 
     def icon(self, names=None, danger=False, player=False):
-        """A client icon in a soft circle of the accent (red for danger), or the player's own sticker."""
+        """A client icon in a soft halo of the accent (red for danger), or the player's own sticker."""
         if player:
-            self.column.addView(player_icon(self.context, 76), self.params(_dp(76), _dp(76)))
+            self.badge = player_icon(self.context, 80)
+            self.column.addView(self.badge, self.params(_dp(80), _dp(80)))
             return self
         tint = self.colors.danger if danger else self.colors.accent
         image = jclass("android.widget.ImageView")(self.context)
@@ -162,18 +436,19 @@ class Sheet:
             icon.setTint(tint)
             image.setImageDrawable(icon)
         image.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-        image.setScaleX(1.5)
-        image.setScaleY(1.5)
+        image.setScaleX(1.6)
+        image.setScaleY(1.6)
         circle = jclass("android.widget.FrameLayout")(self.context)
-        circle.setBackground(rounded(with_alpha(tint, 38), _dp(34)))
+        circle.setBackground(shaded((with_alpha(tint, 84), with_alpha(tint, 22)), oval=True))
         circle.addView(image, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
-        self.column.addView(circle, self.params(_dp(68), _dp(68)))
+        self.badge = circle
+        self.column.addView(circle, self.params(_dp(72), _dp(72)))
         return self
 
     def title(self, text):
-        view = self.label(20, self.colors.text, bold=True, center=True)
+        view = self.label(21, self.colors.text, bold=True, center=True)
         view.setText(text)
-        self.column.addView(view, self.params(-1, -2, top=14 if self.column.getChildCount() else 0))
+        self.column.addView(view, self.params(-1, -2, top=16 if self.column.getChildCount() else 6))
         return self
 
     def text(self, text, top=6):
@@ -189,8 +464,8 @@ class Sheet:
         view = self.label(14, self.colors.soft)
         view.setText(text)
         view.setLineSpacing(float(_dp(3)), 1.0)
-        view.setPadding(_dp(14), _dp(12), _dp(14), _dp(12))
-        view.setBackground(rounded(self.colors.plate, _dp(14)))
+        view.setPadding(_dp(16), _dp(14), _dp(16), _dp(14))
+        view.setBackground(rounded(self.colors.plate, _dp(18), _dp(1), self.colors.edge))
         self.column.addView(view, self.params(-1, -2, top=top))
         return self
 
@@ -210,7 +485,7 @@ class Sheet:
         view.setSingleLine(True)
         view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         view.setPadding(_dp(12), 0, _dp(12), 0)
-        pressable(view, fill if filled else with_alpha(fill, 30), _dp(14), with_alpha(ink, 60))
+        pressable(view, fill if filled else with_alpha(fill, 30), _dp(16), with_alpha(ink, 60), shine=filled)
 
         def pressed():
             if close:
@@ -219,8 +494,13 @@ class Sheet:
                 action()
 
         self.click(view, pressed)
-        top = 8 if self.buttons.getChildCount() else 0
-        self.buttons.addView(view, self.params(-1, _dp(50 if filled else 46), top=top))
+        if self.center:  # side by side: the way on on the right, the way back on the left
+            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(48), 1.0)
+            at.leftMargin = at.rightMargin = _dp(4)
+            self.buttons.addView(view, 0, at)
+        else:
+            top = 8 if self.buttons.getChildCount() else 0
+            self.buttons.addView(view, self.params(-1, _dp(50 if filled else 46), top=top))
         if wait > 0:
             self.count_down(view, text, wait)
         return self
@@ -244,6 +524,13 @@ class Sheet:
         LinearLayout = jclass("android.widget.LinearLayout")
         page = LinearLayout(self.context)
         page.setOrientation(1)
+        if not self.center:  # the grip: the panel can be pulled down
+            grip = jclass("android.view.View")(self.context)
+            grip.setBackground(rounded(with_alpha(self.colors.text, 46), _dp(2)))
+            at = jclass("android.widget.LinearLayout$LayoutParams")(_dp(36), _dp(4))
+            at.gravity = 1
+            at.topMargin = _dp(10)
+            page.addView(grip, at)
         scroll = jclass("android.widget.ScrollView")(self.context)
         scroll.setVerticalScrollBarEnabled(False)
         scroll.setOverScrollMode(2)
@@ -256,6 +543,15 @@ class Sheet:
         return page, scroll
 
     def show(self):
+        self.backdrop = Backdrop(self.context, self.colors.background)  # before the sheet: not in it
+        if self.center:
+            self.show_card()
+        else:
+            self.show_panel()
+        self.enter()
+        return self
+
+    def show_panel(self):
         sheet = jclass("org.telegram.ui.ActionBar.BottomSheet")(self.context, self.focus)
         page, scroll = self.build()
         sheet.setCustomView(page)
@@ -266,37 +562,128 @@ class Sheet:
             except Exception as e:
                 _log("sheet colors: %s" % e)
         try:  # the sheet's drag gives way to the scroll of a long text
-            field = jclass("org.telegram.ui.ActionBar.BottomSheet").getDeclaredField("nestedScrollChild")
-            field.setAccessible(True)
-            field.set(sheet, scroll)
+            _field(sheet, "nestedScrollChild").set(sheet, scroll)
         except Exception:
             pass
         from .rows import SheetClosed
         sheet.setOnDismissListener(SheetClosed(self.closed))
         self.sheet = sheet
         sheet.show()
-        return self
+        self.backdrop.under_sheet(sheet)
+
+    def show_card(self):
+        context = self.context
+        FrameLayout = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        root = FrameLayout(context)
+        veil = self.backdrop.view
+        if veil is None:
+            veil = jclass("android.view.View")(context)
+            veil.setBackgroundColor(with_alpha(BLACK, 120))
+        root.addView(veil, Params(-1, -1))
+        frame = FrameLayout(context)
+        root.addView(frame, Params(-1, -1))
+        page, _ = self.build()
+        page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
+        page.setElevation(float(_dp(16)))
+        page.setClickable(True)  # a tap on the card stays on it
+        width = min(_dp(400), int(context.getResources().getDisplayMetrics().widthPixels) - _dp(40))
+        frame.addView(page, Params(width, -2, 17))
+        self.click(frame, self.close)  # a tap around the card closes it
+        root.setOnApplyWindowInsetsListener(_Insets(frame))
+        dialog = jclass("android.app.Dialog")(context, TRANSLUCENT)
+        dialog.setContentView(root)
+        window = dialog.getWindow()
+        window.setBackgroundDrawable(jclass("android.graphics.drawable.ColorDrawable")(0))
+        window.setLayout(-1, -1)
+        window.clearFlags(2)  # FLAG_DIM_BEHIND: the veil dims
+        window.addFlags(0x100 | 0x10000 | -0x80000000)  # LAYOUT_IN_SCREEN, LAYOUT_INSET_DECOR, DRAWS_SYSTEM_BAR_BACKGROUNDS
+        window.setStatusBarColor(0)
+        window.setNavigationBarColor(0)
+        window.setSoftInputMode(16)  # ADJUST_RESIZE: the keyboard comes as an inset, the card moves above it
+        window.setWindowAnimations(0)
+        window.getDecorView().setSystemUiVisibility(0x400 | 0x200 | 0x100)  # under the status and navigation bars
+        from .rows import SheetClosed
+        dialog.setOnDismissListener(SheetClosed(self.closed))
+        self.keys = _Keys(self.close)
+        dialog.setOnKeyListener(self.keys)
+        self.sheet, self.card, self.veil, self.root = dialog, page, veil, root
+        dialog.show()
+        veil.setAlpha(0.0)
+        veil.animate().alpha(1.0).setDuration(220).start()
+        page.setAlpha(0.0)
+        page.setScaleX(0.9)
+        page.setScaleY(0.9)
+        page.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(340) \
+            .setInterpolator(jclass("android.view.animation.OvershootInterpolator")(1.1)).start()
+        if self.backdrop.view is not None:
+            self.backdrop.follow(veil, self.backdrop.place)
+
+    def enter(self):
+        """The content comes a beat after the sheet: each piece rises a little and shows, one after another; the
+        icon pops."""
+        Decelerate = jclass("android.view.animation.DecelerateInterpolator")
+        Overshoot = jclass("android.view.animation.OvershootInterpolator")
+        start = 70 if self.center else 120
+        for index in range(self.column.getChildCount()):
+            child = self.column.getChildAt(index)
+            child.setAlpha(0.0)
+            move = child.animate().alpha(1.0).setStartDelay(start + 45 * index)
+            if child == self.badge:
+                child.setScaleX(0.55)
+                child.setScaleY(0.55)
+                move.scaleX(1.0).scaleY(1.0).setDuration(520).setInterpolator(Overshoot(2.2))
+            else:
+                child.setTranslationY(float(_dp(14)))
+                move.translationY(0.0).setDuration(380).setInterpolator(Decelerate(2.0))
+            move.start()
 
     def closed(self):
         self.timers = None
         for view in self.listeners:
             view.setOnClickListener(None)  # the listeners hold this sheet: let both go
         self.listeners = []
-        self.sheet = None
+        if self.backdrop is not None:
+            self.backdrop.release()
+        if self.keys is not None:
+            self.keys.action = None
+        if self.root is not None:
+            self.root.setOnApplyWindowInsetsListener(None)
+        self.sheet = self.card = self.veil = self.root = self.keys = None
         action, self.on_close = self.on_close, None
         if action is not None:
             action()
 
     def close(self):
         sheet = self.sheet
-        if sheet is not None:
+        if sheet is None or self.closing:
+            return
+        self.closing = True
+        if not self.center:
             sheet.dismiss()  # the dismiss listener runs closed()
+            return
+        try:
+            jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.card)
+        except Exception:
+            pass
+        Accelerate = jclass("android.view.animation.AccelerateInterpolator")
+        self.card.animate().alpha(0.0).scaleX(0.94).scaleY(0.94).setStartDelay(0).setDuration(160) \
+            .setInterpolator(Accelerate()).start()
+        self.veil.animate().alpha(0.0).setStartDelay(0).setDuration(180).start()
+
+        def gone():
+            try:
+                sheet.dismiss()
+            except Exception as e:
+                _log("card close: %s" % e)
+
+        run_on_ui_thread(gone, 180)
 
 
 def confirm(context, title, text, button, action, owner=None, icons=None, danger=False, wait=0,
-            cancel=None, long_text=False):
+            cancel=None, long_text=False, center=False):
     """A question with one way on and one way back. danger: the way on is red (deletes, forgets, untested builds)."""
-    sheet = Sheet(context, owner)
+    sheet = Sheet(context, owner, center=center)
     if icons:
         sheet.icon(icons, danger=danger)
     sheet.title(title)
@@ -307,10 +694,19 @@ def confirm(context, title, text, button, action, owner=None, icons=None, danger
     return sheet.show()
 
 
+def field_plate(colors):
+    """A field's plate: soft, with a thin accent border while it has the cursor."""
+    states = jclass("android.graphics.drawable.StateListDrawable")()
+    states.addState(jarray(jint)([FOCUSED]), rounded(colors.plate, _dp(16), _dp(2), with_alpha(colors.accent, 200)))
+    states.addState(jarray(jint)([]), rounded(colors.plate, _dp(16), _dp(1), colors.edge))
+    return states
+
+
 def ask_text(context, title, value, button, done, owner=None, hint="", icons=None, text=None, empty=None,
-             max_length=0):
-    """One line to type: done(text) gets it stripped. empty: what to say when nothing is typed (the sheet stays)."""
-    sheet = Sheet(context, owner, focus=True)
+             max_length=0, center=True):
+    """One line to type, on a card in the middle of the screen: done(text) gets it stripped. empty: what to say when
+    nothing is typed (the card stays)."""
+    sheet = Sheet(context, owner, focus=True, center=center)
     if icons:
         sheet.icon(icons)
     sheet.title(title)
@@ -323,8 +719,8 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
     field.setText(value or "")
     field.setHint(hint or "")
     field.setContentDescription(hint or title)
+    field.setImeOptions(6)  # IME_ACTION_DONE: the keyboard's Done is the button
     if max_length:
-        from java import jarray
         limit = jclass("android.text.InputFilter$LengthFilter")(max_length)
         field.setFilters(jarray(jclass("android.text.InputFilter"))([limit]))
     field.setTextColor(colors.text)
@@ -335,27 +731,31 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
     except Exception:
         pass
     field.setPadding(_dp(16), _dp(14), _dp(16), _dp(14))
-    field.setBackground(rounded(colors.plate, _dp(14)))
+    field.setBackground(field_plate(colors))
     field.setSelection(field.length())
-    sheet.view(field, top=16)
+    sheet.view(field, top=18)
 
     def confirmed():
         typed = str(field.getText()).strip()
         if not typed and empty:
             jclass("android.widget.Toast").makeText(context, empty, 0).show()
             return
+        field.setOnEditorActionListener(None)
         sheet.close()
         done(typed)
 
+    field.setOnEditorActionListener(_Done(confirmed))
     sheet.button(button, confirmed, close=False)
     sheet.button(tr("Отмена"), None, kind="tonal")
     sheet.show()
 
     def focus():
+        if sheet.sheet is None:
+            return
         field.requestFocus()
         jclass("org.telegram.messenger.AndroidUtilities").showKeyboard(field)
 
-    run_on_ui_thread(focus, 250)
+    run_on_ui_thread(focus, 220)
     return sheet
 
 
@@ -372,13 +772,14 @@ def pick(context, title, options, current, chosen, owner=None, text=None, icons=
     column = LinearLayout(context)
     column.setOrientation(1)
     for index, (name, subtitle) in enumerate(options):
+        mine = index == current
         row = LinearLayout(context)
         row.setOrientation(0)
         row.setGravity(16)
-        row.setPadding(_dp(14), _dp(12), _dp(12), _dp(12))
+        row.setPadding(_dp(16), _dp(13), _dp(14), _dp(13))
         texts = LinearLayout(context)
         texts.setOrientation(1)
-        head = sheet.label(16, colors.accent if index == current else colors.text, bold=index == current)
+        head = sheet.label(16, colors.accent if mine else colors.text, bold=mine)
         head.setText(name)
         texts.addView(head)
         if subtitle:
@@ -389,14 +790,14 @@ def pick(context, title, options, current, chosen, owner=None, text=None, icons=
         row.addView(texts, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
         mark = jclass("android.widget.ImageView")(context)
         check = drawable(context, ("msg_check", "checkbig"))
-        if check is not None and index == current:
+        if check is not None and mine:
             check.setTint(colors.accent)
             mark.setImageDrawable(check)
         row.addView(mark, jclass("android.widget.LinearLayout$LayoutParams")(_dp(24), _dp(24)))
-        pressable(row, with_alpha(colors.accent, 26) if index == current else colors.plate, _dp(14),
-                  with_alpha(colors.text, 40))
+        pressable(row, with_alpha(colors.accent, 26) if mine else colors.plate, _dp(16), with_alpha(colors.text, 40),
+                  outline=with_alpha(colors.accent, 140) if mine else 0)
         sheet.click(row, lambda i=index: (sheet.close(), chosen(i)))
         column.addView(row, sheet.params(-1, -2, top=8 if index else 0))
-    sheet.view(column, top=16)
+    sheet.view(column, top=18)
     sheet.button(tr("Закрыть"), None, kind="tonal")
     return sheet.show()
