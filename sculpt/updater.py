@@ -125,10 +125,36 @@ def best(releases, chosen):
         if version is None or asset is None:
             continue
         if found is None or newer(version, found["version"]):
-            found = {"version": version, "notes": notes_of(release), "url": asset.get("browser_download_url"),
-                     "size": int(asset.get("size") or 0), "digest": str(asset.get("digest") or ""),
-                     "page": release.get("html_url") or PAGE_URL, "dev": release.get("tag_name") == DEV_TAG}
+            found = entry_of(release, asset, version)
     return found
+
+
+def entry_of(release, asset, version):
+    return {"version": version, "notes": notes_of(release), "url": asset.get("browser_download_url"),
+            "size": int(asset.get("size") or 0), "digest": str(asset.get("digest") or ""),
+            "page": release.get("html_url") or PAGE_URL, "dev": release.get("tag_name") == DEV_TAG,
+            "beta": bool(release.get("prerelease")) and release.get("tag_name") != DEV_TAG,
+            "date": str(release.get("published_at") or "")[:10]}
+
+
+def all_versions(releases, with_dev):
+    """Every release that has the plugin's file, newest first: the archive (Settings -> Updates -> All versions)."""
+    found = []
+    for release in releases:
+        if release.get("draft") or (release.get("tag_name") == DEV_TAG and not with_dev):
+            continue
+        version = release_version(release)
+        asset = next((a for a in release.get("assets") or () if a.get("name") == ASSET), None)
+        if version is not None and asset is not None:
+            found.append(entry_of(release, asset, version))
+    found.sort(key=lambda item: version_key(item["version"]), reverse=True)
+    return found
+
+
+def fetch_all(plugin):
+    """On a background thread: all_versions of the repository; dev builds only in developer mode."""
+    releases = json.loads(_get(RELEASES_URL, 4 * 1024 * 1024).decode("utf-8"))
+    return all_versions(releases, devmode.is_on(plugin))
 
 
 def notes_of(release):
@@ -286,7 +312,43 @@ def offer(plugin, update):
                 on_update=lambda: install(plugin, update), on_skip=skip).show()
 
 
-def install(plugin, update):
+FIRST_UPDATER = "0.67.0"  # the first version that updates itself (Settings -> Updates)
+
+
+def offer_version(plugin, item, context=None):
+    """A version picked in the archive: its notes, then install it; an older one is a rollback, asked once more."""
+    from .update_sheet import UpdateSheet
+    version = item["version"]
+    kind = tr("dev-сборка") if item["dev"] else (tr("бета") if item["beta"] else "")
+    if newer(version, VERSION):
+        mode, action = "newer", lambda: install(plugin, item)
+    elif version == VERSION:
+        mode, action = "reinstall", lambda: install(plugin, item)
+    else:
+        mode, action = "rollback", lambda: confirm_rollback(plugin, item, context)
+    UpdateSheet(_context(), version, item["notes"], current=VERSION, kind=kind, size=item["size"],
+                on_update=action, mode=mode).show()
+
+
+def confirm_rollback(plugin, item, context=None):
+    from .ext_ui import ButtonClick
+    version = item["version"]
+    text = tr("Плеер скачает версию %s и откроет окно установки клиента поверх %s. Медиатека, плейлисты и "
+              "настройки останутся. Модули, которым нужна версия новее, не запустятся, пока не обновишься.\n\n"
+              "При запуске плеер не будет предлагать версии до %s включительно; обновиться можно в любой момент: "
+              "Настройки → Обновления.") % (version, VERSION, VERSION)
+    if newer(FIRST_UPDATER, version):
+        text += "\n\n" + tr("В версии %s ещё нет обновлений из плеера: вернуться на новую можно будет только файлом "
+                             "с GitHub.") % version
+    builder = jclass("org.telegram.ui.ActionBar.AlertDialog$Builder")(context or _context())
+    builder.setTitle(tr("Откатиться на %s?") % version)
+    builder.setMessage(text)
+    builder.setPositiveButton(tr("Откатиться"), ButtonClick(lambda: install(plugin, item, rollback=True)))
+    builder.setNegativeButton(tr("Отмена"), ButtonClick(None))
+    builder.create().show()
+
+
+def install(plugin, update, rollback=False):
     """Downloads the file, then opens the client's install sheet for it; the notes wait for the new version."""
     say(plugin, tr("Скачиваю %s…") % update["version"])
 
@@ -298,6 +360,8 @@ def install(plugin, update):
             on_ui(lambda: say(plugin, text))
             return
         plugin.set_setting("update_notes", json.dumps({"version": update["version"], "notes": update["notes"]}))
+        if rollback:  # the start check would offer the version just left at once: it waits for a newer one
+            plugin.set_setting("update_skipped", VERSION)
 
         def show():
             try:

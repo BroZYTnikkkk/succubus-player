@@ -53,11 +53,19 @@ def _size_text(size):
 class UpdateSheet:
     """Icon, name, from → to with the channel and the size, the notes folded, then Update / Later / Skip.
 
-    Without on_update it is the "What's new" sheet after an update: the notes open and one button closes it."""
+    Without on_update it is the "What's new" sheet after an update: the notes open and one button closes it.
+    mode: "update" (the check found it), or a version picked in the archive (updater.offer_version): "newer",
+    "reinstall", "rollback"; those have Close in place of Later / Skip."""
+
+    MODES = {"update": (tr("Доступно обновление"), tr("Обновить")),
+             "newer": (tr("Новее установленной"), tr("Установить")),
+             "reinstall": (tr("Эта версия уже установлена"), tr("Переустановить")),
+             "rollback": (tr("Старая версия: откат"), tr("Откатиться"))}
 
     def __init__(self, context, version, notes, current=None, kind="", size=0,
-                 on_update=None, on_skip=None):
+                 on_update=None, on_skip=None, mode="update"):
         self.context = context
+        self.mode = mode if mode in self.MODES else "update"
         self.version = version
         self.notes = notes or tr("Описания изменений нет.")
         self.current = current
@@ -69,7 +77,7 @@ class UpdateSheet:
         self.notes_view = None
         self.fold_arrow = None
         self.fold_head = None
-        self.folded = on_update is not None
+        self.folded = on_update is not None and self.mode == "update"  # picked in the archive: read first
         self.listeners = []
         self.text = _theme("key_dialogTextBlack", -1)
         self.gray = _theme("key_dialogTextGray3", -7829368)
@@ -124,7 +132,7 @@ class UpdateSheet:
         row.setOrientation(0)
         row.setGravity(17)
         pieces = []
-        if self.current:
+        if self.current and self.current != self.version:
             pieces.append(self.chip("%s  →  %s" % (self.current, self.version), self.text, self.plate))
         else:
             pieces.append(self.chip(self.version, self.text, self.plate))
@@ -222,14 +230,19 @@ class UpdateSheet:
         name.setText(tr("Суккуб плеер"))
         column.addView(name, self.params(-1, -2, top=12))
         subtitle = self.label(14, self.gray, center=True)
-        subtitle.setText(tr("Доступно обновление") if self.on_update is not None
+        subtitle.setText(self.MODES[self.mode][0] if self.on_update is not None
                          else tr("Обновлён до версии %s") % self.version)
         column.addView(subtitle, self.params(-1, -2, top=2))
         if self.on_update is not None:
             column.addView(self.chips(), self.params(-1, -2, top=14))
         column.addView(self.notes_block(), self.params(-1, -2, top=18))
         if self.on_update is not None:
-            column.addView(self.button(tr("Обновить"), True, self.update), self.params(-1, _dp(48), top=18))
+            column.addView(self.button(self.MODES[self.mode][1], True, self.update), self.params(-1, _dp(48), top=18))
+            if self.mode != "update":  # picked in the archive: nothing to put off or skip
+                column.addView(self.button(tr("Закрыть"), False, self.close), self.params(-1, _dp(44), top=8))
+                scroll = jclass("android.widget.ScrollView")(self.context)
+                scroll.addView(column)
+                return scroll
             row = LinearLayout(self.context)
             row.setOrientation(0)
             later = self.button(tr("Позже"), False, self.close)

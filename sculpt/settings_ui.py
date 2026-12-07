@@ -140,6 +140,7 @@ class SettingsRoot(Screen):
         self.channel_count = self.nav_row(player, ("msg_channel", "msg_list"), tr("Канал обновлений"),
                                           lambda *_: self.guarded(self.pick_channel))
         self.show_channel()
+        self.nav_row(player, ("msg_archive", "msg_list"), tr("Все версии"), lambda *_: self.guarded(owner.open_versions))
         self.switch_row(player, tr("Проверять при запуске"),
                         tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
                         bool(self.plugin.get_setting("update_auto", True)),
@@ -903,6 +904,10 @@ class SettingsView(MornyeView):
 
     def open_dock(self):
         self.push(DockScreen(self))
+
+    def open_versions(self):
+        from .versions_ui import VersionsScreen
+        self.push(VersionsScreen(self))
 
     def open_link(self, screen, key):
         """A link to a setting (look.canvas_pause) or a module (module.lyricfy): its screen, the row lit."""
