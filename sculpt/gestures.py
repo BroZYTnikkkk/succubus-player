@@ -76,6 +76,7 @@ class TabPager:
         self.last = (0.0, 0.0)  # (x, time) a moment ago, for the speed at the end
         self.speed = 0.0
         self.animator = None
+        self.skip = None  # hashCode of a view the finger's lookup passes over: the tab bar's glass
 
     # -- touches
 
@@ -249,6 +250,11 @@ class TabPager:
             catchers.add(player.queue_screen.root.hashCode())
         over_player = not (player.library_visible() or player.queue_visible())
         cover = player.coverView if over_player and player.mode() != MODE_LYRICS else None
+        # the tab bar's live glass lies over the whole player and takes no touch; its view is of the plugin's own DEX,
+        # which Python cannot hold: looked into, it read as "something unknown takes this", and a swipe on the cover or
+        # the seek bar paged the tabs
+        holder = getattr(getattr(player, "backdrop", None), "holder", None)
+        self.skip = holder.hashCode() if holder is not None else None
         # the java.lang.Class itself: the Python proxy of a class has no isInstance
         group = jclass("java.lang.Class").forName("android.view.ViewGroup")
         return self.scan(layout, x, y, group, catchers, cover, tr("Перетащить"))
@@ -289,7 +295,7 @@ class TabPager:
                 # the app): its class has this build's name but not its loader, and Python cannot hold it
                 unknown = True
                 continue
-            if not self.shown(child):
+            if not self.shown(child) or child.hashCode() == self.skip:
                 continue
             left, top, right, bottom = self.bounds(child)
             if not (left <= x < right and top <= y < bottom):
