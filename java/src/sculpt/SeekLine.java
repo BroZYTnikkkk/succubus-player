@@ -4,6 +4,7 @@ package sculpt;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -42,7 +43,8 @@ public final class SeekLine {
     public static final int BARS = 9;
     public static final int ONE_UI = 10;
     public static final int ONE_UI_HILLS = 11;
-    private static final int LAST = ONE_UI_HILLS;
+    public static final int ONE_UI_9 = 12;
+    private static final int LAST = ONE_UI_9;
 
     private static final String BAR = "com.exteragram.messenger.player.ui.WavySeekBar";
     private static final float CENTER_FROM_BOTTOM = 16f;  // WavySeekBar.LINE_CENTER_FROM_BOTTOM_DP
@@ -220,6 +222,17 @@ public final class SeekLine {
         float phase;  // ONE_UI: the wave's travel, radians; ONE_UI_HILLS: the first hill's
         float phase2;  // ONE_UI_HILLS: the second hill's travel
         float breath, breath2;  // ONE_UI_HILLS: each hill's rising and sinking, radians
+        static final int MOUNDS = 5;  // ONE_UI_9: four in the cover's colors, a white one in front
+        static final float[] DRIFT = {0.35f, 0.5f, 0.27f, 0.43f, 0.6f};
+        static final float[] PUFF = {1.1f, 1.6f, 1.3f, 1.9f, 1.4f};
+        final float[] drift = {0f, 2f, 4f, 1f, 3f};  // ONE_UI_9: where each mound wanders, radians
+        final float[] puff = {0f, 1f, 2.5f, 4f, 5.5f};  // ONE_UI_9: each mound's rising and sinking, radians
+        final int[] tones = new int[MOUNDS];
+        final LinearGradient[] fills = new LinearGradient[MOUNDS];
+        Bitmap toneSource;
+        int toneWave;
+        float toneLine = -1f;
+        boolean toned;
         Bitmap shaderBitmap;
         BitmapShader coverShader;
         int gradientColor;
@@ -605,6 +618,49 @@ public final class SeekLine {
                     dot(canvas, hx, cy, r, mix(wave, 0xffffffff, 0.7f));
                     return playing || swing > 0.01f;
                 }
+                case ONE_UI_9: {
+                    // One UI 9's media line: a thin white line with soft mounds in the cover's own colors piled over
+                    // it, highest toward the thumb and sinking right before it; a glowing thumb in a white ring
+                    rest(canvas, hx, bx, x1, cy, 2f * d, alpha(track, 0.8f), buffer);
+                    float target = playing ? (1f - grab) * (1f + 0.4f * level) : 0f;
+                    swing += (target - swing) * Math.min(1f, dt * (target > swing ? 5f : 3f));
+                    if (playing) {
+                        for (int i = 0; i < MOUNDS; i++) {
+                            drift[i] = wrap(drift[i] + dt * DRIFT[i]);
+                            puff[i] = wrap(puff[i] + dt * PUFF[i]);
+                        }
+                    }
+                    tone(wave, cy);
+                    float span = hx - x0;
+                    if (span > 4f * d && swing > 0.01f) {
+                        float ramp = Math.min(0.85f * span, 220f * d);
+                        float rise = 14f * d * swing;
+                        for (int i = 0; i < MOUNDS; i++) {
+                            float spot = hx - ramp * (0.2f + 0.55f * (0.5f + 0.5f * (float) Math.sin(drift[i])));
+                            float reach = ramp * (0.3f + 0.06f * i);
+                            float height = rise * (i == MOUNDS - 1 ? 0.45f : 1f) * (0.65f + 0.35f * (float) Math.sin(puff[i]));
+                            mound(canvas, x0, hx, cy, spot, reach, height, fills[i]);
+                        }
+                    }
+                    line(canvas, x0, hx, cy, 2.5f * d, alpha(0xffffffff, 0.92f));
+                    int accent = tones[0];
+                    if (halo == null || haloColor != accent) {
+                        halo = new RadialGradient(0f, 0f, 1f, new int[]{alpha(accent, 0.7f), alpha(accent, 0.2f),
+                                alpha(accent, 0f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+                        haloColor = accent;
+                    }
+                    float glowReach = (13f + 2f * level + 2f * grab) * d;
+                    matrix.reset();
+                    matrix.setScale(glowReach, glowReach);
+                    matrix.postTranslate(hx, cy);
+                    halo.setLocalMatrix(matrix);
+                    glow.setShader(halo);
+                    glow.setAlpha(255);
+                    canvas.drawCircle(hx, cy, glowReach, glow);
+                    dot(canvas, hx, cy, (7.5f + 2f * grab) * d, 0xffffffff);
+                    dot(canvas, hx, cy, (5.5f + 2f * grab) * d, accent);
+                    return playing || swing > 0.01f;
+                }
                 default:
                     return false;
             }
@@ -627,6 +683,115 @@ public final class SeekLine {
             int g = Math.round(((color >> 8) & 0xff) * (1f - s) + ((other >> 8) & 0xff) * s);
             int b = Math.round((color & 0xff) * (1f - s) + (other & 0xff) * s);
             return (color & 0xff000000) | (r << 16) | (g << 8) | b;
+        }
+
+        /** ONE_UI_9: the mounds' colors, the cover's most vivid hues (the line's color spun when there is none). */
+        void tone(int wave, float cy) {
+            Bitmap bitmap = cover();
+            if (!toned || bitmap != toneSource || wave != toneWave) {
+                toneSource = bitmap;
+                toneWave = wave;
+                toned = true;
+                int found = bitmap != null ? vivid(bitmap, tones, MOUNDS - 1) : 0;
+                float[] hsv = new float[3];
+                Color.colorToHSV(found > 0 ? tones[0] : wave, hsv);
+                float[] spins = {0f, 40f, -40f, 80f};
+                for (int i = found; i < MOUNDS - 1; i++) {
+                    float[] spun = {(hsv[0] + spins[i] + 360f) % 360f, Math.max(0.5f, hsv[1]), Math.max(0.85f, hsv[2])};
+                    tones[i] = Color.HSVToColor(spun);
+                }
+                tones[MOUNDS - 1] = 0xffffffff;
+                toneLine = -1f;
+            }
+            if (toneLine != cy) {
+                toneLine = cy;
+                for (int i = 0; i < MOUNDS; i++) {
+                    float strength = i == MOUNDS - 1 ? 0.65f : 0.95f;
+                    fills[i] = new LinearGradient(0f, cy - 15f * dp, 0f, cy, new int[]{alpha(tones[i], strength),
+                            alpha(tones[i], strength * 0.5f)}, null, Shader.TileMode.CLAMP);
+                }
+            }
+        }
+
+        /** Up to count vivid colors of the picture, one per hue, the most present first, made bright. */
+        static int vivid(Bitmap bitmap, int[] into, int count) {
+            int[] pixels = new int[24 * 24];
+            try {
+                Bitmap source = bitmap;
+                if (source.getConfig() == Bitmap.Config.HARDWARE) {
+                    source = source.copy(Bitmap.Config.ARGB_8888, false);
+                }
+                Bitmap small = Bitmap.createScaledBitmap(source, 24, 24, true);
+                small.getPixels(pixels, 0, 24, 0, 0, 24, 24);
+                if (small != source) {
+                    small.recycle();
+                }
+                if (source != bitmap) {
+                    source.recycle();
+                }
+            } catch (Throwable error) {
+                return 0;
+            }
+            float[] weight = new float[12];
+            float[][] sum = new float[12][3];
+            float[] hsv = new float[3];
+            for (int pixel : pixels) {
+                Color.colorToHSV(pixel, hsv);
+                float w = hsv[1] * hsv[1] * hsv[2];
+                if (w < 0.03f) {
+                    continue;
+                }
+                int bucket = ((int) (hsv[0] / 30f)) % 12;
+                weight[bucket] += w;
+                sum[bucket][0] += w * ((pixel >> 16) & 0xff);
+                sum[bucket][1] += w * ((pixel >> 8) & 0xff);
+                sum[bucket][2] += w * (pixel & 0xff);
+            }
+            int found = 0;
+            while (found < count) {
+                int best = -1;
+                for (int b = 0; b < 12; b++) {
+                    if (weight[b] > 0.4f && (best < 0 || weight[b] > weight[best])) {
+                        best = b;
+                    }
+                }
+                if (best < 0) {
+                    break;
+                }
+                int color = Color.rgb(Math.round(sum[best][0] / weight[best]), Math.round(sum[best][1] / weight[best]),
+                        Math.round(sum[best][2] / weight[best]));
+                Color.colorToHSV(color, hsv);
+                hsv[1] = Math.max(0.5f, hsv[1]);
+                hsv[2] = Math.max(0.9f, hsv[2]);
+                into[found++] = Color.HSVToColor(hsv);
+                weight[best] = 0f;
+            }
+            return found;
+        }
+
+        /** ONE_UI_9: one soft mound over the line around spot, sinking at both ends of the played part. */
+        void mound(Canvas canvas, float from, float to, float cy, float spot, float reach, float height, LinearGradient fill) {
+            float left = Math.max(from, spot - reach);
+            float right = Math.min(to, spot + reach);
+            if (height < 0.3f || right - left < 2f) {
+                return;
+            }
+            float ends = 20f * dp;
+            path.rewind();
+            path.moveTo(left, cy);
+            for (float x = left; x <= right; x += 2f * dp) {
+                float u = (x - spot) / reach;
+                float shape = Math.max(0f, 1f - u * u);
+                float sink = smooth((to - x) / ends) * smooth((x - from) / ends);
+                path.lineTo(x, cy - height * shape * shape * sink);
+            }
+            path.lineTo(right, cy);
+            path.close();
+            paint.setShader(fill);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xffffffff);
+            canvas.drawPath(path, paint);
+            paint.setShader(null);
         }
 
         /** One see-through hill row over the line: rounded bumps of the given period, sinking at both ends. */
