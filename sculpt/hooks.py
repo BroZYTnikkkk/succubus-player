@@ -119,53 +119,94 @@ class ControlsColorsHook(_Hook):
             self.fail(e)
 
 
-class RoundPlayHook(_Hook):
-    """PlayerControlsView.drawPlay(canvas, rect, radius): in the designs with round_play the play button morphs with
-    the playback, a rounded square while paused and a wider capsule while playing, a little smaller while pressed,
-    with a soft shadow under it. The client animates the radius it hands here (36 dp paused, 24 dp playing, down to
-    16 dp pressed), so its own animation drives the morph."""
+class Remote:
+    """The Succubus transport as one remote: a capsule under the previous, play and next buttons, the previous and
+    the next on fixed places around the widest play, and the play morphing inside it. Places from the controls
+    view's own size; dp numbers are the design's."""
 
-    SQUARE = 0.32  # paused: the corners, of the button's height
-    STRETCH = 0.5  # playing: this much of the height is added to the width
+    FILL = 0.88  # the capsule's height, of the controls view's (the client's play, 72 dp)
+    INSET = 5.0  # dp: around the play inside it
+    SQUARE = 0.32  # paused: the play's corners, of its height
+    STRETCH = 0.6  # playing: this much of its height is added to the play's width
+    GAP = 8.0  # dp: between the widest play and a skip button
+    SKIP = 48.0  # dp: a skip button's box
+    PAD = 4.0  # dp: the capsule's ends past the skip buttons
     SHADOW_LAYERS = 6
 
-    shadow = None
+    def __init__(self):
+        self.paint = jclass("android.graphics.Paint")(1)
+        self.box = jclass("android.graphics.RectF")()
+
+    def sizes(self, view):
+        dp = _dp(1)
+        height = view.getHeight() * self.FILL
+        play = height - 2 * self.INSET * dp
+        reach = play * (1.0 + self.STRETCH) / 2.0 + self.GAP * dp + self.SKIP * dp / 2.0  # a skip's center from the middle
+        return height, play, reach
+
+    def skip(self, param, colors):
+        """drawSkip(canvas, rect, radius, drawable, flip): the skip on its fixed place; before the previous one, the capsule."""
+        view = param.thisObject
+        dp = _dp(1)
+        height, _, reach = self.sizes(view)
+        cx, cy = view.getWidth() / 2.0, view.getHeight() / 2.0
+        flip = bool(param.args[4])
+        center = cx + reach if flip else cx - reach
+        half = self.SKIP * dp / 2.0
+        param.args[1].set(center - half, cy - half, center + half, cy + half)
+        if flip or colors is None:
+            return
+        canvas = param.args[0]
+        end = reach + half + self.PAD * dp
+        corner = height / 2.0
+        paint = self.paint
+        for i in range(self.SHADOW_LAYERS):  # setShadowLayer on a rounded rectangle draws a hard frame
+            grow = (i + 1) * 2.0 * dp
+            paint.setColor(jint(0x0C000000 if i < 3 else 0x07000000))
+            self.box.set(cx - end - grow, cy - height / 2.0 - grow + 7 * dp, cx + end + grow, cy + height / 2.0 + grow + 7 * dp)
+            canvas.drawRoundRect(self.box, corner + grow, corner + grow, paint)
+        paint.setColor(jint(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 0x24)))
+        self.box.set(cx - end, cy - height / 2.0, cx + end, cy + height / 2.0)
+        canvas.drawRoundRect(self.box, corner, corner, paint)
+
+    def play(self, param):
+        """drawPlay(canvas, rect, radius): a rounded square while paused, a capsule while playing, smaller while
+        pressed. The client animates the radius it hands here (36 dp paused, 24 dp playing, down to 16 dp pressed),
+        so its own animation drives the morph."""
+        view = param.thisObject
+        dp = _dp(1)
+        radius = float(param.args[2])
+        if radius >= 24 * dp:  # between paused (36) and playing (24)
+            playing = max(0.0, min(1.0, (36 * dp - radius) / (12.0 * dp)))
+            press = 1.0
+        else:  # pressed: down to 92 % on the way to 16, as the webview's button did
+            playing = 1.0
+            press = max(0.0, (radius - 16 * dp) / (8.0 * dp))
+        _, play, _ = self.sizes(view)
+        height = play * (0.92 + 0.08 * press)
+        width = height * (1.0 + self.STRETCH * playing)
+        corner = height * (self.SQUARE + (0.5 - self.SQUARE) * playing)
+        cx, cy = view.getWidth() / 2.0, view.getHeight() / 2.0
+        param.args[1].set(cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0)
+        param.args[2] = JFloat(float(corner))
+
+
+class RoundPlayHook(_Hook):
+    """PlayerControlsView.drawPlay and drawSkip: in the designs with round_play the transport is a remote (Remote)."""
+
+    remote = None
 
     def before_hooked_method(self, param):
         try:
             player = self.plugin.player
             if player is None or not player.style.round_play:
                 return
-            rect = param.args[1]
-            radius = float(param.args[2])
-            dp = _dp(1)
-            if radius >= 24 * dp:  # between paused (36) and playing (24)
-                play = max(0.0, min(1.0, (36 * dp - radius) / (12.0 * dp)))
-                press = 1.0
-            else:  # pressed: the capsule shrinks to 92 % on the way down to 16, as the webview's button did
-                play = 1.0
-                press = max(0.0, (radius - 16 * dp) / (8.0 * dp))
-            scale = 0.92 + 0.08 * press
-            height = rect.height() * scale
-            width = height * (1.0 + self.STRETCH * play)
-            corner = height * (self.SQUARE + (0.5 - self.SQUARE) * play)
-            cx, cy = rect.centerX(), rect.centerY()
-            rect.set(cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0)
-            param.args[2] = JFloat(float(corner))
-            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
-            if colors is None:
-                return
-            if self.shadow is None:
-                self.shadow = jclass("android.graphics.Paint")(1)
-                self.box = jclass("android.graphics.RectF")()
-            # a shadow in fading layers: setShadowLayer on a rounded rectangle draws a hard frame
-            canvas = param.args[0]
-            paint = self.shadow
-            for i in range(self.SHADOW_LAYERS):
-                grow = (i + 1) * 2.4 * dp
-                paint.setColor(jint(0x0F000000 if i < 3 else 0x09000000))
-                self.box.set(rect.left - grow, rect.top - grow + 9 * dp, rect.right + grow, rect.bottom + grow + 9 * dp)
-                canvas.drawRoundRect(self.box, corner + grow, corner + grow, paint)
+            if RoundPlayHook.remote is None:
+                RoundPlayHook.remote = Remote()
+            if len(param.args) == 3:
+                RoundPlayHook.remote.play(param)
+            else:
+                RoundPlayHook.remote.skip(param, self.plugin.sheet_fields.get(player.sheet, "colors"))
         except Exception as e:
             self.fail(e)
 

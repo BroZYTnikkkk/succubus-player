@@ -144,6 +144,12 @@ class SculptPlayerPlugin(BasePlugin):
                              RoundPlayHook(self, "drawPlay"))
             except Exception as e:
                 _log("round play hook: %s" % type(e).__name__)  # Succubus then keeps the client's pill
+            try:
+                self.install(controls, "drawSkip", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f,
+                                                     _java_class("org.telegram.ui.Components.RLottieDrawable"), b),
+                             RoundPlayHook(self, "drawSkip"))
+            except Exception as e:
+                _log("remote hook: %s" % type(e).__name__)  # Succubus then has no capsule, the skips move with the play
             self.install(cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
             self.install(cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
             self.install(cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
