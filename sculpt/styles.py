@@ -860,6 +860,8 @@ class SuccubusStyle(MornyeStyle):
 
     def decorate(self, colors):
         MornyeStyle.decorate(self, colors)
+        if self.p.add is not None:
+            self.p.add.setBackground(None)  # the design's own icon is a circle already, like the tools beside it
         self.color_tool_names(colors)
         self.names = (jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153), int(colors.text))
         p = self.p

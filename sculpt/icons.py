@@ -55,7 +55,7 @@ SUCCUBUS = {
     "msg_channel": "git-branch", "msg_cancel": "circle-x", "msg_call_speaker": "volume", "msg_archive": "archive",
     "menu_select_quote": "quote", "msg_mute_period": "bell-off", "ic_ab_back": "arrow-left",
     # the design's own
-    "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "playlist-add",
+    "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "circle-plus",
     "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots",
 }
 THIN = 1.75  # the stroke on the 24 unit grid: Tabler draws 2, the design's set is a little finer

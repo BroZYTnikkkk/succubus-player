@@ -156,7 +156,7 @@ class Player:
         self.remote_button = self._button(context, ("msg2_devices", "menu_devices"), tr("Пульт компьютера"), self.open_link_remote)
         self.update_remote_button()
         self.like = self._button(context, ("media_like",), tr("В любимые"), self.like_pressed)
-        self.add = self._button(context, ("msg_add",), tr("Добавить"), self.add_pressed)
+        self.add = self._button(context, ("su_add", "msg_add"), tr("Добавить"), self.add_pressed)
         self.add_ring = jclass("android.graphics.drawable.GradientDrawable")()
         self.add_ring.setShape(1)  # oval
         self.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(self.add_ring, _dp((BUTTON - 28.0) / 2.0)))

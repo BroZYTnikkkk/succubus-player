@@ -2,7 +2,7 @@ id: succubus_player
 name: Succubus Player
 description: "Суккуб плеер — родной плеер exteraGram и AyuGram, переделанный хуками: большая обложка, визуализатор в её цветах, тексты песен, ряд кнопок и вкладки внизу — Медиатека (песни с телефона), Очередь, Плейлисты, Поиск, Настройки. Модули: LyricFy (тексты по словам), поиск и загрузки Mornye, Mornye Link. Обновляется сам. Авторы: BroNik (@BroZYTnikkkk) и Project 20s (@mrtwentis)."
 author: "@BroZYTnikkkk"
-version: "0.76.7"
+version: "0.76.8"
 icon: MeruTheSuccubus7/44
 app_version: ">=13.1.1"
 sdk_version: ">=1.4.5.3"
