@@ -1043,14 +1043,21 @@ class Player:
 
     def apply_wave(self):
         """The progress line: exteraGram's own (a wave or flat) or one of sculpt.SeekLine's drawn over it."""
-        from .common import SEEK_BY_DESIGN
+        from .common import ONE_UI_LATEST, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI
         chosen = int(self.plugin.get_setting("seek_style", SEEK_BY_DESIGN))
+        if chosen in SEEK_OLD_ONE_UI:
+            self.plugin.set_setting("oneui_wave", SEEK_OLD_ONE_UI[chosen])
+            self.plugin.set_setting("seek_style", SEEK_ONE_UI)
+            chosen = SEEK_ONE_UI
         if chosen == SEEK_BY_DESIGN:
             chosen = self.style.seek
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
             beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True))))
+        one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
+        if one_ui is not None:
+            one_ui.invoke(None, JInteger(int(self.plugin.get_setting("oneui_wave", ONE_UI_LATEST))))
         attach = sculpt_method("sculpt.SeekLine", "attach")
         if attach is not None:
             try:

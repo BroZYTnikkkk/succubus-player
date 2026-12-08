@@ -381,7 +381,7 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "time_left", "seek_beat", "play_beat")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "seek_beat", "play_beat")
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -534,9 +534,10 @@ class LookScreen(ExtScreen):
                     tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
                     "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.section(self.body, tr("Прогресс"))
-        from .common import SEEK_BY_DESIGN, SEEK_STYLES, SEEK_VALUES
+        from .common import ONE_UI_LATEST, ONE_UI_WAVES, SEEK_BY_DESIGN, SEEK_STYLES, SEEK_VALUES
         self.choice("seek_style", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES], SEEK_BY_DESIGN,
                     values=SEEK_VALUES)
+        self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
                     default=False)
@@ -544,7 +545,7 @@ class LookScreen(ExtScreen):
                                 "ровная линия."))
         self.section(self.body, tr("В такт музыке"))
         self.toggle("seek_beat", tr("Полоска в такт"),
-                    tr("«Пульс» и «Комета» вздрагивают на ударах. Выключено — спокойная полоска."))
+                    tr("«Пульс», «Комета» и холмы «Волны One UI» вздрагивают на ударах. Выключено — спокойная полоска."))
         self.toggle("play_beat", tr("Кнопка плея в такт"),
                     tr("Ореол вокруг кнопки плея в Succubus дышит под музыку. Выключено — ровный ореол."))
 

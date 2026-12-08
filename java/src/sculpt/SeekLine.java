@@ -42,9 +42,9 @@ public final class SeekLine {
     public static final int TIME = 8;
     public static final int BARS = 9;
     public static final int ONE_UI = 10;
-    public static final int ONE_UI_HILLS = 11;
-    public static final int ONE_UI_9 = 12;
-    private static final int LAST = ONE_UI_9;
+    private static final int LAST = ONE_UI;
+    /** The ONE_UI style's versions, as Samsung drew its media line. */
+    public static final int ONE_UI_6 = 0, ONE_UI_7 = 1, ONE_UI_85 = 2, ONE_UI_9 = 3;
 
     private static final String BAR = "com.exteragram.messenger.player.ui.WavySeekBar";
     private static final float CENTER_FROM_BOTTOM = 16f;  // WavySeekBar.LINE_CENTER_FROM_BOTTOM_DP
@@ -58,6 +58,7 @@ public final class SeekLine {
     private static boolean mediaBroken;
 
     private static boolean beats = true;  // the pulse and the comet swell with the music (Beat)
+    private static int oneUi = ONE_UI_9;  // which One UI's line the ONE_UI style draws
 
     private SeekLine() {
     }
@@ -65,6 +66,11 @@ public final class SeekLine {
     /** Whether the pulse and the comet styles follow the music's hits; off, they rest at their quiet size. */
     public static void beats(boolean on) {
         beats = on;
+    }
+
+    /** Which One UI's media line the ONE_UI style draws: ONE_UI_6 .. ONE_UI_9. */
+    public static void oneUi(int version) {
+        oneUi = Math.max(ONE_UI_6, Math.min(ONE_UI_9, version));
     }
 
     /**
@@ -218,15 +224,12 @@ public final class SeekLine {
         float grab;  // 0..1, how much the handle is held
         float turn;  // the cover thumb's angle, degrees
         final Path path = new Path();
-        float swing;  // ONE_UI: the wave's height now, eased in and out with the playback
-        float phase;  // ONE_UI: the wave's travel, radians; ONE_UI_HILLS: the first hill's
-        float phase2;  // ONE_UI_HILLS: the second hill's travel
-        float breath, breath2;  // ONE_UI_HILLS: each hill's rising and sinking, radians
-        static final int MOUNDS = 5;  // ONE_UI_9: four in the cover's colors, a white one in front
+        float swing;  // ONE_UI: the hills' height now, 0..1, eased in and out with the playback
+        static final int MOUNDS = 5;  // ONE_UI: four in the cover's colors, a white one in front
         static final float[] DRIFT = {0.35f, 0.5f, 0.27f, 0.43f, 0.6f};
         static final float[] PUFF = {1.1f, 1.6f, 1.3f, 1.9f, 1.4f};
-        final float[] drift = {0f, 2f, 4f, 1f, 3f};  // ONE_UI_9: where each mound wanders, radians
-        final float[] puff = {0f, 1f, 2.5f, 4f, 5.5f};  // ONE_UI_9: each mound's rising and sinking, radians
+        final float[] drift = {0f, 2f, 4f, 1f, 3f};  // ONE_UI: where each hill wanders, radians
+        final float[] puff = {0f, 1f, 2.5f, 4f, 5.5f};  // ONE_UI: each hill's rising and sinking, radians
         final int[] tones = new int[MOUNDS];
         final LinearGradient[] fills = new LinearGradient[MOUNDS];
         Bitmap toneSource;
@@ -554,75 +557,7 @@ public final class SeekLine {
                     return growing;
                 }
                 case ONE_UI: {
-                    // One UI 7's media line (Android's squiggle): the played part itself waves, slow and even,
-                    // and settles into the thumb; it calms to a straight line when paused or held
-                    rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
-                    float target = playing ? (1f - grab) * 3f * d : 0f;
-                    swing += (target - swing) * Math.min(1f, dt * 4f);
-                    float length = 36f * d;
-                    float k = 2f * (float) Math.PI / length;
-                    if (playing) {
-                        phase = wrap(phase - dt * 12f * d * k);  // 12 dp a second, toward the thumb
-                    }
-                    paint.setShader(null);
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(4f * d);
-                    paint.setStrokeJoin(Paint.Join.ROUND);
-                    paint.setColor(wave);
-                    float start = x0 + 2f * d;
-                    if (hx > start + 1f) {
-                        if (swing < 0.2f) {
-                            canvas.drawLine(start, cy, hx, cy, paint);
-                        } else {
-                            float settle = 0.75f * length;  // the wave flattens over the last stretch before the thumb
-                            path.rewind();
-                            path.moveTo(start, cy + swing * (float) Math.sin(phase));
-                            for (float x = start + 1.5f * d; x < hx; x += 1.5f * d) {
-                                float edge = smooth((hx - x) / settle);
-                                path.lineTo(x, cy + swing * edge * (float) Math.sin((x - start) * k + phase));
-                            }
-                            path.lineTo(hx, cy);
-                            canvas.drawPath(path, paint);
-                        }
-                    }
-                    dot(canvas, hx, cy, (8f + 2f * grab) * d, alpha(wave, 0.25f));  // a soft rim
-                    dot(canvas, hx, cy, (6.5f + 2f * grab) * d, wave);
-                    return playing || swing > 0.05f;
-                }
-                case ONE_UI_HILLS: {
-                    // One UI 8.5's media line: a straight, bold line with two see-through hills drifting over it,
-                    // rising and sinking on their own (and a little more on a beat); they sink when paused or held
-                    rest(canvas, hx, bx, x1, cy, 4f * d, track, buffer);
                     float target = playing ? (1f - grab) * (1f + 0.35f * level) : 0f;
-                    swing += (target - swing) * Math.min(1f, dt * (target > swing ? 5f : 3f));
-                    if (playing) {
-                        phase = wrap(phase - dt * 1.1f);
-                        phase2 = wrap(phase2 - dt * 0.8f);
-                        breath = wrap(breath + dt * 1.3f);
-                        breath2 = wrap(breath2 + dt * 1.9f);
-                    }
-                    float thick = 4.5f * d;
-                    float start = x0 + thick / 2f;
-                    if (hx > start + 1f && swing > 0.01f) {
-                        float lift = thick / 2f;
-                        float rise = 8f * d * swing;
-                        float ends = 26f * d;  // the hills sink to the line at both ends
-                        hill(canvas, start, hx, cy, lift, rise * (0.6f + 0.4f * (float) Math.sin(breath)),
-                             220f * d, phase, ends, alpha(mix(wave, 0xffffffff, 0.55f), 0.5f));
-                        hill(canvas, start, hx, cy, lift, rise * (0.6f + 0.4f * (float) Math.sin(breath2 + 2f)),
-                             160f * d, phase2 + 1.7f, ends, alpha(wave, 0.55f));
-                    }
-                    line(canvas, x0, hx + thick / 2f, cy, thick, wave);
-                    float r = (4.75f + 2f * grab) * d;
-                    dot(canvas, hx, cy, r + 0.75f * d, alpha(0xff000000, 0.22f));  // a thin outline
-                    dot(canvas, hx, cy, r, mix(wave, 0xffffffff, 0.7f));
-                    return playing || swing > 0.01f;
-                }
-                case ONE_UI_9: {
-                    // One UI 9's media line: a thin white line with soft mounds in the cover's own colors piled over
-                    // it, highest toward the thumb and sinking right before it; a glowing thumb in a white ring
-                    rest(canvas, hx, bx, x1, cy, 2f * d, alpha(track, 0.8f), buffer);
-                    float target = playing ? (1f - grab) * (1f + 0.4f * level) : 0f;
                     swing += (target - swing) * Math.min(1f, dt * (target > swing ? 5f : 3f));
                     if (playing) {
                         for (int i = 0; i < MOUNDS; i++) {
@@ -630,35 +565,20 @@ public final class SeekLine {
                             puff[i] = wrap(puff[i] + dt * PUFF[i]);
                         }
                     }
-                    tone(wave, cy);
-                    float span = hx - x0;
-                    if (span > 4f * d && swing > 0.01f) {
-                        float ramp = Math.min(0.85f * span, 220f * d);
-                        float rise = 14f * d * swing;
-                        for (int i = 0; i < MOUNDS; i++) {
-                            float spot = hx - ramp * (0.2f + 0.55f * (0.5f + 0.5f * (float) Math.sin(drift[i])));
-                            float reach = ramp * (0.3f + 0.06f * i);
-                            float height = rise * (i == MOUNDS - 1 ? 0.45f : 1f) * (0.65f + 0.35f * (float) Math.sin(puff[i]));
-                            mound(canvas, x0, hx, cy, spot, reach, height, fills[i]);
-                        }
+                    switch (oneUi) {
+                        case ONE_UI_6:
+                            oneUi6(canvas, x0, x1, cy, hx, bx, wave, track, buffer);
+                            break;
+                        case ONE_UI_7:
+                            oneUi7(canvas, x0, x1, cy, hx, bx, wave, track, buffer);
+                            break;
+                        case ONE_UI_85:
+                            oneUi85(canvas, x0, x1, cy, hx, bx, wave, track, buffer);
+                            break;
+                        default:
+                            oneUi9(canvas, x0, x1, cy, hx, bx, wave, track, buffer);
+                            break;
                     }
-                    line(canvas, x0, hx, cy, 2.5f * d, alpha(0xffffffff, 0.92f));
-                    int accent = tones[0];
-                    if (halo == null || haloColor != accent) {
-                        halo = new RadialGradient(0f, 0f, 1f, new int[]{alpha(accent, 0.7f), alpha(accent, 0.2f),
-                                alpha(accent, 0f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
-                        haloColor = accent;
-                    }
-                    float glowReach = (13f + 2f * level + 2f * grab) * d;
-                    matrix.reset();
-                    matrix.setScale(glowReach, glowReach);
-                    matrix.postTranslate(hx, cy);
-                    halo.setLocalMatrix(matrix);
-                    glow.setShader(halo);
-                    glow.setAlpha(255);
-                    canvas.drawCircle(hx, cy, glowReach, glow);
-                    dot(canvas, hx, cy, (7.5f + 2f * grab) * d, 0xffffffff);
-                    dot(canvas, hx, cy, (5.5f + 2f * grab) * d, accent);
                     return playing || swing > 0.01f;
                 }
                 default:
@@ -685,7 +605,94 @@ public final class SeekLine {
             return (color & 0xff000000) | (r << 16) | (g << 8) | b;
         }
 
-        /** ONE_UI_9: the mounds' colors, the cover's most vivid hues (the line's color spun when there is none). */
+        /** How tall a hill row stands now: its own breath, times the playback's swing. */
+        float rise(float most, int i) {
+            return most * dp * swing * (0.6f + 0.4f * (float) Math.sin(puff[i]));
+        }
+
+        /** One UI 6: the line itself swells into soft, solid bulges of its own color. */
+        void oneUi6(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track, int buffer) {
+            float d = dp;
+            rest(canvas, hx, bx, x1, cy, 2.5f * d, track, buffer);
+            float thick = 4f * d;
+            float start = x0 + thick / 2f;
+            if (hx > start + 1f && swing > 0.01f) {
+                hill(canvas, start, hx, cy, thick / 2f, rise(6f, 0), 150f * d, drift[0] * 2f, 22f * d, wave);
+                hill(canvas, start, hx, cy, thick / 2f, rise(5f, 1), 95f * d, drift[1] * 2f + 2f, 22f * d, wave);
+            }
+            line(canvas, x0, hx + thick / 2f, cy, thick, wave);
+            dot(canvas, hx, cy, (6f + 2f * grab) * d, wave);
+        }
+
+        /** One UI 7: a light, thin line with see-through hills in pale tints of its color, row over row. */
+        void oneUi7(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track, int buffer) {
+            float d = dp;
+            rest(canvas, hx, bx, x1, cy, 2.5f * d, track, buffer);
+            float thick = 2.5f * d;
+            float start = x0 + thick / 2f;
+            int light = mix(wave, 0xffffffff, 0.75f);
+            if (hx > start + 1f && swing > 0.01f) {
+                float[] periods = {120f, 85f, 64f, 100f};
+                float[] tints = {0.25f, 0.5f, 0.7f, 0.9f};
+                for (int i = 0; i < 4; i++) {
+                    hill(canvas, start, hx, cy, thick / 2f, rise(10f - i, i), periods[i] * d, drift[i] * 3f + i * 1.6f,
+                         14f * d, alpha(mix(wave, 0xffffffff, tints[i]), 0.55f));
+                }
+            }
+            line(canvas, x0, hx + thick / 2f, cy, thick, light);
+            dot(canvas, hx, cy, (6.5f + 2f * grab) * d, mix(wave, 0xffffffff, 0.9f));
+        }
+
+        /** One UI 8.5: a bold line with one broad hill of the same color fused on, a paler one drifting behind. */
+        void oneUi85(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track, int buffer) {
+            float d = dp;
+            rest(canvas, hx, bx, x1, cy, 4f * d, track, buffer);
+            float thick = 4.5f * d;
+            float start = x0 + thick / 2f;
+            if (hx > start + 1f && swing > 0.01f) {
+                hill(canvas, start, hx, cy, thick / 2f, rise(9f, 1), 200f * d, drift[1] * 2f + 1.7f, 26f * d,
+                     alpha(mix(wave, 0xffffffff, 0.3f), 0.5f));
+                hill(canvas, start, hx, cy, thick / 2f, rise(11f, 0), 260f * d, drift[0] * 2f, 26f * d, alpha(wave, 0.9f));
+            }
+            line(canvas, x0, hx + thick / 2f, cy, thick, wave);
+            dot(canvas, hx, cy, (6f + 2f * grab) * d, mix(wave, 0xffffffff, 0.3f));
+        }
+
+        /** One UI 9: a bold line with soft mounds in pale tints of the cover's colors; the thumb in a white ring, glowing. */
+        void oneUi9(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track, int buffer) {
+            float d = dp;
+            rest(canvas, hx, bx, x1, cy, 4f * d, alpha(track, 0.8f), buffer);
+            tone(wave, cy);
+            float thick = 4.5f * d;
+            float span = hx - x0;
+            if (span > 4f * d && swing > 0.01f) {
+                float ramp = Math.min(0.9f * span, 240f * d);
+                for (int i = 0; i < MOUNDS; i++) {
+                    float spot = hx - ramp * (0.25f + 0.5f * (0.5f + 0.5f * (float) Math.sin(drift[i])));
+                    float reach = ramp * (0.4f + 0.06f * i);
+                    float height = rise(i == MOUNDS - 1 ? 4f : 9f, i);
+                    mound(canvas, x0, hx, cy - thick / 2f, spot, reach, height, fills[i]);
+                }
+            }
+            line(canvas, x0, hx + thick / 2f, cy, thick, wave);
+            if (halo == null || haloColor != wave) {
+                halo = new RadialGradient(0f, 0f, 1f, new int[]{alpha(wave, 0.6f), alpha(wave, 0.18f), alpha(wave, 0f)},
+                        new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+                haloColor = wave;
+            }
+            float glowReach = (12f + 2f * level + 2f * grab) * d;
+            matrix.reset();
+            matrix.setScale(glowReach, glowReach);
+            matrix.postTranslate(hx, cy);
+            halo.setLocalMatrix(matrix);
+            glow.setShader(halo);
+            glow.setAlpha(255);
+            canvas.drawCircle(hx, cy, glowReach, glow);
+            dot(canvas, hx, cy, (7.5f + 2f * grab) * d, 0xffffffff);
+            dot(canvas, hx, cy, (5.5f + 2f * grab) * d, wave);
+        }
+
+        /** ONE_UI 9: the mounds' colors, the cover's most vivid hues (shades of the line's color when there is none). */
         void tone(int wave, float cy) {
             Bitmap bitmap = cover();
             if (!toned || bitmap != toneSource || wave != toneWave) {
@@ -693,12 +700,12 @@ public final class SeekLine {
                 toneWave = wave;
                 toned = true;
                 int found = bitmap != null ? vivid(bitmap, tones, MOUNDS - 1) : 0;
-                float[] hsv = new float[3];
-                Color.colorToHSV(found > 0 ? tones[0] : wave, hsv);
-                float[] spins = {0f, 40f, -40f, 80f};
+                // a cover with fewer colors gets lighter and deeper shades of its own: no hue the cover lacks
+                int base = found > 0 ? tones[0] : wave;
+                float[] shades = {0f, 0.35f, -0.25f, 0.6f};
                 for (int i = found; i < MOUNDS - 1; i++) {
-                    float[] spun = {(hsv[0] + spins[i] + 360f) % 360f, Math.max(0.5f, hsv[1]), Math.max(0.85f, hsv[2])};
-                    tones[i] = Color.HSVToColor(spun);
+                    float shade = shades[i];
+                    tones[i] = shade >= 0f ? mix(base, 0xffffffff, shade) : mix(base, 0xff000000, -shade);
                 }
                 tones[MOUNDS - 1] = 0xffffffff;
                 toneLine = -1f;
@@ -706,9 +713,10 @@ public final class SeekLine {
             if (toneLine != cy) {
                 toneLine = cy;
                 for (int i = 0; i < MOUNDS; i++) {
-                    float strength = i == MOUNDS - 1 ? 0.65f : 0.95f;
-                    fills[i] = new LinearGradient(0f, cy - 15f * dp, 0f, cy, new int[]{alpha(tones[i], strength),
-                            alpha(tones[i], strength * 0.5f)}, null, Shader.TileMode.CLAMP);
+                    int pale = i == MOUNDS - 1 ? tones[i] : mix(tones[i], 0xffffffff, 0.35f);
+                    float strength = i == MOUNDS - 1 ? 0.45f : 0.85f;
+                    fills[i] = new LinearGradient(0f, cy - 12f * dp, 0f, cy, new int[]{alpha(pale, strength),
+                            alpha(pale, strength * 0.6f)}, null, Shader.TileMode.CLAMP);
                 }
             }
         }
@@ -747,11 +755,16 @@ public final class SeekLine {
                 sum[bucket][1] += w * ((pixel >> 8) & 0xff);
                 sum[bucket][2] += w * (pixel & 0xff);
             }
+            float most = 0f;
+            for (float w : weight) {
+                most = Math.max(most, w);
+            }
+            float least = Math.max(0.6f, most * 0.2f);  // a speck of color (a logo, a sticker) is not the cover's
             int found = 0;
             while (found < count) {
                 int best = -1;
                 for (int b = 0; b < 12; b++) {
-                    if (weight[b] > 0.4f && (best < 0 || weight[b] > weight[best])) {
+                    if (weight[b] > least && (best < 0 || weight[b] > weight[best])) {
                         best = b;
                     }
                 }
@@ -761,7 +774,7 @@ public final class SeekLine {
                 int color = Color.rgb(Math.round(sum[best][0] / weight[best]), Math.round(sum[best][1] / weight[best]),
                         Math.round(sum[best][2] / weight[best]));
                 Color.colorToHSV(color, hsv);
-                hsv[1] = Math.max(0.5f, hsv[1]);
+                hsv[1] = Math.max(0.35f, hsv[1]);
                 hsv[2] = Math.max(0.9f, hsv[2]);
                 into[found++] = Color.HSVToColor(hsv);
                 weight[best] = 0f;
@@ -769,7 +782,7 @@ public final class SeekLine {
             return found;
         }
 
-        /** ONE_UI_9: one soft mound over the line around spot, sinking at both ends of the played part. */
+        /** ONE_UI 9: one soft mound over the line around spot, sinking at both ends of the played part. */
         void mound(Canvas canvas, float from, float to, float cy, float spot, float reach, float height, LinearGradient fill) {
             float left = Math.max(from, spot - reach);
             float right = Math.min(to, spot + reach);

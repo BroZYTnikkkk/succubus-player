@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.76.3"
+VERSION = "0.76.4"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -55,9 +55,13 @@ SEEK_LINE = 52.0
 SEEK_BY_DESIGN = -1
 SEEK_COMET = 7
 SEEK_STYLES = ("По дизайну", "Волна", "Ровная линия", "Тонкая с точкой", "Капсула", "Бусины", "Штрихи", "Пульс",
-               "Комета", "Обложка на ползунке", "Время на ползунке", "Столбики", "Волна One UI 7",
-               "Волна One UI 8.5", "Волна One UI 9")
+               "Комета", "Обложка на ползунке", "Время на ползунке", "Столбики", "Волна One UI")
 SEEK_VALUES = tuple(range(-1, len(SEEK_STYLES) - 1))
+SEEK_ONE_UI = 11
+# "Волна One UI" is drawn as one of Samsung's versions ("oneui_wave"); 0.76.2-0.76.3 kept two of them as own styles
+ONE_UI_WAVES = ("One UI 6", "One UI 7", "One UI 8.5", "One UI 9")
+ONE_UI_LATEST = 3
+SEEK_OLD_ONE_UI = {12: 2, 13: 3}
 PANEL_H = 56.0
 LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the place of the icon row
 # the bottom panel, left to right; ⋮ is the player's own button and takes the last slot
