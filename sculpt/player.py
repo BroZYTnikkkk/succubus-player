@@ -24,6 +24,7 @@ from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
 
 MAIN_LIFT = 6.0  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
+ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar, the main one too
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
 ICON_OPTICAL_MAIN = 17.0  # dp: the search icon, which sits on its pill
 ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
@@ -670,11 +671,12 @@ class Player:
         floor = marker == "floor"
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
-            if index == PANEL_SEARCH:
-                rise = float(-_dp(MAIN_LIFT)) if floor else 0.0
-                for view in (tab, self.labels[index] if index < len(self.labels) else None):
-                    if view is not None and view.getTranslationY() != rise:
-                        view.animate().translationY(rise).setDuration(240).start()
+            lift = (MAIN_LIFT if index == PANEL_SEARCH else 0.0) + (ACTIVE_LIFT if active else 0.0)
+            rise = float(-_dp(lift)) if floor else 0.0
+            for view in (tab, self.labels[index] if index < len(self.labels) else None):
+                if view is not None and view.getTranslationY() != rise:
+                    view.animate().translationY(rise).setDuration(240).setInterpolator(
+                        jclass("android.view.animation.OvershootInterpolator")(1.6)).start()
             if index < len(self.labels):
                 self.labels[index].setTextColor(colors.accent if active and marker == "line" else
                                                 colors.text if active else colors.textSecondary)

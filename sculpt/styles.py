@@ -715,9 +715,9 @@ class SuccubusStyle(MornyeStyle):
     heart (at the start) and the ⋯ (at the end), the quality pill over them, a thin flat line with the times under
     it, shuffle and repeat at the ends of the transport around a round solid play button with a shadow, and a row
     of tools spread over the width with their names under them. The lyrics keep the player's backdrop and the
-    text block where it is. The lyrics button sits in the header, across from the arrow, and is lit while the
-    lyrics are open; with them open the rest goes down: the tools fade, the text block and the transport take the
-    tools' place, and the lyrics fade out softly at both ends."""
+    text block where it is. With the lyrics open the lyrics button rises from the bottom row into the heart's
+    place, lit, and the rest goes down: the tools fade, the text block and the transport take the tools' place,
+    and the lyrics fade out softly at both ends."""
     look = MornyeLook
 
     key = DESIGN_SUCCUBUS
@@ -739,7 +739,8 @@ class SuccubusStyle(MornyeStyle):
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
     lyrics_edges = (28.0, 56.0)
-    tool_names = (("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"), ("equalizer", "Звук"))
+    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
+                  ("equalizer", "Звук"))
     NAME_W = 64.0
     SIDE_GAP = 4.0  # between the heart or the ⋯ and the text
 
@@ -780,15 +781,25 @@ class SuccubusStyle(MornyeStyle):
         return right - _dp(BUTTON), self.title_row_top()
 
     def lyrics_back_spot(self):
-        return getattr(self.p, "lyrics_slot", None) or self.header_spot(0)  # it stays in the header: lit, not moved
+        """The heart's place: the lyrics button takes it with the lyrics open (and drops with the title's row)."""
+        return self.edges()[0], self.title_row_top()
 
     def place_mode_buttons(self):
         p = self.p
-        x, top = self.header_spot(0)
+        x = self.row_x([name for name, _ in self.tool_names].index("lyricsButton"))
+        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
         size = _dp(BUTTON)
         p.lyricsButton.layout(x, top, x + size, top + size)
         p.lyrics_slot = (x, top)
         p.queueButton.layout(0, 0, 0, 0)  # the queue is the first tab of the bottom panel
+        self.lyrics_button(self.progress())
+
+    def progress(self):
+        p = self.p
+        try:
+            return max(0.0, min(1.0, p.plugin.sheet_fields.float(p.sheet, "modeProgress")))
+        except Exception:
+            return 0.0
 
     def lyrics_background(self, colors):
         """A soft circle behind the lyrics button that shows while the lyrics are open, under the usual ripple."""
@@ -852,7 +863,7 @@ class SuccubusStyle(MornyeStyle):
         put(p.titleView, text_left, title_top)
         put(p.artistView, text_left - _dp(self.artist_bleed), title_top + _dp(ARTIST_OFFSET))
         put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
-        put(p.remote_button, *self.header_spot(1))  # the lyrics button has the outer place
+        put(p.remote_button, *self.header_spot(0))
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
         put(p.timeView, left, times_top)
@@ -862,7 +873,8 @@ class SuccubusStyle(MornyeStyle):
         put(p.repeatButton, right - size, center_y)
         put(p.controlsView, left + size + _dp(4), transport_top)
         for index, (name, _) in enumerate(self.tool_names):
-            put(getattr(p, name), self.row_x(index), toolbar_top)
+            if name != "lyricsButton":
+                put(getattr(p, name), self.row_x(index), toolbar_top)
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         top = toolbar_top + size - _dp(6)
@@ -906,7 +918,7 @@ class SuccubusStyle(MornyeStyle):
             view.setAlpha(fading)  # set, not multiplied: the client animates only some of them
             if (view.getVisibility() != 0) != hidden:
                 view.setVisibility(4 if hidden else 0)
-        for label in labels.values():
+        for name, label in labels.items():  # the lyrics button's name too: the button goes up without it
             label.setTranslationY(leave)
             label.setAlpha(fading)
         drop = float(_dp(self.DROP) * progress)
@@ -919,10 +931,6 @@ class SuccubusStyle(MornyeStyle):
         p.moreButton.setTranslationY(float(_dp(self.lyrics_shift) * progress))  # with the title's line
         self.light(progress)
 
-    def lyrics_button(self, progress):
-        p = self.p
-        p.lyricsButton.setTranslationX(0.0)
-        p.lyricsButton.setTranslationY(0.0)
 
 
 class _StartRowStyle(ExpressiveStyle):
