@@ -120,8 +120,14 @@ class ControlsColorsHook(_Hook):
 
 
 class RoundPlayHook(_Hook):
-    """PlayerControlsView.drawPlay(canvas, rect, radius): in the designs with round_play the play button is a circle
-    the height of the client's pill, a little smaller while pressed, with a soft shadow under it."""
+    """PlayerControlsView.drawPlay(canvas, rect, radius): in the designs with round_play the play button morphs with
+    the playback, a rounded square while paused and a wider capsule while playing, a little smaller while pressed,
+    with a soft shadow under it. The client animates the radius it hands here (36 dp paused, 24 dp playing, down to
+    16 dp pressed), so its own animation drives the morph."""
+
+    SQUARE = 0.32  # paused: the corners, of the button's height
+    STRETCH = 0.5  # playing: this much of the height is added to the width
+    SHADOW_LAYERS = 6
 
     shadow = None
 
@@ -132,22 +138,34 @@ class RoundPlayHook(_Hook):
                 return
             rect = param.args[1]
             radius = float(param.args[2])
-            # the client's pressed radius is 16 dp, the resting ones 24 (playing) and 36 (paused): the circle
-            # shrinks to 92 % on the way down to 16, as the webview's button did on :active
-            press = max(0.0, min(1.0, (radius - _dp(16)) / float(_dp(8))))
-            side = rect.height() * (0.92 + 0.08 * press)
+            dp = _dp(1)
+            if radius >= 24 * dp:  # between paused (36) and playing (24)
+                play = max(0.0, min(1.0, (36 * dp - radius) / (12.0 * dp)))
+                press = 1.0
+            else:  # pressed: the capsule shrinks to 92 % on the way down to 16, as the webview's button did
+                play = 1.0
+                press = max(0.0, (radius - 16 * dp) / (8.0 * dp))
+            scale = 0.92 + 0.08 * press
+            height = rect.height() * scale
+            width = height * (1.0 + self.STRETCH * play)
+            corner = height * (self.SQUARE + (0.5 - self.SQUARE) * play)
             cx, cy = rect.centerX(), rect.centerY()
-            rect.set(cx - side / 2.0, cy - side / 2.0, cx + side / 2.0, cy + side / 2.0)
-            param.args[2] = JFloat(float(side))
+            rect.set(cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0)
+            param.args[2] = JFloat(float(corner))
             colors = self.plugin.sheet_fields.get(player.sheet, "colors")
             if colors is None:
                 return
             if self.shadow is None:
-                paint = jclass("android.graphics.Paint")(1)
-                paint.setShadowLayer(float(_dp(14)), 0.0, float(_dp(10)), jint(-0x67000000))  # 60 % black
-                self.shadow = paint
-            self.shadow.setColor(jint(int(colors.text)))  # setColor(long) is a color in another space
-            param.args[0].drawCircle(cx, cy, side / 2.0 - 1.0, self.shadow)
+                self.shadow = jclass("android.graphics.Paint")(1)
+                self.box = jclass("android.graphics.RectF")()
+            # a shadow in fading layers: setShadowLayer on a rounded rectangle draws a hard frame
+            canvas = param.args[0]
+            paint = self.shadow
+            for i in range(self.SHADOW_LAYERS):
+                grow = (i + 1) * 2.4 * dp
+                paint.setColor(jint(0x0F000000 if i < 3 else 0x09000000))
+                self.box.set(rect.left - grow, rect.top - grow + 9 * dp, rect.right + grow, rect.bottom + grow + 9 * dp)
+                canvas.drawRoundRect(self.box, corner + grow, corner + grow, paint)
         except Exception as e:
             self.fail(e)
 
