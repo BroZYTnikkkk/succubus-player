@@ -1211,6 +1211,10 @@ class Player:
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
         self.style.measure_page(measure)
+        floor = self.lyrics_floor()
+        if floor is not None and floor - self.lyricsView.getTop() > self.lyricsView.getMeasuredHeight():
+            # the lyrics (and their soft bottom edge) reach down to the visualizer's base over the title
+            measure(self.lyricsView, self.lyricsView.getMeasuredWidth(), floor - self.lyricsView.getTop())
         slot = pane // max(1, len(self.dock))
         for index, tab in enumerate(self.tabs):
             measure(tab, slot if index in self.dock else 0, _dp(PANEL_H))
@@ -1324,6 +1328,18 @@ class Player:
 
     def step(self):
         return self.style.step()
+
+    def lyrics_floor(self):
+        """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
+        Визуализатор при тексте: Над названием), in the layout's coordinates: their base line, as Visualizer.frame
+        puts the strip. None with the bars at the top or without a visualizer."""
+        vis = getattr(self, "visualizer", None)
+        if vis is None or int(self.plugin.get_setting("lyrics_vis", 0)) == 1:
+            return None
+        title_top = self.plugin.layout_fields.int(self.layout, "titleTop")
+        if title_top <= 0:
+            return None
+        return title_top + _dp(LYRICS_SHIFT) - _dp(6)
 
     def place_mode_buttons(self):
         self.style.place_mode_buttons()
