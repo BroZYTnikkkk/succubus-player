@@ -337,7 +337,7 @@ class DrawHook(_Hook):
                 if mark:
                     mark("draw.backdrop")
                 progress = visualizer.lyrics_progress() if not covered else 0.0
-                if progress > 0.003 and player.effects is not None:
+                if progress > 0.003 and player.effects is not None and player.style.lyrics_backdrop:
                     player.effects.draw(canvas, min(1.0, progress))
                 if player.backdrop is not None:
                     player.backdrop.draw_plate(canvas)

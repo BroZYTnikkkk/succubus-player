@@ -9,7 +9,7 @@ lyrics_layout. Every style sets all it changes in apply(), so switching styles l
 Sources for the designs are listed in REDESIGN.md next to the plugin.
 """
 
-from java import jclass
+from java import jarray, jclass
 from java.lang import Integer as JInteger
 
 from .i18n import tr
@@ -80,6 +80,8 @@ class ClassicStyle:
     round_play = False  # the play button as a circle with a shadow under it (RoundPlayHook), not the client's pill
     now_playing = False  # the header says "Сейчас играет" in small capitals over the name of the list
     tool_names = ()  # names under the bottom row's buttons: (attribute, label), start to end
+    lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
+    pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
 
     def __init__(self, player):
         self.p = player
@@ -104,8 +106,15 @@ class ClassicStyle:
             except Exception as e:
                 p.plugin.report("style.apply", e)
         p.album.setVisibility(0 if self.shows_album else 8)
-        if p.like is not None:
-            p.like.setVisibility(0)  # MornyeStyle hides it under the lyrics button
+        p.album.setTranslationX(0.0)
+        p.album.setTranslationY(0.0)
+        quality = getattr(p, "quality", None)
+        if quality is not None and quality.view is not None:
+            quality.view.setTranslationX(0.0)
+            quality.view.setTranslationY(0.0)
+        for view in (p.like, p.add):
+            if view is not None:
+                view.setVisibility(0)  # MornyeStyle and SuccubusStyle hide them with the lyrics open
         try:
             self.show_tool_names()
             self.dress_header()
@@ -179,6 +188,10 @@ class ClassicStyle:
         if subtitle.getVisibility() != 0:
             subtitle.setVisibility(0)
             p.layout.requestLayout()
+
+    def text_start(self):
+        """Where a title at the start begins: the quality pill over it starts there too."""
+        return self.edges()[0]
 
     def cover_radius(self, chosen):
         """The big cover's corners in dp: the user's slider, or the one the design is drawn with."""
@@ -677,9 +690,11 @@ class MornyeStyle(ExpressiveStyle):
 class SuccubusStyle(MornyeStyle):
     """The player as Succubus drew it in its webview days (app.html of mornye_player), made of the native views:
     the cover's colors blurred behind under a dark shade, "Сейчас играет" in small capitals over the list's name,
-    a big cover with 22 dp corners and a deep shadow, a heavy title at the start with the heart at the end of its
-    row, a thin flat line with the times under it, shuffle and repeat at the ends of the transport around a round
-    solid play button with a shadow, and a row of tools spread over the width with their names under them."""
+    a big cover with 22 dp corners and a deep shadow, the heart and the plus at the start of the title's row and a
+    heavy title after them, a thin flat line with the times under it, shuffle and repeat at the ends of the
+    transport around a round solid play button with a shadow, and a row of tools spread over the width with their
+    names under them, the ⋯ last. The lyrics button keeps its place with the lyrics open, lit behind; the lyrics
+    keep the player's backdrop, and the title, the author, the album and the quality pill gather in the middle."""
     look = MornyeLook
 
     key = DESIGN_SUCCUBUS
@@ -690,10 +705,16 @@ class SuccubusStyle(MornyeStyle):
     shade = True
     round_play = True
     now_playing = True
-    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
-                  ("equalizer", "Звук"))
+    tool_names = (("lyricsButton", "Текст"), ("speedButton", "Скорость"), ("volume", "Громкость"),
+                  ("equalizer", "Звук"), ("moreButton", "Ещё"))
     NAME_H = 14.0  # a name under its button
     NAME_W = 64.0
+    LEAD_GAP = 4.0  # between the heart and the plus, and after the plus before the title
+    shows_album = True  # only with the lyrics open, in the middle under the author
+    lyrics_backdrop = False
+    pill_in_lyrics = True
+    LYRICS_LIFT = 14.0  # the text block rises this much with the lyrics open, to make room for the album
+    ALBUM_TOP = 24.0  # the album line under the author's
 
     def geometry(self, height):
         p = self.p
@@ -705,15 +726,65 @@ class SuccubusStyle(MornyeStyle):
         title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
         self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(18))
 
+    def lead(self):
+        """Room the heart and the plus take before the title."""
+        return 2 * (_dp(BUTTON) + _dp(self.LEAD_GAP))
+
+    def text_width(self, full):
+        return full - self.lead()
+
+    def text_start(self):
+        return self.edges()[0] + self.lead()
+
     def row_x(self, index, count=5):
         """The tools spread with even room around each (flex's space-around in the webview)."""
         left, right, _ = self.edges()
         center = left + (index + 0.5) * (right - left) / float(count)
         return int(round(center - _dp(BUTTON) / 2.0))
 
+    def more_spot(self):
+        p = self.p
+        return self.row_x(len(self.tool_names) - 1), p.plugin.layout_fields.int(p.layout, "toolbarTop")
+
+    def lyrics_back_spot(self):
+        return getattr(self.p, "lyrics_slot", None) or self.more_spot()  # it stays in the row: lit, not moved
+
+    def lyrics_background(self, colors):
+        """A soft circle behind the lyrics button that shows while the lyrics are open, under the usual ripple."""
+        Drawable = jclass("android.graphics.drawable.Drawable")
+        p = self.p
+        glow = jclass("android.graphics.drawable.GradientDrawable")()
+        glow.setShape(1)  # oval
+        glow.setColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 46))
+        ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
+            jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
+        p.lyricsButton.setBackground(jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([glow, ripple])))
+        self.glow = glow
+        try:
+            progress = p.plugin.sheet_fields.float(p.sheet, "modeProgress")
+        except Exception:
+            progress = 0.0
+        self.light(progress)
+
+    def light(self, progress):
+        progress = max(0.0, min(1.0, progress))
+        glow = getattr(self, "glow", None)
+        if glow is not None:
+            glow.setAlpha(int(255 * progress))
+        label = (getattr(self.p, "tool_labels", None) or {}).get("lyricsButton")
+        names = getattr(self, "names", None)
+        if label is not None and names is not None:  # its name brightens with it
+            label.setTextColor(jclass("androidx.core.graphics.ColorUtils").blendARGB(names[0], names[1], progress))
+
     def decorate(self, colors):
         MornyeStyle.decorate(self, colors)
         self.color_tool_names(colors)
+        self.names = (jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153), int(colors.text))
+        p = self.p
+        try:
+            self.light(p.plugin.sheet_fields.float(p.sheet, "modeProgress"))
+        except Exception:
+            pass
 
     def measure_page(self, measure):
         MornyeStyle.measure_page(self, measure)
@@ -721,21 +792,102 @@ class SuccubusStyle(MornyeStyle):
             measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
 
     def place_page(self, put):
-        MornyeStyle.place_page(self, put)
         p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        size = _dp(BUTTON)
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        row_top = title_top + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+        put(p.like, left, row_top)
+        put(p.add, left + size + _dp(self.LEAD_GAP), row_top)
+        text_left = left + self.lead()
+        put(p.titleView, text_left, title_top)
+        put(p.artistView, text_left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        # the album centers its own text: its box goes in the middle of the row (it shows only with the lyrics)
+        put(p.album, (left + right - p.album.getMeasuredWidth()) // 2, title_top + _dp(ARTIST_OFFSET) + _dp(self.ALBUM_TOP))
+        try:
+            p.album.setAlpha(max(0.0, min(1.0, p.plugin.sheet_fields.float(p.sheet, "modeProgress"))))
+        except Exception:
+            p.album.setAlpha(0.0)
+        put(p.remote_button, *self.header_spot(0))
+        p.profileButton.layout(0, 0, 0, 0)
+        put(p.seekBar, left, line_center - _dp(SEEK_LINE))
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        center_y = transport_top + (p.controlsView.getMeasuredHeight() - size) // 2
+        put(p.shuffleButton, left, center_y)
+        put(p.repeatButton, right - size, center_y)
+        put(p.controlsView, left + size + _dp(4), transport_top)
+        for index, (name, _) in enumerate(self.tool_names):
+            if name != "lyricsButton":
+                put(getattr(p, name), self.row_x(index), toolbar_top)
+        self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
-        top = p.plugin.layout_fields.int(p.layout, "toolbarTop") + _dp(BUTTON) - _dp(6)
+        top = toolbar_top + size - _dp(6)
         for index, (name, _) in enumerate(self.tool_names):
             label = labels.get(name)
             if label is not None:
-                center = self.row_x(index) + _dp(BUTTON) // 2
+                center = self.row_x(index) + size // 2
                 put(label, center - _dp(self.NAME_W) // 2, top)
+        # recenter() also runs while the sheet opens, with the pane still moving: count the middle again here
+        self.recenter()
+
+    def faded_in_lyrics(self):
+        return (self.p.like, self.p.add)
+
+    def recenter(self):
+        """Toward the lyrics the text moves to the middle of the row: each line by its own width."""
+        p = self.p
+        progress = max(0.0, min(1.0, p.plugin.sheet_fields.float(p.sheet, "modeProgress")))
+        left, right, _ = self.edges()
+        middle = (left + right) / 2.0
+        for switcher in (p.titleView, p.artistView):
+            label = switcher.getTextView()
+            start = switcher.getLeft() + label.getLeft() + label.getTotalPaddingLeft()
+            switcher.setTranslationX(float((middle - self.text_span(label) / 2.0 - start) * progress))
+        quality = getattr(p, "quality", None)
+        if quality is not None and quality.view is not None:
+            pill = quality.view
+            moves = quality.where() != 2  # a pill in the cover's corner leaves with the cover
+            # counted from where Player puts it (text_start), not read from the view: a layout pass moves it there
+            # only after this runs
+            start = self.text_start()
+            pill.setTranslationX(float((middle - start - pill.getMeasuredWidth() / 2.0) * progress) if moves else 0.0)
+
+    @staticmethod
+    def text_span(label):
+        text = label.getText()
+        if text is None or not str(text):
+            return 0.0
+        room = label.getWidth() - label.getTotalPaddingLeft() - label.getTotalPaddingRight()
+        return min(float(room), float(label.getPaint().measureText(str(text))))
 
     def lyrics_layout(self, progress):
-        MornyeStyle.lyrics_layout(self, progress)
-        label = (getattr(self.p, "tool_labels", None) or {}).get("lyricsButton")
-        if label is not None:
-            label.setAlpha(max(0.0, 1.0 - progress * 1.6))  # its button goes up to the title's row
+        ExpressiveStyle.lyrics_layout(self, progress)
+        p = self.p
+        hidden = progress >= 0.6  # faded buttons out of touch as well
+        for view in (p.like, p.add):
+            if view is not None and (view.getVisibility() != 0) != hidden:
+                view.setVisibility(4 if hidden else 0)
+        lift = -_dp(self.LYRICS_LIFT) * progress
+        for view in (p.titleView, p.artistView):
+            view.setTranslationY(view.getTranslationY() + lift)
+        p.album.setTranslationY(float(lift))
+        p.album.setAlpha(progress)  # the album shows only with the lyrics
+        quality = getattr(p, "quality", None)
+        if quality is not None and quality.view is not None:
+            quality.view.setTranslationY(float(lift) if quality.where() != 2 else 0.0)
+        self.light(progress)
+
+    def lyrics_button(self, progress):
+        p = self.p
+        p.lyricsButton.setTranslationX(0.0)
+        p.lyricsButton.setTranslationY(0.0)
 
 
 class _StartRowStyle(ExpressiveStyle):

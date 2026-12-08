@@ -1183,7 +1183,7 @@ class Player:
                                f.int(lay, "titleTop"))
             pill = self.quality.view
             if not self.style.centered and pill is not None and self.quality.where() != 2:
-                put(pill, self.style.edges()[0], pill.getTop())  # over a title at the start, the pill starts there too
+                put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too
         for _, stack in self.stacks():
             if stack is not None:
                 put(stack.root, pane_left, 0)

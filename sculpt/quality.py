@@ -254,6 +254,8 @@ class QualityPill:
         invisible pill still took the taps meant for the lyrics' button under it ("save the lyrics in the song")."""
         if self.view is None:
             return
+        if self.where() != CORNER and getattr(getattr(self.player, "style", None), "pill_in_lyrics", False):
+            progress = 0.0  # the design keeps the pill over the lyrics' title (SuccubusStyle)
         self.view.setAlpha(max(0.0, 1.0 - progress))
         faded = progress > 0.5
         if faded != self.faded:
