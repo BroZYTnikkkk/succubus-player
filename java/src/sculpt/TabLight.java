@@ -71,6 +71,15 @@ public final class TabLight {
         }
     }
 
+    /** power: how bright the light is, 1 for a tab's; more around the main tab, whose own pill hides its middle. */
+    public static void power(float power) {
+        if (light != null && light.power != power) {
+            light.power = power;
+            light.shaderKey = Float.NaN;
+            light.invalidate();
+        }
+    }
+
     /** center: the open tab's center, px from the holder's left; jump: there at once, without the flow. */
     public static void go(float center, boolean jump) {
         Light view = light;
@@ -107,6 +116,7 @@ public final class TabLight {
         int color = 0xf3af9b;
         float slot = 100f;
         float source;
+        float power = 1f;
         float target;
         float left;
         float right;
@@ -157,11 +167,12 @@ public final class TabLight {
                 float ry = source > 0f ? Math.max(cy * 1.05f, height - cy) : height * 0.98f;
                 float rx = (x1 - x0) / 2f;
                 int a = Math.round(255 * alpha);
-                float key = a * 31f + color;
+                float key = (a * 31f + color) * power;
                 if (key != shaderKey || paint.getShader() == null) {
                     shaderKey = key;
                     paint.setShader(new RadialGradient(0f, 0f, 1f,
-                            new int[]{color | (Math.round(a * 0.5f) << 24), color | (Math.round(a * 0.12f) << 24), color},
+                            new int[]{color | (Math.min(255, Math.round(a * 0.5f * power)) << 24),
+                                    color | (Math.min(255, Math.round(a * 0.12f * power)) << 24), color},
                             new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
                 }
                 // a unit circle stretched into the glow's ellipse, its center at the source

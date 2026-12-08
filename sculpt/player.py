@@ -24,7 +24,10 @@ from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
 
 MAIN_LIFT = 6.0  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
-ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar, the main one too
+ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
+MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
+MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
+MAIN_POWER = 1.8
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
 ICON_OPTICAL_MAIN = 17.0  # dp: the search icon, which sits on its pill
 ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
@@ -220,7 +223,11 @@ class Player:
         pill = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([self.search_shape]))
         pill.setLayerSize(0, _dp(52), _dp(36))
         pill.setLayerGravity(0, 17)  # Gravity.CENTER
+        self.search_pill = pill
         self.tabs[PANEL_SEARCH].setBackground(pill)
+        # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
+        self.tabs[PANEL_SEARCH].setOutlineProvider(None)
+        self.tabs[PANEL_SEARCH].setTranslationZ(float(_dp(2)))
         self.indicator = View(context)
         self.layout.addOwnView(self.indicator)
         self.dock = dock_order(self.plugin)
@@ -671,12 +678,17 @@ class Player:
         floor = marker == "floor"
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
-            lift = (MAIN_LIFT if index == PANEL_SEARCH else 0.0) + (ACTIVE_LIFT if active else 0.0)
+            main = index == PANEL_SEARCH
+            grow = MAIN_GROW if floor and main and active else 1.0
+            lift = (MAIN_LIFT - (MAIN_SETTLE if grow != 1.0 else 0.0)) if main else ACTIVE_LIFT if active else 0.0
             rise = float(-_dp(lift)) if floor else 0.0
             for view in (tab, self.labels[index] if index < len(self.labels) else None):
-                if view is not None and view.getTranslationY() != rise:
-                    view.animate().translationY(rise).setDuration(240).setInterpolator(
-                        jclass("android.view.animation.OvershootInterpolator")(1.6)).start()
+                if view is not None and (view.getTranslationY() != rise or (view is tab and tab.getScaleX() != grow)):
+                    motion = view.animate().translationY(rise).setDuration(240).setInterpolator(
+                        jclass("android.view.animation.OvershootInterpolator")(1.6))
+                    if view is tab:
+                        motion.scaleX(grow).scaleY(grow)
+                    motion.start()
             if index < len(self.labels):
                 self.labels[index].setTextColor(colors.accent if active and marker == "line" else
                                                 colors.text if active else colors.textSecondary)
@@ -701,7 +713,11 @@ class Player:
                 self.light_color = int(colors.accent)
                 self.light_slot = slot
                 self.floor_light("style", JInteger(self.light_color), JFloat(float(slot)))
-                self.floor_light("shown", JBoolean(self.active_tab != PANEL_SEARCH))
+                self.floor_light("shown", JBoolean(True))  # around the main tab too: it shows it is open
+        pill = getattr(self, "search_pill", None)
+        if pill is not None:  # under the floor light the main tab is a size larger
+            pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
+            self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
         if self.search_shape is not None:
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             accent = colors.accent
@@ -725,7 +741,13 @@ class Player:
                 self.light_slot = slot
                 self.floor_light("style", JInteger(color), JFloat(float(slot)))
             label = self.labels[self.active_tab] if self.active_tab < len(self.labels) else None
-            if label is not None and label.getHeight() > 0:  # the light comes from the tab's name
+            main = self.active_tab == PANEL_SEARCH
+            self.floor_light("power", JFloat(MAIN_POWER if main else 1.0))
+            if main:  # the main tab's light shines around its pill
+                tab = self.tabs[PANEL_SEARCH]
+                lift = _dp(MAIN_LIFT - MAIN_SETTLE)
+                self.floor_light("source", JFloat(float(tab.getTop() + tab.getHeight() / 2.0 - lift - self.panel_top)))
+            elif label is not None and label.getHeight() > 0:  # the light comes from the tab's name
                 self.floor_light("source", JFloat(float(label.getTop() + label.getHeight() / 2.0 - self.panel_top)))
             self.floor_light("go", JFloat(float(pos * slot + slot / 2.0)), JBoolean(False))
             return
