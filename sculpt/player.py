@@ -29,8 +29,9 @@ MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, 
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
 MAIN_POWER = 1.8
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
-ICON_OPTICAL_MAIN = 17.0  # dp: the search icon, which sits on its pill
+ICON_OPTICAL_MAIN = 17.0  # dp: Home's icon, which sits on its pill
 ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
+ICON_SCALE_MAIN = 2.0  # Home's house (filter_home) is drawn small inside a 36 dp picture
 _icon_sizes = {}  # resource id -> (drawn width, drawn height) in px of the intrinsic size, measured once a process
 
 
@@ -1018,7 +1019,7 @@ class Player:
                 continue
             optical = (drawn[0] * drawn[1]) ** 0.5 / density
             wanted = ICON_OPTICAL_MAIN if index == PANEL_SEARCH else ICON_OPTICAL
-            scale = max(ICON_SCALE[0], min(ICON_SCALE[1], wanted / optical))
+            scale = max(ICON_SCALE[0], min(ICON_SCALE_MAIN if index == PANEL_SEARCH else ICON_SCALE[1], wanted / optical))
             layer = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([drawable]))
             layer.setLayerSize(0, int(round(width * scale)), int(round(height * scale)))
             layer.setLayerGravity(0, 17)  # center

@@ -1,0 +1,501 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""The Home tab in the middle of the dock: a search over the library (and, with the module mornye_search, through the
+services), the songs added and heard lately under it."""
+
+import re
+
+from android_utils import OnClickListener
+from java import jclass
+
+from .i18n import tr
+from .common import text_grow, _dp
+from .music import format_time, sort_text
+from .library_ui import RootScreen, Screen, SearchScreen, TextChanged, chip_colors, field_radius, field_roles
+from .looks import current as look_now
+from .rows import EditorAction
+
+FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
+
+
+def library_matches(tracks, query):
+    """Songs whose title, author or album has the query: titles that start with it first, then a word of the title,
+    then any title, then the authors and albums."""
+    query = query.casefold()
+    if not query:
+        return []
+    found = [t for t in tracks
+             if query in t["title"].casefold() or query in t["artist"].casefold() or query in (t.get("album") or "").casefold()]
+    word = re.compile(r"(?:^|\W)" + re.escape(query))
+
+    def rank(track):
+        title = track["title"].casefold()
+        return (not title.startswith(query), not word.search(title), query not in title, sort_text(track["title"]))
+
+    found.sort(key=rank)
+    return found
+
+
+class AllMatches(SearchScreen):
+    """"All matches" from Home: the library's search with the query already typed; the keyboard waits for a tap."""
+
+    def __init__(self, owner, query):
+        super().__init__(owner)
+        self.field.setText(query)
+        self.field.setSelection(len(query))
+
+    def open_keyboard(self):
+        pass
+
+
+class HomeScreen(Screen):
+    """The first screen of the Home tab. Typing in the field turns the page into its answers: the library's songs,
+    then (with the module) the way to the same words in a service; an empty field shows the recent rows again."""
+
+    preview = RootScreen.preview
+    fill = RootScreen.fill
+    grid_size = RootScreen.grid_size
+
+    def __init__(self, owner):
+        super().__init__(owner, tr("Главная"))
+        self.query = ""
+        self.found = []
+        self.found_rows = []  # (row, holder) kept and given new songs as the query changes
+        self.holders = {}
+        self.providers = []
+        self.provider = ""
+        self.providers_asked = False
+        self.extra = []  # listeners of views remade with each answer: let go before the next
+        self.alive = True
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        context = owner.context
+        page = LinearLayout(context)
+        page.setOrientation(1)
+        page.addView(self.header(True))
+        page.addView(self.search_field(), self.field_place())
+        self.scroll = jclass("android.widget.ScrollView")(context)
+        self.scroll.setVerticalScrollBarEnabled(False)
+        self.scroll.setOverScrollMode(2)
+        holder = LinearLayout(context)
+        holder.setOrientation(1)
+        holder.setPadding(0, 0, 0, _dp(16))
+        self.scroll.addView(holder)
+        page.addView(self.scroll, Params(-1, 0, 1.0))
+        self.view = page
+
+        # the start: the rows of covers that used to open the library
+        self.content = LinearLayout(context)
+        self.content.setOrientation(1)
+        holder.addView(self.content, Params(-1, -2))
+        self.message = self.label(15, "textSecondary")
+        self.message.setSingleLine(False)
+        self.message.setPadding(_dp(20), _dp(8), _dp(20), _dp(8))
+        self.content.addView(self.message, Params(-1, -2))
+        self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
+        self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
+
+        # the answers: the library's songs, then the services
+        self.answers = LinearLayout(context)
+        self.answers.setOrientation(1)
+        self.answers.setVisibility(8)
+        holder.addView(self.answers, Params(-1, -2))
+        self.library_title = self.section(self.answers, tr("В медиатеке"))
+        self.rows_box = LinearLayout(context)
+        self.rows_box.setOrientation(1)
+        self.answers.addView(self.rows_box, Params(-1, -2))
+        self.none_note = self.label(15, "textSecondary")
+        self.none_note.setSingleLine(False)
+        self.none_note.setPadding(_dp(20), _dp(4), _dp(20), _dp(8))
+        self.answers.addView(self.none_note, Params(-1, -2))
+        self.all_row = self.label(15, "accent", True)
+        self.all_row.setGravity(16)
+        self.all_row.setPadding(_dp(20), 0, _dp(20), 0)
+        self.all_row.setBackground(owner.selector(0))
+        self.click(self.all_row, self.open_all_matches)
+        self.answers.addView(self.all_row, Params(-1, _dp(48)))
+        self.online = LinearLayout(context)
+        self.online.setOrientation(1)
+        self.answers.addView(self.online, Params(-1, -2))
+        self.online_head = self.online_header()
+        self.online_body = LinearLayout(context)
+        self.online_body.setOrientation(1)
+        self.online.addView(self.online_body, Params(-1, -2))
+
+        self.colors_changed()
+        self.refresh()
+
+    # -- the field
+
+    @staticmethod
+    def field_place():
+        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(52))
+        place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
+        return place
+
+    def search_field(self):
+        """A pill with the search icon, the field and a clear cross; the keyboard waits for a tap: Home is opened to
+        look around too."""
+        owner = self.owner
+        pill = jclass("android.widget.LinearLayout")(owner.context)
+        pill.setOrientation(0)
+        pill.setGravity(16)
+        pill.setPadding(_dp(16), 0, _dp(4), 0)
+        pill.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over it
+        self.pill_view = pill
+        words = field_roles(self.look)[1]
+        icon = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
+        self.tint_icon(icon, words)
+        pill.addView(icon, owner.params(22, 22))
+        self.field = jclass("android.widget.EditText")(owner.context)
+        self.field.setTextSize(2, 17.0)
+        self.field.setSingleLine(True)
+        self.field.setBackground(None)
+        self.field.setPadding(_dp(12), 0, _dp(8), 0)
+        self.field.setImeOptions(3)  # EditorInfo.IME_ACTION_SEARCH
+        self.action = EditorAction(lambda: self.guarded(self.search))
+        self.field.setOnEditorActionListener(self.action)
+        self.watcher = TextChanged(lambda text: self.guarded(self.typed, text))
+        self.field.addTextChangedListener(self.watcher)
+        pill.addView(self.field, jclass("android.widget.LinearLayout$LayoutParams")(0, -1, 1.0))
+        self.clear_button = self.icon_button(("msg_close", "ic_close_white"), tr("Очистить"), self.clear)
+        self.clear_button.setVisibility(8)
+        pill.addView(self.clear_button, owner.params(40, 40))
+        self.set_hint()
+        return pill
+
+    def set_hint(self):
+        self.field.setHint(tr("Искать песни и в интернете") if self.online_on() else tr("Песня, автор или альбом"))
+
+    def paint_field(self):
+        owner = self.owner
+        back = field_roles(self.look)[0]
+        self.pill_view.setBackground(owner.rounded(owner.color(back), field_radius(self.look, 52)))
+        if self.look.field_fill == "inverse":
+            words = owner.color("background")
+            self.field.setTextColor(words)
+            self.field.setHintTextColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(words, 160))
+        else:
+            self.field.setTextColor(owner.color("text"))
+            self.field.setHintTextColor(owner.color("textSecondary"))
+
+    def typed(self, text):
+        self.clear_button.setVisibility(0 if text else 8)
+        query = text.strip()
+        if query == self.query:
+            return
+        self.query = query
+        self.show_answers()
+
+    def clear(self):
+        self.field.setText("")
+        self.open_keyboard()
+
+    def search(self):
+        """The keyboard's search key (and the player's "search online"): with the module, the services; the
+        library's answers are already on the page."""
+        query = str(self.field.getText()).strip()
+        if query and self.online_on():
+            self.open_online(query)
+        else:
+            self.close_keyboard()
+
+    def tab_again(self):
+        """A second press on the tab: ready for a new query."""
+        self.field.selectAll()
+        self.open_keyboard()
+
+    def open_keyboard(self):
+        if self.field is not None and self.owner.visible:
+            self.field.requestFocus()
+            jclass("org.telegram.messenger.AndroidUtilities").showKeyboard(self.field)
+
+    def close_keyboard(self):
+        if self.field is not None:
+            try:
+                jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.field)
+                self.field.clearFocus()
+            except Exception:
+                pass
+
+    # -- the start
+
+    def refresh(self):
+        data = self.owner.data
+        self.set_hint()
+        if not data.tracks:
+            if not data.has_permission():
+                text = tr("Разреши доступ к музыке на телефоне, чтобы песни появились в медиатеке.")
+            elif data.scanning or not data.loaded:
+                text = tr("Ищу музыку на телефоне.")
+            else:
+                text = tr("На телефоне пока нет песен. Добавь музыку, и она появится здесь.")
+            self.message.setText(text)
+            self.message.setVisibility(0)
+        else:
+            self.message.setVisibility(8)
+        self.fill(self.added_row, data.recently_added(), "")
+        self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
+        if self.query:
+            self.show_answers(False)
+
+    # -- the answers
+
+    def section(self, container, title):
+        name = self.heavy_label(self.look.preview_sp, "text", self.look.preview_heavy)
+        name.setText(title)
+        name.setPadding(_dp(20), _dp(12), _dp(20), _dp(6))
+        container.addView(name, jclass("android.widget.LinearLayout$LayoutParams")(-1, -2))
+        return name
+
+    def show_answers(self, scroll=True):
+        typing = bool(self.query)
+        self.content.setVisibility(8 if typing else 0)
+        self.answers.setVisibility(0 if typing else 8)
+        if not typing:
+            return
+        self.found = library_matches(self.owner.data.tracks, self.query)
+        self.bind_rows(self.found[:FOUND_ROWS])
+        more = len(self.found)
+        self.library_title.setText(tr("В медиатеке") + ("  ·  %d" % more if more else ""))
+        self.all_row.setVisibility(0 if more > FOUND_ROWS else 8)
+        self.all_row.setText(tr("Все совпадения: %d") % more)
+        online = self.online_on()
+        if more:
+            self.none_note.setVisibility(8)
+        else:
+            self.none_note.setVisibility(0)
+            self.none_note.setText(tr("В медиатеке не нашлось «%s». Поискать в Mornye?") % self.query if online
+                                   else tr("В медиатеке не нашлось «%s».") % self.query)
+        self.online.setVisibility(0 if online else 8)
+        if online:
+            self.draw_online(not more)
+        if scroll:
+            self.scroll.scrollTo(0, 0)
+
+    def bind_rows(self, tracks):
+        owner = self.owner
+        look = look_now()
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        while len(self.found_rows) < len(tracks):
+            index = len(self.found_rows)
+            row = owner.song_row(self.holders)
+            holder = self.holders[row.hashCode()]
+            row.setBackground(owner.selector(0))
+            self.click(row, self.open_found, index)
+            self.long_click(row, lambda view, i=index: self.found_menu(view, i))
+            self.rows_box.addView(row, Params(-1, int(_dp(look.row_h) * text_grow())))
+            self.found_rows.append((row, holder))
+        playing = owner.playing_path()
+        for index, (row, holder) in enumerate(self.found_rows):
+            if index >= len(tracks):
+                row.setVisibility(8)
+                continue
+            track = tracks[index]
+            owner.bind_cover(holder["image"], track["path"], 48)
+            holder["title"].setText(track["title"])
+            holder["subtitle"].setText(track["artist"])
+            holder["time"].setText(format_time(track.get("duration", 0)))
+            now = track["path"] == playing
+            holder["title"].setTextColor(owner.color("accent" if now else "text"))
+            holder["title"].setTypeface(owner.bold if now or self.look.row_title_bold else owner.regular)
+            holder["subtitle"].setTextColor(owner.color("textSecondary"))
+            holder["time"].setTextColor(owner.color("textSecondary"))
+            row.setVisibility(0)
+
+    def open_found(self, index):
+        """A found song leads into "All songs" at that song, as the library's search does; nothing starts."""
+        if index >= len(self.found):
+            return
+        self.close_keyboard()
+        path = self.found[index]["path"]
+        screen = self.owner.all_screen()
+        self.owner.push(screen)
+        screen.reveal(path)
+
+    def found_menu(self, view, index):
+        if index < len(self.found):
+            self.owner.song_menu(view, self.found[index])
+
+    def open_all_matches(self):
+        self.close_keyboard()
+        self.owner.push(AllMatches(self.owner, self.query))
+
+    # -- the services (module mornye_search)
+
+    def online_on(self):
+        return self.owner.mornye_search("search_screen") is not None
+
+    def online_header(self):
+        """"On the internet" with the chip that picks the service: «Mornye · Deezer ▾»."""
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(0, _dp(8), _dp(16), 0)
+        name = self.heavy_label(self.look.preview_sp, "text", self.look.preview_heavy)
+        name.setText(tr("В интернете"))
+        name.setPadding(_dp(20), _dp(4), _dp(8), _dp(4))
+        row.addView(name, Params(0, -2, 1.0))
+        chip = jclass("android.widget.LinearLayout")(owner.context)
+        chip.setOrientation(0)
+        chip.setGravity(16)
+        chip.setPadding(_dp(12), 0, _dp(8), 0)
+        chip.setForeground(owner.selector(_dp(self.look.chip_radius)))
+        self.chip_name = owner.text_view(14, True)
+        chip.addView(self.chip_name)
+        self.chip_arrow = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(self.chip_arrow, ("arrow_more", "msg_arrow_more"))
+        at = owner.params(16, 16)
+        at.setMarginStart(_dp(4))
+        chip.addView(self.chip_arrow, at)
+        chip.setContentDescription(tr("Сервис поиска"))
+        self.click(chip, self.provider_menu, chip)
+        row.addView(chip, Params(-2, _dp(self.look.chip_h)))
+        self.chip = chip
+        self.online.addView(row, Params(-1, -2))
+        self.paint_chip()
+        return row
+
+    def paint_chip(self):
+        plate, words = chip_colors(self.owner, self.look, False)
+        self.chip.setBackground(self.owner.rounded(plate, _dp(self.look.chip_radius)))
+        self.chip_name.setTextColor(words)
+        self.owner.tint(self.chip_arrow, words)
+
+    def provider_name(self):
+        current = next((p for p in self.providers if p["id"] == self.provider), None)
+        return current["name"] if current is not None else ""
+
+    def draw_online(self, offer):
+        """The way to the services: a row under songs that were found, a button when the library has none."""
+        if not self.providers_asked:
+            self.load_providers()
+        name = self.provider_name()
+        self.chip_name.setText("Mornye · %s" % name if name else "Mornye")
+        self.release_extra()
+        self.online_body.removeAllViews()
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        if offer:
+            button = self.owner.text_view(15, True)
+            button.setText(tr("Поискать в %s") % name if name else tr("Поискать в Mornye"))
+            button.setGravity(17)
+            button.setPadding(_dp(20), 0, _dp(20), 0)
+            button.setTextColor(owner.color("onAccent"))
+            button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
+            button.setForeground(owner.selector(_dp(22)))
+            self.extra_click(button, lambda: self.open_online(self.query))
+            place = Params(-2, _dp(44))
+            place.setMargins(_dp(20), _dp(8), _dp(20), _dp(8))
+            self.online_body.addView(button, place)
+            return
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(20), 0, _dp(16), 0)
+        row.setBackground(owner.selector(0))
+        icon = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
+        owner.tint(icon, owner.color("accent"))
+        row.addView(icon, owner.params(24, 24))
+        words = owner.text_view(16)
+        words.setTextColor(owner.color("text"))
+        words.setText(tr("Искать «%s» в %s") % (self.query, name) if name else tr("Искать «%s» в интернете") % self.query)
+        words_at = Params(0, -2, 1.0)
+        words_at.setMarginStart(_dp(16))
+        row.addView(words, words_at)
+        arrow = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(arrow, ("msg_arrowright",))
+        owner.tint(arrow, owner.color("textSecondary"))
+        row.addView(arrow, owner.params(24, 24))
+        self.extra_click(row, lambda: self.open_online(self.query))
+        self.online_body.addView(row, Params(-1, _dp(52)))
+
+    def extra_click(self, view, action):
+        listener = OnClickListener(lambda _: self.guarded(action))
+        view.setOnClickListener(listener)
+        self.extra.append(view)
+
+    def release_extra(self):
+        for view in self.extra:
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
+        self.extra = []
+
+    def load_providers(self):
+        loader = self.owner.mornye_search("search_providers")
+        if loader is None:
+            return
+        self.providers_asked = True
+
+        def done(data):
+            if not self.alive:
+                return
+            self.providers, self.provider = data[0], data[1]
+            if self.query:
+                self.guarded(self.show_answers, False)
+
+        loader(done)
+
+    def provider_menu(self, anchor):
+        if not self.providers:
+            self.open_online(self.query)
+            return
+        owner = self.owner
+        menu = owner.make_menu(anchor, False)
+        later = owner.player.start_menu()
+        check = owner.resource("msg_text_check")
+        for provider in self.providers:
+            menu.add(check if provider["id"] == self.provider else 0, provider["name"],
+                     later(lambda p=provider["id"]: (menu.dismiss(), self.pick_provider(p))))
+        owner.player.show_menu(menu)
+
+    def pick_provider(self, provider):
+        self.provider = provider
+        if self.query:
+            self.show_answers()
+
+    def open_online(self, query):
+        self.close_keyboard()
+        self.owner.open_module_screen("search_screen", False, query or None, self.provider or None)
+
+    # -- colors and the end
+
+    def colors_changed(self):
+        owner = self.owner
+        self.paint_field()
+        self.paint_chip()
+        for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
+            if block is not None and block.get("pill") is not None:
+                frame = jclass("android.graphics.drawable.GradientDrawable")()
+                frame.setCornerRadius(float(_dp(16)))
+                frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
+                block["pill"].setBackground(frame)
+        if self.query and self.answers.getVisibility() == 0:
+            self.show_answers(False)
+
+    def dispose(self):
+        self.alive = False
+        self.close_keyboard()
+        self.release_extra()
+        if self.watcher is not None:
+            self.watcher.action = None
+            try:
+                self.field.removeTextChangedListener(self.watcher)
+            except Exception:
+                pass
+        if self.action is not None:
+            self.action.action = None
+            try:
+                self.field.setOnEditorActionListener(None)
+            except Exception:
+                pass
+        self.watcher = None
+        self.action = None
+        self.field = None
+        super().dispose()

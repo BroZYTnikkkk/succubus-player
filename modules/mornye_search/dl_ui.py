@@ -269,8 +269,10 @@ class DownloadSearchScreen(RemoteRows):
     results in sections on plates. As the Search tab's first screen it has no back arrow and, before a search,
     shows the recent searches and a place for the mixes that come later."""
 
-    def __init__(self, owner, root=False):
+    def __init__(self, owner, root=False, query=None, provider=None):
         self.root_tab = root
+        self.start_query = query  # from Home: searched as soon as the services are known
+        self.start_provider = provider
         self.field = None
         self.suggest = None
         self.chips = []
@@ -472,9 +474,19 @@ class DownloadSearchScreen(RemoteRows):
             place.setMargins(_dp(20), _dp(16), 0, 0)
             self.body.addView(button, place)
             return
+        if self.start_provider and any(p["id"] == self.start_provider for p in self.providers):
+            self.provider = self.start_provider
+        self.start_provider = None
         self.draw_filters()
         self.draw()
-        if not self.root_tab:
+        query, self.start_query = self.start_query, None
+        if query:
+            self.field.setText(query)
+            self.field.setSelection(len(query))
+            self.typed += 1  # the live search the new text asked for is this one
+            self.search()
+            self.remember(query)
+        elif not self.root_tab:
             self.open_keyboard()  # a tab is opened to look around too: there the keyboard waits for a tap
 
     def refresh(self):
@@ -837,7 +849,7 @@ class DownloadsScreen(ExtScreen):
         active = sum(1 for i in items if i["status"] in ("queued", "running"))
         self.set_subtitle(tr("идёт: %d") % active if active else "")
         if not items:
-            self.note(self.body, tr("Пока ничего не скачивается. Найди песню во вкладке «Поиск» и нажми «Скачать»: "
+            self.note(self.body, tr("Пока ничего не скачивается. Найди песню на «Главной» и нажми «Скачать»: "
                                     "здесь будет видно, как она качается, а готовая появится в медиатеке."), size=15)
             self.item_row(self.body, tr("Открыть поиск"), "", self.open_search, icons=("outline_search_1_24", "msg_search"))
             return

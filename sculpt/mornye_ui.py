@@ -6,7 +6,7 @@ from java import jclass
 from .i18n import tr
 from .common import _dp
 from .ext_ui import ExtScreen
-from .library_ui import LibraryView, Screen, SearchScreen
+from .library_ui import LibraryView, Screen
 
 MORNYE_LINKS = (
     (tr("Mornye на GitHub"), "https://github.com/mornyeapp/Mornye"),
@@ -213,31 +213,17 @@ class NoDownloads(ExtScreen):
                       action=lambda *_: owner.plugin.open_setting_link("module.mornye_search"))
 
 
-class LibrarySearch(SearchScreen):
-    """The Search tab without the module mornye_search: the library's search, its root. The keyboard waits for a tap
-    on the field: the tab is passed through on the way to others."""
-
-    def open_keyboard(self):
-        pass
-
-    def search(self):
-        """The player's "search online" (player_taps.search_online): the library has it or nothing."""
-        self.searched(str(self.field.getText()) if self.field is not None else "")
-
-    def header(self, large=False, trailing=None):
-        row = super().header(large, trailing)
-        if row is not None and row.getChildCount() > 0:
-            row.getChildAt(0).setVisibility(8)  # no way back from the root
-        return row
-
-
 class SearchView(MornyeView):
-    """The Search tab: Mornye's search for songs to download as its first screen, albums and authors above it;
-    without the module mornye_search, the library's search."""
+    """The Home tab in the middle of the dock (home_ui.HomeScreen): the library's search and its recent rows; with
+    the module mornye_search the same words go to the services, whose search screens open on top."""
 
     def first_screen(self):
-        opener = self.mornye_search("search_screen")
-        return opener(self, True) if opener is not None else LibrarySearch(self)
+        from .home_ui import HomeScreen
+        return HomeScreen(self)
+
+    def shown(self):
+        self.data.scan()
+        self.data_changed()
 
     def open_download_search(self):
         self.to_root()

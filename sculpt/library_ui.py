@@ -1245,7 +1245,8 @@ class SearchScreen(SongsScreen):
 
 
 class RootScreen(Screen):
-    """The first level: places to go first, the two rows of covers under them."""
+    """The first level: places to go. The rows of recent covers moved to Home (home_ui), which borrows preview and
+    fill from here."""
 
     def __init__(self, owner):
         super().__init__(owner, tr("Медиатека"))
@@ -1298,8 +1299,6 @@ class RootScreen(Screen):
                 self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t))
         elif groups == "tiles":
             self.tiles()
-        self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
-        self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
         self.colors_changed()
         self.refresh()
 
@@ -1521,8 +1520,6 @@ class RootScreen(Screen):
         self.counts["all"].setText(str(len(data.tracks)))
         favorites = data.favorite_tracks()
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
-        self.fill(self.added_row, data.recently_added(), "")
-        self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
 
 
 # the design's corners for every screen of the tabs (styles.py: shape_scale); pills stay pills

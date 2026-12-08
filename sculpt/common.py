@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.72.12"
+VERSION = "0.73.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -57,7 +57,7 @@ PANEL_TABS = (
     (tr("Очередь"), ("player_new_queue",)),
     (tr("Плеер"), ("msg_played", "tab_music")),
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
-    (tr("Поиск"), ("outline_search_1_24", "msg_search")),
+    (tr("Главная"), ("filter_home", "outline_search_1_24", "msg_search")),
     (tr("Плейлисты"), ("msg_list", "files_music")),
     (tr("Загрузки"), ("menu_download_round", "msg_download")),
     (tr("Настройки"), ("msg_settings",)),
@@ -65,7 +65,7 @@ PANEL_TABS = (
 PANEL_QUEUE = 0  # the player's own queue mode, moved here from the icon row
 PANEL_ACTIVE = 1  # the player tab, which every opening of the player starts on
 PANEL_LIBRARY = 2
-PANEL_SEARCH = 3  # in the middle of the panel and filled with the accent: songs to download, Mornye's search
+PANEL_SEARCH = 3  # Home, in the middle of the panel and filled with the accent: the search, the recent songs (home_ui)
 PANEL_PLAYLISTS = 4
 PANEL_MORNYE = 5  # downloads (from Mornye's extensions), with the extensions on top; a count on its icon
 PANEL_SETTINGS = 6  # the gear in the panel's last place, where the player's ⋯ was; the ⋯ is beside the title now

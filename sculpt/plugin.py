@@ -568,7 +568,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.extensions.close()
 
     def open_from_menu(self):
-        """From the side menu: the player even with nothing playing, where it opens on the library.
+        """From the side menu, the chats' bottom bar or the pill: the player, on Home (P-36), even with nothing playing.
 
         PlayerLauncher builds the sheet with no song; it closes only when a playing song goes away later."""
         try:
@@ -579,8 +579,7 @@ class SculptPlayerPlugin(BasePlugin):
             if activity is None:
                 return
             launcher.create(activity, None).show()
-            if jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
-                run_on_ui_thread(self.open_library, 150)
+            run_on_ui_thread(self.open_home, 150)
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось открыть плеер"), e)
 
@@ -614,6 +613,11 @@ class SculptPlayerPlugin(BasePlugin):
         from .common import PANEL_LIBRARY
         if self.player is not None:
             self.player.show_tab(PANEL_LIBRARY)
+
+    def open_home(self):
+        from .common import PANEL_SEARCH
+        if self.player is not None:
+            self.player.show_tab(PANEL_SEARCH)
 
     def install_predictive_back(self):
         """BottomSheet's back callback is an anonymous class: the one that implements OnBackAnimationCallback.

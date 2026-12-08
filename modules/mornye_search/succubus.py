@@ -7,8 +7,10 @@
 What it gives the player:
 plugin.extensions: the extensions and the download queue (extensions.Extensions); the player's lyrics hook, the tag
     editor and the Downloads badge use it while it is there;
-search_screen(owner, root): the Search tab's search through the services (dl_ui.DownloadSearchScreen); without the
-    module the tab searches the library;
+search_screen(owner, root, query, provider): the search through the services (dl_ui.DownloadSearchScreen); Home
+    opens it with the words typed there and the service picked on its chip, and it searches at once;
+search_providers(done): done((providers, provider)) on the UI thread: the services that search, the one in use
+    (Home's chip «Mornye · Deezer»);
 downloads_root(owner), downloads(owner), download_settings(owner): the Downloads tab and its screens; the tab shows
     only while the module is there;
 extensions_screen(owner), catalog(owner), repos(owner), extension_screen(owner, ext): the extension screens;
@@ -33,9 +35,14 @@ def setup(api):
     _state["extensions"] = extensions
     _state["plugin"] = plugin
 
-    def search_screen(owner, root=False):
+    def search_screen(owner, root=False, query=None, provider=None):
         from .dl_ui import DownloadSearchScreen
-        return DownloadSearchScreen(owner, root=root)
+        return DownloadSearchScreen(owner, root=root, query=query, provider=provider)
+
+    def search_providers(done):
+        from .dl_ui import DownloadSearchScreen
+        extensions.work(DownloadSearchScreen.load_providers, lambda data: done((data[0], data[1])),
+                        lambda text: player.names("common", "_log")[0]("search providers: %s" % text))
 
     def downloads_root(owner):
         from .dl_ui import DownloadsRoot
@@ -73,7 +80,8 @@ def setup(api):
         from .dl_ui import DownloadSheet
         return DownloadSheet(screen, item)
 
-    for name, value in (("search_screen", search_screen), ("downloads_root", downloads_root),
+    for name, value in (("search_screen", search_screen), ("search_providers", search_providers),
+                        ("downloads_root", downloads_root),
                         ("downloads", downloads), ("download_settings", download_settings),
                         ("extensions_screen", extensions_screen), ("catalog", catalog), ("repos", repos),
                         ("extension_screen", extension_screen), ("remote", remote),
