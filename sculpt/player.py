@@ -163,6 +163,7 @@ class Player:
         self.moreButton.bringToFront()
 
         self.apply_wave()
+        self.setup_time_left()
         self.build_panel(context)
         self.style.apply()
         # the player may reopen in the queue it was left in
@@ -1041,11 +1042,60 @@ class Player:
             view.setEnabled(not hidden)
 
     def apply_wave(self):
-        wave = self.style.wave
-        if wave is None:
-            wave = not self.plugin.get_setting("flat_seek", True)
+        """The progress line: exteraGram's own (a wave or flat) or one of sculpt.SeekLine's drawn over it."""
+        from .common import SEEK_BY_DESIGN
+        chosen = int(self.plugin.get_setting("seek_style", SEEK_BY_DESIGN))
+        if chosen == SEEK_BY_DESIGN:
+            chosen = self.style.seek
+        drawn = False
+        attach = sculpt_method("sculpt.SeekLine", "attach")
+        if attach is not None:
+            try:
+                drawn = bool(attach.invoke(None, self.seekBar, JInteger(chosen - 1 if chosen is not None and chosen >= 2 else 0)))
+            except Exception as e:
+                self.plugin.report("seek line", e)
+        if drawn:
+            # the bar keeps its touch, bubble and collapse; its own line and handle are drawn with no width
+            self.seekBar.setWaveStyle(0.001, 0.0, 40.0, 24.0, 0.0, 0.0)
+            return
+        if chosen in (0, 1):
+            wave = chosen == 0
+        else:
+            wave = self.style.wave
+            if wave is None:
+                wave = not self.plugin.get_setting("flat_seek", True)
         amplitude = 3.0 if wave else 0.0
         self.seekBar.setWaveStyle(4.0, amplitude, 40.0, 24.0, 4.0, 18.0)
+
+    def setup_time_left(self):
+        """A tap on the song's length shows the time left instead, in every design, and the choice is kept:
+        exteraGram's own tap forgets it with the sheet. A client without it (13.1) keeps its view as it was."""
+        try:
+            self.plugin.sheet_fields.field("showRemaining")
+        except Exception:
+            return
+        self.time_listener = OnClickListener(lambda view: self.toggle_time_left())
+        self.durationView.setOnClickListener(self.time_listener)
+        self.apply_time_left()
+
+    def toggle_time_left(self):
+        self.plugin.set_setting("time_left", not self.plugin.get_setting("time_left", False))
+        self.apply_time_left()
+
+    def apply_time_left(self):
+        fields = self.plugin.sheet_fields
+        try:
+            on = bool(self.plugin.get_setting("time_left", False))
+            if fields.bool(self.sheet, "showRemaining") == on:
+                return
+            fields.field("showRemaining").setBoolean(self.sheet, on)
+            fields.set_int(self.sheet, "lastTime", -1)  # the sheet writes the times again on its next update
+            message = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+            if message is not None:
+                from .common import MESSAGE_OBJECT, _java_class
+                self.plugin.sheet_method("updateProgress", _java_class(MESSAGE_OBJECT)).invoke(self.sheet, message)
+        except Exception as e:
+            self.plugin.report("time left", e)
 
     def even_icons(self):
         """The client's icons all have a 24 dp box, but what is drawn in it differs: a full circle or a folder
@@ -1153,6 +1203,12 @@ class Player:
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
         self.style.decorate(colors)
+        halo = sculpt_method("sculpt.PlayHalo", "attach")
+        if halo is not None:
+            try:
+                halo.invoke(None, self.controlsView, JInteger(int(self.style.halo_color(colors))))
+            except Exception as e:
+                self.plugin.report("play halo", e)
         try:
             self.style.lyrics_background(colors)
         except Exception as e:

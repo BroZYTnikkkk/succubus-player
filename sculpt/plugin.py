@@ -1025,6 +1025,7 @@ class SculptPlayerPlugin(BasePlugin):
         if player.effects is not None:
             player.effects.align()
         player.apply_wave()
+        player.apply_time_left()
         if getattr(player, "quality", None) is not None:
             player.quality.message_id = None
             player.quality.update()

@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.75.1"
+VERSION = "0.76.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -50,6 +50,13 @@ TEXT_BLOCK = ALBUM_OFFSET + ALBUM_H
 TRANSPORT_H = 72.0  # PlayerControlsView.getHeightDp()
 SEEK_H = 68.0  # WavySeekBar draws its line 52 dp from the top, the rest is room for the drag bubble
 SEEK_LINE = 52.0
+# The progress line's looks ("seek_style"): -1 the design's own, 0 / 1 exteraGram's wave / flat line, 2 and on
+# sculpt.SeekLine's styles (its number is the value less one). Labels are tr() keys.
+SEEK_BY_DESIGN = -1
+SEEK_COMET = 7
+SEEK_STYLES = ("По дизайну", "Волна", "Ровная линия", "Тонкая с точкой", "Капсула", "Бусины", "Штрихи", "Пульс",
+               "Комета", "Обложка на ползунке", "Время на ползунке", "Столбики в такт")
+SEEK_VALUES = tuple(range(-1, len(SEEK_STYLES) - 1))
 PANEL_H = 56.0
 LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the place of the icon row
 # the bottom panel, left to right; ⋮ is the player's own button and takes the last slot

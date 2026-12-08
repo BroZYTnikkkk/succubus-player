@@ -9,13 +9,13 @@ lyrics_layout. Every style sets all it changes in apply(), so switching styles l
 Sources for the designs are listed in REDESIGN.md next to the plugin.
 """
 
-from java import jarray, jclass
+from java import jarray, jclass, jint
 from java.lang import Integer as JInteger
 
 from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
-                     STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
+                     SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
 
@@ -68,6 +68,7 @@ class ClassicStyle:
     shows_album = True
     containers = False  # True: the player's own tonal containers stay under the transport and the toggles
     wave = None  # None: the "Ровная линия" switch decides; True / False: the style does
+    seek = None  # the progress line when "seek_style" is by design: a SEEK_STYLES value, None for the wave above
     backdrop = BACKDROP_GLOW
     cover_shadow = False
     more_in_header = False
@@ -238,6 +239,10 @@ class ClassicStyle:
         for view in (p.like, p.volume, p.equalizer):
             if view is not None:
                 view.setBackground(None)
+
+    def halo_color(self, colors):
+        """The breathing halo under the play button (sculpt.PlayHalo): 0 for none."""
+        return 0
 
     def controls_colors(self, args, colors):
         """PlayerControlsView.setColors(tonal, onTonal, accent, onAccent): only the icons, no containers."""
@@ -730,6 +735,7 @@ class SuccubusStyle(MornyeStyle):
     backdrop = BACKDROP_VIVID
     shade = True
     round_play = True
+    seek = SEEK_COMET  # a comet: the played part fades toward the start, the head glows in the cover's color
     now_playing = True
     lyrics_backdrop = False
     tab_marker = "floor"
@@ -802,12 +808,18 @@ class SuccubusStyle(MornyeStyle):
             return 0.0
 
     def lyrics_background(self, colors):
-        """A soft circle behind the lyrics button that shows while the lyrics are open, under the usual ripple."""
+        """A soft halo in the accent (the icon's color when open) behind the lyrics button, fading to nothing at its
+        edge: it shows while the lyrics are open, under the usual ripple. Not the M3E grey disc."""
         Drawable = jclass("android.graphics.drawable.Drawable")
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         p = self.p
         glow = jclass("android.graphics.drawable.GradientDrawable")()
         glow.setShape(1)  # oval
-        glow.setColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 46))
+        glow.setGradientType(1)  # radial, from the middle
+        glow.setGradientRadius(float(_dp(BUTTON / 2.0)))
+        accent = int(colors.accent)
+        glow.setColors(jarray(jint)([ColorUtils.setAlphaComponent(accent, 120), ColorUtils.setAlphaComponent(accent, 56),
+                                     ColorUtils.setAlphaComponent(accent, 0)]))
         ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
             jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
         p.lyricsButton.setBackground(jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([glow, ripple])))
@@ -827,6 +839,16 @@ class SuccubusStyle(MornyeStyle):
         names = getattr(self, "names", None)
         if label is not None and names is not None:  # its name brightens with it
             label.setTextColor(jclass("androidx.core.graphics.ColorUtils").blendARGB(names[0], names[1], progress))
+
+    def controls_colors(self, args, colors):
+        """The play is a circle in the accent with its icon in the color made for it; the skips are bare."""
+        icon = int(args[1])
+        args[0] = JInteger(0)
+        args[2] = JInteger(int(colors.accent) if colors is not None else icon)
+        args[3] = JInteger(int(colors.onAccent) if colors is not None else 0)
+
+    def halo_color(self, colors):
+        return int(colors.accent)
 
     def decorate(self, colors):
         MornyeStyle.decorate(self, colors)

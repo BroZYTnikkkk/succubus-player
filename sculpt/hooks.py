@@ -120,57 +120,35 @@ class ControlsColorsHook(_Hook):
 
 
 class Remote:
-    """The Succubus transport: the play morphing with the playback, the previous and the next on fixed places around
-    the widest play (the client places them by the play's width of the moment, so they jumped with the morph).
-    Places from the controls view's own size; dp numbers are the design's."""
+    """The Succubus transport: a round play in the accent (its breathing halo is sculpt.PlayHalo, the view's
+    background), the previous and the next on fixed places around it (the client places them by the play's width of
+    the moment, which its own morph changes). Places from the controls view's own size; dp numbers are the design's."""
 
-    SQUARE = 0.32  # paused: the play's corners, of its height
-    STRETCH = 0.5  # playing: this much of its height is added to the play's width
-    GAP = 8.0  # dp: between the widest play and a skip button
+    GAP = 14.0  # dp: between the play and a skip button
     SKIP = 48.0  # dp: a skip button's box
-    SHADOW_LAYERS = 6
-
-    def __init__(self):
-        self.paint = jclass("android.graphics.Paint")(1)
-        self.box = jclass("android.graphics.RectF")()
 
     def skip(self, param):
         """drawSkip(canvas, rect, radius, drawable, flip): the skip on its fixed place."""
         view = param.thisObject
         dp = _dp(1)
-        reach = view.getHeight() * (1.0 + self.STRETCH) / 2.0 + self.GAP * dp + self.SKIP * dp / 2.0
+        reach = view.getHeight() / 2.0 + self.GAP * dp + self.SKIP * dp / 2.0
         cx, cy = view.getWidth() / 2.0, view.getHeight() / 2.0
         center = cx + reach if bool(param.args[4]) else cx - reach
         half = self.SKIP * dp / 2.0
         param.args[1].set(center - half, cy - half, center + half, cy + half)
 
     def play(self, param):
-        """drawPlay(canvas, rect, radius): a rounded square while paused, a capsule while playing, smaller while
-        pressed, with a soft shadow. The client animates the radius it hands here (36 dp paused, 24 dp playing, down
-        to 16 dp pressed), so its own animation drives the morph."""
+        """drawPlay(canvas, rect, radius): a circle, smaller while pressed. The client animates the radius it hands
+        here (36 dp paused, 24 dp playing, down to 16 dp pressed): only the press is read from it, down to 92 %
+        as the webview's button did."""
         view = param.thisObject
         dp = _dp(1)
         radius = float(param.args[2])
-        if radius >= 24 * dp:  # between paused (36) and playing (24)
-            playing = max(0.0, min(1.0, (36 * dp - radius) / (12.0 * dp)))
-            press = 1.0
-        else:  # pressed: down to 92 % on the way to 16, as the webview's button did
-            playing = 1.0
-            press = max(0.0, (radius - 16 * dp) / (8.0 * dp))
-        height = view.getHeight() * (0.92 + 0.08 * press)
-        width = height * (1.0 + self.STRETCH * playing)
-        corner = height * (self.SQUARE + (0.5 - self.SQUARE) * playing)
+        press = 1.0 if radius >= 24 * dp else max(0.0, (radius - 16 * dp) / (8.0 * dp))
+        size = view.getHeight() * (0.92 + 0.08 * press)
         cx, cy = view.getWidth() / 2.0, view.getHeight() / 2.0
-        rect = param.args[1]
-        rect.set(cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0)
-        param.args[2] = JFloat(float(corner))
-        canvas = param.args[0]
-        paint = self.paint
-        for i in range(self.SHADOW_LAYERS):  # setShadowLayer on a rounded rectangle draws a hard frame
-            grow = (i + 1) * 2.4 * dp
-            paint.setColor(jint(0x0F000000 if i < 3 else 0x09000000))
-            self.box.set(rect.left - grow, rect.top - grow + 9 * dp, rect.right + grow, rect.bottom + grow + 9 * dp)
-            canvas.drawRoundRect(self.box, corner + grow, corner + grow, paint)
+        param.args[1].set(cx - size / 2.0, cy - size / 2.0, cx + size / 2.0, cy + size / 2.0)
+        param.args[2] = JFloat(float(size / 2.0))
 
 
 class RoundPlayHook(_Hook):

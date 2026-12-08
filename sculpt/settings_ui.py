@@ -381,7 +381,7 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "flat_seek")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "time_left")
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -534,12 +534,17 @@ class LookScreen(ExtScreen):
                     tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
                     "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.section(self.body, tr("Прогресс"))
-        self.toggle("flat_seek", tr("Ровная линия"), tr("Выключено: волна, как в обычном плеере exteraGram."))
-        if design_of(self.plugin) != DESIGN_SCULPT:
-            self.note(self.body, tr("Material 3 Expressive всегда рисует волну, Mornye — ровную линию."))
+        from .common import SEEK_BY_DESIGN, SEEK_STYLES, SEEK_VALUES
+        self.choice("seek_style", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES], SEEK_BY_DESIGN,
+                    values=SEEK_VALUES)
+        self.toggle("time_left", tr("Сколько осталось"),
+                    tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
+                    default=False)
+        self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
+                                "ровная линия."))
 
-    def toggle(self, key, title, hint):
-        switch = self.switch(self.plugin.get_setting(key, True), lambda on: self.save(key, on), title)
+    def toggle(self, key, title, hint, default=True):
+        switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)
         row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
         self.linked(row, key)
 
