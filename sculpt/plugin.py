@@ -459,7 +459,8 @@ class SculptPlayerPlugin(BasePlugin):
                                    on_click=lambda context, a=action: self.message_action(context, a)))
         if get("entry_pill", False):
             try:
-                self.pill_on = pill.register(self, lambda: run_on_ui_thread(self.open_from_menu))
+                # the pill shows the song that plays: it opens on the player, not on Home
+                self.pill_on = pill.register(self, lambda: run_on_ui_thread(lambda: self.open_from_menu(home=False)))
                 self.update_pill()
             except Exception as e:
                 _log("pill: %s" % e)
@@ -569,8 +570,9 @@ class SculptPlayerPlugin(BasePlugin):
         if self.extensions is not None:
             self.extensions.close()
 
-    def open_from_menu(self):
+    def open_from_menu(self, home=True):
         """From the side menu, the chats' bottom bar or the pill: the player, on Home (P-36), even with nothing playing.
+        home=False (the pill, which shows the song): on the player tab, unless no song is there.
 
         PlayerLauncher builds the sheet with no song; it closes only when a playing song goes away later."""
         try:
@@ -581,7 +583,8 @@ class SculptPlayerPlugin(BasePlugin):
             if activity is None:
                 return
             launcher.create(activity, None).show()
-            run_on_ui_thread(self.open_home, 150)
+            if home or jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
+                run_on_ui_thread(self.open_home, 150)
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось открыть плеер"), e)
 
