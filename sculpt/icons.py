@@ -32,7 +32,7 @@ PATHS = {"sculpt_house": (_house, 1.9)}  # name -> (path in a 24 x 24 box, strok
 # The Succubus design's own thin icons (icon_paths.py, Tabler), standing in for the client's names everywhere the
 # player draws an icon by name. "su_" names are the design's alone: elsewhere they are skipped for the next name.
 SUCCUBUS = {
-    "msg_arrowright": "chevron-right", "msg_download": "download", "menu_download_round": "arrow-bar-to-down",
+    "msg_arrowright": "chevron-right", "msg_download": "download", "menu_download_round": "download",
     "msg_played": "disc", "msg_list": "list-details", "msg_playlists": "list-details", "msg_delete": "trash",
     "ic_delete": "trash", "msg_retry": "refresh", "msg_bots": "robot", "msg_plugins": "puzzle",
     "msg_media": "picture-in-picture", "msg_info": "info-circle", "menu_info": "info-circle", "msg_settings": "settings",
@@ -41,7 +41,7 @@ SUCCUBUS = {
     "msg_copy": "copy", "msg_contacts": "users", "menu_tag_edit": "tag", "ic_ab_other": "dots-vertical",
     "msg_sort": "arrows-sort", "msg2_sort": "arrows-sort", "msg_share": "share", "msg_remove": "circle-minus",
     "msg_photos": "photo", "msg_gallery": "library-photo", "msg_photo_settings": "adjustments-horizontal",
-    "msg_message": "message", "msg_help": "help-circle", "msg_folders": "music", "msg2_folder": "folder",
+    "msg_message": "message", "msg_help": "help-circle", "msg_folders": "books", "msg2_folder": "folder",
     "msg2_devices": "devices", "menu_devices": "devices", "player_new_queue": "playlist",
     "player_new_shuffle": "arrows-shuffle", "player_new_next": "arrow-bar-to-up", "msg_shuffle": "arrows-shuffle",
     "msg_video": "movie", "msg_theme": "palette", "msg_palette": "palette", "msg_stats": "chart-bar",
