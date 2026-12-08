@@ -378,7 +378,8 @@ class Pan(dynamic_proxy(jclass("android.view.GestureDetector$OnGestureListener")
 
 class CoverViewer:
     """The cover across the screen: pinch or double tap to zoom, drag to look around, "Save to gallery" under it.
-    A single tap hides and shows the buttons."""
+    A single tap hides and shows the buttons; left alone, they fade by themselves (immersive_delay, as over the
+    lyrics)."""
 
     MAX_ZOOM = 6.0
 
@@ -394,6 +395,7 @@ class CoverViewer:
         self.scale = 1.0
         self.listeners = []
         self.controls = []
+        self.hider = None  # the pending fade of the buttons
         self.pinch = None
         self.pan = None
         self.scaler = None
@@ -449,6 +451,7 @@ class CoverViewer:
         self.dialog.setOnDismissListener(Dismissed(self.release))
         self.dialog.show()
         self.image.post(Run(lambda: self.taps.guarded(self.fit)))
+        self.hide_later()
 
     def sharpen(self, bitmap):
         """The file's own bigger picture in place of the shown one, at the same place and zoom on the screen."""
@@ -533,8 +536,42 @@ class CoverViewer:
         self.image.setImageMatrix(self.matrix)
 
     def toggle_controls(self):
+        shown = any(view.getVisibility() == 0 for view in self.controls)
+        if shown:
+            self.hide_controls()
+            return
         for view in self.controls:
-            view.setVisibility(8 if view.getVisibility() == 0 else 0)
+            view.animate().cancel()
+            view.setAlpha(0.0)
+            view.setVisibility(0)
+            view.animate().alpha(1.0).setDuration(130).start()
+        self.hide_later()
+
+    def hide_controls(self):
+        """The buttons fade, then are gone: an invisible button would still take a tap."""
+        if self.image is None:
+            return
+        for view in self.controls:
+            if view.getVisibility() != 0:
+                continue
+            view.animate().cancel()
+            view.animate().alpha(0.0).setDuration(260).withEndAction(Run(lambda v=view: v.setVisibility(8))).start()
+
+    def hide_later(self):
+        from .immersive import DELAY, DEFAULT
+        if self.image is None:
+            return
+        if self.hider is not None:
+            self.image.removeCallbacks(self.hider)
+        try:
+            seconds = int(self.taps.player.plugin.get_setting(DELAY, DEFAULT))
+        except Exception:
+            seconds = DEFAULT
+        if seconds <= 0:
+            self.hider = None
+            return
+        self.hider = Run(lambda: self.taps.guarded(self.hide_controls))
+        self.image.postDelayed(self.hider, seconds * 1000)
 
     # -- saving
 
@@ -571,6 +608,9 @@ class CoverViewer:
         for proxy in (self.pinch, self.pan):
             if proxy is not None:
                 proxy.viewer = None
+        if self.image is not None and self.hider is not None:
+            self.image.removeCallbacks(self.hider)
+        self.hider = None
         self.image = None
         self.dialog = None
 
