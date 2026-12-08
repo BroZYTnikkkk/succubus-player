@@ -5,7 +5,6 @@ from java import jclass
 
 from .i18n import tr
 from .common import _dp
-from .ext_ui import ExtScreen
 from .library_ui import LibraryView, Screen
 
 MORNYE_LINKS = (
@@ -119,13 +118,13 @@ class AboutScreen(Screen):
 
 
 class MornyeView(LibraryView):
-    """The Downloads tab: the same stack of screens as the library; first the downloads, the extensions on top.
-    Its screens are the module mornye_search's (succubus.py there): without it the tab is not in the panel, and an
-    opener left on the screen leads to the module's row in Settings -> Modules."""
+    """The Modules tab (once Downloads): the same stack of screens as the library; first the modules' menus
+    (modules_ui.ModulesTab), the module mornye_search's screens over them. An opener of a module that is not there
+    leads to its row in Settings -> Modules."""
 
     def first_screen(self):
-        opener = self.mornye_search("downloads_root")
-        return opener(self) if opener is not None else NoDownloads(self)
+        from .modules_ui import ModulesTab
+        return ModulesTab(self)
 
     def shown(self):
         self.data_changed()
@@ -198,19 +197,6 @@ class MornyeView(LibraryView):
         if url.startswith("https://t.me/"):
             self.close_player()
         jclass("org.telegram.messenger.browser.Browser").openUrl(self.context, url)
-
-
-class NoDownloads(ExtScreen):
-    """The Downloads tab's root without the module mornye_search (the tab is off the panel then, but Mornye Link's
-    remote still opens over it): the way to the module."""
-
-    def __init__(self, owner):
-        ExtScreen.__init__(self, owner, tr("Загрузки"))
-        self.page()
-        self.start_body()
-        self.note(self.body, tr("Поиск в сервисах и скачивание — в модуле «Mornye: поиск и загрузки»."), top=4)
-        self.item_row(self.body, tr("Поставить модуль"), None, icons=("msg_download",),
-                      action=lambda *_: owner.plugin.open_setting_link("module.mornye_search"))
 
 
 class SearchView(MornyeView):

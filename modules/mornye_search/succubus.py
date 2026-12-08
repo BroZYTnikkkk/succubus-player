@@ -16,7 +16,8 @@ downloads_root(owner), downloads(owner), download_settings(owner): the Downloads
 extensions_screen(owner), catalog(owner), repos(owner), extension_screen(owner, ext): the extension screens;
 remote(owner, kind, ext, item_id, preview, loaded): an album, artist or playlist of a service (remote_ui);
 download_sheet(screen, item): the "Download from" sheet (rows.RemoteRows.pick_service);
-install_extension(path): an .sflx tapped in a chat.
+install_extension(path): an .sflx tapped in a chat;
+tab_menu:mornye_search(page): its menu in the player's Modules tab (downloads, search, extensions, settings).
 The settings stay the player's own (download_folder, ext_*): they outlive the module's reinstall.
 """
 
@@ -97,6 +98,21 @@ def setup(api):
                     lambda: owner.push(download_settings(owner)))
 
     api.settings(page)
+
+    def tab_menu(page):
+        """The player's Modules tab: the module's menu there (the Downloads tab it had before 0.74)."""
+        owner = page.screen.owner
+        count = extensions.active_count()
+        page.action(player.tr("Загрузки"), player.tr("Качается: %d") % count if count else player.tr("Что качается и что уже скачано"),
+                    owner.open_downloads, icons=("menu_download_round", "msg_download"))
+        page.action(player.tr("Поиск в сервисах"), player.tr("Песни, альбомы и исполнители для скачивания"),
+                    lambda: owner.push(search_screen(owner)), icons=("outline_search_1_24", "msg_search"))
+        page.action(player.tr("Расширения"), player.tr("Сервисы для поиска, скачивания, текстов и тегов"),
+                    lambda: owner.push(extensions_screen(owner)), icons=("msg_plugins", "msg_bots"))
+        page.action(player.tr("Скачивание"), player.tr("Качество, папка, сервисы по умолчанию"),
+                    lambda: owner.push(download_settings(owner)), icons=("msg_settings",))
+
+    api.provide("tab_menu:" + api.id, tab_menu)
 
 
 def teardown():

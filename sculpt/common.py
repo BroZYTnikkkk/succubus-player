@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.73.1"
+VERSION = "0.74.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -59,7 +59,7 @@ PANEL_TABS = (
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
     (tr("Главная"), ("sculpt_house", "filter_home", "msg_search")),  # sculpt_house: icons.py
     (tr("Плейлисты"), ("msg_list", "files_music")),
-    (tr("Загрузки"), ("menu_download_round", "msg_download")),
+    (tr("Модули"), ("msg_plugins", "msg_bots")),
     (tr("Настройки"), ("msg_settings",)),
 )
 PANEL_QUEUE = 0  # the player's own queue mode, moved here from the icon row
@@ -67,18 +67,16 @@ PANEL_ACTIVE = 1  # the player tab, which every opening of the player starts on
 PANEL_LIBRARY = 2
 PANEL_SEARCH = 3  # Home, in the middle of the panel and filled with the accent: the search, the recent songs (home_ui)
 PANEL_PLAYLISTS = 4
-PANEL_MORNYE = 5  # downloads (from Mornye's extensions), with the extensions on top; a count on its icon
+PANEL_MORNYE = 5  # Modules (P-38): each module's menu (mornye_search: downloads, services); a count of downloads on its icon
 PANEL_SETTINGS = 6  # the gear in the panel's last place, where the player's ⋯ was; the ⋯ is beside the title now
 PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_SETTINGS)  # tabs that are a stack of screens
 PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
 
 
 def tab_available(plugin, index):
-    """Downloads come with the module mornye_search: without it the tab is not in the panel or its settings."""
-    if index != PANEL_MORNYE:
-        return True
-    modules = getattr(plugin, "modules", None)
-    return modules is not None and modules.get("downloads_root") is not None
+    """Every tab can be in the panel now: Modules (once Downloads, with the module mornye_search only) shows the way to
+    the modules without any."""
+    return True
 
 
 def main_tab(plugin):

@@ -88,7 +88,7 @@
   {
    "id": "mornye_link",
    "name": "Mornye Link",
-   "version": "1.0.1",
+   "version": "1.0.2",
    "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -128,7 +128,7 @@
     },
     {
      "name": "module.json",
-     "sha256": "ff2f5043be7544cb3c3fe7e6ce1028f095233cb0ecb3931706e4a5515d6d514d",
+     "sha256": "54d0b39d4eaf6dea9f2ce9e3d4a24d92406f5258897666706458b020aaf987c9",
      "size": 544
     },
     {
@@ -138,15 +138,15 @@
     },
     {
      "name": "succubus.py",
-     "sha256": "00293a5ca6e0566b75770e3ed14d541d0c585b9eac6ae24369625f3a4512a5af",
-     "size": 3672
+     "sha256": "7af71356d979a6c1d113a4d37a6a834eacd6570dbda68912487f75786c7ce203",
+     "size": 3764
     }
    ]
   },
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.2",
+   "version": "1.0.3",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -166,8 +166,8 @@
     },
     {
      "name": "extensions.py",
-     "sha256": "91a5137b2caee53c1cf13792bcadec5dd572b2f15deadb306fe654ffcc86eeca",
-     "size": 16456
+     "sha256": "f1ccc89eacaab313a5608c2798f142d98665c60d4131ba793151e03f79ce7a2c",
+     "size": 16452
     },
     {
      "name": "folder_ui.py",
@@ -176,7 +176,7 @@
     },
     {
      "name": "module.json",
-     "sha256": "8e17e01406ba0b94feca1c0ab5124e3e006ae5933c217a1727460db96e2f0a67",
+     "sha256": "232a26690b6d3ea68f6586f742572490d0b904a5abd743fc70de7a4e77217145",
      "size": 681
     },
     {
@@ -191,8 +191,8 @@
     },
     {
      "name": "succubus.py",
-     "sha256": "d1d87f5c803bd427b05bbd74ce5b2764c07cbf98d30a7278c73b836b3755b78d",
-     "size": 4885
+     "sha256": "82514228965fa536cbeadbdc75df5640a834e9b791aa39c570eb806d200fa078",
+     "size": 6268
     },
     {
      "name": "verify.py",

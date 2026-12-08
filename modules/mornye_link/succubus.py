@@ -75,6 +75,7 @@ def setup(api):
                     lambda: page.screen.owner.push(open_link(page.screen.owner)))
 
     api.settings(page)
+    api.provide("tab_menu:" + api.id, page)  # the same way in, in the player's Modules tab
 
 
 def teardown():

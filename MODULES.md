@@ -63,6 +63,7 @@ def teardown():
 |---|---|---|
 | `lyrics_viewer` | функция без аргументов, открывает экран текста | кнопка текста в плеере при «Экран текста: LyricFy» |
 | `settings:<id>` | `build(page)`, то же, что `api.settings(build)` | экран модуля: Настройки → Модули → модуль |
+| `tab_menu:<id>` | `build(page)`, тот же `page`, что у настроек (с 0.74.0) | меню модуля во вкладке «Модули» плеера; без него там строка к экрану модуля |
 
 ### Окна модуля
 
@@ -76,7 +77,7 @@ button, action, owner=screen.owner, icons=("msg_delete",), danger=True)`, `ask_t
 авторы из `module.json`, настройки модуля, обновление из каталога, текст ошибки и «Удалить». Свои настройки модуль
 отдаёт через `api.settings(build)`. Плеер вызывает `build(page)` каждый раз, когда строит экран; у `page` есть
 `section(title)`, `note(text)`, `toggle(title, hint, value, changed)`, `choice(title, labels, index, changed)`,
-`action(title, hint, run)`, `toast(text)` и `refresh()` (построить экран заново). Модулю для плееров старше 0.63
+`action(title, hint, run, icons=None)` (иконки — с 0.74.0), `toast(text)` и `refresh()` (построить экран заново). Модулю для плееров старше 0.63
 вместо `api.settings` годится `api.provide("settings:" + api.id, build)`: старый плеер его просто не спросит.
 
 ## Выпуск

@@ -727,9 +727,9 @@ class ModulePage:
             menu.add(check if i == index else 0, label, later(lambda i=i: (menu.dismiss(), changed(i), self.refresh())))
         owner.player.show_menu(menu)
 
-    def action(self, title, hint, run):
-        """A row that does something when tapped: run()."""
-        row, _, _ = self.screen.item_row(self.screen.body, title, hint, None)
+    def action(self, title, hint, run, icons=None):
+        """A row that does something when tapped: run(). icons: drawable names, the first the client has is shown."""
+        row, _, _ = self.screen.item_row(self.screen.body, title, hint, None, icons=icons)
         row.setBackground(self.screen.owner.selector(0))
         self.screen.click(row, run)
 

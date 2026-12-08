@@ -235,3 +235,69 @@ def describe_error(error):
     if "timed out" in low or "resolve" in low or "network" in low or "connection" in low or "urlopen" in low:
         return tr("нет связи с GitHub")
     return text
+
+
+class ModulesTab(ExtScreen):
+    """The Modules tab's first screen (P-38): each installed module with the menu it brings (Api.provide
+    "tab_menu:<id>", built like its settings page), else a row to its page; under them, the modules themselves and
+    the catalog."""
+
+    def __init__(self, owner):
+        super().__init__(owner, tr("Модули"))
+        self.plugin = owner.plugin
+        self.host = owner.plugin.modules
+        self.listener = lambda: self.alive and run_on_ui_thread(lambda: self.alive and self.guarded(self.show))
+        if self.host is not None:
+            self.host.listeners.append(self.listener)
+        self.page(large=True)
+        self.start_body()
+        self.show()
+
+    def dispose(self):
+        if self.host is not None and self.listener in self.host.listeners:
+            self.host.listeners.remove(self.listener)
+        super().dispose()
+
+    def refresh(self):
+        self.show()
+
+    def show(self):
+        from .settings_ui import ModulePage
+        self.clear_body()
+        host = self.host
+        installed = host.installed() if host is not None else []
+        shown = 0
+        plain = []  # modules without a menu of their own: rows under the menus
+        for manifest in installed:
+            module_id = manifest["id"]
+            name = manifest.get("name") or module_id
+            record = host.loaded.get(module_id)
+            if not host.enabled(module_id) or record is None or record.error:
+                continue
+            shown += 1
+            build = host.get("tab_menu:" + module_id)
+            if build is None:
+                plain.append((module_id, name))
+                continue
+            self.section(self.body, name)
+            try:
+                build(ModulePage(self))
+            except Exception as e:
+                self.plugin.report("tab menu of module %s" % module_id, e)
+        if not shown:
+            self.note(self.body, tr("Модули добавляют плееру новое: поиск и скачивание из сервисов Mornye, тексты "
+                                    "LyricFy, связь с компьютером. Их меню появятся здесь."), size=15, top=4)
+        self.section(self.body, tr("Модули"))
+        for module_id, name in plain:
+            self.item_row(self.body, name, tr("Настройки модуля"), lambda m=module_id: self.open_module(m),
+                          icons=("msg_plugins", "msg_bots"))
+        count = len(installed)
+        self.item_row(self.body, tr("Установленные и каталог"),
+                      tr("Установлено: %d") % count if count else tr("Пока ни одного"),
+                      self.open_list, icons=("msg_plugins", "msg_bots"))
+
+    def open_module(self, module_id):
+        self.owner.push(ModuleScreen(self.owner, module_id, None))
+
+    def open_list(self):
+        self.owner.push(ModulesScreen(self.owner))
