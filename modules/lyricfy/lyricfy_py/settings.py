@@ -25,6 +25,7 @@ P_HAPTIC, P_SCRUB_FLAT, P_PILL_OUTLINE, P_PILL_ALPHA, P_WIDE_TAP = 43, 44, 45, 4
 P_VIGNETTE, P_DIM, P_GRAIN, P_SHADOW = 48, 49, 50, 51
 
 WAITS = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
+OFFSETS = (-1.0, -0.5, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.5, 1.0)  # players before 0.74.5: no field to type in
 CURVES = ("Линейная", "Синус", "Плавная", "Квадрат", "Куб", "Четвёртая степень", "Круговая")
 SWEEP_CURVES = ("Круговая", "Квадрат", "Куб", "Четвёртая степень", "Экспонента", "Синус", "Линейная")
 
@@ -249,6 +250,8 @@ def _search(api, lyricfy, ui):
               get("server"), setter("server"))
     ui.toggle("Тексты из «Избранного»", ".lrc, .ttml, .krc и другие файлы в Избранном, по имени файла "
               "(«Исполнитель Название» или «Название»).", get("saved"), setter("saved"))
+    ui.toggle("Файл .lrc рядом с песней", "«Песня.lrc» в одной папке с «Песня.mp3»: этот текст идёт первым, "
+              "раньше поиска. Две строки с одним временем — строка и её перевод.", get("beside"), setter("beside"))
     ui.toggle("Повторять поиск в фоне", "Если текста нет нигде: ещё 6 попыток за 6 минут, с другими формами названия.",
               get("retry"), setter("retry"))
     ui.toggle("Копия в Загрузки", "Каждый найденный текст ещё и в Download/LyricFy как .ttml.",
@@ -302,3 +305,28 @@ def _text(api, ui, get):
               "бэк-вокала, со своими таймингами.", get("brackets"), setter("brackets"))
     ui.toggle("Строки с одним временем — бэк-вокал", "Строка, что начинается вместе с предыдущей, становится её "
               "бэк-вокалом.", get("same_time"), setter("same_time"))
+
+    from .choices import parse_shift, shift_label, shift_steps, shift_value
+    offset = float(get("offset") or 0)
+    if hasattr(ui, "ask_text"):
+        def typed(text):
+            seconds = parse_shift(text)
+            if seconds is None:
+                ui.toast("Нужно число секунд, например -0,4 или 1,25")
+                return
+            api.set("offset", seconds)
+
+        def ask():
+            if "steps" in ui.ask_text.__func__.__code__.co_varnames:  # players before 0.76.9: the field alone
+                ui.ask_text("Сдвиг всех текстов", shift_value(offset) or "0", typed, "например -0,4 или 1,25",
+                            text="Секунды: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, своё число — "
+                                 "в поле.", steps=shift_steps())
+            else:
+                ui.ask_text("Сдвиг всех текстов, секунды", shift_value(offset), typed, "например -0,4 или 1,25")
+
+        ui.action("Сдвиг всех текстов", shift_label(offset), ask)
+    else:
+        ui.choice("Сдвиг всех текстов", [shift_label(o) for o in OFFSETS],
+                  min(range(len(OFFSETS)), key=lambda i: abs(OFFSETS[i] - offset)),
+                  lambda i: api.set("offset", OFFSETS[i]))
+    ui.note("Плюс — строки позже, минус — раньше. Для одной песни — кнопка с часами под текстом; оба сдвига складываются.")

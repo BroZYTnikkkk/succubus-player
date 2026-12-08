@@ -199,6 +199,11 @@ class Player:
         self.update_badge()
 
     def build_panel(self, context):
+        try:
+            from .icons import PLAYER_TAB, use_player_icon
+            use_player_icon(self.plugin.get_setting(PLAYER_TAB, 0))
+        except Exception as e:
+            self.plugin.report("player tab icon", e)
         View = jclass("android.view.View")
         self.divider = View(context)
         self.layout.addOwnView(self.divider)

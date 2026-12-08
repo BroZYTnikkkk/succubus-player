@@ -191,6 +191,35 @@ def parse_lrc(text, source=""):
     return _finish(lines, source)
 
 
+def pair_translations(song):
+    """A bilingual LRC (a file beside the song, one in Saved Messages): two lines with one time stamp are a line and
+    its translation. The second goes under the first as its backing line, the way the pane draws a translation."""
+    if song is None or not song.synced:
+        return song
+    previous = None
+    for line in song.lines:
+        if line.bg:
+            continue
+        if previous is not None and line.time is not None and previous.time == line.time and not line.words:
+            line.bg, line.end = True, previous.end
+            previous = None  # a third line with the same time is a line of its own
+            continue
+        previous = line
+    return song
+
+
+def shifted(song, seconds):
+    """A copy of the song with every time moved by seconds (positive: the lines come later). Times stay at 0 or more."""
+    if song is None or not seconds or not song.synced:
+        return song
+
+    def move(value):
+        return None if value is None else max(0.0, value + seconds)
+
+    lines = [Line(move(line.time), line.text, [(move(a), move(b), c, d) for a, b, c, d in line.words], move(line.end),
+                  line.voice, line.bg, line.group) for line in song.lines]
+    return Song(lines, song.synced, song.source, song.source_url, song.title, song.artist, song.saved_at)
+
 def parse_plain(text, source=""):
     rows = [row.strip() for row in (text or "").splitlines()]
     rows = [row for row in rows if not (row.startswith("[") and row.endswith("]"))]

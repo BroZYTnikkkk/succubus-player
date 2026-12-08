@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.76.8"
+VERSION = "0.76.9"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -67,7 +67,7 @@ LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the pl
 # the bottom panel, left to right; ⋮ is the player's own button and takes the last slot
 PANEL_TABS = (
     (tr("Очередь"), ("player_new_queue",)),
-    (tr("Плеер"), ("msg_played", "tab_music")),
+    (tr("Плеер"), ("su_player", "msg_played", "tab_music")),
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
     (tr("Главная"), ("sculpt_house", "filter_home", "msg_search")),  # sculpt_house: icons.py
     (tr("Плейлисты"), ("msg_list", "files_music")),

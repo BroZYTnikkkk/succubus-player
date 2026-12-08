@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.4.0",
+   "version": "1.5.1",
    "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
@@ -20,13 +20,13 @@
     },
     {
      "name": "module.json",
-     "sha256": "1d34e936b63e6817d7e35178397202998576957e2642a52177a1aaf9d8ad3c5a",
+     "sha256": "fb2fc0f363d88d3bd7830606aa1d32f8ec8dfb27cc6b63b7fd15c7894b5ddbf4",
      "size": 581
     },
     {
      "name": "succubus.py",
-     "sha256": "5289c85229909684f098990f5ebd476e3eee00b34b877f080992ffc5023f6974",
-     "size": 44731
+     "sha256": "7c0b06ba7899d3be8e2c492dccdab49a6fd71c9fd6b2e17d837608f2dd6ac42b",
+     "size": 50671
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -40,13 +40,13 @@
     },
     {
      "name": "lyricfy_py/choices.py",
-     "sha256": "7867fcfa5087c12144e306825531355821ba0b6f097d615f65567a10fd1b8ac8",
-     "size": 2570
+     "sha256": "c817e7e74f3e7d009a3be3327b92203e830cfc97c5a470156c126b533681a390",
+     "size": 4275
     },
     {
      "name": "lyricfy_py/model.py",
-     "sha256": "9b265fa91fa9828fbf63080bddc2a985ff2914ceba01fb57b4058e57ae0d4e38",
-     "size": 21955
+     "sha256": "dd2e5eda743b5c40564f6942a9c8e8895405570be3d3821c2362c8f3bab56bfb",
+     "size": 23288
     },
     {
      "name": "lyricfy_py/saved.py",
@@ -60,8 +60,8 @@
     },
     {
      "name": "lyricfy_py/settings.py",
-     "sha256": "7b50e3862b727083b9b5f80c22602a3bccf27f1df99aa4d3ce1a14f250281d8a",
-     "size": 18205
+     "sha256": "7e7984e5d3a7806321b33c2229d740f98e58da1997bff273643ad651b83c640b",
+     "size": 20323
     },
     {
      "name": "lyricfy_py/syllables.py",
@@ -146,7 +146,7 @@
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.5",
+   "version": "1.0.6",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -166,8 +166,8 @@
     },
     {
      "name": "extensions.py",
-     "sha256": "f1ccc89eacaab313a5608c2798f142d98665c60d4131ba793151e03f79ce7a2c",
-     "size": 16452
+     "sha256": "c26c5e8c2920f4d7fa095293bff343fac5f6165e5e23baba1cb5e634b11bd44f",
+     "size": 21845
     },
     {
      "name": "folder_ui.py",
@@ -176,7 +176,7 @@
     },
     {
      "name": "module.json",
-     "sha256": "ce0b3e9ed16edd931450dda2e371eae695e8a4a14313df4222b09d3d512f7447",
+     "sha256": "bbea692134275cd6ddfa9e34aad9c917195f039eb1dd2f480ce16870d197be83",
      "size": 681
     },
     {

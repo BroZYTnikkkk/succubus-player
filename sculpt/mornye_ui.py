@@ -129,18 +129,6 @@ class MornyeView(LibraryView):
     def shown(self):
         self.data_changed()
 
-    def mornye_search(self, name="search_screen"):
-        """What the module mornye_search provides under this name, None without the module."""
-        modules = getattr(self.plugin, "modules", None)
-        return modules.get(name) if modules is not None else None
-
-    def open_module_screen(self, name, *args):
-        opener = self.mornye_search(name)
-        if opener is None:
-            self.plugin.open_setting_link("module.mornye_search")
-            return
-        self.push(opener(self, *args))
-
     def open_extensions(self):
         self.open_module_screen("extensions_screen")
 
@@ -155,12 +143,6 @@ class MornyeView(LibraryView):
 
     def open_download_search(self):
         self.open_module_screen("search_screen")
-
-    def open_remote(self, kind, ext, item_id, preview=None, loaded=None):
-        if not ext or not item_id:
-            self.plugin.bulletin(self.player.sheet, "info", tr("Сервис не дал ссылку на это."))
-            return
-        self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
     def downloads_in_dock(self):
         """Whether the Downloads tab is in the panel (0.74.9): the modules' menus leave out their way there."""

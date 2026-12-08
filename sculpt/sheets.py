@@ -703,9 +703,11 @@ def field_plate(colors):
 
 
 def ask_text(context, title, value, button, done, owner=None, hint="", icons=None, text=None, empty=None,
-             max_length=0, center=True):
+             max_length=0, center=True, steps=None):
     """One line to type, on a card in the middle of the screen: done(text) gets it stripped. empty: what to say when
-    nothing is typed (the card stays)."""
+    nothing is typed (the card stays). steps: (label, change) pairs, a row of small buttons under the line, each
+    change(text) gives the new text ("−0,1", "+0,5" for a number); with them the keyboard waits for a tap on the line
+    (0.76.9)."""
     sheet = Sheet(context, owner, focus=True, center=center)
     if icons:
         sheet.icon(icons)
@@ -734,6 +736,29 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
     field.setBackground(field_plate(colors))
     field.setSelection(field.length())
     sheet.view(field, top=18)
+    if steps:
+        LinearLayout = jclass("android.widget.LinearLayout")
+        row = LinearLayout(context)
+        row.setOrientation(0)
+
+        def stepped(change):
+            try:
+                field.setText(change(str(field.getText())))
+                field.setSelection(field.length())
+            except Exception:
+                pass
+
+        for index, (label, change) in enumerate(steps):
+            step = sheet.label(14, colors.accent, bold=True, center=True)
+            step.setText(label)
+            step.setSingleLine(True)
+            pressable(step, with_alpha(colors.accent, 30), _dp(14), with_alpha(colors.accent, 60))
+            sheet.click(step, lambda change=change: stepped(change))
+            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(40), 1.0)
+            at.leftMargin = _dp(3) if index else 0
+            at.rightMargin = _dp(3) if index < len(steps) - 1 else 0
+            row.addView(step, at)
+        sheet.view(row, top=10)
 
     def confirmed():
         typed = str(field.getText()).strip()
@@ -755,7 +780,8 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
         field.requestFocus()
         jclass("org.telegram.messenger.AndroidUtilities").showKeyboard(field)
 
-    run_on_ui_thread(focus, 220)
+    if not steps:
+        run_on_ui_thread(focus, 220)
     return sheet
 
 

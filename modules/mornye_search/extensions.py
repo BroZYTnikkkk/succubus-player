@@ -318,6 +318,106 @@ class Extensions:
         text = lyrics_text(value) if value else ""
         return (text, str(value.get("provider") or tr("расширения"))) if text else None
 
+    def find_album(self, album, artist, count=0):
+        """The library's album on a service, for its missing songs: (ext, item) or None. The name must match without
+        the words in brackets ("Deluxe", "Remastered"), the author too where the service names one, and the album must
+        hold at least as many songs as the phone has. Up to three search services, the chosen one first. Off the UI
+        thread."""
+        import re
+        manager = self.get()
+
+        def norm(text):
+            raw = str(text or "").casefold()
+            text = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", raw)
+            return " ".join(re.sub(r"[^\w]+", " ", text).split()) or "".join(raw.split())  # "?" stays "?"
+
+        want, who = norm(album), norm(artist)
+        if not want:
+            return None
+        chosen = manager.search_provider()
+        order = ([chosen] if chosen else []) + [e for e in manager.search_providers() if e != chosen]
+        for ext in order[:3]:
+            man = manager.manifest(ext)
+            behavior = (man.search_behavior or {}) if man is not None else {}
+            filters = [str(f.get("id")) for f in behavior.get("filters") or [] if isinstance(f, dict)]
+            album_filter = next((f for f in filters if "album" in f.lower()), None)
+            try:
+                _, items = manager.search(("%s %s" % (artist or "", album)).strip(), album_filter, ext)
+            except Exception as e:
+                _log("find album %s: %s" % (ext, e))
+                continue
+            for item in items or []:
+                if not isinstance(item, dict) or str(item.get("item_type") or "").lower() != "album":
+                    continue
+                if norm(item.get("name")) != want:
+                    continue
+                artists = norm(item.get("artists") or item.get("artist"))
+                if who and artists and who not in artists and artists not in who:
+                    continue
+                total = int(item.get("total_tracks") or item.get("track_count") or 0)
+                if total and total < count:
+                    continue
+                item.setdefault("provider_id", ext)
+                return ext, item
+        return None
+
+    def find_song_links(self, title, artist, limit=5):
+        """Where the song is on the services, for sharing its link: [(service name, url)]. The metadata extensions in
+        their order, each asked once: the same title (or the same without the words in brackets), by an author the
+        song names; the link the extension gave, or its manifest's capabilities.shareUrlTemplates.track. Off the UI
+        thread."""
+        import re
+        manager = self.get()
+
+        def norm(text, plain=False):
+            text = str(text or "").casefold()
+            if plain:
+                text = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", text).split(" - ")[0]
+            return " ".join(re.sub(r"[^\w]+", " ", text).split())
+
+        def link(man, track):
+            for value in (track.get("external_urls"), track.get("url"), track.get("share_url")):
+                if isinstance(value, str) and value.strip().startswith(("https://", "http://")):
+                    return value.strip()
+            for key, value in (track.get("external_links") or {}).items() if isinstance(track.get("external_links"), dict) else ():
+                if ("track" in key.lower() or "song" in key.lower()) and isinstance(value, str) and value.startswith("http"):
+                    return value
+            track_id = str(track.get("id") or "").strip()
+            if ":" in track_id and all(track_id.split(":", 1)):
+                track_id = track_id.split(":", 1)[1]
+            templates = (man.capabilities or {}).get("shareUrlTemplates") or {}
+            template = str(templates.get("track") or "").strip() if isinstance(templates, dict) else ""
+            return template.replace("{id}", track_id) if template and track_id else ""
+
+        full, plain, who = norm(title), norm(title, True), norm(artist)
+        found = []
+        for ext in manager.priorities("metadata")[:limit]:
+            man = manager.manifest(ext)
+            if man is None:
+                continue
+            try:
+                value = manager.provider_call(ext, "searchTracks", [("%s %s" % (artist or "", title)).strip(), 10], 20000)
+            except Exception as e:
+                _log("song link %s: %s" % (ext, e))
+                continue
+            best = None
+            for track in (value or {}).get("tracks") or []:
+                if not isinstance(track, dict) or str(track.get("item_type") or "track").lower() not in ("track", "song"):
+                    continue
+                name = track.get("name")
+                score = 2 if full and norm(name) == full else 1 if plain and norm(name, True) == plain else 0
+                if not score:
+                    continue
+                artists = norm(track.get("artists"))
+                if who and (not artists or (who not in artists and artists not in who)):
+                    continue
+                if best is None or score > best[0]:
+                    best = (score, track)
+            url = link(man, best[1]) if best else ""
+            if url:
+                found.append((man.display_name, url))
+        return found
+
     def work(self, task, done=None, failed=None):
         """task(manager) on its own thread; done(result) or failed(message) back on the UI thread."""
 

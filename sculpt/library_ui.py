@@ -960,7 +960,37 @@ class SongsScreen(ListScreen):
                      later(lambda m=mode: self.pick_sort(menu, m, self.reverse)))
         menu.addGap()
         menu.add(check if self.reverse else 0, tr("В обратном порядке"), later(lambda: self.pick_sort(menu, self.sort_mode, not self.reverse)))
+        extensions = getattr(owner.plugin, "extensions", None)
+        if self.list_id == "album" and getattr(extensions, "find_album", None) is not None:
+            menu.addGap()
+            menu.add(owner.resource("msg_download"), tr("Докачать недостающие песни"),
+                     later(lambda: (menu.dismiss(), self.find_album_online())))
         owner.player.show_menu(menu)
+
+    def find_album_online(self):
+        """The album on a service (mornye_search's find_album): its page marks the songs the phone has, and its
+        Download takes only the others."""
+        owner = self.owner
+        tracks = list(self.source() or [])
+        if not tracks:
+            return
+        artists = {}
+        for track in tracks:
+            name = track.get("album_artist") or track.get("artist") or ""
+            artists[name] = artists.get(name, 0) + 1
+        artist = max(artists, key=artists.get) if artists else ""
+        album = tracks[0].get("album") or self.title_text
+        owner.plugin.bulletin(owner.player.sheet, "info", tr("Ищу альбом в сервисах…"))
+
+        def done(found):
+            if found is None:
+                owner.plugin.bulletin(owner.player.sheet, "info", tr("Сервисы не знают этот альбом в таком же издании."))
+                return
+            ext, item = found
+            owner.open_remote("album", ext, item.get("id"), item)
+
+        owner.plugin.extensions.work(lambda manager: owner.plugin.extensions.find_album(album, artist, len(tracks)), done,
+                                     lambda message: owner.plugin.bulletin(owner.player.sheet, "info", message))
 
     def pick_sort(self, menu, mode, reverse):
         try:
@@ -1337,7 +1367,7 @@ class RootScreen(Screen):
         if groups == "chips":
             self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
-        self.nav("all",("msg_played",), tr("Все песни"), owner.open_all)
+        self.nav("all", ("su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
         self.week = self.week_preview()
@@ -1351,7 +1381,7 @@ class RootScreen(Screen):
         self.refresh()
 
     GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("msg_media",)),
-              ("genres", tr("Жанры"), ("msg_voice_headphones",)))
+              ("genres", tr("Жанры"), ("su_disc", "msg_voice_headphones")))
 
     def colors_changed(self):
         owner = self.owner
@@ -1999,6 +2029,24 @@ class LibraryView:
         self.player.update_like()
 
     # -- navigation ----------------------------------------------------------
+
+    def mornye_search(self, name="search_screen"):
+        """What the module mornye_search provides under this name, None without the module."""
+        modules = getattr(self.plugin, "modules", None)
+        return modules.get(name) if modules is not None else None
+
+    def open_module_screen(self, name, *args):
+        opener = self.mornye_search(name)
+        if opener is None:
+            self.plugin.open_setting_link("module.mornye_search")
+            return
+        self.push(opener(self, *args))
+
+    def open_remote(self, kind, ext, item_id, preview=None, loaded=None):
+        if not ext or not item_id:
+            self.plugin.bulletin(self.player.sheet, "info", tr("Сервис не дал ссылку на это."))
+            return
+        self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
     def push(self, screen):
         if self.stack:

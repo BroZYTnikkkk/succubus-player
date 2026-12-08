@@ -256,6 +256,46 @@ class SongMenu:
             self.screen.say(tr("Музыка остановится после «%s».") % (self.row.title or tr("этой песни")))
 
     def share(self):
+        """The file itself, or (with the module mornye_search) the song's link on a service."""
+        extensions = getattr(self.plugin, "extensions", None)
+        if getattr(extensions, "find_song_links", None) is None or not self.row.title:
+            self.share_file()
+            return
+        from .sheets import pick
+        options = [(tr("Файл песни"), tr("Сам файл, как он есть на телефоне")),
+                   (tr("Ссылка в сервисе"), tr("Найти песню в сервисах и отправить ссылку"))]
+        pick(self.screen.context, tr("Поделиться"), options, -1,
+             lambda i: self.share_file() if i == 0 else self.share_link(), owner=self.player)
+
+    def share_link(self):
+        extensions = self.plugin.extensions
+        title, artist = self.row.title, self.row.artist or ""
+        self.screen.say(tr("Ищу песню в сервисах…"))
+
+        def done(found):
+            if not found:
+                self.screen.say(tr("Ни один сервис не нашёл эту песню."))
+                return
+            if len(found) == 1:
+                self.send_text(found[0][1])
+                return
+            from .sheets import pick
+            pick(self.screen.context, tr("Ссылка в сервисе"), [(name, url) for name, url in found], -1,
+                 lambda i: self.send_text(found[i][1]), owner=self.player)
+
+        extensions.work(lambda manager: extensions.find_song_links(title, artist), done, self.screen.say)
+
+    def send_text(self, text):
+        context = self.screen.context
+        Intent = jclass("android.content.Intent")
+        intent = Intent(Intent.ACTION_SEND)
+        intent.setType("text/plain")
+        intent.putExtra(Intent.EXTRA_TEXT, text)
+        chooser = Intent.createChooser(intent, tr("Поделиться песней"))
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+
+    def share_file(self):
         path = self.file()
         if path is None:
             self.screen.say(tr("Песня ещё не скачана. Включите её, чтобы она загрузилась, и попробуйте снова."))

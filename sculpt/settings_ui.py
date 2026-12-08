@@ -791,12 +791,13 @@ class ModulePage:
         row.setBackground(self.screen.owner.selector(0))
         self.screen.click(row, run)
 
-    def ask_text(self, title, value, done, hint=""):
-        """A line to type on a card: done(text), then the screen is built again (0.74.5)."""
+    def ask_text(self, title, value, done, hint="", text=None, steps=None):
+        """A line to type on a card: done(text), then the screen is built again (0.74.5). text: a note under the title;
+        steps: (label, change) buttons under the line, see sheets.ask_text (0.76.9)."""
         from .sheets import ask_text
         owner = self.screen.owner
-        ask_text(owner.context, title, value, tr("Сохранить"), lambda text: (done(text), self.refresh()),
-                 owner=owner, hint=hint)
+        ask_text(owner.context, title, value, tr("Сохранить"), lambda typed: (done(typed), self.refresh()),
+                 owner=owner, hint=hint, text=text, steps=steps)
 
     def toast(self, text):
         self.screen.plugin.bulletin(self.screen.owner.player.sheet, "info", text)
@@ -871,6 +872,11 @@ class DockScreen(LookScreen):
                                 "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
         title, icons = PANEL_TABS[main]
         self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons)
+        from .icons import PLAYER_TAB
+        styles = (tr("Плей"), tr("Плей в кружке"))
+        style = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
+        self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
+                      action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",))
         self.section(self.body, tr("В панели"))
         for index in order:
             title, icons = PANEL_TABS[index]
@@ -911,6 +917,23 @@ class DockScreen(LookScreen):
         if player is not None:
             player.dock_changed()
         run_on_ui_thread(self.show)  # not inside the switch's own callback: the rows are built again
+
+    def pick_player_icon(self):
+        """The Player tab's icon in the Succubus design: the play mark alone or inside a circle."""
+        from .icons import PLAYER_TAB, use_player_icon
+        current = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
+
+        def chosen(index):
+            self.plugin.set_setting(PLAYER_TAB, index)
+            use_player_icon(index)
+            player = getattr(self.owner, "player", None)
+            if player is not None:
+                player.refresh_icons()
+            run_on_ui_thread(self.show)
+
+        from .sheets import pick
+        pick(self.owner.context, tr("Значок «Плеера»"), [(tr("Плей"), ""), (tr("Плей в кружке"), "")], current, chosen,
+             owner=self.owner, text=tr("Значок вкладки «Плеер» в оформлении Succubus."))
 
     def pick_main(self):
         """Which tab is the main button: any shown one but Settings; it moves to the middle of the panel."""

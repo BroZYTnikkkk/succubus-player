@@ -56,8 +56,22 @@ SUCCUBUS = {
     "menu_select_quote": "quote", "msg_mute_period": "bell-off", "ic_ab_back": "arrow-left",
     # the design's own
     "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "circle-plus",
+    "su_player": "player-play", "su_player_circle": "player-circle", "su_disc": "disc", "su_headphones": "headphones",
     "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots",
 }
+PLAYER_TAB = "player_tab_icon"  # setting: the Player tab's icon in the Succubus design, an index of PLAYER_ICONS
+PLAYER_ICONS = ("player-play", "player-circle")
+
+
+def use_player_icon(index):
+    """The Player tab ("su_player") as a plain play mark or one inside a circle; the icons are drawn again after."""
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        index = 0
+    SUCCUBUS["su_player"] = PLAYER_ICONS[index] if 0 <= index < len(PLAYER_ICONS) else PLAYER_ICONS[0]
+
+
 THIN = 1.75  # the stroke on the 24 unit grid: Tabler draws 2, the design's set is a little finer
 _svg = {}
 

@@ -21,7 +21,7 @@ import threading
 import time
 
 from .lyricfy_py import cache as cache_module, model, saved, search, tokens, voices
-from .lyricfy_py.choices import Choices, fingerprint
+from .lyricfy_py.choices import Choices, fingerprint, parse_shift, shift_label, shift_steps, shift_value
 from .lyricfy_py.text import Track
 
 JOIN = 8.0  # seconds a look-up waits for one already running for the same song
@@ -36,6 +36,8 @@ DEFAULTS = {
     "server": True,
     "server_url": search.SERVER_URL,
     "saved": True,
+    "beside": True,  # a .lrc file with the song's name beside its file on the phone
+    "offset": 0.0,  # seconds every LyricFy text is moved by (positive: the lines come later); a song's own adds to it
     "retry": True,
     "public_copy": False,
     "pane": True,
@@ -193,7 +195,10 @@ class LyricFy:
             return None
         track = Track(title, artist or "", duration)
         key = track.cache_key
-        song = self.liked.get(key) or self.cache.get(key)
+        song = self.liked.get(key)
+        if song is None and self.setting("beside"):
+            song = self.beside(track)
+        song = song or self.cache.get(key)
         if song is not None and fingerprint(song) in self.choices.blocked(key):
             self.cache.delete(key)  # turned down after it was kept
             song = None
@@ -206,6 +211,9 @@ class LyricFy:
                                 bool(self.setting("autosync")), track.duration)
         except Exception as e:
             self.api.log("voices: %s" % e)
+        shift = self.offset(key)
+        if shift:
+            song = model.shifted(song, shift)
         song.title = song.title or track.title
         song.artist = song.artist or track.display_artist
         try:
@@ -214,6 +222,51 @@ class LyricFy:
             self.api.log("syllables: %s" % e)
         return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
                 "words": bool(song.words), "synced": bool(song.synced)}
+
+    def beside(self, track):
+        """The lyrics in a .lrc file named as the playing song's file, beside it (a bilingual one: the second line of
+        a pair under the first); None for another song, a song from a chat not yet downloaded, no such file."""
+        try:
+            path = _playing_file(track)
+            if path is None:
+                return None
+            stem = os.path.splitext(path)[0]
+            for name in (stem + ".lrc", stem + ".LRC", stem + ".Lrc"):
+                if not os.path.isfile(name):
+                    continue
+                with open(name, "rb") as f:
+                    data = f.read(1048576)
+                text = saved._decode(data, "lrc")
+                song = model.pair_translations(model.parse_any(text, "", title=track.title, artist=track.artist))
+                if song is None or song.rank() == 0:
+                    return None
+                song.source, song.title, song.artist = "Файл .lrc", track.title, track.display_artist
+                return song
+        except Exception as e:
+            self.api.log("lrc beside the song: %s" % e)
+        return None
+
+    def offset(self, key):
+        """Seconds the song's text is moved by: the one for every song plus the song's own."""
+        try:
+            return float(self.setting("offset") or 0) + float(self.choices.entry(key).get("offset") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def song_offset(self, title, artist, duration=0):
+        return float(self.choices.entry(Track(title, artist or "", duration).cache_key).get("offset") or 0)
+
+    def set_song_offset(self, title, artist, duration, seconds):
+        track = Track(title, artist or "", duration)
+
+        def change(entry):
+            if seconds:
+                entry["offset"] = round(float(seconds), 2)
+            else:
+                entry.pop("offset", None)
+
+        self.choices.update(track.cache_key, change)
+        self.show_again(track)
 
     def look(self, track):
         key = track.cache_key
@@ -237,7 +290,7 @@ class LyricFy:
         blocked = self.choices.blocked(track.cache_key)
         if self.setting("saved"):
             try:
-                song = saved.find(track, self.api.log)
+                song = model.pair_translations(saved.find(track, self.api.log))
                 if song is not None and fingerprint(song) not in blocked:
                     self.keep(track, song)
                     return song
@@ -537,10 +590,33 @@ class PaneLink:
         return bool(self.pane().showing(view))
 
 
-GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK = "\u21bb", "\u2661", "\u2665", "\u2296"  # ↻ ♡ ♥ ⊖
+GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK, GLYPH_SHIFT = "\u21bb", "\u2661", "\u2665", "\u2296", "\u00b1"  # ↻ ♡ ♥ ⊖ ±
 # The client's own outlined icons, one stroke weight (the heart is the player's like button): the glyphs above came
 # from three different fonts and are only the fallback when an icon is missing.
 ICON_NEXT, ICON_LIKE, ICON_LIKED, ICON_BLOCK = "msg_retry", "media_like", "media_like_active", "msg_block"
+ICON_SHIFT = "msg_recent"
+
+
+def _playing_file(track):
+    """The playing song's file on the phone when it is the song asked about (by its title), else None."""
+    from java import jclass
+    playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+    if playing is None or not playing.isMusic():
+        return None
+    try:
+        query = jclass("com.exteragram.messenger.player.TrackQuery").forMessage(playing)
+        title = str(query.title() or "") if query is not None else ""
+    except Exception:
+        title = ""
+    title = title or str(playing.getMusicTitle() or "")
+    if " ".join(title.lower().split()) != " ".join((track.title or "").lower().split()):
+        return None
+    owner = playing.messageOwner
+    attach = str(owner.attachPath or "") if owner is not None else ""
+    if attach and os.path.isfile(attach):
+        return attach
+    found = jclass("org.telegram.messenger.FileLoader").getInstance(playing.currentAccount).getPathToMessage(owner)
+    return str(found.getAbsolutePath()) if found is not None and found.exists() else None
 
 
 _legacy = []
@@ -648,8 +724,8 @@ def _playing_query():
 
 
 class ChoiceBar:
-    """↻ ♡ ⊖ in the lyrics' bottom corner, over LyricFy's lines (the player's lyrics screen and the full-screen
-    viewer): another text, keep this one, wrong text (LyricFy.choose)."""
+    """↻ ♡ ⊖ ± in the lyrics' bottom corner, over LyricFy's lines (the player's lyrics screen and the full-screen
+    viewer): another text, keep this one, wrong text (LyricFy.choose), the song's own shift in time."""
 
     def __init__(self, api, lyricfy):
         self.api = api
@@ -692,7 +768,8 @@ class ChoiceBar:
         buttons = []
         for glyph, name, action, description in ((GLYPH_NEXT, ICON_NEXT, "next", "Другой текст"),
                                                  (GLYPH_LIKE, ICON_LIKE, "like", "Сохранить текст"),
-                                                 (GLYPH_BLOCK, ICON_BLOCK, "block", "Не тот текст")):
+                                                 (GLYPH_BLOCK, ICON_BLOCK, "block", "Не тот текст"),
+                                                 (GLYPH_SHIFT, ICON_SHIFT, "shift", "Сдвиг текста")):
             icon = _icon(context, name)
             if icon:
                 button = jclass("android.widget.ImageView")(context)
@@ -705,7 +782,7 @@ class ChoiceBar:
                 button.setGravity(17)
             buttons.append((button, bool(icon)))
             button.setContentDescription(description)
-            button.setOnClickListener(OnClickListener(lambda v, action=action: self.act(action)))
+            button.setOnClickListener(OnClickListener(lambda v, action=action: self.act(action, v)))
             ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(0x22FFFFFF, 1)
             button.setBackground(ripple)
             bar.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(int(utils.dp(40)), int(utils.dp(36))))
@@ -733,9 +810,12 @@ class ChoiceBar:
                 heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
             heart.setContentDescription("Текст сохранён" if liked else "Сохранить текст")
 
-    def act(self, action):
+    def act(self, action, view=None):
         query = _playing_query()
         if query is None:
+            return
+        if action == "shift":
+            self.pick_shift(view, query)
             return
         if action == "like" and self.lyricfy.is_liked(*query):
             action = "unlike"
@@ -757,6 +837,37 @@ class ChoiceBar:
             run_on_ui_thread(lambda: self.done(action, query, text))
 
         threading.Thread(target=work, name="lyricfy-choice", daemon=True).start()
+
+    def pick_shift(self, view, query):
+        """The song's own shift, in the player's sheet (players 0.70 on)."""
+        try:
+            import importlib
+            root = type(self.api.plugin).__module__.rpartition(".")[0]
+            sheets = importlib.import_module(root + ".sheets")
+            current = self.lyricfy.song_offset(*query)
+            common = float(self.lyricfy.setting("offset") or 0)
+            note = ("Секунды, только для этой песни: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, "
+                    "своё число — в поле. 0 — без сдвига. Сдвиг для всех песен — в настройках LyricFy")
+            note += (" (сейчас %s)." % shift_label(common)) if common else "."
+
+            def done(typed):
+                seconds = parse_shift(typed)
+                if seconds is None:
+                    self.toast("Нужно число секунд, например -0,4 или 1,25")
+                    return
+                threading.Thread(target=lambda: self.lyricfy.set_song_offset(query[0], query[1], query[2], seconds),
+                                 name="lyricfy-shift", daemon=True).start()
+                self.toast("Сдвиг текста: %s" % shift_label(seconds).lower())
+
+            extra = {}
+            if "steps" in getattr(sheets.ask_text, "__code__", None).co_varnames:  # players before 0.76.9: the field alone
+                extra["steps"] = shift_steps()
+            sheets.ask_text(view.getContext(), "Сдвиг текста", shift_value(current) or "0", "Готово", done,
+                            owner=getattr(self.api.plugin, "player", None), hint="например -0,4 или 1,25", text=note,
+                            **extra)
+        except Exception as e:
+            self.api.log("shift: %s" % e)
+            self.toast("Не вышло: %s" % e)
 
     def done(self, action, query, text):
         if action in ("next", "block"):

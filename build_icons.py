@@ -57,6 +57,9 @@ OWN = {
     "records-shelf": ("M5 6h1a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-1a1 1 0 0 1 -1 -1v-10a1 1 0 0 1 1 -1z"
                       "M10 4h1a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-1a1 1 0 0 1 -1 -1v-12a1 1 0 0 1 1 -1z"
                       "M14.4 6.9l2.9 -.8l3 11.6l-2.9 .8zM3 20.5h18"),
+    # the Player tab, as the client's was: a round play mark inside a circle
+    "player-circle": ("M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"
+                      "M10 9.3v5.4a.7 .7 0 0 0 1.05 .6l4.3 -2.7a.7 .7 0 0 0 0 -1.2l-4.3 -2.7a.7 .7 0 0 0 -1.05 .6z"),
 }
 
 NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?")
