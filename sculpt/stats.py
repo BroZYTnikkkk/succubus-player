@@ -230,6 +230,56 @@ def locale_names():
         return [str(n) for n in range(1, 8)], numbers, numbers
 
 
+def draw_points(owner, values, current, width, height):
+    """A point per value, its height by the value, joined by lines that stop short of the points; the current one
+    a larger point with a halo. Drawn once into a bitmap (the statistics' chart and the library's week)."""
+    Bitmap = jclass("android.graphics.Bitmap")
+    Paint = jclass("android.graphics.Paint")
+    ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+    bitmap = Bitmap.createBitmap(int(width), int(height), jclass("android.graphics.Bitmap$Config").ARGB_8888)
+    canvas = jclass("android.graphics.Canvas")(bitmap)
+    accent = owner.color("accent")
+    muted = owner.color("textSecondary")
+    count = max(1, len(values))
+    slot = width / float(count)
+    dense = count > 12
+    radius = _dp(3.5) if dense else _dp(5)
+    gap = radius + (_dp(2) if dense else _dp(4))
+    pad_top, pad_bottom = _dp(10), _dp(10)
+    span = height - pad_top - pad_bottom
+    top = max(values) if values else 0.0
+    grid = Paint(1)
+    _paint_color(grid, ColorUtils.setAlphaComponent(muted, 40))
+    grid.setStrokeWidth(float(max(1, _dp(1))))
+    for share in (0.0, 0.5, 1.0):
+        y = pad_top + span * share
+        canvas.drawLine(0.0, float(y), float(width), float(y), grid)
+    points = []
+    for index, value in enumerate(values):
+        x = slot * (index + 0.5)
+        y = pad_top + span * (1.0 - (value / top if top > 0 else 0.0))
+        points.append((x, y))
+    line = Paint(1)
+    _paint_color(line, ColorUtils.setAlphaComponent(accent, 150))
+    line.setStrokeWidth(float(_dp(2.5)))
+    line.setStrokeCap(jclass("android.graphics.Paint$Cap").ROUND)
+    for (x1, y1), (x2, y2) in zip(points, points[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        length = (dx * dx + dy * dy) ** 0.5
+        if length <= 2 * gap + _dp(1):
+            continue
+        ux, uy = dx / length, dy / length
+        canvas.drawLine(float(x1 + ux * gap), float(y1 + uy * gap), float(x2 - ux * gap), float(y2 - uy * gap), line)
+    dot = Paint(1)
+    for (x, y), value, now in zip(points, values, current):
+        if now:
+            _paint_color(dot, ColorUtils.setAlphaComponent(accent, 70))
+            canvas.drawCircle(float(x), float(y), float(radius * 2.0), dot)
+        _paint_color(dot, accent if value > 0 else ColorUtils.setAlphaComponent(muted, 110))
+        canvas.drawCircle(float(x), float(y), float(radius if value > 0 or now else radius * 0.7), dot)
+    return bitmap
+
+
 class StatsScreen(Screen):
     """A period at a time: its chart, its time, its songs and authors."""
 
@@ -459,52 +509,7 @@ class StatsScreen(Screen):
         self.body.addView(labels, Params(width, -2))
 
     def draw_line(self, values, current, width, height):
-        owner = self.owner
-        Bitmap = jclass("android.graphics.Bitmap")
-        Paint = jclass("android.graphics.Paint")
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        bitmap = Bitmap.createBitmap(int(width), int(height), jclass("android.graphics.Bitmap$Config").ARGB_8888)
-        canvas = jclass("android.graphics.Canvas")(bitmap)
-        accent = owner.color("accent")
-        muted = owner.color("textSecondary")
-        count = max(1, len(values))
-        slot = width / float(count)
-        dense = count > 12
-        radius = _dp(3.5) if dense else _dp(5)
-        gap = radius + (_dp(2) if dense else _dp(4))
-        pad_top, pad_bottom = _dp(10), _dp(10)
-        span = height - pad_top - pad_bottom
-        top = max(values) if values else 0.0
-        grid = Paint(1)
-        _paint_color(grid, ColorUtils.setAlphaComponent(muted, 40))
-        grid.setStrokeWidth(float(max(1, _dp(1))))
-        for share in (0.0, 0.5, 1.0):
-            y = pad_top + span * share
-            canvas.drawLine(0.0, float(y), float(width), float(y), grid)
-        points = []
-        for index, value in enumerate(values):
-            x = slot * (index + 0.5)
-            y = pad_top + span * (1.0 - (value / top if top > 0 else 0.0))
-            points.append((x, y))
-        line = Paint(1)
-        _paint_color(line, ColorUtils.setAlphaComponent(accent, 150))
-        line.setStrokeWidth(float(_dp(2.5)))
-        line.setStrokeCap(jclass("android.graphics.Paint$Cap").ROUND)
-        for (x1, y1), (x2, y2) in zip(points, points[1:]):
-            dx, dy = x2 - x1, y2 - y1
-            length = (dx * dx + dy * dy) ** 0.5
-            if length <= 2 * gap + _dp(1):
-                continue
-            ux, uy = dx / length, dy / length
-            canvas.drawLine(float(x1 + ux * gap), float(y1 + uy * gap), float(x2 - ux * gap), float(y2 - uy * gap), line)
-        dot = Paint(1)
-        for (x, y), value, now in zip(points, values, current):
-            if now:
-                _paint_color(dot, ColorUtils.setAlphaComponent(accent, 70))
-                canvas.drawCircle(float(x), float(y), float(radius * 2.0), dot)
-            _paint_color(dot, accent if value > 0 else ColorUtils.setAlphaComponent(muted, 110))
-            canvas.drawCircle(float(x), float(y), float(radius if value > 0 or now else radius * 0.7), dot)
-        return bitmap
+        return draw_points(self.owner, values, current, width, height)
 
     # -- names and moves
 

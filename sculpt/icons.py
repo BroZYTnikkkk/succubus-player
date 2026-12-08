@@ -29,12 +29,72 @@ def _house():
 
 PATHS = {"sculpt_house": (_house, 1.9)}  # name -> (path in a 24 x 24 box, stroke width in that box)
 
+# The Succubus design's own thin icons (icon_paths.py, Tabler), standing in for the client's names everywhere the
+# player draws an icon by name. "su_" names are the design's alone: elsewhere they are skipped for the next name.
+SUCCUBUS = {
+    "msg_arrowright": "chevron-right", "msg_download": "download", "menu_download_round": "arrow-bar-to-down",
+    "msg_played": "disc", "msg_list": "list-details", "msg_playlists": "list-details", "msg_delete": "trash",
+    "ic_delete": "trash", "msg_retry": "refresh", "msg_bots": "robot", "msg_plugins": "puzzle",
+    "msg_media": "picture-in-picture", "msg_info": "info-circle", "menu_info": "info-circle", "msg_settings": "settings",
+    "msg_search": "search", "msg_link": "link", "msg_link2": "link", "msg_edit": "pencil", "msg_add": "plus",
+    "msg_text_check": "check", "msg_check": "check", "msg_close": "x", "ic_close_white": "x", "msg_reset": "rotate",
+    "msg_copy": "copy", "msg_contacts": "users", "menu_tag_edit": "tag", "ic_ab_other": "dots-vertical",
+    "msg_sort": "arrows-sort", "msg2_sort": "arrows-sort", "msg_share": "share", "msg_remove": "circle-minus",
+    "msg_photos": "photo", "msg_gallery": "library-photo", "msg_photo_settings": "adjustments-horizontal",
+    "msg_message": "message", "msg_help": "help-circle", "msg_folders": "music", "msg2_folder": "folder",
+    "msg2_devices": "devices", "menu_devices": "devices", "player_new_queue": "playlist",
+    "player_new_shuffle": "arrows-shuffle", "player_new_next": "arrow-bar-to-up", "msg_shuffle": "arrows-shuffle",
+    "msg_video": "movie", "msg_theme": "palette", "msg_palette": "palette", "msg_stats": "chart-bar",
+    "msg_report": "flag", "msg_reorder": "menu-order", "msg_more": "dots", "msg_go_up": "chevron-up",
+    "msg_go_down": "chevron-down", "ic_arrow_drop_down": "chevron-down", "msg_arrow_more": "chevron-down",
+    "msg_customize": "sparkles", "msg_block": "ban", "msg_addfolder": "folder-plus", "menu_type": "typography",
+    "msg_warning": "alert-triangle", "msg_voice_headphones": "headphones", "msg_timer": "clock",
+    "msg_text_outline": "align-left", "msg_stories_save": "bookmark", "msg_select": "square-check", "msg_play": "player-play",
+    "msg_photo_text2": "badge-cc", "msg_music": "music", "msg_leave": "logout", "msg_forward": "arrow-forward-up",
+    "msg_filter": "filter", "msg_fave": "star", "msg_clear_recent": "history", "msg_clear": "eraser",
+    "msg_channel": "git-branch", "msg_cancel": "circle-x", "msg_call_speaker": "volume", "msg_archive": "archive",
+    "menu_select_quote": "quote", "msg_mute_period": "bell-off", "ic_ab_back": "arrow-left",
+    # the design's own
+    "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "playlist-add",
+    "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots",
+}
+THIN = 1.75  # the stroke on the 24 unit grid: Tabler draws 2, the design's set is a little finer
+_svg = {}
+
+
+def _own_path(name):
+    """The Succubus icon for name as a Path (read once, kept), or None outside that design or when not drawn."""
+    from .looks import current
+    if getattr(current(), "key", None) != "succubus":
+        return None
+    icon = SUCCUBUS.get(name)
+    if icon is None:
+        return None
+    from .icon_paths import PATHS as SVG
+    data = SVG.get(icon)
+    if data is None:
+        return None
+    path = _svg.get(icon)
+    if path is None:
+        from .common import sculpt_method
+        parse = sculpt_method("sculpt.SvgPath", "parse")
+        if parse is None:
+            return None
+        path = _svg[icon] = parse.invoke(None, data)
+    return path
+
 
 def drawn(name):
-    """A new drawable for one of PATHS, None for any other name."""
+    """A new drawable for one of PATHS, or the design's own icon for name, None for any other name."""
     entry = PATHS.get(name)
     if entry is None:
-        return None
+        try:
+            path = _own_path(name)
+        except Exception:
+            path = None
+        if path is None:
+            return None
+        entry = (lambda: path, THIN)
     make, width = entry
     shape = jclass("android.graphics.drawable.ShapeDrawable")(jclass("android.graphics.drawable.shapes.PathShape")(make(), 24.0, 24.0))
     Paint = jclass("android.graphics.Paint")

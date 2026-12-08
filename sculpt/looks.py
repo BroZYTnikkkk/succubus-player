@@ -48,6 +48,7 @@ class Look:
     nav_sp = 16.0
     nav_arrow = True
     nav_divider = False
+    settings_tiles = False  # the settings' first screen: its looks and parts as plates in a grid, not rows
     # the library's first screen
     groups = "tiles"  # authors, albums, genres: "tiles", "chips" (a row of filters), "rows" (places to go)
     tile_size = 120
@@ -188,6 +189,7 @@ class SuccubusLook(MornyeLook):
 
     key = "succubus"
     groups = "tiles"
+    settings_tiles = True  # BroNik 2026-12-08: plates for the main places, rows for the rest
 
 
 class SpotifyLook(Look):

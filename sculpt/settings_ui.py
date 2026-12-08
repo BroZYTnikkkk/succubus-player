@@ -108,15 +108,20 @@ class SettingsRoot(Screen):
         column = self.column
         owner = self.owner
         self.with_search = owner.mornye_search() is not None
-        self.section_title(column, tr("Внешний вид"))
-        self.nav_row(column, ("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look)
-        self.nav_row(column, ("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover)
-        self.nav_row(column, ("msg_stats",), tr("Визуализатор"), owner.open_vis)
-        self.nav_row(column, ("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas)
-        self.section_title(column, tr("Части плеера"))
-        self.nav_row(column, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
-        self.nav_row(column, ("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock)
-        self.nav_row(column, ("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini)
+        looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look),
+                 (("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover),
+                 (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis),
+                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas))
+        parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings),
+                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
+                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini))
+        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
+            self.section_title(column, heading)
+            if self.look.settings_tiles:
+                self.nav_tiles(column, entries, columns)
+            else:
+                for icons, title, action in entries:
+                    self.nav_row(column, icons, title, action)
         self.section_title(column, tr("Где открывать плеер"))
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
@@ -137,7 +142,7 @@ class SettingsRoot(Screen):
         self.nav_row(column, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
         self.section_title(column, tr("Пресет"))
         self.nav_row(column, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
-        self.nav_row(column, ("msg_customize", "msg_download"), tr("Вставить пресет из буфера"),
+        self.nav_row(column, ("su_paste", "msg_customize", "msg_download"), tr("Вставить пресет из буфера"),
                      lambda *_: self.guarded(self.paste_preset))
         self.section_title(column, tr("О плеере"))
         self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates)

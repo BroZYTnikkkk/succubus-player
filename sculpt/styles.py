@@ -822,8 +822,16 @@ class SuccubusStyle(MornyeStyle):
                                      ColorUtils.setAlphaComponent(accent, 0)]))
         ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
             jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
-        p.lyricsButton.setBackground(jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([glow, ripple])))
+        dot = jclass("android.graphics.drawable.GradientDrawable")()  # "Свечение": a dot under a lit button
+        dot.setShape(1)
+        dot.setColor(accent)
+        layers = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([glow, dot, ripple]))
+        layers.setLayerSize(1, _dp(4), _dp(4))
+        layers.setLayerGravity(1, 81)  # Gravity.BOTTOM | CENTER_HORIZONTAL
+        layers.setLayerInsetBottom(1, _dp(1))
+        p.lyricsButton.setBackground(layers)
         self.glow = glow
+        self.dot = dot
         try:
             progress = p.plugin.sheet_fields.float(p.sheet, "modeProgress")
         except Exception:
@@ -832,9 +840,9 @@ class SuccubusStyle(MornyeStyle):
 
     def light(self, progress):
         progress = max(0.0, min(1.0, progress))
-        glow = getattr(self, "glow", None)
-        if glow is not None:
-            glow.setAlpha(int(255 * progress))
+        for lit in (getattr(self, "glow", None), getattr(self, "dot", None)):
+            if lit is not None:
+                lit.setAlpha(int(255 * progress))
         label = (getattr(self.p, "tool_labels", None) or {}).get("lyricsButton")
         names = getattr(self, "names", None)
         if label is not None and names is not None:  # its name brightens with it

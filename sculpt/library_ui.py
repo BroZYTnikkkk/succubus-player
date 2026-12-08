@@ -470,6 +470,51 @@ class Screen:
         container.addView(row, Params(-1, _dp(look.nav_h)))
         return count
 
+    def nav_tiles(self, container, entries, columns=2):
+        """Places to go as plates in a grid (the Succubus settings' first screen): the icon in the accent at the
+        top, the name at the bottom. entries: (icons, title, action)."""
+        owner = self.owner
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        radius = _dp(max(14, self.look.card_radius))
+        grid = LinearLayout(owner.context)
+        grid.setOrientation(1)
+        grid.setPadding(_dp(16), _dp(4), _dp(16), _dp(4))
+        for start in range(0, len(entries), columns):
+            line = LinearLayout(owner.context)
+            line.setOrientation(0)
+            for index in range(columns):
+                at = Params(0, _dp(88), 1.0)
+                if index:
+                    at.setMarginStart(_dp(10))
+                if start + index >= len(entries):
+                    line.addView(jclass("android.view.View")(owner.context), at)
+                    continue
+                icons, title, action = entries[start + index]
+                plate = LinearLayout(owner.context)
+                plate.setOrientation(1)
+                plate.setPadding(_dp(14), _dp(14), _dp(14), _dp(12))
+                self.back(plate, "surfaceContainer", radius)
+                plate.setClipToOutline(True)
+                plate.setForeground(owner.selector(0))
+                icon = jclass("android.widget.ImageView")(owner.context)
+                owner.set_icon(icon, icons)
+                icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+                self.tint_icon(icon, "accent")
+                plate.addView(icon, owner.params(24, 24))
+                plate.addView(jclass("android.view.View")(owner.context), Params(-1, 0, 1.0))
+                name = self.label(15, "text", True)
+                name.setText(title)
+                name.setMaxLines(2)
+                plate.addView(name, Params(-1, -2))
+                self.click(plate, action)
+                line.addView(plate, at)
+            at = Params(-1, -2)
+            if start:
+                at.topMargin = _dp(10)
+            grid.addView(line, at)
+        container.addView(grid, Params(-1, -2))
+
     def search_pill(self, container, text, action):
         """A field-shaped button that opens a search screen; the field itself, with the keyboard, is there."""
         owner = self.owner
@@ -1327,39 +1372,35 @@ class RootScreen(Screen):
         self.paint_empty()
         self.paint_week()
 
-    WEEK_H = 36  # dp: the tallest bar of the week under "Statistics"
+    WEEK_H = 104  # dp: the week's chart under "Statistics"
 
     def week_preview(self):
-        """This week at a glance under "Statistics": a bar a day, today's the brightest; a tap opens the statistics."""
+        """This week at a glance under "Statistics": the statistics' own chart, a point a day joined by short
+        lines, today's the larger one, with the days under it; a tap opens the statistics."""
         owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
-        View = jclass("android.view.View")
-        row = LinearLayout(owner.context)
-        row.setOrientation(0)
-        row.setGravity(80)  # Gravity.BOTTOM
-        row.setPadding(_dp(24), _dp(2), _dp(24), _dp(10))
-        row.setContentDescription(tr("Статистика за неделю"))
-        bars = []
+        box = LinearLayout(owner.context)
+        box.setOrientation(1)
+        box.setPadding(_dp(24), _dp(4), _dp(24), _dp(10))
+        box.setContentDescription(tr("Статистика за неделю"))
+        picture = jclass("android.widget.ImageView")(owner.context)
+        box.addView(picture, Params(-1, _dp(self.WEEK_H)))
+        days = LinearLayout(owner.context)
+        days.setOrientation(0)
         from .stats import locale_names
         names = locale_names()[0]
         for index in range(7):
-            column = LinearLayout(owner.context)
-            column.setOrientation(1)
-            column.setGravity(81)  # bottom, centered
-            bar = View(owner.context)
-            column.addView(bar, Params(_dp(14), _dp(3)))
             day = self.label(11, "textSecondary")
             day.setText(names[index][:2] if index < len(names) else "")
             day.setGravity(17)
-            at = Params(-1, -2)
-            at.topMargin = _dp(4)
-            column.addView(day, at)
-            row.addView(column, Params(0, _dp(self.WEEK_H + 22), 1.0))
-            bars.append(bar)
-        self.click(row, owner.open_stats)
-        self.content.addView(row, Params(-1, -2))
-        return {"row": row, "bars": bars, "values": [0.0] * 7, "today": 0}
+            days.addView(day, Params(0, -2, 1.0))
+        at = Params(-1, -2)
+        at.topMargin = _dp(4)
+        box.addView(days, at)
+        self.click(box, owner.open_stats)
+        self.content.addView(box, Params(-1, -2))
+        return {"row": box, "picture": picture, "values": [0.0] * 7, "today": 0, "drawn": None}
 
     def fill_week(self):
         import datetime
@@ -1382,18 +1423,21 @@ class RootScreen(Screen):
         if week is None:
             return
         owner = self.owner
-        values = week["values"]
-        top = max(values) or 1.0
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        accent = owner.color("accent")
-        for index, bar in enumerate(week["bars"]):
-            height = max(_dp(3), int(_dp(self.WEEK_H) * values[index] / top))
-            params = bar.getLayoutParams()
-            if params.height != height:
-                params.height = height
-                bar.setLayoutParams(params)
-            color = accent if index == week["today"] else ColorUtils.setAlphaComponent(accent, 110 if values[index] else 50)
-            bar.setBackground(owner.rounded(color, _dp(4)))
+        width = owner.context.getResources().getDisplayMetrics().widthPixels
+        try:
+            pane = owner.plugin.layout_fields.int(owner.player.layout, "paneWidth")
+            if pane > 0:
+                width = pane
+        except Exception:
+            pass
+        width = max(1, width - _dp(48))
+        current = [index == week["today"] for index in range(7)]
+        key = (tuple(week["values"]), week["today"], width, owner.color("accent"), owner.color("textSecondary"))
+        if week["drawn"] == key:
+            return  # the same week in the same colors: the picture stands
+        week["drawn"] = key
+        from .stats import draw_points
+        week["picture"].setImageBitmap(draw_points(owner, week["values"], current, width, _dp(self.WEEK_H)))
 
     def chips(self):
         """Authors, albums and genres as a row of filter chips that scrolls sideways."""

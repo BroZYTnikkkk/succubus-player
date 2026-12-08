@@ -61,6 +61,8 @@ class Player:
         self.equalizer = None
         self.listeners = []
         self.icon_ids = {}  # tab button hashCode -> its icon resource (even_icons)
+        self.icon_buttons = []  # (button, its icon names): drawn again when the design changes (refresh_icons)
+        self.client_icons = {}  # the client's own icons of its buttons the design redraws, to give back
         self.visualizer = None
         self.peeks = None
         self.taps = None
@@ -166,6 +168,10 @@ class Player:
         self.setup_time_left()
         self.build_panel(context)
         self.style.apply()
+        try:
+            self.refresh_icons()  # the client's lyrics and ⋯ buttons, in a design with its own icons
+        except Exception as e:
+            self.plugin.report("refresh_icons", e)
         # the player may reopen in the queue it was left in
         if self.mode() == MODE_QUEUE:
             # the player's own queue mode is the Queue tab's job now
@@ -1163,6 +1169,7 @@ class Player:
 
     def _button(self, context, icons, description, action):
         button = jclass("android.widget.ImageView")(context)
+        self.icon_buttons.append((button, icons))
         res = context.getResources()
         for icon in icons:
             own = drawn_icon(icon)
@@ -1182,6 +1189,43 @@ class Player:
         button.setOnClickListener(listener)
         self.layout.addOwnView(button)
         return button
+
+    # the client's buttons the Succubus design draws its own icon on: field -> the design's icon name
+    OWN_CLIENT_ICONS = (("lyricsButton", "su_lyrics"), ("moreButton", "su_more"))
+
+    def refresh_icons(self):
+        """Every icon the player drew by name, drawn again for the design now in use (its own thin set in Succubus,
+        icons.SUCCUBUS); the client's lyrics and ⋯ buttons get the design's too, or their own back."""
+        res = self.context.getResources()
+        package = self.context.getPackageName()
+        for button, icons in self.icon_buttons:
+            for icon in icons:
+                own = drawn_icon(icon)
+                if own is not None:
+                    button.setImageDrawable(own)
+                    self.icon_ids[button.hashCode()] = icon
+                    break
+                resource = res.getIdentifier(icon, "drawable", package)
+                if resource:
+                    button.setImageResource(resource)
+                    self.icon_ids[button.hashCode()] = resource
+                    break
+        for field, icon in self.OWN_CLIENT_ICONS:
+            view = getattr(self, field, None)
+            if view is None:
+                continue
+            own = drawn_icon(icon)
+            if own is not None:
+                if field not in self.client_icons:
+                    self.client_icons[field] = view.getDrawable()
+                view.setImageDrawable(own)
+            elif field in self.client_icons:
+                view.setImageDrawable(self.client_icons.pop(field))
+        if self.tabs:
+            try:
+                self.even_icons()
+            except Exception as e:
+                self.plugin.report("even_icons", e)
 
     def apply_colors(self, colors):
         if self.album is None or colors is None:
@@ -1255,6 +1299,10 @@ class Player:
         self.style = make_style(self)
         self.style.apply()
         set_shape(self.style.shape_scale, self.style.look)
+        try:
+            self.refresh_icons()
+        except Exception as e:
+            self.plugin.report("refresh_icons", e)
         if self.backdrop is not None:
             self.backdrop.settings_changed()
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
