@@ -1,7 +1,7 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Immersive lyrics: the buttons over the lyrics (LyricFy full screen, the save-to-file button, LyricFy's choice bar)
-and the player's close button fade out after a few seconds without a touch. A tap brings them back and does nothing else: the line under the finger
+fade out after a few seconds without a touch (the player's close arrow stays: BroNik's choice). A tap brings them back and does nothing else: the line under the finger
 is not played and the lyrics do not close. A scroll goes through as usual. Only touches run Python here; the fades
 are the views' own animations."""
 
@@ -47,7 +47,7 @@ class Immersive:
 
     def views(self):
         """The buttons over the lyrics that are on screen now."""
-        found = [getattr(self.player, "collapseButton", None)]  # the sheet's close arrow in the top corner
+        found = []
         effects = self.player.effects
         if effects is not None:
             found += [effects.full, effects.save_button]
@@ -62,7 +62,7 @@ class Immersive:
 
     def wakes(self, x, y):
         """Whether a touch there only brings the buttons back: on the lyrics' lines (LyricsView, under the toolbar,
-        over the title) or where a faded button stands (the close arrow sits outside the lyrics)."""
+        over the title) or where a faded button stands."""
         effects = self.player.effects
         view = effects.view() if effects is not None else None
         if view is None or not view.isShown():
