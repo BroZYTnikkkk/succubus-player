@@ -1,7 +1,7 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
-"""Settings of the player and of Mornye in one place: the gear in the bottom panel opens them, two parts switched on
-top. Sizes are sliders, like exteraGram's own settings."""
+"""Settings of the player and of Mornye in one place: the gear in the bottom panel opens them, one list in sections
+(0.75.0), each row a screen of its own. Sizes are sliders, like exteraGram's own settings."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
@@ -81,161 +81,106 @@ def sheet_options(plugin, sheet):
 
 
 class SettingsRoot(Screen):
-    """Two parts under one tab, switched on top like Mornye's bottom bar: the player's settings and Mornye's."""
+    """The settings tab's first screen: one list in sections, from the look to the player's parts, where it opens,
+    modules and services, the preset, and about (updates, authors, developer). The long screens behind each row."""
 
     def __init__(self, owner):
         super().__init__(owner, tr("Настройки"))
-        from .kit import segments
         self.plugin = owner.plugin
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         page = LinearLayout(owner.context)
         page.setOrientation(1)
         page.addView(self.header(True))
-        self.part = int(self.plugin.get_setting("settings_tab", 0))
-        bar, self.paint_parts = segments(self, ((("msg_played", "tab_music"), tr("Плеер")),
-                                                (("menu_download_round", "msg_download"), "Mornye")), self.part, self.choose)
-        page.addView(bar, Params(-1, -2))
         scroll = jclass("android.widget.ScrollView")(owner.context)
         scroll.setVerticalScrollBarEnabled(False)
         scroll.setOverScrollMode(2)
-        holder = jclass("android.widget.FrameLayout")(owner.context)
-        self.parts = [LinearLayout(owner.context), LinearLayout(owner.context)]
-        for column in self.parts:
-            column.setOrientation(1)
-            column.setPadding(0, 0, 0, _dp(16))
-            holder.addView(column, jclass("android.widget.FrameLayout$LayoutParams")(-1, -2))
-        scroll.addView(holder)
+        self.column = LinearLayout(owner.context)
+        self.column.setOrientation(1)
+        self.column.setPadding(0, 0, 0, _dp(16))
+        scroll.addView(self.column)
         page.addView(scroll, Params(-1, 0, 1.0))
         self.view = page
+        self.marks = (len(self.tints), len(self.backs), len(self.lines))
+        self.build()
 
-        player = self.parts[0]
-        self.nav_row(player, ("msg_photo_settings", "msg_settings"), tr("Вид плеера"), owner.open_look)
-        self.nav_row(player, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
-        self.nav_row(player, ("msg_stats",), tr("Статистика"), owner.open_stats)
-        self.nav_row(player, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
-        self.nav_row(player, ("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini)
-        self.nav_row(player, ("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock)
-        self.section_title(player, tr("Где открывать плеер"))
+    def build(self):
+        column = self.column
+        owner = self.owner
+        self.with_search = owner.mornye_search() is not None
+        self.section_title(column, tr("Внешний вид"))
+        self.nav_row(column, ("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look)
+        self.nav_row(column, ("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover)
+        self.nav_row(column, ("msg_stats",), tr("Визуализатор"), owner.open_vis)
+        self.nav_row(column, ("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas)
+        self.section_title(column, tr("Части плеера"))
+        self.nav_row(column, ("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings)
+        self.nav_row(column, ("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock)
+        self.nav_row(column, ("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini)
+        self.section_title(column, tr("Где открывать плеер"))
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
                                   tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
                                  # the chat search pill is an experiment now: its switch is on the developer screen
                                  ("entry_message", tr("Меню песни в чате"),
                                   tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
-            self.switch_row(player, title, hint, self.plugin.get_setting(key, key != "entry_pill"),
+            self.switch_row(column, title, hint, self.plugin.get_setting(key, True),
                             lambda on, k=key: self.entry_changed(k, on))
-        self.section_title(player, tr("Пресет"))
-        self.nav_row(player, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
-        self.nav_row(player, ("msg_paste", "msg_download"), tr("Вставить пресет из буфера"),
-                     lambda *_: self.guarded(self.paste_preset))
-        self.section_title(player, tr("Обновления"))
-        self.nav_row(player, ("msg_download", "msg_retry"), tr("Проверить обновления"),
-                     lambda *_: self.guarded(self.check_updates))
-        from . import updater
-        self.channel_count = self.nav_row(player, ("msg_channel", "msg_list"), tr("Канал обновлений"),
-                                          lambda *_: self.guarded(self.pick_channel))
-        self.show_channel()
-        self.nav_row(player, ("msg_archive", "msg_list"), tr("Все версии"), lambda *_: self.guarded(owner.open_versions))
-        self.switch_row(player, tr("Проверять при запуске"),
-                        tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
-                        bool(self.plugin.get_setting("update_auto", True)),
-                        lambda on: self.plugin.set_setting("update_auto", bool(on)))
-        self.section_title(player, tr("Для разработчика"))
-        self.switch_row(player, tr("Режим разработчика"),
-                        tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
-                           "и инструменты для отладки."),
-                        devmode.is_on(self.plugin), self.dev_changed)
-        if devmode.is_on(self.plugin):
-            self.nav_row(player, ("msg_bots", "msg_settings"), tr("Инструменты разработчика"),
-                         lambda *_: self.guarded(self.open_dev))
-        self.section_title(player, tr("О плеере"))
-        self.nav_row(player, ("msg_info", "msg_help"), tr("О плеере и авторах"),
-                     lambda *_: self.guarded(owner.open_about_player))
-
-        mornye = self.parts[1]
-        if owner.mornye_search() is not None:
-            self.nav_row(mornye, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
-            self.nav_row(mornye, ("msg_download",), tr("Скачивание"), owner.open_download_settings)
+        self.section_title(column, tr("Модули и сервисы"))
+        self.modules_count = self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
+        if self.with_search:
+            self.nav_row(column, ("msg_download",), tr("Скачивание"), owner.open_download_settings)
+            self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
         else:  # search through the services and downloads are the module mornye_search: its row in the catalog
-            self.nav_row(mornye, ("msg_download",), tr("Поиск и загрузки"),
+            self.nav_row(column, ("msg_download",), tr("Поиск и загрузки"),
                          lambda *_: self.plugin.open_setting_link("module.mornye_search"))
-        self.nav_row(mornye, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
-        self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
-        self.show_part()
+        self.nav_row(column, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
+        self.section_title(column, tr("Пресет"))
+        self.nav_row(column, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
+        self.nav_row(column, ("msg_customize", "msg_download"), tr("Вставить пресет из буфера"),
+                     lambda *_: self.guarded(self.paste_preset))
+        self.section_title(column, tr("О плеере"))
+        self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates)
+        self.nav_row(column, ("msg_info", "msg_help"), tr("О плеере и авторах"),
+                     lambda *_: self.guarded(owner.open_about_player))
+        self.nav_row(column, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about)
+        self.dev_count = self.nav_row(column, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev)
+        self.show_counts()
 
-    # -- updates (sculpt/updater.py)
+    def refresh(self):
+        """Back from a screen: the counts again; the module mornye_search came or went, the list again."""
+        if (self.owner.mornye_search() is not None) != self.with_search:
+            self.release_rows()
+            self.column.removeAllViews()
+            self.build()
+        else:
+            self.show_counts()
 
-    def check_updates(self):
+    def release_rows(self):
+        for view, listener in getattr(self, "switch_listeners", []):
+            view.setOnCheckedChangeListener(None)
+            listener.action = None
+        self.switch_listeners = []
+        tints, backs, lines = self.marks
+        del self.tints[tints:]
+        del self.backs[backs:]
+        del self.lines[lines:]
+
+    def show_counts(self):
         from . import updater
-        updater.check(self.plugin, manual=True)
+        from .common import VERSION
+        host = self.plugin.modules
+        count = len(host.installed()) if host is not None else 0
+        self.count(self.modules_count, str(count) if count else "")
+        self.count(self.updates_count, "%s · %s" % (VERSION, updater.CHANNELS[updater.channel(self.plugin)]))
+        self.count(self.dev_count, tr("Вкл.") if devmode.is_on(self.plugin) else "")
 
-    def show_channel(self):
-        from . import updater
-        count = getattr(self, "channel_count", None)
-        if count is not None:
-            count.setText(updater.CHANNELS[updater.channel(self.plugin)])
-            count.setVisibility(0)
-
-    def pick_channel(self):
-        from . import updater
-        offered = updater.channels_offered(self.plugin)
-        current = updater.channel(self.plugin)
-
-        def apply(picked):
-            self.plugin.set_setting("update_channel", int(picked))
-            self.show_channel()
-            self.notice(tr("Канал обновлений: %s") % updater.CHANNELS[picked])
-            updater.check(self.plugin, manual=True)
-
-        def chosen(which):
-            picked = offered[which]
-            if picked == updater.DEV and current != updater.DEV:
-                self.warn_dev(lambda: self.guarded(apply, picked))
-            else:
-                apply(picked)
-
-        from .sheets import pick
-        pick(self.owner.context, tr("Канал обновлений"),
-             [(updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered], offered.index(current)
-             if current in offered else -1, chosen, owner=self.owner, icons=("msg_download", "msg_retry"),
-             text=tr("Откуда плеер берёт новые версии."))
-
-    DEV_WAIT = 10  # seconds the Dev warning stays before its button works: time to read it
-
-    def warn_dev(self, enable):
-        """Dev builds are untested: a hard warning, and the way on only after it has been there DEV_WAIT seconds."""
-        from .sheets import Sheet
-        sheet = Sheet(self.owner.context, self.owner)
-        sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
-        sheet.title(tr("Dev-сборки: без гарантий"))
-        sheet.text(tr("Прочитай до конца: кнопка заработает через %d секунд.") % self.DEV_WAIT)
-        sheet.plate(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
-                       "Его никто не проверял, даже автор.\n\n"
-                       "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
-                       "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
-                       "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
-                       "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
-                       "или переустановкой вручную.\n\n"
-                       "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
-                       "отчёты об ошибках."))
-        sheet.button(tr("Не включать"), None, kind="primary")
-        sheet.button(tr("Всё равно включить"), enable, kind="danger", wait=self.DEV_WAIT)
-        sheet.show()
-
-    def dev_changed(self, on):
-        self.plugin.set_setting(devmode.DEV_MODE, bool(on))
-        self.show_channel()  # the Dev channel is offered only in developer mode
-        self.notice(tr("Режим разработчика включён") if on else tr("Режим разработчика выключен"))
-        if on:
-            self.owner.open_dev()
-
-    def open_dev(self):
-        # the row stays until the root is built again, so it checks the switch itself
-        if not devmode.is_on(self.plugin):
-            self.notice(tr("Сначала включите режим разработчика."))
+    @staticmethod
+    def count(view, text):
+        if view is None:
             return
-        self.owner.open_dev()
+        view.setText(text)
+        view.setVisibility(0 if text else 8)
 
     def section_title(self, container, text):
         look = self.look
@@ -331,21 +276,6 @@ class SettingsRoot(Screen):
             self.line_under(row, _dp(20))
         container.addView(row, Params(-1, -2))
 
-    def choose(self, index):
-        if index == self.part:
-            return
-        self.part = index
-        self.plugin.set_setting("settings_tab", index)
-        self.paint_parts(index)
-        self.show_part()
-
-    def show_part(self):
-        for index, column in enumerate(self.parts):
-            column.setVisibility(0 if index == self.part else 8)
-
-    def colors_changed(self):
-        self.paint_parts(self.part)
-
     def dispose(self):
         switch = getattr(self, "switch_listener", None)
         if switch is not None:
@@ -359,11 +289,102 @@ class SettingsRoot(Screen):
         super().dispose()
 
 
-class LookScreen(ExtScreen):
-    """The player's look: the visualizer, the cover, the progress line. Each change shows in the player at once."""
+class UpdatesScreen(ExtScreen):
+    """Updates (sculpt/updater.py): check now, the channel, every version, the check on start."""
+
+    LINK = "updates"
 
     def __init__(self, owner):
-        super().__init__(owner, tr("Вид плеера"))
+        super().__init__(owner, tr("Обновления"))
+        self.plugin = owner.plugin
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from . import updater
+        from .common import VERSION
+        self.clear_body()
+        self.note(self.body, tr("Установлена версия %s.") % VERSION, top=4)
+        self.item_row(self.body, tr("Проверить обновления"), None, lambda: self.guarded(self.check_updates),
+                      icons=("msg_retry", "msg_download"))
+        self.item_row(self.body, tr("Канал обновлений"), updater.CHANNELS[updater.channel(self.plugin)],
+                      lambda: self.guarded(self.pick_channel), icons=("msg_channel", "msg_list"))
+        self.item_row(self.body, tr("Все версии"), tr("Список выпусков: поставить любую, в том числе старую."),
+                      lambda: self.guarded(self.owner.open_versions), icons=("msg_archive", "msg_list"))
+        title = tr("Проверять при запуске")
+        switch = self.switch(bool(self.plugin.get_setting("update_auto", True)),
+                             lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
+        self.item_row(self.body, title, tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
+                      trailing=switch)
+
+    def notice(self, text):
+        self.say(text, "info")
+
+    def show_channel(self):
+        self.show()
+
+    def check_updates(self):
+        from . import updater
+        updater.check(self.plugin, manual=True)
+
+    def pick_channel(self):
+        from . import updater
+        offered = updater.channels_offered(self.plugin)
+        current = updater.channel(self.plugin)
+
+        def apply(picked):
+            self.plugin.set_setting("update_channel", int(picked))
+            self.show_channel()
+            self.notice(tr("Канал обновлений: %s") % updater.CHANNELS[picked])
+            updater.check(self.plugin, manual=True)
+
+        def chosen(which):
+            picked = offered[which]
+            if picked == updater.DEV and current != updater.DEV:
+                self.warn_dev(lambda: self.guarded(apply, picked))
+            else:
+                apply(picked)
+
+        from .sheets import pick
+        pick(self.owner.context, tr("Канал обновлений"),
+             [(updater.CHANNELS[c], updater.CHANNEL_HINTS[c]) for c in offered], offered.index(current)
+             if current in offered else -1, chosen, owner=self.owner, icons=("msg_download", "msg_retry"),
+             text=tr("Откуда плеер берёт новые версии."))
+
+    DEV_WAIT = 10  # seconds the Dev warning stays before its button works: time to read it
+
+    def warn_dev(self, enable):
+        """Dev builds are untested: a hard warning, and the way on only after it has been there DEV_WAIT seconds."""
+        from .sheets import Sheet
+        sheet = Sheet(self.owner.context, self.owner)
+        sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
+        sheet.title(tr("Dev-сборки: без гарантий"))
+        sheet.text(tr("Прочитай до конца: кнопка заработает через %d секунд.") % self.DEV_WAIT)
+        sheet.plate(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
+                       "Его никто не проверял, даже автор.\n\n"
+                       "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
+                       "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
+                       "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
+                       "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
+                       "или переустановкой вручную.\n\n"
+                       "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
+                       "отчёты об ошибках."))
+        sheet.button(tr("Не включать"), None, kind="primary")
+        sheet.button(tr("Всё равно включить"), enable, kind="danger", wait=self.DEV_WAIT)
+        sheet.show()
+
+
+class LookScreen(ExtScreen):
+    """The player's design and background; the base of the other look screens (cover, visualizer, Canvas) and of the
+    lyrics, mini player and tabs screens. Each change shows in the player at once."""
+
+    TITLE = "Дизайн и фон"
+    # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "flat_seek")
+
+    def __init__(self, owner):
+        super().__init__(owner, tr(self.TITLE))
         self.plugin = owner.plugin
         self.options = None
         self.page()
@@ -431,7 +452,7 @@ class LookScreen(ExtScreen):
                 supported = False
         if not supported:
             return
-        self.section(self.body, "Canvas")
+        self.section(self.body, tr("Источники"))
         for source in CANVAS_SOURCES:
             try:
                 repository = jclass(motion + source["repository"])
@@ -488,79 +509,34 @@ class LookScreen(ExtScreen):
         self.show()
 
     def show(self):
-        from .kit import slider_row
-        from .common import RADIUS_VALUES, VIS_BARS, VIS_HEIGHT_DP
-        from .kit import release_sliders
+        from .kit import slider_row, release_sliders
+        from .styles import BACKDROP_LABELS, DESIGN_CHOICES, DESIGN_SCULPT, design_of
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
-        from .styles import BACKDROP_LABELS, DESIGN_CHOICES, DESIGN_SCULPT, design_of
-        self.section(self.body, tr("Дизайн плеера"))
         self.choice("player_design", tr("Дизайн"), [tr(label) for _, label in DESIGN_CHOICES], DESIGN_SCULPT,
                     values=[value for value, _ in DESIGN_CHOICES], current=design_of(self.plugin))
+        self.note(self.body, tr("Дизайн меняет и экраны вкладок: заголовки, строки и обложки, чипы, кнопки, пустые экраны, очередь, "
+                                "подписи и отметку на нижней панели. Вкладка перестраивается, когда её открываешь снова."))
+        self.section(self.body, tr("Фон"))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
         slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
                    lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)))
-        self.note(self.body, tr("Дизайн меняет и экраны вкладок: заголовки, строки и обложки, чипы, кнопки, пустые экраны, очередь, "
-                                "подписи и отметку на нижней панели. Вкладка перестраивается, когда её открываешь снова."))
         self.note(self.body, tr("Стекло (матовое, жидкое и ColorOS) лежит под нижней панелью вкладок, а размытая обложка — "
                      "на фоне всего плеера. Жидкое стекло преломляет фон по краям на Android 13 и новее, "
                      "на старых телефонах оно рисуется как обычное стекло."))
-        self.section(self.body, tr("Визуализатор"))
-        self.toggle("vis_top", tr("Над обложкой"), tr("Столбики растут вверх от края обложки."))
-        self.toggle("vis_bottom", tr("Под обложкой"), tr("Столбики растут вниз от края обложки."))
-        self.toggle("vis_over_canvas", tr("Поверх Spotify Canvas"), tr("Столбики видны и когда за обложкой играет видео."))
-        self.choice("vis_style", tr("Форма столбиков"), VIS_STYLES, 0)
-        height = get("vis_height_dp", None) or VIS_HEIGHT_DP[min(2, max(0, int(get("vis_height", 1))))]
-        slider_row(self, self.body, tr("Высота"), 24, 120, 8, float(height), lambda v: "%d dp" % v,
-                   lambda v: self.save("vis_height_dp", int(v)))
-        bars = get("vis_bars", None) or VIS_BARS[min(2, max(0, int(get("vis_density", 1))))]
-        slider_row(self, self.body, tr("Количество столбиков"), 16, 96, 8, float(bars), lambda v: "%d" % v,
-                   lambda v: self.save("vis_bars", int(v)))
-        self.choice("vis_color_mode", tr("Цвет"), VIS_COLORS, 0)
-        self.section(self.body, tr("Обложка"))
-        radius = get("cover_radius_dp", None)
-        if radius is None:
-            radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
-        slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
-                   lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
-        if design_of(self.plugin) != DESIGN_SCULPT:
-            self.note(self.body, tr("В этом дизайне углы обложки свои: ползунок действует в дизайнах Sculpt."))
-        self.choice("canvas_place", tr("Spotify Canvas"), [tr("На весь экран"), tr("В обложке")], 0)
-        old = 2 if get("canvas_blur_always", False) else 0
-        if get("canvas_blur_mode", None) is None and old:
-            self.plugin.set_setting("canvas_blur_mode", old)
-        self.choice("canvas_blur_mode", tr("Размытие видео Canvas"),
-                    [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
-        self.note(self.body, tr("«Только за обложкой»: видео размыто там, где сквозь него видна обложка, а вокруг остаётся чётким. "
-                                "«Везде»: размыт весь экран за плеером."))
-        self.toggle("canvas_pause", tr("Пауза видео Canvas"),
-                    tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
-        slider_row(self, self.body, tr("Обложка над Spotify Canvas"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
-                   lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
-        self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
-                    tr("Картинка из видео с однотонными полосами по краям показывается без них: только квадрат обложки."))
-        self.toggle("cover_online", tr("Искать обложки в интернете"),
-                    tr("Песне с телефона без своей картинки обложка находится в iTunes или Deezer. Туда уходят только название и исполнитель."))
-        self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerCoverColors", "setPlayerCoverColors", tr("Цвета обложки в плеере"),
                     tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged")
-        self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки в мини-плеере"),
-                    tr("Мини-плеер в чатах окрашивается в цвета обложки."), "onCoverColorsChanged")
-        self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),
-                    tr("Анимированные обложки там, где они есть."), "onMotionCoversChanged")
-        self.section(self.body, tr("Фон"))
-        self.toggle("glow_under_tabs", tr("Живое свечение под вкладками"),
-                    tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
-                    "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.native("getPlayerRhythmBackground", "setPlayerRhythmBackground", tr("Фон в такт музыке"),
                     tr("Свечение за обложкой двигается под музыку."), "onRhythmBackgroundChanged")
         self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."), "onRhythmBackgroundChanged")
+        self.toggle("glow_under_tabs", tr("Живое свечение под вкладками"),
+                    tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
+                    "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.section(self.body, tr("Прогресс"))
         self.toggle("flat_seek", tr("Ровная линия"), tr("Выключено: волна, как в обычном плеере exteraGram."))
         if design_of(self.plugin) != DESIGN_SCULPT:
             self.note(self.body, tr("Material 3 Expressive всегда рисует волну, Mornye — ровную линию."))
-        self.spotify()
 
     def toggle(self, key, title, hint):
         switch = self.switch(self.plugin.get_setting(key, True), lambda on: self.save(key, on), title)
@@ -616,6 +592,95 @@ class LookScreen(ExtScreen):
                 player.apply_cover_alpha()  # the cover takes it at once
             except Exception as e:
                 self.plugin.report("applyTransitions", e)
+
+
+class CoverScreen(LookScreen):
+    """The cover: its corners, what a tap on it does, the quality pill, where pictures come from."""
+
+    TITLE = "Обложка"
+    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars")
+
+    def show(self):
+        from .kit import slider_row, release_sliders
+        from .common import RADIUS_VALUES
+        from .styles import DESIGN_SCULPT, design_of
+        from .player_taps import COVER_ACTIONS, COVER_DEFAULT
+        release_sliders(self)
+        self.clear_body()
+        get = self.plugin.get_setting
+        radius = get("cover_radius_dp", None)
+        if radius is None:
+            radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
+        slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
+                   lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
+        if design_of(self.plugin) != DESIGN_SCULPT:
+            self.note(self.body, tr("В этом дизайне углы обложки свои: ползунок действует в дизайнах Sculpt."))
+        self.choice("cover_tap", tr("Нажатие на обложку"), list(COVER_ACTIONS), COVER_DEFAULT)
+        self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
+        self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),
+                    tr("Анимированные обложки там, где они есть."), "onMotionCoversChanged")
+        self.toggle("cover_online", tr("Искать обложки в интернете"),
+                    tr("Песне с телефона без своей картинки обложка находится в iTunes или Deezer. Туда уходят только название и исполнитель."))
+        self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
+                    tr("Картинка из видео с однотонными полосами по краям показывается без них: только квадрат обложки."))
+
+
+class VisScreen(LookScreen):
+    """The bars around the cover: where they grow, their shape, size and color."""
+
+    TITLE = "Визуализатор"
+    KEYS = ("vis_top", "vis_bottom", "vis_style", "vis_color_mode")
+
+    def show(self):
+        from .kit import slider_row, release_sliders
+        from .common import VIS_BARS, VIS_HEIGHT_DP
+        release_sliders(self)
+        self.clear_body()
+        get = self.plugin.get_setting
+        self.toggle("vis_top", tr("Над обложкой"), tr("Столбики растут вверх от края обложки."))
+        self.toggle("vis_bottom", tr("Под обложкой"), tr("Столбики растут вниз от края обложки."))
+        self.choice("vis_style", tr("Форма столбиков"), VIS_STYLES, 0)
+        height = get("vis_height_dp", None) or VIS_HEIGHT_DP[min(2, max(0, int(get("vis_height", 1))))]
+        slider_row(self, self.body, tr("Высота"), 24, 120, 8, float(height), lambda v: "%d dp" % v,
+                   lambda v: self.save("vis_height_dp", int(v)))
+        bars = get("vis_bars", None) or VIS_BARS[min(2, max(0, int(get("vis_density", 1))))]
+        slider_row(self, self.body, tr("Количество столбиков"), 16, 96, 8, float(bars), lambda v: "%d" % v,
+                   lambda v: self.save("vis_bars", int(v)))
+        self.choice("vis_color_mode", tr("Цвет"), VIS_COLORS, 0)
+        self.note(self.body, tr("Где столбики стоят при открытом тексте — в настройках текста песни, у мини-плеера — "
+                                "в настройках мини-плеера."))
+
+
+class CanvasScreen(LookScreen):
+    """Canvas: the short video instead of the cover, where it goes, its blur, and the services it comes from."""
+
+    TITLE = "Видео Canvas"
+    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "vis_over_canvas")
+
+    def show(self):
+        from .kit import slider_row, release_sliders
+        release_sliders(self)
+        self.clear_body()
+        get = self.plugin.get_setting
+        self.note(self.body, tr("Canvas — короткое видео из Spotify или Яндекс Музыки, которое играет вместо обложки. "
+                                "Источники и вход в них — внизу."), top=4)
+        self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
+        old = 2 if get("canvas_blur_always", False) else 0
+        if get("canvas_blur_mode", None) is None and old:
+            self.plugin.set_setting("canvas_blur_mode", old)
+        self.choice("canvas_blur_mode", tr("Размытие видео"),
+                    [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
+        self.note(self.body, tr("«Только за обложкой»: видео размыто там, где сквозь него видна обложка, а вокруг остаётся чётким. "
+                                "«Везде»: размыт весь экран за плеером."))
+        self.toggle("canvas_pause", tr("Пауза видео"),
+                    tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
+        slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
+                   lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
+        self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))
+        self.spotify()
+
+
+LOOK_SCREENS = (LookScreen, CoverScreen, VisScreen, CanvasScreen)
 
 
 class LyricsScreen(LookScreen):
@@ -749,6 +814,9 @@ class MiniScreen(LookScreen):
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
             self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_COVER)
+        self.section(self.body, tr("В чатах Telegram"))
+        self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки в мини-плеере"),
+                    tr("Полоска с песней над чатами окрашивается в цвета обложки."), "onCoverColorsChanged")
 
     def mini_changed(self, on):
         self.plugin.set_setting("mini_player", bool(on))
@@ -884,6 +952,18 @@ class SettingsView(MornyeView):
     def open_look(self):
         self.push(LookScreen(self))
 
+    def open_cover(self):
+        self.push(CoverScreen(self))
+
+    def open_vis(self):
+        self.push(VisScreen(self))
+
+    def open_canvas(self):
+        self.push(CanvasScreen(self))
+
+    def open_updates(self):
+        self.push(UpdatesScreen(self))
+
     def open_lyrics_settings(self):
         self.push(LyricsScreen(self))
 
@@ -910,8 +990,16 @@ class SettingsView(MornyeView):
             if key and top is not None and hasattr(top, "point_at"):
                 top.point_at(key)
             return
-        opener = {"look": self.open_look, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
-                  "dock": self.open_dock, "about": self.open_about_player}.get(screen)
+        if screen == "look":  # the old look screen is four now: the one that has the setting
+            kind = next((kind for kind in LOOK_SCREENS if key in kind.KEYS), LookScreen)
+            self.to_root()
+            self.push(kind(self))
+            top = self.stack[-1]
+            if key:
+                run_on_ui_thread(lambda: top.highlight(key), 380)
+            return
+        opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock,
+                  "about": self.open_about_player, "updates": self.open_updates}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return
