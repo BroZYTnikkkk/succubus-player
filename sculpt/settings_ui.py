@@ -381,7 +381,7 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "time_left")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "time_left", "seek_beat", "play_beat")
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -542,6 +542,11 @@ class LookScreen(ExtScreen):
                     default=False)
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
                                 "ровная линия."))
+        self.section(self.body, tr("В такт музыке"))
+        self.toggle("seek_beat", tr("Полоска в такт"),
+                    tr("«Пульс» и «Комета» вздрагивают на ударах. Выключено — спокойная полоска."))
+        self.toggle("play_beat", tr("Кнопка плея в такт"),
+                    tr("Ореол вокруг кнопки плея в Succubus дышит под музыку. Выключено — ровный ореол."))
 
     def toggle(self, key, title, hint, default=True):
         switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)

@@ -505,8 +505,16 @@ class SculptPlayerPlugin(BasePlugin):
     def on_plugin_unload(self):
         pill_on = getattr(self, "pill_on", False)
         self.pill_on = False
+        player = self.player
 
         def take_out():
+            # an update reloads the plugin: the open player closes with the old code, so the new one does not
+            # start over views the old one left in its sheet
+            if player is not None:
+                try:
+                    player.sheet.dismiss()
+                except Exception as e:
+                    _log("close player on unload: %s" % e)
             # the tab and the pill are views in Telegram's own screens: changed only on the UI thread (common.on_ui)
             try:
                 bottom_tab.unload()

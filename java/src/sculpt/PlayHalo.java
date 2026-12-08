@@ -9,14 +9,13 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
-import android.os.SystemClock;
 import android.view.View;
 
 import java.lang.reflect.Method;
 
 /**
- * A soft halo in the accent around the round play button of the Succubus design, breathing with the music's low
- * end (RhythmTap, as SeekLine reads it). It is the transport view's background, so it lies under the buttons; the
+ * A soft halo in the accent around the round play button of the Succubus design, breathing with the music's hits
+ * (sculpt.Beat). It is the transport view's background, so it lies under the buttons; the
  * player's layout does not clip its children, so it may reach past the view's own height. It asks for frames only
  * while the music plays and the halo still moves: no call from Python per frame.
  */
@@ -27,8 +26,11 @@ public final class PlayHalo {
     private PlayHalo() {
     }
 
-    /** Puts the halo under view's buttons in color, or takes it away with color 0. */
-    public static void attach(View view, int color) {
+    /**
+     * Puts the halo under view's buttons in color, or takes it away with color 0. beat: it breathes with the music;
+     * off, it stays at its resting size.
+     */
+    public static void attach(View view, int color, boolean beat) {
         if (view == null) {
             return;
         }
@@ -44,6 +46,7 @@ public final class PlayHalo {
             return;  // something else lives there: leave it
         }
         Halo halo = current instanceof Halo ? (Halo) current : new Halo(view);
+        halo.beat = beat;
         if (halo.color != color) {
             halo.color = color;
             halo.shader = null;
@@ -78,9 +81,9 @@ public final class PlayHalo {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Matrix matrix = new Matrix();
         int color;
+        boolean beat = true;
         RadialGradient shader;
         float level;
-        long lastFrame;
 
         Halo(View view) {
             this.view = view;
@@ -93,22 +96,8 @@ public final class PlayHalo {
             if (h <= 0 || color == 0) {
                 return;
             }
-            long now = SystemClock.uptimeMillis();
-            float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
-            lastFrame = now;
             boolean playing = !paused();
-            float beat = 0f;
-            if (playing) {
-                float[] bands = SeekLine.bands();
-                if (bands != null && bands.length > 0) {
-                    int n = Math.max(1, bands.length / 4);
-                    for (int i = 0; i < n; i++) {
-                        beat += bands[i];
-                    }
-                    beat = Math.max(0f, Math.min(1f, beat / n));
-                }
-            }
-            level += (beat - level) * Math.min(1f, dt * (beat > level ? 16f : 4f));
+            level = beat ? Beat.hit() : 0f;
             if (shader == null) {
                 shader = new RadialGradient(0f, 0f, 1f,
                         new int[]{SeekLine.alpha(color, 0.5f), SeekLine.alpha(color, 0.5f), SeekLine.alpha(color, 0.16f),
@@ -118,7 +107,7 @@ public final class PlayHalo {
             float cx = view.getWidth() / 2f;
             float cy = h / 2f;
             // at rest the halo reaches some 14 dp past a 64 dp button; the beat breathes it out by a third more
-            float reach = h / 2f / INNER * (1f + 0.3f * level);
+            float reach = h / 2f / INNER * (1f + 0.35f * level);
             matrix.reset();
             matrix.setScale(reach, reach);
             matrix.postTranslate(cx, cy);
@@ -126,10 +115,8 @@ public final class PlayHalo {
             paint.setShader(shader);
             paint.setAlpha(Math.round(255 * (0.75f + 0.25f * level)));
             canvas.drawCircle(cx, cy, reach, paint);
-            if (playing && view.isShown() && (beat > 0.001f || level > 0.01f)) {
+            if (beat && view.isShown() && (playing || Beat.moving())) {
                 view.postInvalidateOnAnimation();
-            } else {
-                lastFrame = 0;
             }
         }
 

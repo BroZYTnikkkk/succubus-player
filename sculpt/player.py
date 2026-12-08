@@ -1048,6 +1048,9 @@ class Player:
         if chosen == SEEK_BY_DESIGN:
             chosen = self.style.seek
         drawn = False
+        beats = sculpt_method("sculpt.SeekLine", "beats")
+        if beats is not None:
+            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True))))
         attach = sculpt_method("sculpt.SeekLine", "attach")
         if attach is not None:
             try:
@@ -1206,7 +1209,8 @@ class Player:
         halo = sculpt_method("sculpt.PlayHalo", "attach")
         if halo is not None:
             try:
-                halo.invoke(None, self.controlsView, JInteger(int(self.style.halo_color(colors))))
+                halo.invoke(None, self.controlsView, JInteger(int(self.style.halo_color(colors))),
+                            JBoolean(bool(self.plugin.get_setting("play_beat", True))))
             except Exception as e:
                 self.plugin.report("play halo", e)
         try:

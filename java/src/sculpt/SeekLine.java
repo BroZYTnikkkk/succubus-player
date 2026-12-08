@@ -8,6 +8,7 @@ import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
@@ -39,25 +40,28 @@ public final class SeekLine {
     public static final int COVER = 7;
     public static final int TIME = 8;
     public static final int BARS = 9;
-    private static final int LAST = BARS;
+    public static final int ONE_UI = 10;
+    private static final int LAST = ONE_UI;
 
     private static final String BAR = "com.exteragram.messenger.player.ui.WavySeekBar";
     private static final float CENTER_FROM_BOTTOM = 16f;  // WavySeekBar.LINE_CENTER_FROM_BOTTOM_DP
     private static final float EDGE = 2f;  // WavySeekBar.EDGE_DP
 
     private static Field progressField, dragField, dragProgressField, bufferField, playingField, loadingField,
-            collapseField, waveField, trackField, bufferColorField, textColorField;
+            collapseField, waveField, trackField, bufferColorField, textColorField, speedField;
     private static boolean fieldsBroken;
 
     private static Method controllerInstance, playingMessage, durationMethod, audioInfo, coverMethod;
     private static boolean mediaBroken;
 
-    // RhythmTap's band levels, as MiniViz reads them
-    private static Method currentTap;
-    private static Field analyzerField, bandField;
-    private static boolean bandsBroken;
+    private static boolean beats = true;  // the pulse and the comet swell with the music (Beat)
 
     private SeekLine() {
+    }
+
+    /** Whether the pulse and the comet styles follow the music's hits; off, they rest at their quiet size. */
+    public static void beats(boolean on) {
+        beats = on;
     }
 
     /**
@@ -112,6 +116,7 @@ public final class SeekLine {
             trackField = field(bar, "trackColor");
             bufferColorField = field(bar, "bufferColor");
             textColorField = field(bar, "bubbleTextColor");
+            speedField = field(bar, "playbackSpeed");
             return true;
         } catch (Throwable error) {
             fieldsBroken = true;
@@ -181,38 +186,6 @@ public final class SeekLine {
         }
     }
 
-    /** RhythmTap's band levels (0..1, low to high), or null when silent, paused or unknown. */
-    static float[] bands() {
-        if (bandsBroken) {
-            return null;
-        }
-        try {
-            if (currentTap == null) {
-                ClassLoader loader = SeekLine.class.getClassLoader();
-                Class<?> tap = Class.forName("com.exteragram.messenger.player.rhythm.RhythmTap", false, loader);
-                currentTap = tap.getMethod("getCurrent");
-                analyzerField = tap.getDeclaredField("analyzer");
-                analyzerField.setAccessible(true);
-            }
-            Object tap = currentTap.invoke(null);
-            if (tap == null) {
-                return null;
-            }
-            Object analyzer = analyzerField.get(tap);
-            if (analyzer == null) {
-                return null;
-            }
-            if (bandField == null) {
-                bandField = analyzer.getClass().getDeclaredField("bandLevel");
-                bandField.setAccessible(true);
-            }
-            return (float[]) bandField.get(analyzer);
-        } catch (Throwable error) {
-            bandsBroken = true;
-            return null;
-        }
-    }
-
     static String clock(double seconds) {
         int s = Math.max(0, (int) seconds);
         int h = s / 3600;
@@ -236,10 +209,14 @@ public final class SeekLine {
         final Matrix matrix = new Matrix();
         int style;
         long lastFrame;
-        float level;  // the beat, eased
+        float shown = -1f;  // the progress drawn, gliding (glide)
+        float[] grown = new float[0];  // BARS: each bar's drawn height, easing to its heard one
+        float level;  // Beat.hit() of this frame
         float grab;  // 0..1, how much the handle is held
         float turn;  // the cover thumb's angle, degrees
-        float[] heights = new float[0];  // BARS: each bar's eased level
+        final Path path = new Path();
+        float swing;  // ONE_UI: the wave's height now, eased in and out with the playback
+        float phase;  // ONE_UI: the wave's travel, radians
         Bitmap shaderBitmap;
         BitmapShader coverShader;
         int gradientColor;
@@ -291,6 +268,7 @@ public final class SeekLine {
             float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
             lastFrame = now;
             grab += ((dragging ? 1f : 0f) - grab) * Math.min(1f, dt * 14f);
+            progress = glide(progress, dragging, playing, dt);
 
             float cy = height - CENTER_FROM_BOTTOM * dp;
             float x0 = EDGE * dp;
@@ -306,30 +284,42 @@ public final class SeekLine {
                 drawLoading(canvas, x0, x1, cy, track, wave, now);
                 moving = true;
             } else {
-                float beat = playing ? beat() : 0f;
-                level += (beat - level) * Math.min(1f, dt * (beat > level ? 18f : 5f));
+                level = beats ? Beat.hit() : 0f;
                 moving |= drawStyle(canvas, x0, x1, cy, hx, bx, wave, track, bufferColor, onWave, playing, dt, progress);
             }
             canvas.restoreToCount(save);
-            if (moving && bar.isShown()) {
+            moving |= playing;  // the head glides between the client's progress updates
+            if (moving && bar.isShown() && bar.getAlpha() > 0f) {
                 bar.postInvalidateOnAnimation();
             } else if (!moving) {
                 lastFrame = 0;
             }
         }
 
-        /** How loud the low end is now, 0..1. */
-        float beat() {
-            float[] b = bands();
-            if (b == null || b.length == 0) {
-                return 0f;
+        /**
+         * The client moves the progress in steps (its timer, not every frame): between them the head goes on at
+         * the song's own pace and leans gently toward the reported place, so it glides instead of hopping. A seek,
+         * a drag or a jump bigger than a moment's worth puts it right there.
+         */
+        float glide(float reported, boolean dragging, boolean playing, float dt) {
+            double length = duration();
+            if (dragging || shown < 0f || length <= 0 || Math.abs(reported - shown) > Math.max(0.01f, 1.5f / (float) length)) {
+                shown = reported;
+                return shown;
             }
-            int n = Math.max(1, b.length / 4);
-            float sum = 0f;
-            for (int i = 0; i < n; i++) {
-                sum += b[i];
+            if (playing) {
+                float speed = 1f;
+                try {
+                    speed = Math.max(0.25f, Math.min(4f, speedField.getFloat(bar)));
+                } catch (Throwable ignored) {
+                }
+                shown += (float) (dt * speed / length);
+                shown += (reported - shown) * Math.min(1f, dt * 2.5f);
+            } else {
+                shown += (reported - shown) * Math.min(1f, dt * 12f);
             }
-            return Math.max(0f, Math.min(1f, sum / n));
+            shown = Math.max(0f, Math.min(1f, shown));
+            return shown;
         }
 
         void line(Canvas canvas, float from, float to, float cy, float thick, int color) {
@@ -412,9 +402,10 @@ public final class SeekLine {
                     return false;
                 }
                 case PULSE: {
-                    rest(canvas, hx, bx, x1, cy, 2.5f * d, track, buffer);
-                    line(canvas, x0, hx, cy, (3f + 5f * level) * d, wave);
-                    dot(canvas, hx, cy, (5f + 4f * level + 2.5f * grab) * d, wave);
+                    // a bold line with a big head, the hits swelling both a little more
+                    rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
+                    line(canvas, x0, hx, cy, (6f + 2.5f * level) * d, wave);
+                    dot(canvas, hx, cy, (7.5f + 3f * level + 2f * grab) * d, wave);
                     return playing || level > 0.01f;
                 }
                 case COMET: {
@@ -499,42 +490,112 @@ public final class SeekLine {
                     return false;
                 }
                 case BARS: {
+                    // as a voice message in Telegram: the whole song's loudness as rounded bars (Waveform, read
+                    // from its file), the played ones in the line's color, the rest in the track's; dots while the
+                    // file is read, then the bars grow out of them
                     float step = 4.5f * d;
                     int count = Math.max(4, (int) ((x1 - x0) / step));
                     float gap = (x1 - x0) / count;
-                    if (heights.length != count + 1) {
-                        heights = new float[count + 1];
+                    float[] wave2 = null;
+                    try {
+                        wave2 = Waveform.of(playingMessage(controller()), bar);
+                    } catch (Throwable ignored) {
                     }
-                    float[] b = playing ? bands() : null;
-                    boolean alive = false;
+                    if (grown.length != count) {
+                        grown = new float[count];
+                    }
+                    boolean growing = false;
+                    paint.setShader(null);
+                    paint.setStrokeWidth(2.6f * d);
+                    for (int i = 0; i < count; i++) {
+                        float target = 0f;
+                        if (wave2 != null) {
+                            int from = i * wave2.length / count;
+                            int to = Math.max(from + 1, (i + 1) * wave2.length / count);
+                            for (int k = from; k < to && k < wave2.length; k++) {
+                                target = Math.max(target, wave2[k]);
+                            }
+                            target = 0.1f + 0.9f * target;
+                        }
+                        grown[i] += (target - grown[i]) * Math.min(1f, dt * 8f);
+                        growing |= Math.abs(target - grown[i]) > 0.005f;
+                    }
+                    // the bars twice: in the track's colors, then in the line's own clipped at the head, so a bar
+                    // fills bit by bit as the head passes over it
+                    drawBars(canvas, x0, gap, count, cy, bx, false, wave, track, buffer);
+                    int clip = canvas.save();
+                    canvas.clipRect(0f, 0f, hx, bar.getHeight());
+                    drawBars(canvas, x0, gap, count, cy, bx, true, wave, track, buffer);
+                    canvas.restoreToCount(clip);
+                    if (grab > 0.01f) {  // held: a thin thumb shows where the song will go on from
+                        float w = 2.5f * d;
+                        float h = 24f * d * grab;
+                        paint.setStyle(Paint.Style.FILL);
+                        paint.setColor(wave);
+                        rect.set(hx - w / 2f, cy - h / 2f, hx + w / 2f, cy + h / 2f);
+                        canvas.drawRoundRect(rect, w / 2f, w / 2f, paint);
+                    }
+                    return growing;
+                }
+                case ONE_UI: {
+                    // Samsung's newer media line: a tall, slow wave over the played part that runs into a round
+                    // thumb, calming to a straight line when paused or held; the rest is a plain track
+                    rest(canvas, hx, bx, x1, cy, 3.5f * d, track, buffer);
+                    float target = playing ? (1f - grab) * 3.6f * d : 0f;
+                    swing += (target - swing) * Math.min(1f, dt * 6f);
+                    float length = 30f * d;
+                    if (playing) {
+                        phase -= dt * 2f * (float) Math.PI / 1.2f;  // one wavelength in 1.2 s, toward the thumb
+                        if (phase < -2000f) {
+                            phase += 2f * (float) Math.PI * 300f;
+                        }
+                    }
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(2.2f * d);
-                    for (int i = 0; i <= count; i++) {
-                        float target = 0f;
-                        if (b != null && b.length > 0) {
-                            // the line is the spectrum laid out from low to high, mirrored around the middle
-                            float at = Math.abs(i / (float) count * 2f - 1f);
-                            target = b[Math.min(b.length - 1, (int) ((1f - at) * (b.length - 1)))];
-                        }
-                        float eased = heights[i] + (target - heights[i]) * Math.min(1f, dt * (target > heights[i] ? 20f : 6f));
-                        heights[i] = eased;
-                        alive |= eased > 0.01f;
-                        float x = x0 + i * gap;
-                        float half = (1.4f + 9f * Math.max(0f, Math.min(1f, eased))) * d;
-                        paint.setColor(x <= hx ? wave : x <= bx ? buffer : track);
-                        canvas.drawLine(x, cy - half, x, cy + half, paint);
-                    }
-                    float w = (3f + grab) * d;
-                    float h = (22f + 2f * grab) * d;
-                    paint.setStyle(Paint.Style.FILL);
+                    paint.setStrokeWidth(3.5f * d);
+                    paint.setStrokeJoin(Paint.Join.ROUND);
                     paint.setColor(wave);
-                    rect.set(hx - w / 2f, cy - h / 2f, hx + w / 2f, cy + h / 2f);
-                    canvas.drawRoundRect(rect, w / 2f, w / 2f, paint);
-                    return playing || alive;
+                    float start = x0 + 1.75f * d;
+                    if (hx > start + 1f) {
+                        if (swing < 0.25f) {
+                            canvas.drawLine(start, cy, hx, cy, paint);
+                        } else {
+                            float k = 2f * (float) Math.PI / length;
+                            float taper = 14f * d;  // the wave grows out of the start and settles into the thumb
+                            path.rewind();
+                            path.moveTo(start, cy);
+                            for (float x = start + 1.5f * d; x < hx; x += 1.5f * d) {
+                                float edge = Math.min(1f, Math.min((x - start) / taper, (hx - x) / taper));
+                                path.lineTo(x, cy + swing * edge * (float) Math.sin(x * k + phase));
+                            }
+                            path.lineTo(hx, cy);
+                            canvas.drawPath(path, paint);
+                        }
+                    }
+                    dot(canvas, hx, cy, (8f + 2f * grab) * d, alpha(wave, 0.25f));  // a soft rim
+                    dot(canvas, hx, cy, (6.5f + 2f * grab) * d, wave);
+                    return playing || swing > 0.05f;
                 }
                 default:
                     return false;
+            }
+        }
+
+        /** The bars at their grown heights: played, all in the line's color; else the buffer's up to bx, the track's after. */
+        void drawBars(Canvas canvas, float x0, float gap, int count, float cy, float bx, boolean played, int wave,
+                      int track, int buffer) {
+            float d = dp;
+            for (int i = 0; i < count; i++) {
+                float x = x0 + (i + 0.5f) * gap;
+                paint.setColor(played ? wave : x <= bx ? buffer : track);
+                if (grown[i] < 0.02f) {
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawCircle(x, cy, 1.3f * d, paint);
+                } else {
+                    float half = (1.3f + 8.7f * grown[i]) * d;
+                    paint.setStyle(Paint.Style.STROKE);
+                    canvas.drawLine(x, cy - half, x, cy + half, paint);
+                }
             }
         }
 
