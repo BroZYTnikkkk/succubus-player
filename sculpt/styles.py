@@ -133,7 +133,7 @@ class ClassicStyle:
     def edge_fade(self):
         """The lyrics' soft ends (lyrics_edges), or the hard cut back."""
         p = self.p
-        method = sculpt_method("sculpt.EdgeFade", "apply")
+        method = sculpt_method("sculpt.EdgeFade", "lines")  # the lines fade, the buttons over them stay sharp
         if method is None:
             return
         top, bottom = self.lyrics_edges or (0.0, 0.0)
@@ -738,7 +738,7 @@ class SuccubusStyle(MornyeStyle):
     lyrics_shift = ALBUM_H + DROP  # and the title and the author into the album's line, as far again
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
-    lyrics_edges = (28.0, 56.0)
+    lyrics_edges = (44.0, 56.0)  # the top one as tall as the lyrics' corner button: a line at rest stays clear of it
     tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
                   ("equalizer", "Звук"))
     NAME_W = 64.0
