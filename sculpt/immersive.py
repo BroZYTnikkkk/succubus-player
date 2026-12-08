@@ -1,7 +1,7 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Immersive lyrics: the buttons over the lyrics (LyricFy full screen, the save-to-file button, LyricFy's choice bar)
-fade out after a few seconds without a touch. A tap brings them back and does nothing else: the line under the finger
+and the player's close button fade out after a few seconds without a touch. A tap brings them back and does nothing else: the line under the finger
 is not played and the lyrics do not close. A scroll goes through as usual. Only touches run Python here; the fades
 are the views' own animations."""
 
@@ -47,7 +47,7 @@ class Immersive:
 
     def views(self):
         """The buttons over the lyrics that are on screen now."""
-        found = []
+        found = [getattr(self.player, "collapseButton", None)]  # the sheet's close arrow in the top corner
         effects = self.player.effects
         if effects is not None:
             found += [effects.full, effects.save_button]
@@ -60,12 +60,16 @@ class Immersive:
                 self.player.plugin.report("immersive: lyrics_controls", e)
         return [v for v in found if v is not None and v.isAttachedToWindow()]
 
-    def on_lyrics(self, x, y):
-        """Whether a point of the screen is on the lyrics' lines (LyricsView, under the toolbar, over the title)."""
+    def wakes(self, x, y):
+        """Whether a touch there only brings the buttons back: on the lyrics' lines (LyricsView, under the toolbar,
+        over the title) or where a faded button stands (the close arrow sits outside the lyrics)."""
         effects = self.player.effects
         view = effects.view() if effects is not None else None
         if view is None or not view.isShown():
             return False
+        return any(self.inside(v, x, y) for v in [view] + self.views())
+
+    def inside(self, view, x, y):
         view.getLocationOnScreen(self.where)
         left, top = self.where[0], self.where[1]
         return left <= x < left + view.getWidth() and top <= y < top + view.getHeight()
@@ -112,7 +116,7 @@ class Immersive:
             if not self.active():
                 return
             x, y = float(event.getRawX()), float(event.getRawY())
-            if self.hidden and self.on_lyrics(x, y):  # the dock and the play buttons keep their first tap
+            if self.hidden and self.wakes(x, y):  # the dock and the play buttons keep their first tap
                 self.waking = (x, y, int(event.getEventTime()))
             self.restart()
             return

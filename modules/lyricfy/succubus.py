@@ -830,9 +830,97 @@ def open_viewer(api, lyricfy):
     lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
     _state["viewer"]["close"] = _close_button(root, dialog, utils)
     lyricfy.bar.put(root, WHITE, 44)
+    fade = _state["viewer"]["fade"] = ViewerFade(api, lyricfy, root, dialog)
+    fade.front()
     dialog.setContentView(root)
     _sleep_player(player, view, dialog)
     dialog.show()
+    fade.restart()
+
+
+class ViewerFade:
+    """The viewer's "×" and ↻ ♡ ⊖ fade after the player's immersive_delay (Settings -> Lyrics -> "Прятать кнопки над
+    текстом"). A clear view on top of everything takes the first touch while they are hidden: it only brings them
+    back, the line under the finger is not played. While they show, it lets every touch through."""
+
+    FADE_MS = 260
+
+    def __init__(self, api, lyricfy, root, dialog):
+        from java import dynamic_proxy, jclass
+        self.api = api
+        self.lyricfy = lyricfy
+        self.root = root
+        self.dialog = dialog
+        self.hidden = False
+        fade = self
+
+        class Touch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+            def onTouch(self, view, event):
+                try:
+                    return fade.touch(event)
+                except Exception as e:
+                    fade.api.log("viewer fade: %s" % e)
+                    return False
+
+        class Hide(dynamic_proxy(jclass("java.lang.Runnable"))):
+            def run(self):
+                try:
+                    fade.hide()
+                except Exception as e:
+                    fade.api.log("viewer fade: %s" % e)
+
+        self.timer = Hide()
+        self.catcher = jclass("android.view.View")(root.getContext())
+        self.listener = Touch()
+        self.catcher.setOnTouchListener(self.listener)
+        root.addView(self.catcher, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+
+    def delay(self):
+        try:
+            return int(self.api.plugin.get_setting("immersive_delay", 5))
+        except Exception:
+            return 5
+
+    def views(self):
+        viewer = _state.get("viewer") or {}
+        found = [viewer.get("close")]
+        entry = self.lyricfy.bar.bars.get(self.root.hashCode())
+        if entry is not None and entry[0] is self.root:
+            found.append(entry[1])
+        return [v for v in found if v is not None]
+
+    def front(self):
+        """Above the pane and the buttons, which are put in again with the next song."""
+        self.catcher.bringToFront()
+
+    def restart(self):
+        self.root.removeCallbacks(self.timer)
+        if self.hidden:
+            self.show()
+        if self.delay() > 0:
+            self.root.postDelayed(self.timer, self.delay() * 1000)
+
+    def hide(self):
+        if not self.dialog.isShowing() or self.delay() <= 0:
+            return
+        self.hidden = True
+        for view in self.views():
+            view.animate().cancel()
+            view.animate().alpha(0.0).setDuration(self.FADE_MS).start()
+
+    def show(self):
+        self.hidden = False
+        for view in self.views():
+            view.animate().cancel()
+            view.animate().alpha(1.0).setDuration(self.FADE_MS // 2).start()
+
+    def touch(self, event):
+        if not self.hidden:
+            self.restart()  # a touch keeps the buttons up a while longer
+            return False  # and goes on to the lines and the buttons
+        if event.getActionMasked() == 0:
+            self.restart()  # brings them back
+        return True  # the whole touch only woke the buttons
 
 
 def _sleep_player(player, view, dialog):
@@ -926,6 +1014,9 @@ def follow_viewer(api, lyricfy, lyrics):
     if viewer.get("close") is not None:
         viewer["close"].bringToFront()  # above a pane put in again
     lyricfy.bar.put(viewer["root"], WHITE, 44)
+    if viewer.get("fade") is not None:
+        viewer["fade"].front()  # the touch catcher stays above everything
+        viewer["fade"].restart()
     player = api.player()
     effects = getattr(player, "effects", None) if player is not None else None
     from android_utils import run_on_ui_thread
