@@ -1140,7 +1140,8 @@ class Player:
             measure(label, slot - _dp(2) if index in self.dock else 0, _dp(14))
         measure(self.divider, pane, max(1, _dp(1) // 2))
         if getattr(self, "light_holder", None) is not None:
-            measure(self.light_holder, pane, _dp(PANEL_H))
+            # down to the screen's bottom: the light rises from under the navigation bar, as the glass reaches there
+            measure(self.light_holder, pane, max(_dp(PANEL_H), self.layout.getHeight() - self.panel_top))
         measure(self.indicator, slot, _dp(2))
         if getattr(self, "swipes", None) is not None:
             self.swipes.measure(measure)

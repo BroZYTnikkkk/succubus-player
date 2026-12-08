@@ -143,7 +143,7 @@ public final class TabLight {
                 float x0 = Math.min(left, right) - reach;
                 float x1 = Math.max(left, right) + reach;
                 float cx = (x0 + x1) / 2f;
-                float ry = height * 0.9f;
+                float ry = height * 0.98f;  // the holder reaches under the navigation bar: the glow rises from there
                 float rx = (x1 - x0) / 2f;
                 int a = Math.round(255 * alpha);
                 float key = a * 31f + color;
