@@ -17,6 +17,7 @@ import re
 import requests
 import secrets
 import shutil
+import socket
 import threading
 import time
 import unicodedata
@@ -39,7 +40,7 @@ from .resources import BRIDGE_PAGE_HTML, MORNYE_PRELUDE_JS, MORNYE_PROVIDER_JS, 
 # prelude.js and provider.js are taken from Mornye unchanged.
 # ---------------------------------------------------------------------------
 
-MORNYE_COMPAT_VERSION = "5.2.6"
+MORNYE_COMPAT_VERSION = "5.5.1"
 OFFICIAL_REGISTRY = "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json"
 EXTENSION_TYPES = ("metadata_provider", "download_provider", "lyrics_provider")
 MAX_RESPONSE_BYTES = 64 << 20
@@ -120,7 +121,12 @@ def _private_host(host):
     try:
         ip = ipaddress.ip_address(host.split("%")[0])
     except ValueError:
-        return False
+        if not host or host.strip("0123456789.xabcdef") or "." not in host:
+            return False
+        try:  # short and hex forms like 127.1 or 0x7f.1, which the connection would still reach
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
     if getattr(ip, "ipv4_mapped", None):
         ip = ip.ipv4_mapped
     return ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified or (
@@ -242,11 +248,32 @@ class Manifest:
         domain = (domain or "").strip().lower()
         for allowed in self.network:
             allowed = allowed.strip().lower()
-            if allowed == domain:
+            if allowed == "*" or allowed == domain:  # "*" is every domain (NetworkPermissions::allows_domain)
                 return True
             if allowed.startswith("*.") and len(domain) > len(allowed) - 1 and domain.endswith(allowed[1:]):
                 return True
         return False
+
+    def network_grants(self, values):
+        """Port of ExtensionManifest::network_grants (Mornye 5.5): the address typed into a string setting marked
+        grantsNetwork (or its default) opens that host, as (scheme, host)."""
+        grants = []
+        for setting in self.settings:
+            if not _ci(setting, "grantsNetwork", False) or str(_ci(setting, "type", "")) != "string":
+                continue
+            value = (values or {}).get(setting.get("key"))
+            value = value.strip() if isinstance(value, str) else ""
+            if not value:
+                default = _ci(setting, "default")
+                value = default.strip() if isinstance(default, str) else ""
+            try:
+                parts = urlsplit(value)
+                host = (parts.hostname or "").strip().lower()
+            except Exception:
+                continue
+            if parts.scheme in ("http", "https") and host and not parts.username and not parts.password:
+                grants.append((parts.scheme, host))
+        return grants
 
     def matches_url(self, url):
         handler = self.url_handler
@@ -318,8 +345,9 @@ class Manifest:
                     return str(candidate["id"]).strip()
         raise ExtError("provider %s has no compatible %s quality for %r" % (self.name, kind, requested))
 
-    def validate_url(self, url, redirect=False):
-        """Port of mornye_network NetworkPermissions::validate."""
+    def validate_url(self, url, redirect=False, grants=(), allow_private=False):
+        """Port of mornye_network NetworkPermissions::validate_with_grants (Mornye 5.5.1): grants are the
+        (scheme, host) pairs of network_grants; allow_private is the person's "local network" switch."""
         prefix = "redirect blocked" if redirect else "network access denied"
         try:
             parts = urlsplit(url)
@@ -327,23 +355,21 @@ class Manifest:
             return "invalid URL"
         if not parts.scheme and not redirect:
             return "invalid URL: scheme is required"
-        if parts.scheme != "https" and not (self.allow_http and parts.scheme == "http"):
+        host = (parts.hostname or "").strip().lower()
+        granted = any(h == host for _, h in grants)
+        granted_http = any(h == host and s == "http" for s, h in grants)
+        if parts.scheme != "https" and not (parts.scheme == "http" and (self.allow_http or granted_http)):
             return "%s: only https is allowed" % prefix
         if parts.username or parts.password:
             return "invalid URL: embedded credentials are not allowed"
-        host = parts.hostname or ""
         if not host:
             return "%s: hostname is required" % ("redirect blocked" if redirect else "invalid URL")
-        if _private_host(host):
+        if not redirect and not allow_private and _private_host(host):
             return "%s: private/local network '%s' not allowed" % (prefix, host)
-        allowed = False
-        for entry in self.network:
-            entry = entry.strip().lower()
-            if entry == host or (entry.startswith("*.") and len(host) > len(entry) - 1 and host.endswith(entry[1:])):
-                allowed = True
-                break
-        if not allowed:
+        if not granted and not self.is_domain_allowed(host):
             return "%s: domain '%s' not in allowed list" % (prefix, host)
+        if redirect and not allow_private and _private_host(host):
+            return "redirect blocked: private/local network access denied"
         return None
 
 
@@ -790,8 +816,13 @@ class HostApi:
                 self.sessions[name] = sess
             return sess
 
+    def check_url(self, m, url, redirect=False):
+        """m.validate_url with what the person allowed: the extension's own server settings and the local network."""
+        grants = m.network_grants(self.manager.runtime_settings(m.name))
+        return m.validate_url(url, redirect, grants, bool(self.manager.state.get("allow_local", False)))
+
     def h_validateURL(self, m, ctx, url):
-        return m.validate_url(str(url))
+        return self.check_url(m, str(url))
 
     def h_clearCookies(self, m, ctx):
         self.session(m.name).cookies.clear()
@@ -811,7 +842,7 @@ class HostApi:
             if r.status_code in (301, 302, 303, 307, 308) and location:
                 r.close()
                 current = urljoin(current, location)
-                denied = m.validate_url(current, redirect=True)
+                denied = self.check_url(m, current, redirect=True)
                 if denied:
                     raise HostThrow(denied)
                 if r.status_code in (301, 302, 303) and method not in ("GET", "HEAD"):
@@ -834,7 +865,7 @@ class HostApi:
 
     def h_request(self, m, ctx, url, method, body, headers, default_json, user_agent, fetch):
         url = str(url)
-        denied = m.validate_url(url)
+        denied = self.check_url(m, url)
         if denied:
             return {"error": denied}
         hdrs = {str(k): str(v) for k, v in (headers or {}).items()}
@@ -1152,7 +1183,7 @@ class HostApi:
         try:
             if not m.network:
                 raise HostThrow("network access unavailable")
-            denied = m.validate_url(str(url))
+            denied = self.check_url(m, str(url))
             if denied:
                 raise HostThrow(denied)
             target = self.resolve(m, ctx, path)
@@ -1180,7 +1211,7 @@ class HostApi:
             seg["url"] = str(seg.get("url") or "").strip()
             if not seg["url"]:
                 return failure("invalid_request", "segment %d URL is empty" % i)
-            denied = m.validate_url(seg["url"])
+            denied = self.check_url(m, seg["url"])
             if denied:
                 return failure("permission", denied)
         opts = options if isinstance(options, dict) else {}

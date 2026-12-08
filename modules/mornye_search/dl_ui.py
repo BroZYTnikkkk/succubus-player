@@ -962,7 +962,7 @@ class DownloadSettingsScreen(ExtScreen):
             names = {ext: man.display_name for ext, man in manager.manifests.items()}
             return {"names": names, "download": manager.priorities("download"), "metadata": manager.priorities("metadata"), "lyrics": manager.priorities("lyrics"),
                     "service": manager.default_service(), "quality": manager.state.get("quality") or "LOSSLESS",
-                    "fallback": manager.state.get("auto_fallback", True), "search": manager.state.get("search_provider") or "",
+                    "fallback": manager.state.get("auto_fallback", True), "local": bool(manager.state.get("allow_local", False)), "search": manager.state.get("search_provider") or "",
                     "searchers": manager.search_providers()}
 
         self.run(task, self.show)
@@ -1003,6 +1003,10 @@ class DownloadSettingsScreen(ExtScreen):
         if data["lyrics"]:
             self.order(tr("Приоритет текстов"), "lyrics", data["lyrics"], name,
                        tr("У кого текст песни спрашивать первым. Если никто не нашёл, текст берётся из LRCLIB."))
+        local = self.switch(data["local"], lambda on: self.save("allow_local", bool(on)), tr("Локальная сеть"))
+        self.item_row(self.body, tr("Локальная сеть"),
+                      tr("Пускать расширения к адресам домашней сети: свой сервер (Jellyfin и подобные) на роутере или компьютере."),
+                      trailing=local)
         self.popularity_settings()
 
     def folder_setting(self):
