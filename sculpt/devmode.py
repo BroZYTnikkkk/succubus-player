@@ -19,13 +19,43 @@ LOG_NAME = "sculpt_log.txt"
 LOG_TAIL = 16 * 1024
 
 # Experimental features: id -> (title, hint). Titles and hints are Russian and go through tr() in the screen.
-# Example: FEATURES["new_queue"] = ("Новая очередь", "Очередь на RecyclerView вместо списка.")
-FEATURES = {}
+# Example: register("new_queue", "Новая очередь", "Очередь на RecyclerView вместо списка.")
+FEATURES = {}  # id -> (title, hint, key, changed)
+EXPERIMENTAL = "experimental:"  # a module's switch: api.provide("experimental:<id>", (title, hint, get, set))
 
 
-def register(feature_id, title, hint=None):
-    """Adds an experimental feature to the developer screen."""
-    FEATURES[feature_id] = (title, hint)
+def register(feature_id, title, hint=None, key=None, changed=None):
+    """Adds an experimental switch to the developer screen. Without key it is FEATURE_PREFIX + id and the feature
+    runs only in developer mode (feature()). With key it is a setting of its own that keeps working as before, only
+    its switch lives on the developer screen. changed(plugin, on) runs after a flip."""
+    FEATURES[feature_id] = (title, hint, key, changed)
+
+
+def switches(plugin):
+    """(title, hint, value, flip(on)) of every experimental switch: the player's, then those modules offer."""
+    found = []
+    for feature_id in sorted(FEATURES):
+        title, hint, key, changed = FEATURES[feature_id]
+        key = key or FEATURE_PREFIX + feature_id
+
+        def flip(on, key=key, changed=changed):
+            plugin.set_setting(key, bool(on))
+            if changed is not None:
+                changed(plugin, bool(on))
+
+        found.append((title, hint, bool(plugin.get_setting(key, False)), flip))
+    host = plugin.modules
+    if host is not None:
+        for name in sorted(host.provided):
+            if name.startswith(EXPERIMENTAL):
+                title, hint, get, put = host.provided[name][1]
+                found.append((title, hint, bool(get()), put))
+    return found
+
+
+register("chat_pill", "Пилл у поиска чатов",
+         "Пилл в ряду exteraGram рядом с поиском: что играет сейчас, нажатие открывает плеер.",
+         key="entry_pill", changed=lambda plugin, on: plugin.register_entries())
 
 
 def is_on(plugin):
@@ -160,7 +190,10 @@ def info_text(plugin):
         "Android %s (SDK %s), %s %s" % (build.VERSION.RELEASE, build.VERSION.SDK_INT, build.MANUFACTURER, build.MODEL),
     ]
     flags = [key for key in (DEV_MODE, "advanced_mode", "modules_debug") if plugin.get_setting(key, False)]
-    flags += [FEATURE_PREFIX + i for i in sorted(FEATURES) if plugin.get_setting(FEATURE_PREFIX + i, False)]
+    for feature_id in sorted(FEATURES):
+        key = FEATURES[feature_id][2] or FEATURE_PREFIX + feature_id
+        if plugin.get_setting(key, False):
+            flags.append(key)
     if profiler.enabled():
         flags.append("profiler")
     lines.append("Flags: %s" % (", ".join(flags) or "none"))

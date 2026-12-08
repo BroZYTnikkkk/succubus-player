@@ -43,13 +43,12 @@ class DevScreen(LookScreen):
                          self.plugin.get_setting("modules_debug", False), self.debug_changed)
 
         self.section(self.body, tr("Экспериментальные функции"))
-        if not devmode.FEATURES:
+        items = devmode.switches(self.plugin)
+        if not items:
             self.note(self.body, tr("Сейчас экспериментальных функций нет."))
-        for feature_id in sorted(devmode.FEATURES):
-            title, hint = devmode.FEATURES[feature_id]
-            key = devmode.FEATURE_PREFIX + feature_id
-            self.switch_item(tr(title), tr(hint) if hint else None, self.plugin.get_setting(key, False),
-                             lambda value, k=key: self.save(k, bool(value)))
+        for title, hint, value, flip in items:
+            self.switch_item(tr(title), tr(hint) if hint else None, value,
+                             lambda on, flip=flip: self.run(lambda: flip(bool(on))))
 
         self.section(self.body, tr("Журнал и отладка"))
         self.tool(tr("Сообщить о баге"), ("msg_report", "msg_info"), self.copy_report)

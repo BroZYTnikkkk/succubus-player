@@ -70,6 +70,7 @@ def setup(api):
         build = lambda builder: settings.page(api, lyricfy, builder)  # noqa: E731
         api.provide("lyrics_settings", build)  # players before 0.63: inside the lyrics settings
         api.provide("settings:" + api.id, build)  # 0.63 on: the module's own screen (Api.settings)
+        settings.experimental(api, lyricfy)  # Predict and AutoSync: on the developer screen (0.74.5 on)
     except Exception as e:
         api.log("settings: %s" % e)
     lyricfy.configure_pane()

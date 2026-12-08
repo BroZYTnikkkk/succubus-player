@@ -66,9 +66,12 @@ ON_OFF_EFFECTS = (
 
 PERCENT = lambda values: [("%d%%" % round(v * 100), v) for v in values]  # noqa: E731
 # (title, note, index) toggles and (title, index, options) choices of each add-on's section
+PREDICT_HINT = ("У текста только по строкам LyricFy сам раскладывает слоги по ритму строки (как LFy Predict). "
+                "Повторы строк поются одинаково.")
+AUTOSYNC_HINT = ("Строки идут по песне, каждая по доле своих букв (как LFy AutoSync). Грубо: начало и паузы не "
+                 "угадываются.")
+# Predict and AutoSync are experiments: their switches are on the player's developer screen (experimental())
 VOICE_TOGGLES = (
-    ("Угадывать слова", "У текста только по строкам LyricFy сам раскладывает слоги по ритму строки "
-                        "(как LFy Predict). Повторы строк поются одинаково.", P_PREDICT),
     ("Подсветка по слогам", "Слоги вместо целых слов: и у угаданных, и у настоящих таймингов.", P_SOUNDS),
     ("Второй голос с другой стороны", "Дуэт: строки второго голоса у другого края, если у него их две и больше.",
      P_DUET),
@@ -242,9 +245,6 @@ def _search(api, lyricfy, ui):
             ui.refresh()
 
         ui.action("%d. %s" % (position + 1, search.LABELS.get(name, name)), "", move)
-    wait = float(get("race_wait") or 0)
-    ui.choice("Ждать сервис выше, с", ["%g" % w for w in WAITS], min(range(len(WAITS)), key=lambda i: abs(WAITS[i] - wait)),
-              lambda i: api.set("race_wait", WAITS[i]))
     ui.toggle("Сервер LyricFy", "Свой сервер автора LyricFy: тексты по словам там, где их нет у других.",
               get("server"), setter("server"))
     ui.toggle("Тексты из «Избранного»", ".lrc, .ttml, .krc и другие файлы в Избранном, по имени файла "
@@ -264,6 +264,33 @@ def _search(api, lyricfy, ui):
 
     files, size = lyricfy.cache.info()
     ui.action("Очистить кэш", "%d текстов, %.1f МБ. Хранятся 15 дней." % (files, size / 1048576.0), clear)
+    if getattr(ui, "dev", False):  # the player's developer mode (players 0.74.5 on)
+        _developer(api, lyricfy, ui)
+
+
+def _developer(api, lyricfy, ui):
+    get = lyricfy.setting
+    ui.section("LyricFy: для разработчика")
+    wait = float(get("race_wait") or 0)
+    ui.choice("Ждать сервис выше, с", ["%g" % w for w in WAITS], min(range(len(WAITS)), key=lambda i: abs(WAITS[i] - wait)),
+              lambda i: api.set("race_wait", WAITS[i]))
+    current = str(get("server_url") or search.SERVER_URL)
+    if hasattr(ui, "ask_text"):
+        def changed(text):
+            api.set("server_url", text.strip() or search.SERVER_URL)
+
+        ui.action("Адрес сервера LyricFy", current + ("" if current != search.SERVER_URL else " (по умолчанию)"),
+                  lambda: ui.ask_text("Адрес сервера LyricFy", current, changed, "http://адрес:порт"))
+
+
+def experimental(api, lyricfy):
+    """The module's switches on the player's developer screen: api.provide("experimental:<id>", ...)."""
+    api.provide("experimental:lyricfy_predict", (
+        "LyricFy: угадывать слова", PREDICT_HINT, lambda: _fx(lyricfy)[P_PREDICT] >= 0.5,
+        lambda on: _set_fx(api, lyricfy, P_PREDICT, 1 if on else 0)))
+    api.provide("experimental:lyricfy_autosync", (
+        "LyricFy: текст без таймингов — по длине песни", AUTOSYNC_HINT, lambda: bool(lyricfy.setting("autosync")),
+        lambda on: api.set("autosync", bool(on))))
 
 
 def _text(api, ui, get):
@@ -275,5 +302,3 @@ def _text(api, ui, get):
               "бэк-вокала, со своими таймингами.", get("brackets"), setter("brackets"))
     ui.toggle("Строки с одним временем — бэк-вокал", "Строка, что начинается вместе с предыдущей, становится её "
               "бэк-вокалом.", get("same_time"), setter("same_time"))
-    ui.toggle("Текст без таймингов — по длине песни", "Строки идут по песне, каждая по доле своих букв "
-              "(как LFy AutoSync). Грубо: начало и паузы не угадываются.", get("autosync"), setter("autosync"))

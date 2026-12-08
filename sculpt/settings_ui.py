@@ -120,8 +120,7 @@ class SettingsRoot(Screen):
         for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
                                  ("entry_main", tr("Нижняя панель"),
                                   tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
-                                 ("entry_pill", tr("Пилл у поиска чатов"),
-                                  tr("Пилл в ряду exteraGram рядом с поиском: что играет сейчас, нажатие открывает плеер.")),
+                                 # the chat search pill is an experiment now: its switch is on the developer screen
                                  ("entry_message", tr("Меню песни в чате"),
                                   tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
             self.switch_row(player, title, hint, self.plugin.get_setting(key, key != "entry_pill"),
@@ -675,6 +674,8 @@ class ModulePage:
 
     def __init__(self, screen):
         self.screen = screen
+        from . import devmode
+        self.dev = devmode.is_on(screen.plugin)  # developer mode: a module may show more (0.74.5)
 
     def section(self, title):
         self.screen.section(self.screen.body, title)
@@ -708,6 +709,13 @@ class ModulePage:
         row, _, _ = self.screen.item_row(self.screen.body, title, hint, None, icons=icons)
         row.setBackground(self.screen.owner.selector(0))
         self.screen.click(row, run)
+
+    def ask_text(self, title, value, done, hint=""):
+        """A line to type on a card: done(text), then the screen is built again (0.74.5)."""
+        from .sheets import ask_text
+        owner = self.screen.owner
+        ask_text(owner.context, title, value, tr("Сохранить"), lambda text: (done(text), self.refresh()),
+                 owner=owner, hint=hint)
 
     def toast(self, text):
         self.screen.plugin.bulletin(self.screen.owner.player.sheet, "info", text)

@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.74.4"
+VERSION = "0.74.5"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
