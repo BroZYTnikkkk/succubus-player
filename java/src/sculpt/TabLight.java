@@ -1,0 +1,169 @@
+// Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+package sculpt;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+
+/**
+ * The light under the open tab of the bottom panel ("Свет с пола", the Succubus design): a wide warm glow in the
+ * cover's color rising from the panel's bottom edge. It flows like a liquid between tabs: each of its two edges
+ * chases the target, the leading one fast and the trailing one slower, so on the way the light stretches and at
+ * the end it gathers again. A finger paging the tabs only moves the target; the motion is drawn here, frame by
+ * frame, with no call from Python per frame.
+ *
+ * Static state only: Python cannot hold objects of this DEX. Python gives it a FrameLayout over the panel to live
+ * in (attach), its color and the tab's width (style), and where the open tab is (go).
+ */
+public final class TabLight {
+    private static final float LEAD_MS = 60f;  // time constant of the leading edge
+    private static final float TRAIL_MS = 150f;  // of the trailing edge: the stretch on the way
+    private static final float FADE_MS = 110f;
+    private static final float SPREAD = 0.75f;  // the glow reaches this many tab widths out from a tab's center
+
+    private static Light light;
+
+    private TabLight() {
+    }
+
+    /** Puts the light into holder (taking it out of wherever it was). */
+    public static void attach(ViewGroup holder) {
+        if (holder == null) {
+            return;
+        }
+        if (light == null || light.getContext() != holder.getContext()) {
+            light = new Light(holder.getContext());
+        }
+        ViewParent parent = light.getParent();
+        if (parent == holder) {
+            light.invalidate();
+            return;
+        }
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(light);
+        }
+        holder.addView(light, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** color: ARGB of the light (its alpha is ignored); slot: one tab's width, px. */
+    public static void style(int color, float slot) {
+        if (light != null) {
+            light.color = color & 0x00ffffff;
+            light.slot = Math.max(1f, slot);
+            light.shaderKey = Float.NaN;
+            light.invalidate();
+        }
+    }
+
+    /** center: the open tab's center, px from the holder's left; jump: there at once, without the flow. */
+    public static void go(float center, boolean jump) {
+        Light view = light;
+        if (view == null) {
+            return;
+        }
+        view.target = center;
+        if (jump || !view.placed) {
+            view.left = view.right = center;
+            view.placed = true;
+        }
+        view.wake();
+    }
+
+    /** on: the light shows; off: it fades out (the main tab, which stands out on its own, is open). */
+    public static void shown(boolean on) {
+        if (light != null) {
+            light.alphaTarget = on ? 1f : 0f;
+            light.wake();
+        }
+    }
+
+    public static void release() {
+        if (light != null) {
+            ViewParent parent = light.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(light);
+            }
+            light = null;
+        }
+    }
+
+    static final class Light extends View {
+        int color = 0xf3af9b;
+        float slot = 100f;
+        float target;
+        float left;
+        float right;
+        boolean placed;
+        float alpha = 1f;
+        float alphaTarget = 1f;
+        float shaderKey = Float.NaN;
+        private long last;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix matrix = new Matrix();
+
+        Light(Context context) {
+            super(context);
+            setWillNotDraw(false);
+        }
+
+        void wake() {
+            last = 0;
+            postInvalidateOnAnimation();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            long now = SystemClock.uptimeMillis();
+            float dt = last == 0 ? 16f : Math.min(48f, now - last);
+            last = now;
+            float mid = (left + right) / 2f;
+            float fast = 1f - (float) Math.exp(-dt / LEAD_MS);
+            float slow = 1f - (float) Math.exp(-dt / TRAIL_MS);
+            boolean toRight = target > mid;
+            right += (target - right) * (toRight ? fast : slow);
+            left += (target - left) * (toRight ? slow : fast);
+            alpha += (alphaTarget - alpha) * (1f - (float) Math.exp(-dt / FADE_MS));
+            boolean moving = Math.abs(target - left) > 0.5f || Math.abs(target - right) > 0.5f
+                    || Math.abs(alphaTarget - alpha) > 0.004f;
+            if (!moving) {
+                left = right = target;
+                alpha = alphaTarget;
+            }
+            if (alpha > 0.004f && placed) {
+                float height = getHeight();
+                float reach = slot * SPREAD;
+                float x0 = Math.min(left, right) - reach;
+                float x1 = Math.max(left, right) + reach;
+                float cx = (x0 + x1) / 2f;
+                float ry = height * 0.9f;
+                float rx = (x1 - x0) / 2f;
+                int a = Math.round(255 * alpha);
+                float key = a * 31f + color;
+                if (key != shaderKey || paint.getShader() == null) {
+                    shaderKey = key;
+                    paint.setShader(new RadialGradient(0f, 0f, 1f,
+                            new int[]{color | (Math.round(a * 0.5f) << 24), color | (Math.round(a * 0.12f) << 24), color},
+                            new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+                }
+                // a unit circle stretched into the glow's ellipse, its center on the bottom edge
+                matrix.setScale(rx, ry);
+                matrix.postTranslate(cx, height);
+                paint.getShader().setLocalMatrix(matrix);
+                canvas.drawRect(x0, 0f, x1, height, paint);
+            }
+            if (moving) {
+                postInvalidateOnAnimation();
+            } else {
+                last = 0;
+            }
+        }
+    }
+}

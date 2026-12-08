@@ -3,7 +3,7 @@
 import json
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import jarray, jclass
+from java import jarray, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
@@ -22,6 +22,12 @@ from .mornye_ui import MornyeView, SearchView
 from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
+
+MAIN_LIFT = 6.0  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
+ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
+ICON_OPTICAL_MAIN = 17.0  # dp: the search icon, which sits on its pill
+ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
+_icon_sizes = {}  # resource id -> (drawn width, drawn height) in px of the intrinsic size, measured once a process
 
 
 CURRENT_SONG = object()  # add_playlist_item: not a song from a list, but the one that plays
@@ -48,6 +54,7 @@ class Player:
         self.volume = None
         self.equalizer = None
         self.listeners = []
+        self.icon_ids = {}  # tab button hashCode -> its icon resource (even_icons)
         self.visualizer = None
         self.peeks = None
         self.taps = None
@@ -178,10 +185,18 @@ class Player:
         View = jclass("android.view.View")
         self.divider = View(context)
         self.layout.addOwnView(self.divider)
+        # the floor light under the open tab (sculpt.TabLight) lives here, under the tabs' icons
+        self.light_holder = jclass("android.widget.FrameLayout")(context)
+        self.light_holder.setVisibility(8)
+        self.layout.addOwnView(self.light_holder)
         for index, (title, icons) in enumerate(PANEL_TABS):
             tab = self._button(context, icons, title, lambda i=index: self.tab_pressed(i))
             tab.setTooltipText(title)
             self.tabs.append(tab)
+        try:
+            self.even_icons()
+        except Exception as e:
+            self.plugin.report("even_icons", e)
         # names under the icons, shown by the designs with a labelled tab bar (Spotify, YouTube Music, M3 ...)
         TextView = jclass("android.widget.TextView")
         for title, _ in PANEL_TABS:
@@ -263,6 +278,8 @@ class Player:
     def panel_views(self):
         """The tab bar's own views: they stay when a tab covers the player."""
         views = self.tabs + getattr(self, "labels", []) + [self.divider, self.indicator]
+        if getattr(self, "light_holder", None) is not None:
+            views = views + [self.light_holder]
         badge = getattr(self, "badge", None)
         if badge is not None:
             views = views + [badge]
@@ -421,6 +438,19 @@ class Player:
         if self.indicator is not None:
             slot = self.plugin.layout_fields.int(self.layout, "paneWidth") / float(max(1, len(self.dock)))
             self.indicator.setTranslationX(float(fraction * slot))
+            if self.style.tab_marker == "floor":
+                pos = self.dock_pos(self.active_tab)
+                if pos >= 0:
+                    self.floor_light("go", JFloat(float((pos + 0.5 + fraction) * slot)), JBoolean(False))
+
+    def floor_light(self, name, *args):
+        """A call to sculpt.TabLight, the light under the open tab of the Succubus design."""
+        method = sculpt_method("sculpt.TabLight", name)
+        if method is not None:
+            try:
+                method.invoke(None, *args)
+            except Exception as e:
+                self.plugin.report("TabLight." + name, e)
 
     def cover_player(self, hidden):
         """A tab over the player: the player's own views step aside, its glow (drawn under all of them) stays.
@@ -637,8 +667,14 @@ class Player:
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         marker = self.style.tab_marker
+        floor = marker == "floor"
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
+            if index == PANEL_SEARCH:
+                rise = float(-_dp(MAIN_LIFT)) if floor else 0.0
+                for view in (tab, self.labels[index] if index < len(self.labels) else None):
+                    if view is not None and view.getTranslationY() != rise:
+                        view.animate().translationY(rise).setDuration(240).start()
             if index < len(self.labels):
                 self.labels[index].setTextColor(colors.accent if active and marker == "line" else
                                                 colors.text if active else colors.textSecondary)
@@ -646,7 +682,7 @@ class Player:
                 continue
             if marker == "pill":
                 color = colors.onTonal if active else colors.icon
-            elif marker == "none":
+            elif marker in ("none", "floor"):
                 color = colors.text if active else colors.textSecondary  # the open tab is just the brighter one
             else:
                 color = colors.accent if active else colors.icon
@@ -654,6 +690,16 @@ class Player:
             tab.setBackground(self.tab_pill(colors.tonal) if marker == "pill" and active else None)
         if self.indicator is not None:
             self.indicator.setVisibility(0 if marker == "line" else 4)
+        holder = getattr(self, "light_holder", None)
+        if holder is not None:
+            holder.setVisibility(0 if floor else 8)
+            if floor:
+                self.floor_light("attach", holder)
+                slot = self.plugin.layout_fields.int(self.layout, "paneWidth") / float(max(1, len(self.dock)))
+                self.light_color = int(colors.accent)
+                self.light_slot = slot
+                self.floor_light("style", JInteger(self.light_color), JFloat(float(slot)))
+                self.floor_light("shown", JBoolean(self.active_tab != PANEL_SEARCH))
         if self.search_shape is not None:
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             accent = colors.accent
@@ -669,6 +715,15 @@ class Player:
             self.indicator.layout(0, 0, 0, 0)  # a tab opened another way (the queue button) has no place to mark
             return
         left = f.int(self.layout, "paneLeft") + pos * slot
+        if self.style.tab_marker == "floor":
+            self.indicator.layout(0, 0, 0, 0)
+            # the tab's width is known only after a layout: the light gets it again here
+            color = getattr(self, "light_color", None)
+            if color is not None and slot > 0 and getattr(self, "light_slot", None) != slot:
+                self.light_slot = slot
+                self.floor_light("style", JInteger(color), JFloat(float(slot)))
+            self.floor_light("go", JFloat(float(pos * slot + slot / 2.0)), JBoolean(False))
+            return
         backdrop = getattr(self, "backdrop", None)
         if backdrop is not None and backdrop.floating():
             # inside the floating glass capsule: a short line near its bottom edge instead of one along its top
@@ -910,6 +965,59 @@ class Player:
         amplitude = 3.0 if wave else 0.0
         self.seekBar.setWaveStyle(4.0, amplitude, 40.0, 24.0, 4.0, 18.0)
 
+    def even_icons(self):
+        """The client's icons all have a 24 dp box, but what is drawn in it differs: a full circle or a folder
+        fills 22 dp, the queue's lines 20 x 15, the list 18 x 14, the magnifier 14. Each tab's drawing is scaled
+        to one optical size (its square root of width times height), so the panel reads even."""
+        Drawable = jclass("android.graphics.drawable.Drawable")
+        density = float(self.context.getResources().getDisplayMetrics().density)
+        for index, tab in enumerate(self.tabs):
+            drawable = tab.getDrawable()
+            if drawable is None:
+                continue
+            width, height = drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight()
+            if width <= 0 or height <= 0:
+                continue
+            key = (self.icon_ids.get(tab.hashCode()), width, height)
+            if key[0] is None:
+                continue
+            drawn = _icon_sizes.get(key)
+            if drawn is None:
+                drawn = _icon_sizes[key] = self.drawn_size(drawable, width, height)
+            if not drawn[0] or not drawn[1]:
+                continue
+            optical = (drawn[0] * drawn[1]) ** 0.5 / density
+            wanted = ICON_OPTICAL_MAIN if index == PANEL_SEARCH else ICON_OPTICAL
+            scale = max(ICON_SCALE[0], min(ICON_SCALE[1], wanted / optical))
+            layer = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([drawable]))
+            layer.setLayerSize(0, int(round(width * scale)), int(round(height * scale)))
+            layer.setLayerGravity(0, 17)  # center
+            tab.setImageDrawable(layer)
+
+    @staticmethod
+    def drawn_size(drawable, width, height):
+        """The box of what a drawable really paints (alpha over 60), in px of its intrinsic size."""
+        Bitmap = jclass("android.graphics.Bitmap")
+        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        copy = drawable.getConstantState().newDrawable().mutate() if drawable.getConstantState() is not None else drawable
+        copy.setBounds(0, 0, width, height)
+        copy.draw(jclass("android.graphics.Canvas")(bitmap))
+        pixels = jarray(jint)(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        bitmap.recycle()
+        values = list(pixels)
+        xs, ys = [], []
+        for y in range(height):
+            row = values[y * width:(y + 1) * width]
+            seen = [x for x, c in enumerate(row) if ((c >> 24) & 255) > 60]
+            if seen:
+                ys.append(y)
+                xs.append(seen[0])
+                xs.append(seen[-1])
+        if not xs:
+            return (0, 0)
+        return (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+
     def _button(self, context, icons, description, action):
         button = jclass("android.widget.ImageView")(context)
         res = context.getResources()
@@ -917,6 +1025,7 @@ class Player:
             resource = res.getIdentifier(icon, "drawable", context.getPackageName())
             if resource:
                 button.setImageResource(resource)
+                self.icon_ids[button.hashCode()] = resource
                 break
         button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         button.setContentDescription(description)
@@ -1028,6 +1137,8 @@ class Player:
         for index, label in enumerate(self.labels):
             measure(label, slot - _dp(2) if index in self.dock else 0, _dp(14))
         measure(self.divider, pane, max(1, _dp(1) // 2))
+        if getattr(self, "light_holder", None) is not None:
+            measure(self.light_holder, pane, _dp(PANEL_H))
         measure(self.indicator, slot, _dp(2))
         if getattr(self, "swipes", None) is not None:
             self.swipes.measure(measure)
@@ -1147,6 +1258,8 @@ class Player:
         pane_left = f.int(lay, "paneLeft")
         slot = f.int(lay, "paneWidth") // max(1, len(self.dock))
         put(self.divider, pane_left, self.panel_top)
+        if getattr(self, "light_holder", None) is not None:
+            put(self.light_holder, pane_left, self.panel_top)
         # on glass the tab bar has an edge of its own
         self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
         self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
@@ -1191,7 +1304,7 @@ class Player:
             self.mini.place(put, pane_left, self.panel_top)
         if self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
-                                      [self.divider] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None),
+                                      [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None),
                                        getattr(self.mini, "root", None)])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)

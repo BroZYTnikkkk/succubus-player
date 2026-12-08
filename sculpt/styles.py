@@ -15,7 +15,7 @@ from java.lang import Integer as JInteger
 from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
-                     STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp)
+                     STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
 
@@ -60,6 +60,7 @@ class ClassicStyle:
     key = DESIGN_CLASSIC
     margin = MARGIN
     lyrics_shift = LYRICS_SHIFT  # how far the title drops with the lyrics open, into the place of the icon row
+    lyrics_edges = None  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut
     centered = True
     title_sp = 20.0  # exteraGram's own sizes
     artist_sp = 15.0
@@ -74,7 +75,8 @@ class ClassicStyle:
     # the rest of the interface (the tabs' screens and the tab bar) follows these
     shape_scale = 1.0  # corners of cards, tiles and covers in the tabs' screens, times their own radius
     tab_labels = False  # names under the tab bar's icons
-    tab_marker = "line"  # how the open tab shows: "line" under it, "pill" behind its icon, "none" (its color only)
+    tab_marker = "line"  # how the open tab shows: "line" under it, "pill" behind its icon, "none" (its color only),
+    # "floor" (a warm light rising from the panel's bottom edge under it, sculpt.TabLight; the main tab stands out)
     look = ClassicLook  # the tabs' screens: headers, rows, chips, buttons, the queue (looks.py)
     shade = False  # a dark shade over the blurred backdrop, heavier toward the bottom (backdrop.py)
     round_play = False  # the play button as a circle with a shadow under it (RoundPlayHook), not the client's pill
@@ -112,15 +114,34 @@ class ClassicStyle:
         if quality is not None and quality.view is not None:
             quality.view.setTranslationX(0.0)
             quality.view.setTranslationY(0.0)
-        for view in (p.like, p.add):
+        for view in (p.like, p.add, p.speedButton, p.volume, p.equalizer):
             if view is not None:
                 view.setVisibility(0)  # MornyeStyle and SuccubusStyle hide them with the lyrics open
+                view.setTranslationY(0.0)
+                view.setAlpha(1.0)
+        for view in (p.moreButton, p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton,
+                     p.controlsView):
+            view.setTranslationY(0.0)  # SuccubusStyle lowers them with the lyrics open
+        self.edge_fade()
         try:
             self.show_tool_names()
             self.dress_header()
         except Exception as e:
             p.plugin.report("style.apply", e)
         p.controlsView.invalidate()  # round_play
+
+    def edge_fade(self):
+        """The lyrics' soft ends (lyrics_edges), or the hard cut back."""
+        p = self.p
+        method = sculpt_method("sculpt.EdgeFade", "apply")
+        if method is None:
+            return
+        top, bottom = self.lyrics_edges or (0.0, 0.0)
+        try:
+            method.invoke(None, p.lyricsView, jclass("java.lang.Float")(float(_dp(top))),
+                          jclass("java.lang.Float")(float(_dp(bottom))))
+        except Exception as e:
+            p.plugin.report("EdgeFade", e)
 
     def show_tool_names(self):
         """The names under the bottom row's buttons: made the first time a design wants them, hidden in the rest."""
@@ -694,7 +715,9 @@ class SuccubusStyle(MornyeStyle):
     heart (at the start) and the ⋯ (at the end), the quality pill over them, a thin flat line with the times under
     it, shuffle and repeat at the ends of the transport around a round solid play button with a shadow, and a row
     of tools spread over the width with their names under them. The lyrics keep the player's backdrop and the
-    text block where it is; the lyrics button keeps its place, lit behind."""
+    text block where it is. The lyrics button sits in the header, across from the arrow, and is lit while the
+    lyrics are open; with them open the rest goes down: the tools fade, the text block and the transport take the
+    tools' place, and the lyrics fade out softly at both ends."""
     look = MornyeLook
 
     key = DESIGN_SUCCUBUS
@@ -709,10 +732,14 @@ class SuccubusStyle(MornyeStyle):
     round_play = True
     now_playing = True
     lyrics_backdrop = False
-    pill_in_lyrics = True
-    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
-                  ("equalizer", "Звук"))
+    tab_marker = "floor"
     NAME_H = 14.0  # a name under its button
+    DROP = BUTTON + NAME_H - 6.0  # dp: with the lyrics open the line and the transport go down into the tools' row
+    lyrics_shift = ALBUM_H + DROP  # and the title and the author into the album's line, as far again
+    LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
+    LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
+    lyrics_edges = (28.0, 56.0)
+    tool_names = (("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"), ("equalizer", "Звук"))
     NAME_W = 64.0
     SIDE_GAP = 4.0  # between the heart or the ⋯ and the text
 
@@ -736,9 +763,10 @@ class SuccubusStyle(MornyeStyle):
     def text_start(self):
         return self.edges()[0] + self.side()
 
-    def row_x(self, index, count=5):
+    def row_x(self, index):
         """The tools spread with even room around each (flex's space-around in the webview)."""
         left, right, _ = self.edges()
+        count = len(self.tool_names)
         center = left + (index + 0.5) * (right - left) / float(count)
         return int(round(center - _dp(BUTTON) / 2.0))
 
@@ -752,7 +780,15 @@ class SuccubusStyle(MornyeStyle):
         return right - _dp(BUTTON), self.title_row_top()
 
     def lyrics_back_spot(self):
-        return getattr(self.p, "lyrics_slot", None) or self.more_spot()  # it stays in the row: lit, not moved
+        return getattr(self.p, "lyrics_slot", None) or self.header_spot(0)  # it stays in the header: lit, not moved
+
+    def place_mode_buttons(self):
+        p = self.p
+        x, top = self.header_spot(0)
+        size = _dp(BUTTON)
+        p.lyricsButton.layout(x, top, x + size, top + size)
+        p.lyrics_slot = (x, top)
+        p.queueButton.layout(0, 0, 0, 0)  # the queue is the first tab of the bottom panel
 
     def lyrics_background(self, colors):
         """A soft circle behind the lyrics button that shows while the lyrics are open, under the usual ripple."""
@@ -792,9 +828,11 @@ class SuccubusStyle(MornyeStyle):
             pass
 
     def measure_page(self, measure):
-        MornyeStyle.measure_page(self, measure)
-        for label in (getattr(self.p, "tool_labels", None) or {}).values():
+        MornyeStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_shift
+        p = self.p
+        for label in (getattr(p, "tool_labels", None) or {}).values():
             measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
+        measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.LYRICS_ROOM))
 
     def place_page(self, put):
         p = self.p
@@ -814,7 +852,7 @@ class SuccubusStyle(MornyeStyle):
         put(p.titleView, text_left, title_top)
         put(p.artistView, text_left - _dp(self.artist_bleed), title_top + _dp(ARTIST_OFFSET))
         put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
-        put(p.remote_button, *self.header_spot(0))
+        put(p.remote_button, *self.header_spot(1))  # the lyrics button has the outer place
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
         put(p.timeView, left, times_top)
@@ -824,8 +862,7 @@ class SuccubusStyle(MornyeStyle):
         put(p.repeatButton, right - size, center_y)
         put(p.controlsView, left + size + _dp(4), transport_top)
         for index, (name, _) in enumerate(self.tool_names):
-            if name != "lyricsButton":
-                put(getattr(p, name), self.row_x(index), toolbar_top)
+            put(getattr(p, name), self.row_x(index), toolbar_top)
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         top = toolbar_top + size - _dp(6)
@@ -847,9 +884,39 @@ class SuccubusStyle(MornyeStyle):
             if label is not None and label.getWidth() > 0:
                 switcher.setTranslationX(float(middle - (switcher.getLeft() + label.getLeft() + label.getWidth() / 2.0)))
 
+    def faded_in_lyrics(self):
+        p = self.p
+        return (p.like, p.add, p.speedButton, p.volume, p.equalizer)
+
     def lyrics_layout(self, progress):
-        MornyeStyle.lyrics_layout(self, progress)  # the heart fades and leaves touch
-        self.p.album.setAlpha(1.0)  # the text block stays whole with the lyrics
+        """With the lyrics open only the title, the author, the ⋯, the line, the transport and the lyrics button
+        (in the header) stay: the heart, the album, the quality pill and the tools slide down and fade, the line and
+        the transport go down into the tools' row, and the text block drops as far and into the album's line, so
+        the lyrics get the room."""
+        ExpressiveStyle.lyrics_layout(self, progress)  # the title's drop (lyrics_shift)
+        p = self.p
+        leave = float(_dp(self.LEAVE) * progress)
+        fading = max(0.0, 1.0 - progress * 1.6)
+        hidden = progress >= 0.6  # faded, out of touch as well
+        labels = getattr(p, "tool_labels", None) or {}
+        for view in self.faded_in_lyrics():
+            if view is None:
+                continue
+            view.setTranslationY(leave)
+            view.setAlpha(fading)  # set, not multiplied: the client animates only some of them
+            if (view.getVisibility() != 0) != hidden:
+                view.setVisibility(4 if hidden else 0)
+        for label in labels.values():
+            label.setTranslationY(leave)
+            label.setAlpha(fading)
+        drop = float(_dp(self.DROP) * progress)
+        for view in (p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton, p.controlsView):
+            view.setTranslationY(drop)
+        p.album.setTranslationY(leave)  # its alpha follows the lyrics already (TransitionsHook)
+        quality = getattr(p, "quality", None)
+        if quality is not None and quality.view is not None:
+            quality.view.setTranslationY(leave if quality.where() != 2 else 0.0)
+        p.moreButton.setTranslationY(float(_dp(self.lyrics_shift) * progress))  # with the title's line
         self.light(progress)
 
     def lyrics_button(self, progress):
