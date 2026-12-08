@@ -1996,7 +1996,36 @@ class LibraryView:
         menu.add(self.resource("media_like_active" if favorite else "media_like"), tr("Убрать из любимых") if favorite else tr("В любимые"),
                  later(lambda: self.menu_action(menu, self.toggle_favorite, path)))
         self.player.add_playlist_item(menu, path)
+        if getattr(getattr(self.plugin, "extensions", None), "find_related", None) is not None:
+            menu.add(self.resource("msg_search"), tr("Похожие"),
+                     later(lambda: self.menu_action(menu, self.similar, track["title"], track["artist"], track.get("album") or "",
+                                                    track.get("duration") or 0)))
         self.player.show_menu(menu)
+
+    def similar(self, title, artist, album="", duration=0):
+        """Songs like this one from the services (mornye_search's find_related), on a page of their own in the tab the
+        song was in."""
+        extensions = getattr(self.plugin, "extensions", None)
+        if getattr(extensions, "find_related", None) is None or not title:
+            return
+        seed = {"title": title, "artist": artist or "", "album": album or "", "duration": duration or 0}
+
+        def say(text):
+            self.plugin.bulletin(self.player.sheet, "info", text)
+
+        def done(result):
+            ext, tracks, related = result
+            if not tracks:
+                say(tr("Сервисы не нашли похожих песен.") if ext else
+                    tr("Похожие песни ищут расширения Mornye: включи хотя бы одно для метаданных."))
+                return
+            cover = next((t.get("cover_url") for t in tracks if t.get("cover_url")), "")
+            page = {"name": tr("Похожие на «%s»") % title, "tracks": tracks, "cover_url": cover,
+                    "owner": "" if related else tr("Песни тех же исполнителей")}
+            self.open_remote("playlist", ext, "related", page, page)
+
+        say(tr("Ищу похожие песни…"))
+        extensions.work(lambda manager: extensions.find_related([seed]), done, say)
 
     def menu_action(self, menu, action, *args):
         try:

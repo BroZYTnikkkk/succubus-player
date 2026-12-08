@@ -403,6 +403,13 @@ class ExtensionManager:
                 return ext
         return candidates[0] if candidates else ""
 
+    def related_providers(self):
+        """Extensions that suggest songs like given ones (capabilities.relatedTracks, Mornye 5.5), in the metadata
+        order."""
+        ranks = {e: i for i, e in enumerate(self.priorities("metadata"))}
+        found = [e for e, m in self.manifests.items() if self.is_enabled(e) and (m.capabilities or {}).get("relatedTracks") is True]
+        return sorted(found, key=lambda e: (ranks.get(e, 1 << 30), e))
+
     def search_providers(self):
         return [e for e, m in sorted(self.manifests.items()) if self.is_enabled(e) and m.has_custom_search]
 
@@ -445,6 +452,8 @@ class ExtensionManager:
         need = self._REQUIREMENTS.get(method)
         if need and not m.has_type(need[0]):
             raise ExtError("extension '%s' %s" % (ext, need[1]))
+        if method == "getRelatedTracks" and (m.capabilities or {}).get("relatedTracks") is not True:
+            raise ExtError("extension '%s' does not suggest related tracks" % ext)
         if method == "customSearch" and not m.has_custom_search:
             raise ExtError("extension '%s' does not support custom search" % ext)
         if method == "handleUrl" and not (m.url_handler and _ci(m.url_handler, "enabled", False) and _ci(m.url_handler, "patterns", [])):
@@ -479,7 +488,7 @@ class ExtensionManager:
             if value is None:
                 return {"available": False, "reason": "not implemented"}
         if value is None:
-            if method == "customSearch":
+            if method in ("customSearch", "getRelatedTracks"):
                 return []
             if method == "handleUrl":
                 raise ExtError("handleUrl returned null - URL not recognized")
@@ -508,7 +517,7 @@ class ExtensionManager:
             album(value)
         elif method == "searchTracks":
             tracks(value.get("tracks") if isinstance(value, dict) else None)
-        elif method == "customSearch":
+        elif method in ("customSearch", "getRelatedTracks"):
             tracks(value)
         elif method == "getArtist":
             one(value)

@@ -10,7 +10,7 @@ from java import jarray, jclass
 from java.lang import Integer as JInteger
 
 from .i18n import tr
-from .common import MEDIA_CONTROLLER, _ctx, _dp, _java_class, _log
+from .common import MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
 from .sleep_timer import PRESETS
@@ -61,6 +61,7 @@ class SongMenu:
                  tr("Не останавливаться после этой песни") if stopping else tr("Остановиться после этой песни"), later(self.stop_after))
         menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
         menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
+        self.similar_item(menu, later)
         menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
         self.player.show_menu(menu)
 
@@ -267,6 +268,18 @@ class SongMenu:
         pick(self.screen.context, tr("Поделиться"), options, -1,
              lambda i: self.share_file() if i == 0 else self.share_link(), owner=self.player)
 
+    def similar_item(self, menu, later):
+        """Songs like this one from the services (mornye_search's find_related), on a page of their own."""
+        extensions = getattr(self.plugin, "extensions", None)
+        if getattr(extensions, "find_related", None) is not None and self.row.title:
+            menu.add(self.icon("msg_search"), tr("Похожие"), later(self.similar))
+
+    def similar(self):
+        track = self.plugin.music.by_path.get(self.row.path) if self.row.path else None
+        self.player.show_tab(PANEL_LIBRARY)  # the page opens in the library, as the tag editor does
+        self.player.library.similar(self.row.title, self.row.artist or "", getattr(self.row, "album", "") or "",
+                                    (track or {}).get("duration") or getattr(self.row, "seconds", 0) or 0)
+
     def share_link(self):
         extensions = self.plugin.extensions
         title, artist = self.row.title, self.row.artist or ""
@@ -444,6 +457,7 @@ class PlayerSongMenu(SongMenu):
             menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
         else:
             self.chat_items(menu, later)
+        self.similar_item(menu, later)
         stopping = self.plugin.stop_after is not None and self.plugin.stop_after == self.identity()
         menu.add(self.icon("msg_round_pause_m", "player_pause", "ic_pause"),
                  tr("Не останавливаться после этой песни") if stopping else tr("Остановиться после этой песни"), later(self.stop_after))

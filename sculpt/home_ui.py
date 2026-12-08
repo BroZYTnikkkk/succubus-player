@@ -11,11 +11,12 @@ from java import jclass
 from .i18n import tr
 from .common import text_grow, _dp
 from .music import format_time, sort_text
-from .library_ui import RootScreen, Screen, SearchScreen, TextChanged, chip_colors, field_radius, field_roles
+from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, field_radius, field_roles
 from .looks import current as look_now
 from .rows import EditorAction
 
 FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
+MIX_TILE = 156  # a mix card's side in dp: a little larger than the song tiles, it stands for many songs
 
 
 def library_matches(tracks, query):
@@ -92,6 +93,11 @@ class HomeScreen(Screen):
         self.message.setSingleLine(False)
         self.message.setPadding(_dp(20), _dp(8), _dp(20), _dp(8))
         self.content.addView(self.message, Params(-1, -2))
+        self.mixes_title = self.section(self.content, tr("Миксы для тебя"))
+        self.mixes_scroller, self.mixes_row = self.sideways()
+        self.content.addView(self.mixes_scroller, Params(-1, -2))
+        self.mixes_shown = None
+        self.mix_cards = []
         self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
         self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
 
@@ -235,10 +241,121 @@ class HomeScreen(Screen):
             self.message.setVisibility(0)
         else:
             self.message.setVisibility(8)
+        self.fill_mixes()
         self.fill(self.added_row, data.recently_added(), "")
         self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
         if self.query:
             self.show_answers(False)
+
+    # -- the mixes (mixes.py): cards that scroll sideways, each a page of its songs
+
+    def fill_mixes(self):
+        data = self.owner.data
+        keeper = getattr(data, "mixes", None)
+        if keeper is None:
+            from .mixes import Mixes
+            keeper = data.mixes = Mixes(data)
+        try:
+            shelf = keeper.get() if data.tracks else []
+        except Exception as e:
+            self.owner.plugin.report("mixes", e)
+            shelf = []
+        if shelf is self.mixes_shown:
+            return
+        self.mixes_shown = shelf
+        for index, mix in enumerate(shelf):
+            if index == len(self.mix_cards):
+                self.mix_cards.append(self.mix_card(index))
+            self.bind_mix(self.mix_cards[index], mix)
+        for card in self.mix_cards[len(shelf):]:
+            card["view"].setVisibility(8)
+        self.mixes_title.setVisibility(0 if shelf else 8)
+        self.mixes_scroller.setVisibility(0 if shelf else 8)
+        if shelf:
+            self.mixes_scroller.scrollTo(0, 0)
+
+    def mix_card(self, index):
+        """Four covers of the mix in a square with round corners (one when it has fewer albums), a round play button
+        on them, the name and a line under it. The views stay; a new day gives them new mixes."""
+        owner = self.owner
+        context = owner.context
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        Frame = jclass("android.widget.FrameLayout")
+        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+        size = MIX_TILE
+        half = size // 2
+        radius = self.look.tile_radius
+        card = jclass("android.widget.LinearLayout")(context)
+        card.setOrientation(1)
+        square = Frame(context)
+        square.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(radius)))
+        square.setClipToOutline(True)
+        images = []
+        for corner in range(4):
+            image = owner.cover_view(0, half)
+            place = FrameParams(_dp(half), _dp(half))
+            place.leftMargin = _dp(half) * (corner % 2)
+            place.topMargin = _dp(half) * (corner // 2)
+            square.addView(image, place)
+            images.append(image)
+        big = owner.cover_view(0, size)
+        square.addView(big, FrameParams(_dp(size), _dp(size)))
+        play = jclass("android.widget.ImageView")(context)
+        owner.set_icon(play, ("msg_play", "player_play"))
+        play.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        play.setBackground(owner.rounded(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(-16777216, 150), _dp(20)))
+        owner.tint(play, -1)
+        play.setContentDescription(tr("Играть микс"))
+        place = FrameParams(_dp(40), _dp(40))
+        place.gravity = 85  # bottom | end
+        place.setMargins(0, 0, _dp(8), _dp(8))
+        square.addView(play, place)
+        card.addView(square, owner.params(size, size))
+        name = self.label(14, "text", True)
+        top = Params(_dp(size), -2)
+        top.topMargin = _dp(6)
+        card.addView(name, top)
+        second = self.label(12, "textSecondary")
+        card.addView(second, Params(_dp(size), -2))
+        held = {"view": card, "images": images, "big": big, "name": name, "second": second, "mix": None}
+        self.click(card, lambda: self.open_mix(held["mix"]))
+        self.click(play, lambda: self.play_mix(held["mix"]))
+        place = Params(-2, -2)
+        place.setMarginEnd(_dp(12))
+        self.mixes_row.addView(card, place)
+        return held
+
+    def bind_mix(self, card, mix):
+        card["mix"] = mix
+        card["name"].setText(mix["title"])
+        card["second"].setText(mix["subtitle"])
+        # covers of four different albums, where the mix has them
+        paths, albums = [], set()
+        for track in mix["tracks"]:
+            album = (track.get("album") or track["path"]).casefold()
+            if album not in albums:
+                albums.add(album)
+                paths.append(track["path"])
+                if len(paths) == 4:
+                    break
+        four = len(paths) == 4
+        for image, path in zip(card["images"], paths if four else [None] * 4):
+            image.setVisibility(0 if four else 8)
+            self.owner.bind_cover(image, path, MIX_TILE // 2)
+        card["big"].setVisibility(8 if four else 0)
+        self.owner.bind_cover(card["big"], None if four else paths[0], MIX_TILE)
+        card["view"].setContentDescription("%s. %s" % (mix["title"], mix["subtitle"]))
+        card["view"].setVisibility(0)
+
+    def open_mix(self, mix):
+        if mix is None:
+            return
+        tracks = list(mix["tracks"])
+        self.owner.push(SongsScreen(self.owner, mix["title"], lambda: tracks, None, None))
+
+    def play_mix(self, mix):
+        if mix is not None and mix["tracks"]:
+            self.owner.play(list(mix["tracks"]), 0, mix["title"])
 
     # -- the answers
 

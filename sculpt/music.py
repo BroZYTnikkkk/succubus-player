@@ -831,7 +831,7 @@ class MusicData:
         Media = jclass("android.provider.MediaStore$Audio$Media")
         strings = jclass("java.lang.String")
         base = ["_data", "title", "artist", "album", "duration", "date_modified"]
-        extra = ["album_artist", "track", "date_added", "genre"]
+        extra = ["year", "album_artist", "track", "date_added", "genre"]
         cursor = None
         # genre and album_artist are columns on newer Android only: drop them one by one when refused
         for count in range(len(extra), -1, -1):

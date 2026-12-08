@@ -184,6 +184,24 @@ def download_dir(plugin=None):
         return fallback
 
 
+def primary_artist(text):
+    """The first credited author: "A feat. B", "A & B", "A, B" give A."""
+    import re
+    return re.split(r"\s*(?:,|;|&| feat\.? | ft\.? | x )\s*", str(text or ""), flags=re.I)[0].strip()
+
+
+def song_keys(title, artist, isrc=None):
+    """What names a song across services and the phone: its ISRC, and its title without the words in brackets with
+    its first author (Mornye's _trackKeys)."""
+    import re
+    keys = []
+    if isrc and str(isrc).strip():
+        keys.append("isrc:" + str(isrc).strip().upper())
+    name = re.sub(r"\s*[(\[].*?[)\]]", "", str(title or "").casefold())
+    keys.append("name:%s|%s" % (" ".join(name.split()), primary_artist(artist).casefold()))
+    return keys
+
+
 def lyrics_text(value):
     """An extension's lines as the text exteraGram's parser reads: LRC when they are timed, plain lines when not."""
     lines = [line for line in value.get("lines") or [] if isinstance(line, dict)]
@@ -417,6 +435,73 @@ class Extensions:
             if url:
                 found.append((man.display_name, url))
         return found
+
+    def find_related(self, seeds, limit=30, skip=()):
+        """Songs like `seeds` (dicts with title, artist, album, duration; most important first), the way Mornye 5.5
+        suggests them: an extension with capabilities.relatedTracks, asked with up to three seeds; without one, the first
+        metadata provider searched by the seeds' first authors, their answers by turns. Returns (extension id, tracks,
+        related) with the seeds, the `skip` keys (song_key) and repeats left out; (None, [], False) when nothing can
+        suggest. Off the UI thread."""
+        manager = self.get()
+        seeds = [s for s in seeds if s.get("title")][:3]
+        if not seeds:
+            return None, [], False
+        seen = set(skip)
+        for seed in seeds:
+            seen.update(song_keys(seed.get("title"), seed.get("artist"), seed.get("isrc")))
+
+        def keep(tracks):
+            kept = []
+            for track in tracks:
+                if not isinstance(track, dict) or not str(track.get("name") or "").strip():
+                    continue
+                keys = song_keys(track.get("name"), track.get("artists") or track.get("artist"), track.get("isrc"))
+                if any(k in seen for k in keys):
+                    continue
+                seen.update(keys)
+                kept.append(track)
+                if len(kept) == limit:
+                    break
+            return kept
+
+        for ext in manager.related_providers()[:2]:
+            asked = [{"id": "", "name": s.get("title") or "", "artists": s.get("artist") or "", "album_name": s.get("album") or "",
+                      "isrc": s.get("isrc") or "", "duration_ms": int(s.get("duration") or 0) * 1000, "provider_id": ""}
+                     for s in seeds]
+            try:
+                value = manager.provider_call(ext, "getRelatedTracks", [asked, {"limit": min(50, limit * 2)}], 30000)
+            except Exception as e:
+                _log("related %s: %s" % (ext, e))
+                continue
+            found = keep(value if isinstance(value, list) else [])
+            if found:
+                return ext, found, True
+        search = manager.priorities("metadata")
+        if not search:
+            return None, [], False
+        ext = search[0]
+        # the first author of each seed, then the others they are credited with ("A, B & C"), up to three searches
+        import re
+        artists = []
+        for credited in ([primary_artist(s.get("artist"))] for s in seeds), (
+                re.split(r"\s*(?:,|;|&| feat\.? | ft\.? | x )\s*", str(s.get("artist") or ""), flags=re.I) for s in seeds):
+            for names in credited:
+                for name in names:
+                    name = name.strip()
+                    if name and name.casefold() not in [a.casefold() for a in artists]:
+                        artists.append(name)
+        lists = []
+        for artist in artists[:3]:
+            try:
+                value = manager.provider_call(ext, "searchTracks", [artist, 20], 20000)
+            except Exception as e:
+                _log("related search %s: %s" % (ext, e))
+                continue
+            want = artist.casefold()
+            lists.append([t for t in (value or {}).get("tracks") or []
+                          if isinstance(t, dict) and want in str(t.get("artists") or "").casefold()])
+        mixed = [lst[i] for i in range(max([len(lst) for lst in lists] or [0])) for lst in lists if i < len(lst)]
+        return ext, keep(mixed), False
 
     def work(self, task, done=None, failed=None):
         """task(manager) on its own thread; done(result) or failed(message) back on the UI thread."""
