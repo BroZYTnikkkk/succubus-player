@@ -724,6 +724,9 @@ class Player:
             if color is not None and slot > 0 and getattr(self, "light_slot", None) != slot:
                 self.light_slot = slot
                 self.floor_light("style", JInteger(color), JFloat(float(slot)))
+            label = self.labels[self.active_tab] if self.active_tab < len(self.labels) else None
+            if label is not None and label.getHeight() > 0:  # the light comes from the tab's name
+                self.floor_light("source", JFloat(float(label.getTop() + label.getHeight() / 2.0 - self.panel_top)))
             self.floor_light("go", JFloat(float(pos * slot + slot / 2.0)), JBoolean(False))
             return
         backdrop = getattr(self, "backdrop", None)

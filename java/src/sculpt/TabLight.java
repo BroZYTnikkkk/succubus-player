@@ -63,6 +63,14 @@ public final class TabLight {
         }
     }
 
+    /** y: where the glow comes from, px from the holder's top (the tab's name); 0 or less: its bottom edge. */
+    public static void source(float y) {
+        if (light != null && light.source != y) {
+            light.source = y;
+            light.invalidate();
+        }
+    }
+
     /** center: the open tab's center, px from the holder's left; jump: there at once, without the flow. */
     public static void go(float center, boolean jump) {
         Light view = light;
@@ -98,6 +106,7 @@ public final class TabLight {
     static final class Light extends View {
         int color = 0xf3af9b;
         float slot = 100f;
+        float source;
         float target;
         float left;
         float right;
@@ -143,7 +152,9 @@ public final class TabLight {
                 float x0 = Math.min(left, right) - reach;
                 float x1 = Math.max(left, right) + reach;
                 float cx = (x0 + x1) / 2f;
-                float ry = height * 0.98f;  // the holder reaches under the navigation bar: the glow rises from there
+                // from the tab's name, reaching up over its icon and down under the navigation bar; or from the bottom
+                float cy = source > 0f ? Math.min(source, height) : height;
+                float ry = source > 0f ? Math.max(cy * 1.05f, height - cy) : height * 0.98f;
                 float rx = (x1 - x0) / 2f;
                 int a = Math.round(255 * alpha);
                 float key = a * 31f + color;
@@ -153,9 +164,9 @@ public final class TabLight {
                             new int[]{color | (Math.round(a * 0.5f) << 24), color | (Math.round(a * 0.12f) << 24), color},
                             new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
                 }
-                // a unit circle stretched into the glow's ellipse, its center on the bottom edge
+                // a unit circle stretched into the glow's ellipse, its center at the source
                 matrix.setScale(rx, ry);
-                matrix.postTranslate(cx, height);
+                matrix.postTranslate(cx, cy);
                 paint.getShader().setLocalMatrix(matrix);
                 canvas.drawRect(x0, 0f, x1, height, paint);
             }
