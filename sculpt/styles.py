@@ -13,7 +13,7 @@ from java import jarray, jclass
 from java.lang import Integer as JInteger
 
 from .i18n import tr
-from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, YouTubeMusicLook
+from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
                      STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
@@ -718,7 +718,7 @@ class SuccubusStyle(MornyeStyle):
     text block where it is. With the lyrics open the lyrics button rises from the bottom row into the heart's
     place, lit, and the rest goes down: the tools fade, the text block and the transport take the tools' place,
     and the lyrics fade out softly at both ends."""
-    look = MornyeLook
+    look = SuccubusLook  # Mornye's screens with Sculpt's tiles for authors, albums and genres (P-34)
 
     key = DESIGN_SUCCUBUS
     margin = 26.0

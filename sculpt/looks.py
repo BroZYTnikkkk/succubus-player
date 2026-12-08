@@ -182,6 +182,14 @@ class MornyeLook(Look):
     queue_field = "plate"
 
 
+class SuccubusLook(MornyeLook):
+    """Succubus: Mornye's screens, but authors, albums and genres as Sculpt's three tiles under the places to go
+    (P-34, BroNik), not a row of chips over them."""
+
+    key = "succubus"
+    groups = "tiles"
+
+
 class SpotifyLook(Look):
     """In the spirit of Spotify: dense rows, square covers, big heavy titles, filter chips over the library, the
     round play-shaped button. The player's own accent instead of the brand green."""

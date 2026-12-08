@@ -1294,12 +1294,14 @@ class RootScreen(Screen):
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
         self.nav("all",("msg_played",), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
-        self.nav(None, ("msg_stats",), tr("Статистика"), owner.open_stats)
+        self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
+        self.week = self.week_preview()
         if groups == "rows":
             for kind, title, icons in self.GROUPS:
                 self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t))
         elif groups == "tiles":
             self.tiles()
+        self.nav(None, ("msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
         self.colors_changed()
         self.refresh()
 
@@ -1323,6 +1325,75 @@ class RootScreen(Screen):
                 block["pill"].setBackground(frame)
         self.paint_pills()
         self.paint_empty()
+        self.paint_week()
+
+    WEEK_H = 36  # dp: the tallest bar of the week under "Statistics"
+
+    def week_preview(self):
+        """This week at a glance under "Statistics": a bar a day, today's the brightest; a tap opens the statistics."""
+        owner = self.owner
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        View = jclass("android.view.View")
+        row = LinearLayout(owner.context)
+        row.setOrientation(0)
+        row.setGravity(80)  # Gravity.BOTTOM
+        row.setPadding(_dp(24), _dp(2), _dp(24), _dp(10))
+        row.setContentDescription(tr("Статистика за неделю"))
+        bars = []
+        from .stats import locale_names
+        names = locale_names()[0]
+        for index in range(7):
+            column = LinearLayout(owner.context)
+            column.setOrientation(1)
+            column.setGravity(81)  # bottom, centered
+            bar = View(owner.context)
+            column.addView(bar, Params(_dp(14), _dp(3)))
+            day = self.label(11, "textSecondary")
+            day.setText(names[index][:2] if index < len(names) else "")
+            day.setGravity(17)
+            at = Params(-1, -2)
+            at.topMargin = _dp(4)
+            column.addView(day, at)
+            row.addView(column, Params(0, _dp(self.WEEK_H + 22), 1.0))
+            bars.append(bar)
+        self.click(row, owner.open_stats)
+        self.content.addView(row, Params(-1, -2))
+        return {"row": row, "bars": bars, "values": [0.0] * 7, "today": 0}
+
+    def fill_week(self):
+        import datetime
+        stats = getattr(self.owner.plugin, "stats", None)
+        if stats is None:
+            self.week["row"].setVisibility(8)
+            return
+        today = datetime.date.today()
+        start = today - datetime.timedelta(days=today.weekday())
+        values = [float(stats.total([(start + datetime.timedelta(days=i)).isoformat()])) for i in range(7)]
+        self.week["values"] = values
+        self.week["today"] = today.weekday()
+        total = sum(values)
+        from .stats import duration_text
+        self.counts["stats"].setText(duration_text(total) if total else "")
+        self.paint_week()
+
+    def paint_week(self):
+        week = getattr(self, "week", None)
+        if week is None:
+            return
+        owner = self.owner
+        values = week["values"]
+        top = max(values) or 1.0
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        accent = owner.color("accent")
+        for index, bar in enumerate(week["bars"]):
+            height = max(_dp(3), int(_dp(self.WEEK_H) * values[index] / top))
+            params = bar.getLayoutParams()
+            if params.height != height:
+                params.height = height
+                bar.setLayoutParams(params)
+            color = accent if index == week["today"] else ColorUtils.setAlphaComponent(accent, 110 if values[index] else 50)
+            bar.setBackground(owner.rounded(color, _dp(4)))
 
     def chips(self):
         """Authors, albums and genres as a row of filter chips that scrolls sideways."""
@@ -1521,6 +1592,7 @@ class RootScreen(Screen):
         self.counts["all"].setText(str(len(data.tracks)))
         favorites = data.favorite_tracks()
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
+        self.fill_week()
 
 
 # the design's corners for every screen of the tabs (styles.py: shape_scale); pills stay pills
@@ -2055,6 +2127,11 @@ class LibraryView:
     def open_stats(self):
         from .stats import StatsScreen
         self.push(StatsScreen(self))
+
+    def open_playlists(self):
+        """Playlists from the library (P-37): their own tab, whether or not it is in the panel."""
+        from .common import PANEL_PLAYLISTS
+        self.player.show_tab(PANEL_PLAYLISTS)
 
     def open_groups(self, kind, title):
         self.push(GroupsScreen(self, kind, title))
