@@ -731,8 +731,9 @@ class Player:
             lift = (MAIN_LIFT - (MAIN_SETTLE if grow != 1.0 else 0.0)) if main else ACTIVE_LIFT if active else 0.0
             label = self.labels[index] if index < len(self.labels) else None
             for view in (tab, label):
-                # the main tab's pill stands out, its name stays in line with the others' (and steps up as theirs)
-                up = ACTIVE_LIFT if active else 0.0
+                # the main tab's pill stands out, its name stays in line with the others'; open, it does not step up
+                # (the pill settles then, and a name going the other way looked like a jump)
+                up = ACTIVE_LIFT if active and not main else 0.0
                 rise = float(-_dp(lift if view is tab or not main else up)) if floor else 0.0
                 if view is not None and (view.getTranslationY() != rise or (view is tab and tab.getScaleX() != grow)):
                     motion = view.animate().translationY(rise).setDuration(240).setInterpolator(
