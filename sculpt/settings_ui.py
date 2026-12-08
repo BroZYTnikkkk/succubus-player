@@ -794,20 +794,28 @@ class DockScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .common import PANEL_REQUIRED, PANEL_TABS, dock_order
+        from .common import PANEL_REQUIRED, PANEL_TABS, dock_order, main_tab
         self.clear_body()
+        main = main_tab(self.plugin)
         order = dock_order(self.plugin)
+        movable = [index for index in order if index != main]
         self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
-                                "«Плеер» и «Настройки» остаются всегда."), top=4)
+                                "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
+        title, icons = PANEL_TABS[main]
+        self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons)
         self.section(self.body, tr("В панели"))
-        for pos, index in enumerate(order):
+        for index in order:
             title, icons = PANEL_TABS[index]
+            if index == main:
+                self.item_row(self.body, title, tr("Главная кнопка, в центре"), icons=icons)
+                continue
+            pos = movable.index(index)
             row = jclass("android.widget.LinearLayout")(self.owner.context)
             row.setOrientation(0)
             row.setGravity(16)
             for side, arrow, label in ((-1, ("msg_go_up",), tr("Левее")), (1, ("msg_go_down",), tr("Правее"))):
                 button = self.icon_button(arrow, "%s: %s" % (title, label), lambda s=side, i=index: self.move(i, s))
-                usable = 0 <= pos + side < len(order)
+                usable = 0 <= pos + side < len(movable)
                 button.setEnabled(usable)
                 button.setAlpha(1.0 if usable else 0.3)
                 row.addView(button, self.owner.params(40, 40))
@@ -834,10 +842,28 @@ class DockScreen(LookScreen):
             player.dock_changed()
         run_on_ui_thread(self.show)  # not inside the switch's own callback: the rows are built again
 
+    def pick_main(self):
+        """Which tab is the main button: any shown one but Settings; it moves to the middle of the panel."""
+        from .common import PANEL_SETTINGS, PANEL_TABS, dock_order, main_tab
+        choices = [index for index in dock_order(self.plugin) if index != PANEL_SETTINGS]
+        current = main_tab(self.plugin)
+
+        def chosen(position):
+            index = choices[position]
+            self.plugin.set_setting("dock_main", index)
+            self.store(dock_order(self.plugin, saved=True))
+
+        from .sheets import pick
+        pick(self.owner.context, tr("Главная кнопка"), [(PANEL_TABS[index][0], "") for index in choices],
+             choices.index(current) if current in choices else -1, chosen, owner=self.owner,
+             icons=PANEL_TABS[current][1], text=tr("Вкладка на цветной кнопке в центре панели."))
+
     def move(self, index, side):
-        """Swaps with the neighbor shown; a tab of a module that is not there keeps its place in the saved order."""
-        from .common import dock_order
-        shown = dock_order(self.plugin)
+        """Swaps with the neighbor shown (the main button keeps the middle); a tab of a module that is not there keeps
+        its place in the saved order."""
+        from .common import dock_order, main_tab
+        main = main_tab(self.plugin)
+        shown = [other for other in dock_order(self.plugin) if other != main]
         order = dock_order(self.plugin, saved=True)
         pos = shown.index(index)
         if 0 <= pos + side < len(shown):
@@ -857,7 +883,8 @@ class DockScreen(LookScreen):
         self.store(order)
 
     def reset(self):
-        from .common import PANEL_TABS
+        from .common import PANEL_SEARCH, PANEL_TABS
+        self.plugin.set_setting("dock_main", PANEL_SEARCH)
         self.store(list(range(len(PANEL_TABS))))
 
 

@@ -7,7 +7,8 @@ from java import jarray, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import dock_order, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
+from .icons import drawn as drawn_icon
+from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -29,9 +30,9 @@ MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, 
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
 MAIN_POWER = 1.8
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
-ICON_OPTICAL_MAIN = 17.0  # dp: Home's icon, which sits on its pill
+ICON_OPTICAL_MAIN = 17.0  # dp: the main button's icon, which sits on its pill
 ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
-ICON_SCALE_MAIN = 2.0  # Home's house (filter_home) is drawn small inside a 36 dp picture
+ICON_SCALE_MAIN = 2.0  # the main button's icon may grow more: Home's house (filter_home) is small in its 36 dp picture
 _icon_sizes = {}  # resource id -> (drawn width, drawn height) in px of the intrinsic size, measured once a process
 
 
@@ -198,10 +199,6 @@ class Player:
             tab = self._button(context, icons, title, lambda i=index: self.tab_pressed(i))
             tab.setTooltipText(title)
             self.tabs.append(tab)
-        try:
-            self.even_icons()
-        except Exception as e:
-            self.plugin.report("even_icons", e)
         # names under the icons, shown by the designs with a labelled tab bar (Spotify, YouTube Music, M3 ...)
         TextView = jclass("android.widget.TextView")
         for title, _ in PANEL_TABS:
@@ -225,10 +222,12 @@ class Player:
         pill.setLayerSize(0, _dp(52), _dp(36))
         pill.setLayerGravity(0, 17)  # Gravity.CENTER
         self.search_pill = pill
-        self.tabs[PANEL_SEARCH].setBackground(pill)
-        # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
-        self.tabs[PANEL_SEARCH].setOutlineProvider(None)
-        self.tabs[PANEL_SEARCH].setTranslationZ(float(_dp(2)))
+        self.main_tab = None
+        self.set_main(main_tab(self.plugin))
+        try:
+            self.even_icons()  # after the main button is known: its icon has a size of its own
+        except Exception as e:
+            self.plugin.report("even_icons", e)
         self.indicator = View(context)
         self.layout.addOwnView(self.indicator)
         self.dock = dock_order(self.plugin)
@@ -275,8 +274,44 @@ class Player:
             return None
         return self.dock[pos + side]
 
+    def set_main(self, index):
+        """The main button (common.main_tab) on the accent pill; the tab that had it goes back to a plain one."""
+        old = self.main_tab
+        if old == index:
+            return
+        if old is not None:
+            tab = self.tabs[old]
+            tab.setBackground(None)
+            tab.setOutlineProvider(jclass("android.view.ViewOutlineProvider").BACKGROUND)
+            tab.setTranslationZ(0.0)
+            tab.animate().cancel()
+            tab.setScaleX(1.0)
+            tab.setScaleY(1.0)
+        self.main_tab = index
+        tab = self.tabs[index]
+        tab.setBackground(self.search_pill)
+        # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
+        tab.setOutlineProvider(None)
+        tab.setTranslationZ(float(_dp(2)))
+        if old is not None:
+            # the icons are sized again: the main one sits on its pill at a size of its own
+            for each in (self.tabs[old], tab):
+                resource = self.icon_ids.get(each.hashCode())
+                if isinstance(resource, str):
+                    each.setImageDrawable(drawn_icon(resource))
+                elif resource:
+                    each.setImageResource(resource)
+            try:
+                self.even_icons()
+            except Exception as e:
+                self.plugin.report("even_icons", e)
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+            if colors is not None:
+                self.paint_tabs(colors)
+
     def dock_changed(self):
         """Settings → the bottom panel: other tabs or another order. An open tab taken off goes to the player."""
+        self.set_main(main_tab(self.plugin))
         self.dock = dock_order(self.plugin)
         self.layout.requestLayout()
         if self.dock_pos(self.active_tab) < 0 and self.active_tab != PANEL_QUEUE:
@@ -679,7 +714,7 @@ class Player:
         floor = marker == "floor"
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
-            main = index == PANEL_SEARCH
+            main = index == self.main_tab
             grow = MAIN_GROW if floor and main and active else 1.0
             lift = (MAIN_LIFT - (MAIN_SETTLE if grow != 1.0 else 0.0)) if main else ACTIVE_LIFT if active else 0.0
             label = self.labels[index] if index < len(self.labels) else None
@@ -696,7 +731,7 @@ class Player:
             if index < len(self.labels):
                 self.labels[index].setTextColor(colors.accent if active and marker == "line" else
                                                 colors.text if active else colors.textSecondary)
-            if index == PANEL_SEARCH:
+            if index == self.main_tab:
                 continue
             if marker == "pill":
                 color = colors.onTonal if active else colors.icon
@@ -727,7 +762,7 @@ class Player:
             accent = colors.accent
             self.search_shape.setColor(accent)
             on_accent = -16777216 if ColorUtils.calculateLuminance(accent) > 0.5 else -1  # black or white
-            self.tabs[PANEL_SEARCH].setColorFilter(PorterDuffColorFilter(on_accent, mode))
+            self.tabs[self.main_tab].setColorFilter(PorterDuffColorFilter(on_accent, mode))
 
     def place_indicator(self):
         f = self.plugin.layout_fields
@@ -745,10 +780,10 @@ class Player:
                 self.light_slot = slot
                 self.floor_light("style", JInteger(color), JFloat(float(slot)))
             label = self.labels[self.active_tab] if self.active_tab < len(self.labels) else None
-            main = self.active_tab == PANEL_SEARCH
+            main = self.active_tab == self.main_tab
             self.floor_light("power", JFloat(MAIN_POWER if main else 1.0))
             if main:  # the main tab's light shines around its pill
-                tab = self.tabs[PANEL_SEARCH]
+                tab = self.tabs[self.main_tab]
                 lift = _dp(MAIN_LIFT - MAIN_SETTLE)
                 self.floor_light("source", JFloat(float(tab.getTop() + tab.getHeight() / 2.0 - lift - self.panel_top)))
             elif label is not None and label.getHeight() > 0:  # the light comes from the tab's name
@@ -1018,8 +1053,9 @@ class Player:
             if not drawn[0] or not drawn[1]:
                 continue
             optical = (drawn[0] * drawn[1]) ** 0.5 / density
-            wanted = ICON_OPTICAL_MAIN if index == PANEL_SEARCH else ICON_OPTICAL
-            scale = max(ICON_SCALE[0], min(ICON_SCALE_MAIN if index == PANEL_SEARCH else ICON_SCALE[1], wanted / optical))
+            main = index == self.main_tab
+            wanted = ICON_OPTICAL_MAIN if main else ICON_OPTICAL
+            scale = max(ICON_SCALE[0], min(ICON_SCALE_MAIN if main else ICON_SCALE[1], wanted / optical))
             layer = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([drawable]))
             layer.setLayerSize(0, int(round(width * scale)), int(round(height * scale)))
             layer.setLayerGravity(0, 17)  # center
@@ -1053,6 +1089,11 @@ class Player:
         button = jclass("android.widget.ImageView")(context)
         res = context.getResources()
         for icon in icons:
+            own = drawn_icon(icon)
+            if own is not None:
+                button.setImageDrawable(own)
+                self.icon_ids[button.hashCode()] = icon
+                break
             resource = res.getIdentifier(icon, "drawable", context.getPackageName())
             if resource:
                 button.setImageResource(resource)

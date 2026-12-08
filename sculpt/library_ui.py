@@ -15,6 +15,7 @@ from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
 # lets go of its views, and a module first imported then is the new version's, or fails to load at all
 from .kit import release_sliders
+from .icons import drawn as drawn_icon
 
 
 # ---------------------------------------------------------------------------
@@ -1664,6 +1665,10 @@ class LibraryView:
 
     def set_icon(self, view, icons):
         for name in icons:
+            own = drawn_icon(name)
+            if own is not None:
+                view.setImageDrawable(own)
+                return
             resource = self.resource(name)
             if resource:
                 view.setImageResource(resource)

@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.73.0"
+VERSION = "0.73.1"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -57,7 +57,7 @@ PANEL_TABS = (
     (tr("Очередь"), ("player_new_queue",)),
     (tr("Плеер"), ("msg_played", "tab_music")),
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
-    (tr("Главная"), ("filter_home", "outline_search_1_24", "msg_search")),
+    (tr("Главная"), ("sculpt_house", "filter_home", "msg_search")),  # sculpt_house: icons.py
     (tr("Плейлисты"), ("msg_list", "files_music")),
     (tr("Загрузки"), ("menu_download_round", "msg_download")),
     (tr("Настройки"), ("msg_settings",)),
@@ -81,12 +81,32 @@ def tab_available(plugin, index):
     return modules is not None and modules.get("downloads_root") is not None
 
 
+def main_tab(plugin):
+    """The main button: the tab on the accent pill in the middle of the panel (setting dock_main), Home unless the
+    owner picked another; Settings is never it."""
+    try:
+        index = int(plugin.get_setting("dock_main", PANEL_SEARCH))
+    except (TypeError, ValueError):
+        index = PANEL_SEARCH
+    if not 0 <= index < len(PANEL_TABS) or index == PANEL_SETTINGS or not tab_available(plugin, index):
+        return PANEL_SEARCH
+    return index
+
+
 def dock_order(plugin, saved=False):
     """The tabs the bottom panel shows, left to right (setting dock_tabs: "1,0,2"); hidden ones are left out.
-    The required ones come back if a saved order lost them, at their usual place.
+    The required ones come back if a saved order lost them, at their usual place; the main button (main_tab) is
+    always shown and always in the middle, the others keep their order around it.
     saved: the order as stored, with the tabs of modules that are not there now (written back by the settings)."""
     order = saved_order(plugin)
-    return order if saved else [index for index in order if tab_available(plugin, index)]
+    main = main_tab(plugin)
+    if main not in order:
+        order.append(main)
+    if saved:
+        return order
+    rest = [index for index in order if tab_available(plugin, index) and index != main]
+    rest.insert((len(rest) + 1) // 2, main)
+    return rest
 
 
 def saved_order(plugin):
