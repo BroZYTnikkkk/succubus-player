@@ -52,6 +52,7 @@ class DevScreen(LookScreen):
                              lambda value, k=key: self.save(k, bool(value)))
 
         self.section(self.body, tr("Журнал и отладка"))
+        self.tool(tr("Сообщить о баге"), ("msg_report", "msg_info"), self.copy_report)
         self.tool(tr("Скопировать сведения о плеере"), ("msg_info",), self.copy_info)
         self.tool(tr("Скопировать конец журнала"), ("msg_copy", "msg_link"), self.copy_log)
         self.tool(tr("Скопировать путь к журналу"), ("msg_link", "msg_copy"), self.copy_log_path)
@@ -59,10 +60,12 @@ class DevScreen(LookScreen):
         self.tool(tr("Перезапустить модули"), ("msg_retry", "msg_reset"), self.reload_modules)
         self.tool(tr("Очистить кэш плеера"), ("msg_reset", "msg_retry"), self.ask_clear_cache)
         from . import profiler
-        self.note(self.body, (tr("Замеры скорости сейчас включены.") if profiler.enabled()
-                              else tr("Замеры скорости сейчас выключены.")) + " "
-                  + tr("Они включаются через adb: adb shell setprop log.tag.SculptProfile VERBOSE, "
-                       "затем перезапуск плагина."))
+        self.switch_item(tr("Замеры скорости"),
+                         tr("Пишет в журнал, сколько времени уходит на хуки и списки. Замедляет плеер. "
+                            "Включается со следующего запуска плагина."),
+                         self.plugin.get_setting(profiler.SETTING, False), self.profiler_changed)
+        self.note(self.body, tr("Замеры скорости сейчас включены.") if profiler.enabled()
+                  else tr("Замеры скорости сейчас выключены."))
 
     def switch_item(self, title, hint, value, changed):
         switch = self.switch(bool(value), changed, title)
@@ -90,6 +93,15 @@ class DevScreen(LookScreen):
     def debug_changed(self, on):
         self.plugin.set_setting("modules_debug", bool(on))
         self.say(tr("Применится после перезапуска плагина или модуля."), "info")
+
+    def profiler_changed(self, on):
+        from . import profiler
+        self.plugin.set_setting(profiler.SETTING, bool(on))
+        self.say(tr("Применится после перезапуска плагина или модуля."), "info")
+
+    def copy_report(self):
+        copy_to_clipboard(devmode.bug_report(self.plugin))
+        self.say(tr("Сведения и конец журнала скопированы: вставь их в сообщение авторам."), "info")
 
     def copy_info(self):
         copy_to_clipboard(devmode.info_text(self.plugin))

@@ -1,7 +1,8 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Where the plugin's time goes, for a pass of optimisation: every hook and list row is timed, and the totals are
-written to the log every 10 seconds. Off unless asked for from a computer:
+written to the log every 10 seconds. Off unless switched on in developer mode (setting dev_profiler) or from a
+computer, both read once when the plugin loads:
 
     adb shell setprop log.tag.SculptProfile VERBOSE   (then reload the plugin; "INFO" turns it off again)
 """
@@ -17,6 +18,22 @@ EVERY = 10.0
 _on = None
 _stats = {}  # name -> [calls, seconds, worst]
 _since = [0.0]
+
+
+SETTING = "dev_profiler"
+
+
+def configure(plugin):
+    """Reads the switch once at load: hooks are wrapped (or not) right after this."""
+    global _on
+    _on = None
+    try:
+        from . import devmode
+        if devmode.is_on(plugin) and plugin.get_setting(SETTING, False):
+            _on = True
+            _log("profile: on (developer screen)")
+    except Exception as e:
+        _log("profile: setting not read: %r" % e)
 
 
 def enabled():

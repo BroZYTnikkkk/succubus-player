@@ -91,6 +91,8 @@ class SculptPlayerPlugin(BasePlugin):
 
     def on_plugin_load(self):
         self.adopt_old_settings()
+        from . import profiler
+        profiler.configure(self)
         self.warn_old_plugin()
         try:
             self.sheet_fields = Fields(SHEET)

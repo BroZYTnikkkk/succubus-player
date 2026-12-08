@@ -24,7 +24,7 @@ from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
 
-MAIN_LIFT = 6.0  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
+MAIN_LIFT = 4.5  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
 ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
@@ -66,6 +66,7 @@ class Player:
         self.taps = None
         self.effects = None
         self.gestures = None
+        self.immersive = None
         self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
@@ -180,6 +181,8 @@ class Player:
         run_on_ui_thread(lambda: self.mode_changed(self.mode()) if self.effects is not None else None, 300)
         self.effects.align()
         self.gestures = TabPager(self)
+        from .immersive import Immersive
+        self.immersive = Immersive(self)
         # the covers a first swipe shows are read now too: after Telegram restarts, no song starts to do it
         run_on_ui_thread(lambda: self.plugin.warm_neighbors(), 600)
         self.update_like()
@@ -691,6 +694,8 @@ class Player:
                     self.effects.state(view)
             except Exception as e:
                 self.plugin.report("lyrics button", e)
+        if self.immersive is not None:
+            self.immersive.restart()  # the buttons over the lyrics show, then fade after a while
         if self.indicator is None or mode != MODE_QUEUE:
             return
         self.set_mode(MODE_PLAYER)
@@ -938,6 +943,9 @@ class Player:
         if self.effects is not None:
             self.effects.dispose()
         self.effects = None
+        if getattr(self, "immersive", None) is not None:
+            self.immersive.dispose()
+        self.immersive = None
         if getattr(self, "gestures", None) is not None:
             self.gestures.dispose()
         self.gestures = None

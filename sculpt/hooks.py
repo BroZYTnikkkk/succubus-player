@@ -1172,6 +1172,8 @@ class SheetTouchHook(_Hook):
     def before_hooked_method(self, param):
         try:
             player = self.plugin.player
+            if player is not None and player.immersive is not None:
+                player.immersive.touch(param.args[0])  # a tap that only brings the hidden buttons back becomes a cancel
             if player is not None and player.gestures is not None and player.gestures.touch(param.args[0]):
                 param.setResult(JBoolean(True))  # a finger paging between tabs: the views do not get it
         except Exception as e:

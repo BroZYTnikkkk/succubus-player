@@ -59,6 +59,12 @@ def log_tail():
     return data.strip()
 
 
+def bug_report(plugin):
+    """The player's details and the end of its log as one text, ready to paste into a chat."""
+    tail = log_tail()
+    return "%s\n\nLog:\n%s" % (info_text(plugin), tail or "(empty)")
+
+
 def clear_log():
     path = log_path()
     if path is None:

@@ -92,6 +92,8 @@ class LyricsEffects:
             pane.show(view)  # before the corner button, which stays above it
         self.offer_save(view)
         self.full_button(view)
+        if getattr(self.player, "immersive", None) is not None:
+            self.player.immersive.restart()  # new buttons start shown, the old faded ones come back with them
 
     def align(self, view=None):
         align = sculpt_method("sculpt.LyricsFx", "align")

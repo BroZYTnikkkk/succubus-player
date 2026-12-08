@@ -64,6 +64,7 @@ def setup(api):
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
+    api.provide("lyrics_controls", lyricfy.bar.views)  # the player fades them with its immersive lyrics
     try:
         from .lyricfy_py import settings
         build = lambda builder: settings.page(api, lyricfy, builder)  # noqa: E731
@@ -715,6 +716,10 @@ class ChoiceBar:
         params.setMarginEnd(int(utils.dp(10)))
         host.addView(bar, params)
         return host, bar, heart, plate, buttons
+
+    def views(self):
+        """The bars shown now, for the player to fade while the lyrics are read."""
+        return [entry[1] for entry in self.bars.values() if entry[1].getVisibility() == 0]
 
     def update_heart(self):
         query = _playing_query()

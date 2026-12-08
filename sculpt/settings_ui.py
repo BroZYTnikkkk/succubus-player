@@ -162,7 +162,6 @@ class SettingsRoot(Screen):
             self.nav_row(mornye, ("msg_download",), tr("Поиск и загрузки"),
                          lambda *_: self.plugin.open_setting_link("module.mornye_search"))
         self.nav_row(mornye, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
-        self.advanced_row(mornye)
         self.nav_row(mornye, ("msg_info",), tr("О Mornye"), owner.open_about)
         self.show_part()
 
@@ -331,32 +330,6 @@ class SettingsRoot(Screen):
         row.addView(switch)
         if self.look.nav_divider:
             self.line_under(row, _dp(20))
-        container.addView(row, Params(-1, -2))
-
-    def advanced_row(self, container):
-        """The switch that shows the details of sound and services, right on the first screen."""
-        owner = self.owner
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
-        row = jclass("android.widget.LinearLayout")(owner.context)
-        row.setOrientation(0)
-        row.setGravity(16)
-        row.setPadding(_dp(20), _dp(8), _dp(16), _dp(8))
-        texts = jclass("android.widget.LinearLayout")(owner.context)
-        texts.setOrientation(1)
-        name = self.label(16, "text")
-        name.setText(tr("Расширенный режим"))
-        texts.addView(name)
-        hint = self.label(13, "textSecondary")
-        hint.setSingleLine(False)
-        hint.setText(tr("Форматы и качество, порядок сервисов, репозитории и журналы расширений."))
-        texts.addView(hint)
-        row.addView(texts, Params(0, -2, 1.0))
-        from .ext_ui import make_switch
-        switch, listener = make_switch(owner, advanced(self.plugin),
-                                       lambda on: self.guarded(self.plugin.set_setting, "advanced_mode", bool(on)),
-                                       tr("Расширенный режим"))
-        self.switch_listener = (switch, listener)
-        row.addView(switch)
         container.addView(row, Params(-1, -2))
 
     def choose(self, index):
@@ -672,6 +645,9 @@ class LyricsScreen(LookScreen):
                     tr("Если в файле нет текста, он ищется сам: сначала в расширениях с текстами, затем на LRCLIB и lrcmux."), "onLyricsOnlineChanged")
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
+        from .immersive import DELAY, DELAYS, DEFAULT
+        self.choice(DELAY, tr("Прятать кнопки над текстом"),
+                    [tr("Не прятать")] + [tr("Через %d с") % s for s in DELAYS[1:]], DEFAULT, values=DELAYS)
         self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху")), 0)
         host = self.plugin.modules
         page = host.get("lyrics_settings") if host is not None else None

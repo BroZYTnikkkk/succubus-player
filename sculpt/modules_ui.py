@@ -89,11 +89,6 @@ class ModulesScreen(ExtScreen):
             row, _, _ = self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
                                       icons=("msg_plugins", "msg_bots"), trailing=switch)
             self.link_on_hold(row, "module." + module_id)  # a link to it, for someone else to install it
-        debug = self.switch(self.host.debug_on(), self.debug_changed, tr("Отладочные аддоны"))
-        self.item_row(self.body, tr("Отладочные аддоны"),
-                      tr("Аддоны, которые помогают авторам модулей искать ошибки (например LFy Diagnostics). Они "
-                         "следят за каждым кадром приложения и замедляют его, поэтому выключены. Включаются со "
-                         "следующего запуска модулей."), trailing=debug)
         self.section(self.body, tr("Каталог"))
         if self.reading:
             self.note(self.body, tr("Читаю каталог…"))
@@ -112,10 +107,6 @@ class ModulesScreen(ExtScreen):
                     self.wanted = None
                     run_on_ui_thread(lambda r=row: self.flash(r), 300)
         self.item_row(self.body, tr("Обновить каталог"), None, self.refresh, icons=("msg_retry", "msg_reset"))
-
-    def debug_changed(self, on):
-        self.plugin.set_setting("modules_debug", bool(on))
-        self.say(tr("Применится после перезапуска плагина или модуля."), "info")
 
     def install(self, entry):
         self.say(tr("Ставлю «%s»…") % (entry.get("name") or entry["id"]))
