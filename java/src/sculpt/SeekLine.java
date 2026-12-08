@@ -41,7 +41,8 @@ public final class SeekLine {
     public static final int TIME = 8;
     public static final int BARS = 9;
     public static final int ONE_UI = 10;
-    private static final int LAST = ONE_UI;
+    public static final int ONE_UI_HILLS = 11;
+    private static final int LAST = ONE_UI_HILLS;
 
     private static final String BAR = "com.exteragram.messenger.player.ui.WavySeekBar";
     private static final float CENTER_FROM_BOTTOM = 16f;  // WavySeekBar.LINE_CENTER_FROM_BOTTOM_DP
@@ -216,7 +217,9 @@ public final class SeekLine {
         float turn;  // the cover thumb's angle, degrees
         final Path path = new Path();
         float swing;  // ONE_UI: the wave's height now, eased in and out with the playback
-        float phase;  // ONE_UI: the wave's travel, radians
+        float phase;  // ONE_UI: the wave's travel, radians; ONE_UI_HILLS: the first hill's
+        float phase2;  // ONE_UI_HILLS: the second hill's travel
+        float breath, breath2;  // ONE_UI_HILLS: each hill's rising and sinking, radians
         Bitmap shaderBitmap;
         BitmapShader coverShader;
         int gradientColor;
@@ -538,35 +541,32 @@ public final class SeekLine {
                     return growing;
                 }
                 case ONE_UI: {
-                    // Samsung's newer media line: a tall, slow wave over the played part that runs into a round
-                    // thumb, calming to a straight line when paused or held; the rest is a plain track
-                    rest(canvas, hx, bx, x1, cy, 3.5f * d, track, buffer);
-                    float target = playing ? (1f - grab) * 3.6f * d : 0f;
-                    swing += (target - swing) * Math.min(1f, dt * 6f);
-                    float length = 30f * d;
+                    // One UI 7's media line (Android's squiggle): the played part itself waves, slow and even,
+                    // and settles into the thumb; it calms to a straight line when paused or held
+                    rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
+                    float target = playing ? (1f - grab) * 3f * d : 0f;
+                    swing += (target - swing) * Math.min(1f, dt * 4f);
+                    float length = 36f * d;
+                    float k = 2f * (float) Math.PI / length;
                     if (playing) {
-                        phase -= dt * 2f * (float) Math.PI / 1.2f;  // one wavelength in 1.2 s, toward the thumb
-                        if (phase < -2000f) {
-                            phase += 2f * (float) Math.PI * 300f;
-                        }
+                        phase = wrap(phase - dt * 12f * d * k);  // 12 dp a second, toward the thumb
                     }
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(3.5f * d);
+                    paint.setStrokeWidth(4f * d);
                     paint.setStrokeJoin(Paint.Join.ROUND);
                     paint.setColor(wave);
-                    float start = x0 + 1.75f * d;
+                    float start = x0 + 2f * d;
                     if (hx > start + 1f) {
-                        if (swing < 0.25f) {
+                        if (swing < 0.2f) {
                             canvas.drawLine(start, cy, hx, cy, paint);
                         } else {
-                            float k = 2f * (float) Math.PI / length;
-                            float taper = 14f * d;  // the wave grows out of the start and settles into the thumb
+                            float settle = 0.75f * length;  // the wave flattens over the last stretch before the thumb
                             path.rewind();
-                            path.moveTo(start, cy);
+                            path.moveTo(start, cy + swing * (float) Math.sin(phase));
                             for (float x = start + 1.5f * d; x < hx; x += 1.5f * d) {
-                                float edge = Math.min(1f, Math.min((x - start) / taper, (hx - x) / taper));
-                                path.lineTo(x, cy + swing * edge * (float) Math.sin(x * k + phase));
+                                float edge = smooth((hx - x) / settle);
+                                path.lineTo(x, cy + swing * edge * (float) Math.sin((x - start) * k + phase));
                             }
                             path.lineTo(hx, cy);
                             canvas.drawPath(path, paint);
@@ -576,9 +576,85 @@ public final class SeekLine {
                     dot(canvas, hx, cy, (6.5f + 2f * grab) * d, wave);
                     return playing || swing > 0.05f;
                 }
+                case ONE_UI_HILLS: {
+                    // One UI 8.5's media line: a straight, bold line with two see-through hills drifting over it,
+                    // rising and sinking on their own (and a little more on a beat); they sink when paused or held
+                    rest(canvas, hx, bx, x1, cy, 4f * d, track, buffer);
+                    float target = playing ? (1f - grab) * (1f + 0.35f * level) : 0f;
+                    swing += (target - swing) * Math.min(1f, dt * (target > swing ? 5f : 3f));
+                    if (playing) {
+                        phase = wrap(phase - dt * 1.1f);
+                        phase2 = wrap(phase2 - dt * 0.8f);
+                        breath = wrap(breath + dt * 1.3f);
+                        breath2 = wrap(breath2 + dt * 1.9f);
+                    }
+                    float thick = 4.5f * d;
+                    float start = x0 + thick / 2f;
+                    if (hx > start + 1f && swing > 0.01f) {
+                        float lift = thick / 2f;
+                        float rise = 8f * d * swing;
+                        float ends = 26f * d;  // the hills sink to the line at both ends
+                        hill(canvas, start, hx, cy, lift, rise * (0.6f + 0.4f * (float) Math.sin(breath)),
+                             220f * d, phase, ends, alpha(mix(wave, 0xffffffff, 0.55f), 0.5f));
+                        hill(canvas, start, hx, cy, lift, rise * (0.6f + 0.4f * (float) Math.sin(breath2 + 2f)),
+                             160f * d, phase2 + 1.7f, ends, alpha(wave, 0.55f));
+                    }
+                    line(canvas, x0, hx + thick / 2f, cy, thick, wave);
+                    float r = (4.75f + 2f * grab) * d;
+                    dot(canvas, hx, cy, r + 0.75f * d, alpha(0xff000000, 0.22f));  // a thin outline
+                    dot(canvas, hx, cy, r, mix(wave, 0xffffffff, 0.7f));
+                    return playing || swing > 0.01f;
+                }
                 default:
                     return false;
             }
+        }
+
+        /** Keeps an angle small, so the sine stays exact after hours of playback. */
+        static float wrap(float angle) {
+            float turn = 2f * (float) Math.PI;
+            return angle - turn * (float) Math.floor(angle / turn);
+        }
+
+        static float smooth(float t) {
+            t = Math.max(0f, Math.min(1f, t));
+            return t * t * (3f - 2f * t);
+        }
+
+        static int mix(int color, int other, float share) {
+            float s = Math.max(0f, Math.min(1f, share));
+            int r = Math.round(((color >> 16) & 0xff) * (1f - s) + ((other >> 16) & 0xff) * s);
+            int g = Math.round(((color >> 8) & 0xff) * (1f - s) + ((other >> 8) & 0xff) * s);
+            int b = Math.round((color & 0xff) * (1f - s) + (other & 0xff) * s);
+            return (color & 0xff000000) | (r << 16) | (g << 8) | b;
+        }
+
+        /** One see-through hill row over the line: rounded bumps of the given period, sinking at both ends. */
+        void hill(Canvas canvas, float from, float to, float cy, float lift, float rise, float period, float shift,
+                  float ends, int color) {
+            if (rise < 0.3f) {
+                return;
+            }
+            float k = 2f * (float) Math.PI / period;
+            float step = 2f * dp;
+            path.rewind();
+            path.moveTo(from, cy);
+            for (float x = from; x < to; x += step) {
+                path.lineTo(x, top(x, from, to, cy, lift, rise, k, shift, ends));
+            }
+            path.lineTo(to, cy - lift);
+            path.lineTo(to, cy);
+            path.close();
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            canvas.drawPath(path, paint);
+        }
+
+        static float top(float x, float from, float to, float cy, float lift, float rise, float k, float shift, float ends) {
+            float bump = 0.5f + 0.5f * (float) Math.sin((x - from) * k + shift);
+            float edge = smooth(Math.min((x - from) / ends, (to - x) / ends));
+            return cy - lift - rise * edge * bump * bump;
         }
 
         /** The bars at their grown heights: played, all in the line's color; else the buffer's up to bx, the track's after. */

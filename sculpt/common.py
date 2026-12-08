@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.76.1"
+VERSION = "0.76.2"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -55,7 +55,8 @@ SEEK_LINE = 52.0
 SEEK_BY_DESIGN = -1
 SEEK_COMET = 7
 SEEK_STYLES = ("По дизайну", "Волна", "Ровная линия", "Тонкая с точкой", "Капсула", "Бусины", "Штрихи", "Пульс",
-               "Комета", "Обложка на ползунке", "Время на ползунке", "Столбики", "Волна One UI")
+               "Комета", "Обложка на ползунке", "Время на ползунке", "Столбики", "Волна One UI 7",
+               "Волна One UI 8.5")
 SEEK_VALUES = tuple(range(-1, len(SEEK_STYLES) - 1))
 PANEL_H = 56.0
 LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the place of the icon row
