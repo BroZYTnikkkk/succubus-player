@@ -2,8 +2,10 @@
 
 """Settings -> Modules: what is installed (on/off, update, remove) and what the catalog on GitHub offers."""
 
+from java import jclass
 from android_utils import run_on_ui_thread
 
+from .common import _dp
 from .i18n import tr
 from .ext_ui import ExtScreen
 
@@ -252,40 +254,148 @@ class ModulesTab(ExtScreen):
     def refresh(self):
         self.show()
 
+    # each module's mark on its card; a module may name its own in module.json ("icons": [...])
+    ICONS = {"lyricfy": ("formatting_quote", "menu_select_quote", "msg_message"),
+             "mornye_search": ("menu_download_round", "msg_download"),
+             "mornye_link": ("msg2_devices", "menu_devices", "msg_link")}
+
     def show(self):
         from .settings_ui import ModulePage
         self.clear_body()
         host = self.host
         installed = host.installed() if host is not None else []
+        off = []  # switched off or broken: one card of rows at the end
         shown = 0
-        plain = []  # modules without a menu of their own: rows under the menus
         for manifest in installed:
             module_id = manifest["id"]
-            name = manifest.get("name") or module_id
             record = host.loaded.get(module_id)
-            if not host.enabled(module_id) or record is None or record.error:
+            if not host.enabled(module_id):
+                off.append((manifest, tr("Выключен")))
+                continue
+            if record is None or record.error:
+                off.append((manifest, tr("Не загрузился, подробности в его настройках")))
                 continue
             shown += 1
             build = host.get("tab_menu:" + module_id)
+            plate = self.module_card(manifest, build is not None)
             if build is None:
-                plain.append((module_id, name))
                 continue
-            self.section(self.body, name)
+            body = self.body
+            self.body = plate  # the module's rows go on its card (ModulePage adds to screen.body)
             try:
                 build(ModulePage(self))
             except Exception as e:
                 self.plugin.report("tab menu of module %s" % module_id, e)
+            finally:
+                self.body = body
         if not shown:
             self.note(self.body, tr("Модули добавляют плееру новое: поиск и скачивание из сервисов Mornye, тексты "
                                     "LyricFy, связь с компьютером. Их меню появятся здесь."), size=15, top=4)
-        self.section(self.body, tr("Модули"))
-        for module_id, name in plain:
-            self.item_row(self.body, name, tr("Настройки модуля"), lambda m=module_id: self.open_module(m),
-                          icons=("msg_plugins", "msg_bots"))
+        if off:
+            plate = self.plate(tr("Выключенные"))
+            for manifest, why in off:
+                self.item_row(plate, manifest.get("name") or manifest["id"], why,
+                              lambda m=manifest["id"]: self.open_module(m), icons=self.icons(manifest))
+        plate = self.plate(tr("Каталог"))
         count = len(installed)
-        self.item_row(self.body, tr("Установленные и каталог"),
-                      tr("Установлено: %d") % count if count else tr("Пока ни одного"),
-                      self.open_list, icons=("msg_plugins", "msg_bots"))
+        line = tr("Установлено: %d") % count if count else tr("Пока ни одного")
+        updates = len(host.updates()) if host is not None and getattr(host, "catalog", None) else 0
+        if updates:
+            line += " · " + tr("обновлений: %d") % updates
+        self.item_row(plate, tr("Установленные и каталог"), line, self.open_list, icons=("msg_plugins", "msg_bots"),
+                      trailing=self.chevron())
+
+    def icons(self, manifest):
+        own = manifest.get("icons")
+        if isinstance(own, list) and own:
+            return tuple(str(name) for name in own)
+        return self.ICONS.get(manifest["id"], ("msg_plugins", "msg_bots"))
+
+    @staticmethod
+    def summary(manifest):
+        """The description's first phrase: what the module is, in a line or two."""
+        text = str(manifest.get("summary") or manifest.get("description") or "").strip()
+        for mark in (". ", ": "):
+            if mark in text:
+                text = text.split(mark, 1)[0]
+        if len(text) > 80 and "," in text[:80]:
+            text = text[:text[:80].rindex(",")]
+        return text.rstrip(".")
+
+    def plate(self, title=None):
+        """A rounded plate for rows (edge to edge in the designs that divide rows by hairlines), a small name over it."""
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        if title:
+            self.section(self.body, title)
+        plate = jclass("android.widget.LinearLayout")(self.owner.context)
+        plate.setOrientation(1)
+        place = Params(-1, -2)
+        if self.look.divider:
+            place.setMargins(0, _dp(0 if title else 12), 0, 0)
+        else:
+            self.back(plate, "surfaceContainer", _dp(self.look.card_radius))
+            plate.setPadding(0, _dp(4), 0, _dp(4))
+            place.setMargins(_dp(12), _dp(4 if title else 12), _dp(12), 0)
+        self.body.addView(plate, place)
+        return plate
+
+    def module_card(self, manifest, has_menu):
+        """The module's card: its mark, name, version and what it is; the gear (or the whole head, when it has no
+        menu) opens its page. Returns the plate its menu rows go on."""
+        owner = self.owner
+        module_id = manifest["id"]
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        plate = self.plate()
+        head = jclass("android.widget.LinearLayout")(owner.context)
+        head.setOrientation(0)
+        head.setGravity(16)
+        head.setPadding(_dp(16), _dp(12), _dp(8), _dp(12) if has_menu else _dp(14))
+        mark = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(mark, self.icons(manifest))
+        self.tint_icon(mark, "onTonal")
+        self.back(mark, "tonal", _dp(14))
+        mark.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
+        head.addView(mark, owner.params(44, 44))
+        column = jclass("android.widget.LinearLayout")(owner.context)
+        column.setOrientation(1)
+        name = self.heavy_label(17, "text", True)
+        name.setText(manifest.get("name") or module_id)
+        column.addView(name)
+        what = self.summary(manifest)
+        version = manifest.get("version")
+        second = self.label(13, "textSecondary")
+        second.setSingleLine(False)
+        second.setMaxLines(2)
+        second.setText(" · ".join(part for part in (version and "v" + str(version), what) if part))
+        column.addView(second)
+        place = Params(0, -2, 1.0)
+        place.setMarginStart(_dp(14))
+        head.addView(column, place)
+        title = manifest.get("name") or module_id
+        if has_menu:
+            gear = self.icon_button(("msg_settings",), tr("Настройки модуля «%s»") % title,
+                                    lambda: self.open_module(module_id))
+            head.addView(gear, owner.params(40, 40))
+        else:
+            head.addView(self.chevron(), owner.params(20, 20))
+            head.setBackground(owner.selector(_dp(self.look.card_radius)))
+            head.setContentDescription(tr("Настройки модуля «%s»") % title)
+            self.click(head, self.open_module, module_id)
+        plate.addView(head, Params(-1, -2))
+        if has_menu and not self.look.divider:
+            line = jclass("android.view.View")(owner.context)
+            line.setBackgroundColor(owner.hairline())
+            at = Params(-1, max(1, _dp(1) // 2))
+            at.setMargins(_dp(16), 0, _dp(16), _dp(2))
+            plate.addView(line, at)
+        return plate
+
+    def chevron(self):
+        arrow = jclass("android.widget.ImageView")(self.owner.context)
+        self.owner.set_icon(arrow, ("msg_arrowright", "arrow_more"))
+        self.tint_icon(arrow, "textSecondary")
+        arrow.setLayoutParams(self.owner.params(20, 20))
+        return arrow
 
     def open_module(self, module_id):
         self.owner.push(ModuleScreen(self.owner, module_id, None))

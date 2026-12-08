@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.74.8"
+VERSION = "0.74.9"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -61,6 +61,7 @@ PANEL_TABS = (
     (tr("Плейлисты"), ("msg_list", "files_music")),
     (tr("Модули"), ("msg_plugins", "msg_bots")),
     (tr("Настройки"), ("msg_settings",)),
+    (tr("Загрузки"), ("menu_download_round", "msg_download")),  # with the module mornye_search only, beside Settings
 )
 PANEL_QUEUE = 0  # the player's own queue mode, moved here from the icon row
 PANEL_ACTIVE = 1  # the player tab, which every opening of the player starts on
@@ -69,13 +70,29 @@ PANEL_SEARCH = 3  # Home, in the middle of the panel and filled with the accent:
 PANEL_PLAYLISTS = 4
 PANEL_MORNYE = 5  # Modules (P-38): each module's menu (mornye_search: downloads, services); a count of downloads on its icon
 PANEL_SETTINGS = 6  # the gear in the panel's last place, where the player's ⋯ was; the ⋯ is beside the title now
-PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_SETTINGS)  # tabs that are a stack of screens
+PANEL_DOWNLOADS = 7  # the module mornye_search's downloads; it takes the panel slot of Playlists (still in the library)
+PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_SETTINGS, PANEL_DOWNLOADS)  # tabs that are a stack of screens
+DEFAULT_ORDER = (PANEL_QUEUE, PANEL_ACTIVE, PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_DOWNLOADS,
+                 PANEL_SETTINGS)
+DOCK_DOWNLOADS = "dock_downloads"  # set once the owner stored an order that knows the Downloads tab
 PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
 
 
+def has_downloads(plugin):
+    """Whether the module mornye_search is there with its Downloads screen."""
+    modules = getattr(plugin, "modules", None)
+    try:
+        return modules is not None and modules.get("downloads_root") is not None
+    except Exception:
+        return False
+
+
 def tab_available(plugin, index):
-    """Every tab can be in the panel now: Modules (once Downloads, with the module mornye_search only) shows the way to
-    the modules without any."""
+    """Downloads only with the module mornye_search; Playlists then leave the panel for it (they stay in the library)."""
+    if index == PANEL_DOWNLOADS:
+        return has_downloads(plugin)
+    if index == PANEL_PLAYLISTS:
+        return not has_downloads(plugin)
     return True
 
 
@@ -119,7 +136,11 @@ def saved_order(plugin):
             if 0 <= index < len(PANEL_TABS) and index not in order:
                 order.append(index)
     if not order:
-        return list(range(len(PANEL_TABS)))
+        return list(DEFAULT_ORDER)
+    if PANEL_DOWNLOADS not in order and not plugin.get_setting(DOCK_DOWNLOADS, False):
+        # an order stored before the Downloads tab: it comes right before Settings
+        at = order.index(PANEL_SETTINGS) if PANEL_SETTINGS in order else len(order)
+        order.insert(at, PANEL_DOWNLOADS)
     for index in PANEL_REQUIRED:
         if index not in order:
             order.insert(min(index, len(order)), index)

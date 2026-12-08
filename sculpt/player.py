@@ -8,7 +8,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
 from .icons import drawn as drawn_icon
-from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
+from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -19,7 +19,7 @@ from .gestures import TabPager
 from .music import local_path
 from .library_ui import LibraryView, Run, release_on_dismiss
 from .queue_ui import QueueScreen
-from .mornye_ui import MornyeView, SearchView
+from .mornye_ui import DownloadsView, MornyeView, SearchView
 from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
@@ -84,6 +84,7 @@ class Player:
         self.search_tab = None
         self.search_shape = None
         self.mornye = None
+        self.downloads_tab = None
         self.playlists = None
         self.settings = None
         self.like = None
@@ -103,7 +104,7 @@ class Player:
     # the tabs made of a stack of screens: panel index, attribute, class
     STACK_KINDS = ((PANEL_LIBRARY, "library", LibraryView), (PANEL_SEARCH, "search_tab", SearchView),
                    (PANEL_PLAYLISTS, "playlists", PlaylistsView), (PANEL_MORNYE, "mornye", MornyeView),
-                   (PANEL_SETTINGS, "settings", SettingsView))
+                   (PANEL_SETTINGS, "settings", SettingsView), (PANEL_DOWNLOADS, "downloads_tab", DownloadsView))
 
     def stacks(self):
         """The tabs made of a stack of screens, with their panel indexes: library, search, Mornye, settings."""
@@ -342,10 +343,12 @@ class Player:
             return
         extensions = getattr(self.plugin, "extensions", None)
         count = extensions.active_count() if extensions is not None else 0
-        title = PANEL_TABS[PANEL_MORNYE][0]
+        where = self.badge_tab()
+        title = PANEL_TABS[where][0]
+        for index in (PANEL_MORNYE, PANEL_DOWNLOADS):
+            self.tabs[index].setContentDescription(PANEL_TABS[index][0])
         if count <= 0:
             badge.setVisibility(8)
-            self.tabs[PANEL_MORNYE].setContentDescription(title)
             return
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None:
@@ -353,8 +356,12 @@ class Player:
             badge.setTextColor(colors.onAccent)
         badge.setText(str(count) if count < 100 else "99+")
         badge.setVisibility(0)
-        self.tabs[PANEL_MORNYE].setContentDescription("%s, %d" % (title, count))
+        self.tabs[where].setContentDescription("%s, %d" % (title, count))
         self.layout.requestLayout()
+
+    def badge_tab(self):
+        """The count of downloads sits on Downloads when it is in the panel, on Modules otherwise."""
+        return PANEL_DOWNLOADS if self.dock_pos(PANEL_DOWNLOADS) >= 0 else PANEL_MORNYE
 
     @staticmethod
     def rounded_plate(color, radius):
@@ -1304,7 +1311,8 @@ class Player:
             return
         self.has_search_module = has
         self.dock_changed()  # Downloads open and gone from the panel: the player comes back first
-        for name in ("search_tab", "mornye"):
+        self.update_badge()
+        for name in ("search_tab", "mornye", "downloads_tab"):
             stack = getattr(self, name, None)
             if stack is not None and not stack.visible:
                 setattr(self, name, None)
@@ -1375,7 +1383,7 @@ class Player:
                 label.layout(0, 0, 0, 0)
                 continue
             put(label, pane_left + pos * slot + _dp(1), self.panel_top + _dp(PANEL_H) - _dp(17))
-        badge_pos = self.dock_pos(PANEL_MORNYE)
+        badge_pos = self.dock_pos(self.badge_tab())
         if getattr(self, "badge", None) is not None and badge_pos < 0:
             self.badge.layout(0, 0, 0, 0)
         elif getattr(self, "badge", None) is not None and self.badge.getVisibility() == 0:

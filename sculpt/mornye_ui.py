@@ -162,7 +162,17 @@ class MornyeView(LibraryView):
             return
         self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
+    def downloads_in_dock(self):
+        """Whether the Downloads tab is in the panel (0.74.9): the modules' menus leave out their way there."""
+        from .common import PANEL_DOWNLOADS
+        return self.player.dock_pos(PANEL_DOWNLOADS) >= 0
+
     def open_downloads(self):
+        """The Downloads tab when it is in the panel, its screen over this stack otherwise."""
+        from .common import PANEL_DOWNLOADS
+        if self.downloads_in_dock():
+            self.player.show_tab(PANEL_DOWNLOADS)
+            return
         self.open_module_screen("downloads")
 
     def open_download_settings(self):
@@ -197,6 +207,22 @@ class MornyeView(LibraryView):
         if url.startswith("https://t.me/"):
             self.close_player()
         jclass("org.telegram.messenger.browser.Browser").openUrl(self.context, url)
+
+
+class DownloadsView(MornyeView):
+    """The Downloads tab beside Settings, with the module mornye_search: its downloads screen first (a large header,
+    the services' search and the extensions on top). Without the module the tab is not in the panel; an old stack
+    falls back to the modules' menus."""
+
+    def first_screen(self):
+        opener = self.mornye_search("downloads_root")
+        if opener is None:
+            from .modules_ui import ModulesTab
+            return ModulesTab(self)
+        return opener(self)
+
+    def open_downloads(self):
+        self.to_root()
 
 
 class SearchView(MornyeView):

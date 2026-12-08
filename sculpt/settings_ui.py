@@ -820,7 +820,9 @@ class DockScreen(LookScreen):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"))
 
     def store(self, order):
+        from .common import DOCK_DOWNLOADS
         self.plugin.set_setting("dock_tabs", ",".join(str(index) for index in order))
+        self.plugin.set_setting(DOCK_DOWNLOADS, True)  # the order knows Downloads now: hidden stays hidden
         player = getattr(self.owner, "player", None)
         if player is not None:
             player.dock_changed()
@@ -856,20 +858,21 @@ class DockScreen(LookScreen):
             self.store(order)
 
     def shown(self, index, on):
-        from .common import dock_order
+        from .common import DEFAULT_ORDER, dock_order
         order = dock_order(self.plugin, saved=True)
         if on and index not in order:
             # back at its usual place among the ones shown
-            at = len([other for other in order if other < index])
+            rank = DEFAULT_ORDER.index
+            at = len([other for other in order if rank(other) < rank(index)])
             order.insert(at, index)
         elif not on and index in order:
             order.remove(index)
         self.store(order)
 
     def reset(self):
-        from .common import PANEL_SEARCH, PANEL_TABS
+        from .common import DEFAULT_ORDER, PANEL_SEARCH
         self.plugin.set_setting("dock_main", PANEL_SEARCH)
-        self.store(list(range(len(PANEL_TABS))))
+        self.store(list(DEFAULT_ORDER))
 
 
 class SettingsView(MornyeView):

@@ -795,6 +795,7 @@ class DownloadsScreen(ExtScreen):
         super().__init__(owner, tr("Загрузки"))
         self.page(self.icon_button(("msg_settings",), tr("Настройки скачивания"), owner.open_download_settings), self.ROOT)
         if self.ROOT:
+            self.nav_row(self.content, ("outline_search_1_24", "msg_search"), tr("Поиск в сервисах"), owner.open_download_search)
             self.nav_row(self.content, ("msg_plugins", "filter_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
         self.rows = {}
         self.names = {}
