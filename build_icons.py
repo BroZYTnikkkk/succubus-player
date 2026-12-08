@@ -51,6 +51,14 @@ def icon_names():
     raise SystemExit("icons.SUCCUBUS not found")
 
 
+# the design's own drawings in Tabler's style (24 grid, round ends), for what no Tabler icon says well
+OWN = {
+    # the library: two record sleeves upright and one leaning, on a shelf
+    "records-shelf": ("M5 6h1a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-1a1 1 0 0 1 -1 -1v-10a1 1 0 0 1 1 -1z"
+                      "M10 4h1a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-1a1 1 0 0 1 -1 -1v-12a1 1 0 0 1 1 -1z"
+                      "M14.4 6.9l2.9 -.8l3 11.6l-2.9 .8zM3 20.5h18"),
+}
+
 NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?")
 
 
@@ -92,6 +100,8 @@ def shape_path(tag, a):
 
 
 def icon_path(name):
+    if name in OWN:
+        return OWN[name]
     with urllib.request.urlopen(SOURCE % (VERSION, name), timeout=30) as reply:
         text = reply.read().decode("utf-8")
     root = ElementTree.fromstring(text[text.index("<svg"):])
