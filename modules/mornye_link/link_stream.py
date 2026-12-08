@@ -70,7 +70,8 @@ def stream_url(plugin, path):
         _log("link: nothing to stream from")
         return None
     song_id = bytes.fromhex(name[:-len(MARK)]).decode()
-    base = start.invoke(None, saved["host"], JInteger(int(saved["port"])), saved["fingerprint"], link.stream_query(saved["apiKey"]))
+    way = link.route(saved)  # a public address: no fingerprint, the proxy checks it as any site (players 0.77.0+)
+    base = start.invoke(None, way.host, JInteger(int(way.port)), way.fingerprint or "", link.stream_query(saved["apiKey"]))
     return "%s%s" % (base, urllib.parse.quote(song_id, safe=""))
 
 

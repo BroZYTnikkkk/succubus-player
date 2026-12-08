@@ -51,7 +51,9 @@ public final class LinkProxy {
             return server.base();
         }
         stop();
-        server = new Server(key, "https://" + host + ":" + port + "/rest/stream.view?format=raw&" + query + "&id=", factory(fingerprint));
+        // no fingerprint: a public address, checked as any site (the system's authorities and the host's name)
+        SSLSocketFactory factory = fingerprint == null || fingerprint.isEmpty() ? null : factory(fingerprint);
+        server = new Server(key, "https://" + host + ":" + port + "/rest/stream.view?format=raw&" + query + "&id=", factory);
         return server.base();
     }
 
@@ -172,8 +174,10 @@ public final class LinkProxy {
                     return;
                 }
                 connection = (HttpURLConnection) new URL(upstream + parts[1].substring(prefix.length())).openConnection();
-                ((HttpsURLConnection) connection).setSSLSocketFactory(factory);
-                ((HttpsURLConnection) connection).setHostnameVerifier((name, session) -> true);  // the fingerprint is the check
+                if (factory != null) {
+                    ((HttpsURLConnection) connection).setSSLSocketFactory(factory);
+                    ((HttpsURLConnection) connection).setHostnameVerifier((name, session) -> true);  // the fingerprint is the check
+                }
                 connection.setConnectTimeout(8000);
                 connection.setReadTimeout(30000);
                 if (range != null) {

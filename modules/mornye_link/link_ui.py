@@ -196,11 +196,18 @@ class LinkScreen(LinkBase):
         self.status_label = None
         self.share_label = None
         self.finder = None
+        self.use_pin = True  # the PIN screen; False: the computer is asked to approve this phone (pair.request)
+        self.request = None  # the threading.Event of the request in flight, set to stop it
+        self.request_text = ""
+        self.request_error = None
+        self.request_label = None
+        self.public_label = None
         self.start_body()
         self.render()
         self.start_search()
 
     def dispose(self):
+        self.stop_request()
         if self.share is not None and self.share.on_status == self.share_status:
             self.share.on_status = None
         if self.finder is not None:
@@ -229,10 +236,13 @@ class LinkScreen(LinkBase):
         if saved is not None:
             # the computer got a new address from the router: the same certificate says it is the same computer
             same = saved["serverId"] == server["serverId"] and saved["fingerprint"] == server["fingerprint"]
-            if same and address_of(saved) != address_of(server):
-                saved.update(host=server["host"], port=server["port"])
+            moved = same and address_of(saved) != address_of(server)
+            if same and (moved or server.get("suggested") != saved.get("suggested")):
+                saved.update(host=server["host"], port=server["port"], suggested=server.get("suggested"))
                 self.plugin.set_setting(SERVER_KEY, json.dumps(saved))
-                self.render()
+                link.forget_route(saved)
+                if moved:
+                    self.render()
             return
         self.found[server["serverId"]] = server
         self.paint_found()
@@ -312,10 +322,78 @@ class LinkScreen(LinkBase):
 
     def choose(self, server):
         self.chosen = server
+        self.use_pin = link.PAIR_REQUEST not in (server.get("features") or [])
+        self.request_error = None
+        if self.use_pin:
+            self.render()
+        else:
+            self.send_request()  # a computer that takes requests: no PIN to type, it asks right away
+
+    # -- pairing without a PIN: the computer shows the request and its code, the person approves it there
+
+    def send_request(self):
+        self.stop_request()
+        stop = self.request = threading.Event()
+        self.request_error = None
+        self.request_text = tr("Отправляю запрос на компьютер…")
         self.render()
+        server, device = self.chosen, device_id(self.plugin)
+        name = "Succubus Player (%s)" % jclass("android.os.Build").MODEL
+
+        def pending():
+            run_on_ui_thread(lambda: self.guarded(self.request_pending, stop) if self.alive else None)
+
+        self.background(lambda: link.pair_request(server, device, name, stop, pending),
+                        lambda saved: self.request_done(stop, saved), lambda error: self.request_failed(stop, error))
+
+    def stop_request(self):
+        if self.request is not None:
+            self.request.set()
+            self.request = None
+
+    def request_pending(self, stop):
+        if stop is self.request:
+            self.request_text = tr("Жду, когда на компьютере подтвердят…")
+            if self.request_label is not None:
+                self.request_label.setText(self.request_text)
+
+    def request_done(self, stop, saved):
+        if stop is not self.request or stop.is_set():
+            return  # stopped meanwhile: an approval after Cancel is not kept
+        self.request = None
+        self.paired(saved)
+
+    def request_failed(self, stop, error):
+        if stop is not self.request or isinstance(error, link.Cancelled):
+            return
+        self.request = None
+        self.request_error = str(error)
+        self.render()
+
+    def pin_instead(self):
+        self.stop_request()
+        self.use_pin = True
+        self.render()
+
+    def render_request(self, server):
+        body = self.body
+        self.item_row(body, server["name"], address_of(server), icons=ICONS)
+        self.note(body, tr("Подтверди запрос на компьютере «%s». Там будет код %s — подтверждай, только если он "
+                           "совпадает.") % (server["name"], server["fingerprint"][:8]), top=4)
+        if self.request_error:
+            self.request_label = self.note(body, self.request_error, role="text")
+            self.button(body, tr("Повторить"), True, self.send_request)
+        else:
+            self.request_label = self.note(body, self.request_text, role="text")
+        self.button(body, tr("Ввести код вместо этого"), False, self.pin_instead)
+        self.button(body, tr("Отмена") if self.request_error is None else tr("Другой компьютер"), False,
+                    self.back_to_search)
 
     def render_pin(self, server):
         body = self.body
+        if not self.use_pin:
+            self.render_request(server)
+            return
         self.item_row(body, server["name"], address_of(server), icons=ICONS)
         self.note(body, tr("На компьютере открой настройки Mornye Link и нажми «Pair a phone». Введи 6 цифр, которые он покажет."), top=4)
         self.note(body, tr("Код безопасности на компьютере должен быть %s.") % server["fingerprint"][:8])
@@ -327,6 +405,7 @@ class LinkScreen(LinkBase):
         self.button(body, tr("Другой компьютер"), False, self.back_to_search)
 
     def back_to_search(self):
+        self.stop_request()
         self.chosen = None
         self.render()
 
@@ -382,9 +461,46 @@ class LinkScreen(LinkBase):
         self.nav_row(body, ("ic_action_play", "msg_play"), tr("Пульт компьютера"), lambda: self.open_remote(saved))
         self.nav_row(body, ("msg2_devices", "menu_devices", "msg_played"), tr("Песни компьютера"),
                      lambda: self.owner.push(LinkSongsScreen(self.owner, saved)))
+        self.section(body, tr("Не дома"))
+        _, _, self.public_label = self.item_row(body, tr("Публичный адрес"), saved.get("public") or tr("Не задан"),
+                                                self.edit_public, icons=("msg_link", "msg_link2"))
+        notice = link.public_notice(saved)
+        self.note(body, notice or tr("Адрес https, по которому компьютер виден из интернета (свой домен, туннель). "
+                                     "Дома связь идёт по сети как обычно, не дома — через этот адрес."),
+                  role="text" if notice else "textSecondary", top=4)
         self.connect_button = self.button(body, tr("Проверить связь"), False, self.check)
         self.button(body, tr("Забыть компьютер"), False, self.confirm_forget)
         self.check()
+
+    def edit_public(self):
+        saved = saved_server(self.plugin)
+        if saved is None:
+            return
+        current, suggested = saved.get("public"), saved.get("suggested")
+        text = tr("Например https://music.example.com. Пусто — убрать адрес.")
+        if suggested and suggested != current:
+            text += "\n" + tr("Компьютер предлагает: %s") % suggested
+        part("sheets").ask_text(self.owner.context, tr("Публичный адрес"), current or suggested or "", tr("Сохранить"),
+                                self.public_typed, owner=self.owner, hint="https://music.example.com", text=text)
+
+    def public_typed(self, text):
+        saved = saved_server(self.plugin)
+        if saved is None:
+            return
+        if text.strip():
+            url = link.public_url(text)
+            if url is None:
+                self.say(tr("Нужен адрес https без пути, например https://music.example.com."))
+                return
+            saved["public"] = url
+        else:
+            saved.pop("public", None)
+        saved.pop("publicInvalid", None)
+        self.plugin.set_setting(SERVER_KEY, json.dumps(saved))
+        link.forget_route(saved)
+        link_stream.stop()  # the next song picks its way again
+        self.status = None
+        self.render()
 
     def refresh_player_button(self):
         player = self.plugin.player
@@ -416,9 +532,12 @@ class LinkScreen(LinkBase):
         self.set_busy(tr("Проверяю…"))
         self.background(lambda: link.ping(saved), self.answered, self.silent)
 
-    def answered(self, _):
+    def answered(self, way):
         self.set_busy(None)
-        self.status = tr("На связи.")
+        if getattr(way, "public", False):
+            self.status = tr("На связи через интернет (%s).") % way.host
+        else:
+            self.status = tr("На связи.")
         self.status_label.setText(self.status)
 
     def silent(self, error):

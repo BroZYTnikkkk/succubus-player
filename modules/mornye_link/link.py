@@ -33,6 +33,10 @@ PAIR_CONTEXT = "mornye-link-pair-v1:"
 TIMEOUT = 6
 UNREACHABLE = tr("Компьютер не отвечает. Проверь, что Mornye на нём открыт и он в той же сети, что и телефон.")
 CHANGED = tr("Сертификат компьютера изменился. Забудь компьютер и подключись заново.")
+PAIR_REQUEST = "pair.request"  # a host feature: it can pair a phone it approves on its own screen, without a PIN
+WAIT_TIMEOUT = 35  # pair/wait holds a request for 25 s
+WAIT_GAP = 1.0  # at least this long between two pair/wait, for hosts that answer "pending" at once
+ROUTE_SECONDS = 60  # how long the chosen way to a computer (home network or public address) is kept
 
 
 class LinkError(Exception):
@@ -78,9 +82,12 @@ def observed_fingerprint(host, port, timeout=TIMEOUT):
 
 
 def _session(fingerprint):
+    """Pinned to the certificate with this fingerprint; None: the system's trusted authorities and the host's name, as
+    for any site (a public address)."""
     session = requests.Session()
-    session.verify = False  # the fingerprint below is the check
-    session.mount("https://", Pinned(fingerprint))
+    if fingerprint:
+        session.verify = False  # the fingerprint below is the check
+        session.mount("https://", Pinned(fingerprint))
     return session
 
 
@@ -108,8 +115,53 @@ def probe(host, port, timeout=TIMEOUT):
         raise LinkError(tr("По этому адресу отвечает не Mornye.")) from None
     if said != fingerprint:
         raise LinkError(tr("Компьютер назвал не тот сертификат, который показал. Подключаться к нему небезопасно."))
+    features = info.get("features")
     return {"host": host, "port": port, "name": str(info.get("name") or host), "serverId": server_id,
-            "fingerprint": fingerprint, "pairing": bool(info.get("pairing"))}
+            "fingerprint": fingerprint, "pairing": bool(info.get("pairing")),
+            "features": [str(f) for f in features] if isinstance(features, list) else [],
+            "suggested": suggested_address(info)}
+
+
+def public_url(text):
+    """An https origin ("https://music.example.com" or with a port), or None: no path, query, user or other scheme."""
+    text = str(text or "").strip()
+    if not text or len(text) > 2048:
+        return None
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password
+            or parts.path not in ("", "/") or parts.query or parts.fragment):
+        return None
+    host = parts.hostname
+    if ":" in host:
+        host = "[%s]" % host
+    return "https://%s%s" % (host.lower(), ":%d" % port if port and port != 443 else "")
+
+
+def suggested_address(info):
+    """The public address a computer offers in its info (it is used only once saved)."""
+    public = info.get("public") if isinstance(info, dict) else None
+    if isinstance(public, dict) and public.get("tls") == "public":
+        return public_url(public.get("url"))
+    return None
+
+
+def _paired(data, server):
+    """The saved form of a computer from an answer that carries this phone's key, or None."""
+    if not isinstance(data, dict) or not data.get("apiKey") or data.get("status") not in (None, "approved"):
+        return None
+    if data.get("serverId") and str(data["serverId"]) != server["serverId"]:
+        raise LinkError(tr("Ответил другой компьютер. Найди его заново."))
+    if data.get("fingerprint") and str(data["fingerprint"]).lower() != server["fingerprint"]:
+        raise LinkError(CHANGED)
+    return {"host": server["host"], "port": server["port"], "name": str(data.get("name") or server["name"]),
+            "serverId": str(server["serverId"]), "fingerprint": server["fingerprint"], "apiKey": str(data["apiKey"]),
+            "suggested": server.get("suggested")}
 
 
 def proof(pin, fingerprint, device_id):
@@ -126,10 +178,10 @@ def pair(server, pin, device_id, name):
         data = answer.json()
     except ValueError:
         data = {}
-    if answer.status_code == 200 and data.get("apiKey"):
-        return {"host": server["host"], "port": server["port"], "name": str(data.get("name") or server["name"]),
-                "serverId": str(data.get("serverId") or server["serverId"]), "fingerprint": fingerprint,
-                "apiKey": str(data["apiKey"])}
+    if answer.status_code == 200:
+        saved = _paired(data, server)
+        if saved is not None:
+            return saved
     error = data.get("error")
     if error == "bad_proof":
         raise LinkError(tr("Код не подходит. Проверь цифры на экране компьютера."))
@@ -140,6 +192,148 @@ def pair(server, pin, device_id, name):
     raise LinkError(tr("Компьютер не принял подключение. Попробуй ещё раз."))
 
 
+class Cancelled(LinkError):
+    """The person stopped the request on the phone."""
+
+
+def pair_request(server, device_id, name, stop, pending=None):
+    """Asks a computer with pair.request to let this phone in: it shows the request with the code to compare
+    (the fingerprint's first 8 characters) and the person approves it there. stop: a threading.Event, set to give up;
+    pending(): called once the computer holds the request. The saved form, as after a PIN."""
+    fingerprint = server["fingerprint"]
+    origin = "https://%s:%d/mornye/v1/pair/" % (server["host"], server["port"])
+
+    def check_stop():
+        if stop.is_set():
+            raise Cancelled(tr("Запрос отменён."))
+
+    body = {"deviceId": device_id, "name": name, "platform": "android"}
+    answer = _request(fingerprint, "POST", origin + "request", json=body)
+    check_stop()
+    if answer.status_code == 429:
+        raise LinkError(tr("Слишком часто. Подожди несколько секунд и попробуй снова."))
+    try:
+        data = answer.json()
+    except ValueError:
+        data = None
+    if answer.status_code == 200:
+        saved = _paired(data, server)
+        if saved is not None:
+            return saved
+    request_id = data.get("requestId") if isinstance(data, dict) else None
+    if answer.status_code != 202 or not isinstance(request_id, str) or not request_id:
+        raise LinkError(tr("Компьютер не принял запрос. Попробуй ещё раз или введи код."))
+    if pending is not None:
+        pending()
+    while True:
+        check_stop()
+        asked = time.monotonic()
+        answer = _request(fingerprint, "POST", origin + "wait", timeout=WAIT_TIMEOUT,
+                          json={"requestId": request_id, "deviceId": device_id})
+        check_stop()  # an approval that arrives as the person cancels is not kept
+        if answer.status_code == 404:
+            raise LinkError(tr("Запрос устарел. Попробуй ещё раз."))
+        try:
+            data = answer.json()
+        except ValueError:
+            data = None
+        status = data.get("status") if isinstance(data, dict) else None
+        if status == "approved":
+            saved = _paired(data, server)
+            if saved is not None:
+                return saved
+            raise LinkError(tr("Компьютер не принял подключение. Попробуй ещё раз."))
+        if status == "denied":
+            raise LinkError(tr("На компьютере запрос отклонили."))
+        if status == "expired":
+            raise LinkError(tr("Запрос устарел. Попробуй ещё раз."))
+        if status != "pending":
+            raise LinkError(tr("Компьютер не принял подключение. Попробуй ещё раз."))
+        rest = WAIT_GAP - (time.monotonic() - asked)
+        if rest > 0:
+            stop.wait(rest)
+
+
+# -- the way to a paired computer: the home network, or its public address from elsewhere ------------------------
+
+_routes = {}  # serverId -> (Route, monotonic time it was chosen)
+_routes_lock = threading.Lock()
+_notices = {}  # serverId -> what went wrong with the public address, for the Link screen
+
+
+class Route:
+    """Where requests to a computer go: host, port and the certificate check (the pinned fingerprint at home; the
+    system's authorities and the name on a public address)."""
+
+    def __init__(self, host, port, fingerprint, public=False):
+        self.host, self.port, self.fingerprint, self.public = host, port, fingerprint, public
+
+    def base(self):
+        if self.public and self.port == 443:
+            return "https://%s" % self.host
+        return "https://%s:%d" % (self.host, self.port)
+
+
+def _home(saved):
+    return Route(saved["host"], int(saved["port"]), saved["fingerprint"])
+
+
+def _public(saved):
+    """The computer's public address as a Route once it said, over it, that it is the same computer; None when
+    there is none or it is unreachable."""
+    url = None if saved.get("publicInvalid") else public_url(saved.get("public"))
+    if url is None:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    route = Route(parts.hostname, parts.port or 443, None, public=True)
+    try:
+        with _session(None) as session:
+            answer = session.get(route.base() + "/mornye/v1/info", timeout=TIMEOUT)
+        info = answer.json()
+    except (requests.exceptions.RequestException, ValueError):
+        return None
+    if (not isinstance(info, dict) or str(info.get("serverId")) != saved["serverId"]
+            or str(info.get("fingerprint") or "").lower() != saved["fingerprint"].lower()):
+        # never send the key to whatever answers there now
+        _notices[saved["serverId"]] = tr("По публичному адресу отвечает не «%s». Связь идёт только через домашнюю "
+                                         "сеть; поменяй адрес.") % saved["name"]
+        return None
+    _notices.pop(saved["serverId"], None)
+    return route
+
+
+def route(saved, fresh=False):
+    """The way to the computer now: at home its own address, away its public one (checked), kept a minute."""
+    key = saved["serverId"]
+    with _routes_lock:
+        kept = _routes.get(key)
+        if kept is not None and not fresh and time.monotonic() - kept[1] < ROUTE_SECONDS:
+            return kept[0]
+    chosen = _home(saved)
+    if saved.get("public") and not saved.get("publicInvalid"):
+        try:
+            seen = observed_fingerprint(saved["host"], int(saved["port"]), 2)
+        except LinkError:
+            seen = None
+        if seen != saved["fingerprint"].lower():
+            chosen = _public(saved) or chosen
+    with _routes_lock:
+        _routes[key] = (chosen, time.monotonic())
+    return chosen
+
+
+def forget_route(saved=None):
+    with _routes_lock:
+        if saved is None:
+            _routes.clear()
+        else:
+            _routes.pop(saved.get("serverId"), None)
+
+
+def public_notice(saved):
+    return _notices.get(saved.get("serverId"))
+
+
 def subsonic_auth(api_key):
     """The key as a salted token, so that it never travels in a URL itself."""
     salt = "".join(random.choices(string.ascii_lowercase + string.digits, k=12))
@@ -148,15 +342,15 @@ def subsonic_auth(api_key):
 
 
 def ping(saved):
-    """True when the computer answers and still knows this phone; a LinkError says why not otherwise."""
-    url = "https://%s:%d/rest/ping.view" % (saved["host"], saved["port"])
-    answer = _request(saved["fingerprint"], "GET", url, params=subsonic_auth(saved["apiKey"]))
+    """The Route the computer answered by when it still knows this phone; a LinkError says why not otherwise."""
+    way = route(saved, fresh=True)
+    answer = _request(way.fingerprint, "GET", way.base() + "/rest/ping.view", params=subsonic_auth(saved["apiKey"]))
     try:
         body = answer.json()["subsonic-response"]
     except (ValueError, KeyError, TypeError):
         raise LinkError(tr("Компьютер ответил непонятно. Попробуй ещё раз.")) from None
     if body.get("status") == "ok":
-        return True
+        return way
     if (body.get("error") or {}).get("code") in (40, 44):
         raise Forgotten(tr("Компьютер больше не знает этот телефон. Забудь его и подключись заново."))
     raise LinkError(tr("Компьютер не ответил на проверку. Попробуй ещё раз."))
@@ -171,9 +365,9 @@ def stream_query(api_key):
 
 def songs(saved, offset=0, count=500):
     """One page of the computer's songs; Subsonic has no list of them, and an empty search returns them all."""
-    url = "https://%s:%d/rest/search3.view" % (saved["host"], saved["port"])
+    way = route(saved)
     params = dict(subsonic_auth(saved["apiKey"]), query="", artistCount=0, albumCount=0, songCount=count, songOffset=offset)
-    answer = _request(saved["fingerprint"], "GET", url, timeout=20, params=params)
+    answer = _request(way.fingerprint, "GET", way.base() + "/rest/search3.view", timeout=20, params=params)
     try:
         body = answer.json()["subsonic-response"]
     except (ValueError, KeyError, TypeError):
@@ -186,8 +380,10 @@ def songs(saved, offset=0, count=500):
 # -- the phone's songs on the computer ------------------------------------------------------------------------------
 
 
-def _api(saved, op):
-    return "https://%s:%d/mornye/v1/%s" % (saved["host"], saved["port"], op)
+def _call(saved, method, op, **kwargs):
+    """One of Mornye's own calls, by the way to the computer now."""
+    way = route(saved)
+    return _request(way.fingerprint, method, "%s/mornye/v1/%s" % (way.base(), op), **kwargs)
 
 
 def _bearer(saved):
@@ -208,11 +404,11 @@ def _answer(response):
 
 
 def api_get(saved, op):
-    return _answer(_request(saved["fingerprint"], "GET", _api(saved, op), timeout=20, headers=_bearer(saved)))
+    return _answer(_call(saved, "GET", op, timeout=20, headers=_bearer(saved)))
 
 
 def api_post(saved, op, body):
-    return _answer(_request(saved["fingerprint"], "POST", _api(saved, op), timeout=60, headers=_bearer(saved), json=body))
+    return _answer(_call(saved, "POST", op, timeout=60, headers=_bearer(saved), json=body))
 
 
 def upload(saved, name, path):
@@ -220,7 +416,7 @@ def upload(saved, name, path):
     headers = dict(_bearer(saved))
     headers["Content-Type"] = "application/octet-stream"
     with open(path, "rb") as body:
-        return _answer(_request(saved["fingerprint"], "PUT", _api(saved, "files/%s" % name), timeout=(8, 120), headers=headers, data=body))
+        return _answer(_call(saved, "PUT", "files/%s" % name, timeout=(8, 120), headers=headers, data=body))
 
 
 class Socket:
@@ -232,19 +428,24 @@ class Socket:
     LIMIT = 16 * 1024 * 1024
 
     def __init__(self, saved, timeout=TIMEOUT):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+        way = route(saved)
+        if way.public:
+            context = ssl.create_default_context()  # the system's authorities and the host's name
+        else:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        self.way = way
         self.lock = threading.Lock()  # one TLS connection cannot be read and written at the same moment
         self.heard = time.monotonic()
         self.buffer = bytearray()
         self.parts = bytearray()
         self.tls = None
         try:
-            raw = socket.create_connection((saved["host"], saved["port"]), timeout=timeout)
-            self.tls = context.wrap_socket(raw)
+            raw = socket.create_connection((way.host, way.port), timeout=timeout)
+            self.tls = context.wrap_socket(raw, server_hostname=way.host if way.public else None)
             seen = hashlib.sha256(self.tls.getpeercert(binary_form=True)).hexdigest()
-            if seen != saved["fingerprint"].lower():
+            if not way.public and seen != saved["fingerprint"].lower():
                 raise LinkError(CHANGED)
             self._upgrade(saved)
             self.tls.settimeout(self.POLL)
@@ -259,7 +460,7 @@ class Socket:
         key = base64.b64encode(os.urandom(16)).decode()
         request = ("GET /mornye/v1/ws HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer %s\r\n\r\n"
-                   % (saved["host"], saved["port"], key, saved["apiKey"]))
+                   % (self.way.host, self.way.port, key, saved["apiKey"]))
         self.tls.sendall(request.encode())
         while b"\r\n\r\n" not in self.buffer:
             chunk = self.tls.recv(4096)

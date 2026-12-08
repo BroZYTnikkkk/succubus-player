@@ -88,7 +88,7 @@
   {
    "id": "mornye_link",
    "name": "Mornye Link",
-   "version": "1.0.2",
+   "version": "1.1.0",
    "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -98,8 +98,8 @@
    "files": [
     {
      "name": "link.py",
-     "sha256": "d313456b7b0ac189464f12ef0217ec049ce7b4a69499f7e3b4de4d4d923b8a4c",
-     "size": 16191
+     "sha256": "1125409c7611f71dc28207e4752ee4270bbf310b17510bf5c7fe947e5f204503",
+     "size": 25082
     },
     {
      "name": "link_remote.py",
@@ -118,17 +118,17 @@
     },
     {
      "name": "link_stream.py",
-     "sha256": "f67312e33de82d7b852f07063748b5cd99654489a9b76fdadb2dc9ed91b78fcf",
-     "size": 2794
+     "sha256": "3a49ba66c26394eb112648a63779d17eae0d8422c7e0420efcb10fb47463dabe",
+     "size": 2900
     },
     {
      "name": "link_ui.py",
-     "sha256": "548e17f66113b6ac1f416bd6a406b0089e0ab01be0672fd8fc208877b7cd5263",
-     "size": 17390
+     "sha256": "d06ffabbe0d76a42082ba21bda972a55998d8e49f1931b3199e4e045df763f58",
+     "size": 23374
     },
     {
      "name": "module.json",
-     "sha256": "54d0b39d4eaf6dea9f2ce9e3d4a24d92406f5258897666706458b020aaf987c9",
+     "sha256": "9f69bef62b585b618b7153261274217027975687b3b8723166bbc6a883c7926b",
      "size": 544
     },
     {
