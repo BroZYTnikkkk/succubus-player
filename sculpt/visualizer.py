@@ -357,8 +357,10 @@ class Visualizer:
         offset = float(cover.getPageOffset())
         fade = 1.0
         if player.canvas_amount() > 0.01:
-            # over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it
-            fade = max(0.0, min(1.0, float(cover.getAlpha())))
+            # over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it;
+            # in the lyrics' strip, away from the cover, they come back to full (Bars.frame does the same)
+            faded = max(0.0, min(1.0, float(cover.getAlpha())))
+            fade = faded + (1.0 - faded) * self.lyrics_progress()
         if offset != 0.0:
             page = float(cover.getPageWidth())
             pager = self.plugin.cover_fields.float(cover, "pager")

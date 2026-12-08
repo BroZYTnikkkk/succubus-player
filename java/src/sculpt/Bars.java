@@ -293,9 +293,12 @@ public final class Bars {
             }
             float offset = call(cover, "getPageOffset");
             float fade = 1f;
-            // over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it
+            // over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it.
+            // The lyrics move the bars off the cover into their own strip, and the cover fades out there: the bars
+            // come back to full as the lyrics open, or they were gone with the cover
             if (getFloat(sheet, "canvasProgress") > 0.01f) {
-                fade = Math.max(0f, Math.min(1f, ((View) cover).getAlpha()));
+                float coverFade = Math.max(0f, Math.min(1f, ((View) cover).getAlpha()));
+                fade = coverFade + (1f - coverFade) * mode;
             }
             if (offset != 0f) {
                 float page = call(cover, "getPageWidth");
