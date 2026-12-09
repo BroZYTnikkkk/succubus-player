@@ -117,8 +117,10 @@ def pick_covers(tracks, most, by_artist=False):
 class MixArt:
     """Draws one mix into a card's square (a FrameLayout of size x size dp)."""
 
-    def __init__(self, owner, square, size, radius):
+    def __init__(self, owner, square, size, radius, hero=None):
         self.owner = owner
+        self.hero = hero  # (width, height) dp: the picture over a whole mix screen's top, with more covers in it
+        self.bare = False  # no small texts (the hero's: the screen names the mix itself)
         self.context = owner.context
         self.square = square
         self.size = size
@@ -195,34 +197,43 @@ class MixArt:
 
     def name(self, value, room=56):
         """The mix's name at the bottom, clear of the play button."""
+        if self.bare:
+            return None
         return self.text(value, 14, 10, bottom=9, width=self.size - 10 - room, lines=2)
 
-    def grid(self, paths):
-        """The covers in four rows, turned a little and wider than the card, so it is cut at the edges. Each row is
+    def grid(self, paths, width=None, height=None, cell=46):
+        """The covers in rows, turned a little and wider than the place, so it is cut at the edges. Each row is
         pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
-        (BroNik: the top and bottom rows were one row twice)."""
+        (BroNik: the top and bottom rows were one row twice). The card has 5 x 4; a hero as many as cover it."""
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
-        cell, gap, columns, rows = 46, 6, 5, 4
-        shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
-        starts = (0, 7, 3, 10)  # where in the list each row begins
+        width = width or self.size
+        height = height or self.size
+        gap = 6 if cell < 56 else 8
         step = cell + gap
+        if width == self.size and height == self.size and cell == 46:
+            columns, rows = 5, 4
+        else:  # turned by 14 degrees, the box must still cover the corners
+            columns = int((width * 1.06 + height * 0.3) / step) + 2
+            rows = int((height * 1.06 + width * 0.3) / step) + 1
+        shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
         room = -min(shifts)
-        width, height = columns * step - gap + room, rows * step - gap
+        box_w, box_h = columns * step - gap + room, rows * step - gap
         box = Frame(self.context)
+        count = len(paths)
         for row in range(rows):
+            start = (row * 7 + (row // 4) * 3) % count if count else 0
             for column in range(columns):
-                image = self.owner.cover_view(8, cell)
-                path = paths[(starts[row] + column) % len(paths)] if paths else None
-                self.owner.bind_cover(image, path, cell)
+                image = self.owner.cover_view(8 if cell < 56 else 10, cell)
+                self.owner.bind_cover(image, paths[(start + column) % count] if count else None, cell)
                 self.covers.append(image)
                 place = Params(_dp(cell), _dp(cell))
-                place.leftMargin = _dp(column * step + shifts[row] + room)
+                place.leftMargin = _dp(column * step + shifts[row % 4] + room)
                 place.topMargin = _dp(row * step)
                 box.addView(image, place)
-        place = Params(_dp(width), _dp(height))
-        place.leftMargin = _dp((self.size - width) // 2)
-        place.topMargin = _dp((self.size - height) // 2)
+        place = Params(_dp(box_w), _dp(box_h))
+        place.leftMargin = _dp((width - box_w) // 2)
+        place.topMargin = _dp((height - box_h) // 2)
         box.setRotation(-14.0)
         self.square.addView(box, place)
 
@@ -234,7 +245,8 @@ class MixArt:
         self.square.addView(view, place)
         self.fades.append((view, top))
 
-    def veil(self):
+    def veil(self, alpha=158):
+        self.veil_alpha = alpha
         self.overlay = jclass("android.view.View")(self.context)
         self.square.addView(self.overlay, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
 
@@ -249,6 +261,51 @@ class MixArt:
         self.glass = None
         self.fades = []
         self.faded = False
+        if self.hero is not None:
+            self.draw_hero(mix)
+        else:
+            self.compose(mix)
+        self.paint(self.owner.color("surfaceContainer"))
+        self.find_color()
+
+    def draw_hero(self, mix):
+        """The card's picture made large for the top of the mix's screen, with more covers: the grids fill it,
+        the author's cover fills it, and the other pictures stand large over a dim grid of the mix's covers."""
+        width, height = self.hero
+        tracks = mix["tracks"]
+        kind = mix.get("kind")
+        Frame = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        if kind in ("genre", "year"):
+            self.grid(pick_covers(tracks, 30), width, height, cell=72)
+            self.fade(True, 120)
+            big = mix["title"].upper() if kind == "genre" else (mix.get("key") or mix["title"])
+            self.text(big, 40 if len(big) > 9 else 56, 20, y=18, width=width - 40, lines=2, tone="white", shadow=True)
+            return
+        if kind == "artist":
+            paths = pick_covers(tracks, 1)
+            self.cover(paths[0] if paths else None, width, 0, (height - width) // 2, framed=False, radius=0)
+            return
+        self.grid(pick_covers(tracks, 30), width, height, cell=64)
+        self.veil(205)
+        inner = Frame(self.context)
+        side = self.size
+        place = Params(_dp(side), _dp(side))
+        place.leftMargin = _dp((width - side) // 2)
+        place.topMargin = _dp((height - side) // 2)
+        scale = float(height - 40) / side
+        inner.setScaleX(scale)
+        inner.setScaleY(scale)
+        self.square.addView(inner, place)
+        outer, self.square = self.square, inner
+        self.bare = True
+        try:
+            self.compose(mix)
+        finally:
+            self.square = outer
+            self.bare = False
+
+    def compose(self, mix):
         tracks = mix["tracks"]
         kind = mix.get("kind")
         size = self.size
@@ -261,7 +318,9 @@ class MixArt:
             self.fade(False, 44)
             self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1, tone="white",
                       shadow=True)
-            if kind == "genre":  # the authors: one quiet line, the genre's name says the rest
+            if self.bare:
+                pass
+            elif kind == "genre":  # the authors: one quiet line, the genre's name says the rest
                 self.text(mix["subtitle"], 11, 10, bottom=12, width=size - 10 - 52, bold=False, tone="white",
                           shadow=True)
             else:
@@ -327,8 +386,6 @@ class MixArt:
             for path, (x, y, turn, side) in zip(paths, ((20, 34, -20.0, 50), (82, 34, 20.0, 50), (44, 16, 0.0, 62))):
                 self.cover(path, side, x, y, rotation=turn)
             self.name(mix["title"])
-        self.paint(self.owner.color("surfaceContainer"))
-        self.find_color()
 
     # -- the color
 
@@ -377,7 +434,7 @@ class MixArt:
             else:
                 view.setBackground(owner.rounded(base, _dp(corner)))
         if self.overlay is not None:
-            self.overlay.setBackgroundColor(_alpha(base, 158))
+            self.overlay.setBackgroundColor(_alpha(base, getattr(self, "veil_alpha", 158)))
         Gradient = jclass("android.graphics.drawable.GradientDrawable")
         Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
         for view, top in self.fades:

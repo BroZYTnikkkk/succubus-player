@@ -593,6 +593,9 @@ class SculptPlayerPlugin(BasePlugin):
             launcher.create(activity, None).show()
             if home or jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
                 run_on_ui_thread(self.open_home, 150)
+            else:  # the pill shows the song: its player, whatever tab was open last
+                from .common import PANEL_ACTIVE
+                run_on_ui_thread(lambda: self.player is not None and self.player.show_tab(PANEL_ACTIVE), 150)
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось открыть плеер"), e)
 
@@ -626,6 +629,17 @@ class SculptPlayerPlugin(BasePlugin):
         from .common import PANEL_LIBRARY
         if self.player is not None:
             self.player.show_tab(PANEL_LIBRARY)
+
+    def reopen_tab(self, player):
+        """A tap on the playing song opens the player on the tab that was open when it closed, not always on the
+        player tab (BroNik 2026-12-09). The menu and the pill still choose their own tab after this."""
+        from .common import PANEL_ACTIVE, PANEL_QUEUE
+        last = getattr(self, "last_tab", None)
+        if last is None or last == PANEL_ACTIVE:
+            return
+        if last != PANEL_QUEUE and player.dock_pos(last) < 0:
+            return
+        run_on_ui_thread(lambda: self.player is player and player.show_tab(last), 120)
 
     def open_home(self):
         from .common import PANEL_SEARCH
@@ -963,6 +977,7 @@ class SculptPlayerPlugin(BasePlugin):
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        self.reopen_tab(player)
         try:
             colors = self.sheet_fields.get(sheet, "colors")
             if colors is not None:

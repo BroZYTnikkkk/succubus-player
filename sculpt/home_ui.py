@@ -17,6 +17,8 @@ from .rows import EditorAction
 
 FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
 MIX_TILE = 156  # a mix card's side in dp: a little larger than the song tiles, it stands for many songs
+HERO_H = 300  # dp of a mix's picture across its screen's top
+HERO_FADE = 150  # dp at its bottom that fade out into the screen
 
 
 def length_label(seconds):
@@ -434,42 +436,54 @@ class HomeScreen(Screen):
                                   list_header=lambda screen: self.mix_header(screen, mix)))
 
     def mix_header(self, screen, mix):
-        """Over the mix's songs: its picture large, the name, who is in it, how long it plays and a round play
-        button, on a wash of the cover's color that fades into the screen (BroNik 2026-12-09)."""
+        """Over the mix's songs: its picture made large across the screen's top with more covers in it (MixArt's
+        hero), fading out into the screen at its bottom, the name over that edge; under it who is in the mix, how
+        long it plays, shuffle and play in the cover's color and the loupe (BroNik 2026-12-09)."""
         from .mix_art import MixArt, _alpha, _blend, BLACK, WHITE
         owner = self.owner
         context = owner.context
         Linear = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         Frame = jclass("android.widget.FrameLayout")
+        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
         tracks = mix["tracks"]
+        outer = Linear(context)
+        outer.setOrientation(1)
+        outer.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, -2))
+
+        metrics = context.getResources().getDisplayMetrics()
+        width, height = int(metrics.widthPixels / metrics.density), HERO_H
+        stack = Frame(context)
+        hero = Frame(context)
+        art = MixArt(owner, hero, MIX_TILE, 0, hero=(width, height))
+        # the picture's bottom is wiped out into the screen (whatever is behind it: a color, the glass), not
+        # covered with a color: a gradient erases the hero's own layer
+        Paint = jclass("android.graphics.Paint")
+        wipe = jclass("android.graphics.drawable.ShapeDrawable")(jclass("android.graphics.drawable.shapes.RectShape")())
+        Shader = jclass("android.graphics.Shader$TileMode")
+        wipe.getPaint().setShader(jclass("android.graphics.LinearGradient")(
+            0.0, float(_dp(height - HERO_FADE)), 0.0, float(_dp(height)), 0, -16777216, Shader.CLAMP))
+        wipe.getPaint().setXfermode(jclass("android.graphics.PorterDuffXfermode")(
+            jclass("android.graphics.PorterDuff$Mode").DST_OUT))
+        hero.setForeground(wipe)
+        hero.setLayerType(2, None)  # View.LAYER_TYPE_HARDWARE: the wipe erases only the hero
+        stack.addView(hero, FrameParams(-1, _dp(height)))
+        name = screen.heavy_label(30, "text", self.look.preview_heavy)
+        name.setText(mix["title"])
+        name.setMaxLines(2)
+        name.setSingleLine(False)
+        name.setPadding(_dp(20), 0, _dp(20), 0)
+        stack.addView(name, FrameParams(-1, -2, 0x50))  # bottom
+        outer.addView(stack, Params(-1, _dp(height)))
+
         block = Linear(context)
         block.setOrientation(1)
-        block.setGravity(1)  # center_horizontal
-        block.setPadding(_dp(20), _dp(12), _dp(20), _dp(14))
-        block.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, -2))
-
-        size = MIX_TILE
-        square = Frame(context)
-        square.setClipToOutline(True)
-        square.setElevation(float(_dp(6)))
-        art = MixArt(owner, square, size, self.look.tile_radius)
-        block.addView(square, Params(_dp(size), _dp(size)))
-
-        name = screen.heavy_label(26, "text", self.look.preview_heavy)
-        name.setText(mix["title"])
-        name.setGravity(1)
-        name.setMaxLines(2)
-        place = Params(-1, -2)
-        place.topMargin = _dp(16)
-        block.addView(name, place)
+        block.setPadding(_dp(20), _dp(4), _dp(20), _dp(14))
+        outer.addView(block, Params(-1, -2))
         who = screen.label(14, "textSecondary")
         who.setText(mix["subtitle"])
-        who.setGravity(1)
         who.setMaxLines(2)
-        place = Params(-1, -2)
-        place.topMargin = _dp(4)
-        block.addView(who, place)
+        block.addView(who, Params(-1, -2))
 
         row = Linear(context)
         row.setOrientation(0)
@@ -501,8 +515,6 @@ class HomeScreen(Screen):
         block.addView(row, place)
 
         # under the play button, a thin loupe; it slides the search field out in its place (BroNik)
-        Frame = jclass("android.widget.FrameLayout")
-        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
         search = Frame(context)
         loupe = ImageView(context)
         owner.set_icon(loupe, ("sculpt_loupe",))
@@ -528,9 +540,6 @@ class HomeScreen(Screen):
                 button = _blend(color, WHITE, 0.2)
                 light = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(button)) > 0.45
                 ink = _blend(button, BLACK, 0.85) if light else WHITE
-            Gradient = jclass("android.graphics.drawable.GradientDrawable")
-            block.setBackground(Gradient(jclass("android.graphics.drawable.GradientDrawable$Orientation").TOP_BOTTOM,
-                                         jarray(jint)([_alpha(wash, 150), _alpha(wash, 0)])))
             play.setBackground(owner.rounded(button, _dp(26)))
             owner.tint(play, ink)
             shuffle.setBackground(owner.rounded(_alpha(button, 56), _dp(20)))
@@ -540,7 +549,7 @@ class HomeScreen(Screen):
         paint()
         art.listener = lambda color: paint(color)
         art.draw(mix)
-        return block
+        return outer
 
     def play_mix(self, mix):
         if mix is not None and mix["tracks"]:

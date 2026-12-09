@@ -436,6 +436,7 @@ class Player:
                 root.animate().cancel()
                 root.setAlpha(1.0)
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
+        self.plugin.last_tab = index  # the next opening comes back here
         if self.mini is not None:
             self.mini.tab_changed(index)
             self.mini.raise_up()
