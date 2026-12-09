@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.79.0"
+VERSION = "0.80.0"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -205,8 +205,6 @@ UNKNOWN_ARTIST = tr("Неизвестный исполнитель")
 # Android names a file with no album tag after its folder: these names say nothing about an album
 GENERIC_FOLDERS = {"music", "download", "downloads", "audio", "telegram", "telegram audio", "0", "bluetooth", "recordings", "mornye"}
 ARTIST_SEP = re.compile(r"\s*(?:,|;|&|\s/\s|\s\+\s|\s(?:feat\.?|ft\.?|featuring|vs\.?|x)\s)\s*", re.I)
-SORT_MODES = (("title", tr("По названию")), ("artist", tr("По автору")), ("album", tr("По альбому")),
-              ("added", tr("По дате добавления")), ("duration", tr("По длительности")))
 NO_TRACK_NUMBER = 1 << 30
 COVER_SIZE = 640  # px of a cached cover
 BIG_COVER_SIZE = 1080  # px of the player's big cover: as sharp as a Full HD screen shows it, never a 4K decode

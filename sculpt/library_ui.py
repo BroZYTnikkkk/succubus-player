@@ -1,5 +1,6 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
+import os
 import random
 import re
 import time
@@ -9,7 +10,7 @@ from java import dynamic_proxy, jarray, jclass, jfloat
 
 from .i18n import tr
 from . import profiler
-from .common import text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, SORT_MODES, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
+from .common import text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -755,6 +756,32 @@ class ListScreen(Screen):
         pass
 
 
+# Sorting: each way once, its direction apart (a second tap turns it). The usual ways sit in the menu, the rarer ones
+# one step deeper. Ways whose newest or most comes first by nature start that way.
+SORT_MAIN = ("title", "artist", "album", "added", "played", "plays", "duration")
+SORT_MORE = ("file", "album_artist", "composer", "genre", "track", "year", "modified")
+SORT_FIRST_MOST = {"added", "played", "plays", "year", "modified"}
+SORT_TEXT = {"title", "file", "artist", "album", "album_artist", "composer", "genre"}
+SORT_DATES = {"added", "played", "modified"}
+
+
+def sort_name(mode, fav_dates=False):
+    if mode == "added" and fav_dates:
+        return tr("Дата добавления в любимые")
+    return {"title": tr("Название"), "file": tr("Имя файла"), "album": tr("Альбом"), "artist": tr("Исполнитель"),
+            "album_artist": tr("Исполнитель альбома"), "composer": tr("Композитор"), "genre": tr("Жанр"),
+            "track": tr("Номер трека"), "duration": tr("Длительность"), "year": tr("Год"),
+            "modified": tr("Дата изменения файла"), "added": tr("Дата добавления"),
+            "played": tr("Последнее прослушивание"), "plays": tr("Популярность")}.get(mode, mode)
+
+
+def year_of(track):
+    try:
+        return int(str(track.get("year") or "")[:4])
+    except ValueError:
+        return None
+
+
 class SongsScreen(ListScreen):
     """A list of songs. Any of them starts the whole list from itself. Over the list: a search that narrows
     it and "Shuffle", which starts a random song of it."""
@@ -941,25 +968,60 @@ class SongsScreen(ListScreen):
         super().dispose()
 
     def read_sort(self):
+        """(way, turned): turned means against the way's own first direction (see SORT_FIRST_MOST)."""
         if self.list_id is None:
             return None, False
         stored = str(self.owner.plugin.get_setting("sort_" + self.list_id, self.default_sort + ":0"))
         mode, _, flag = stored.partition(":")
+        if mode not in SORT_MAIN + SORT_MORE:
+            mode, flag = self.default_sort, "0"
         return mode, flag == "1"
 
+    def ascending(self):
+        return (self.sort_mode in SORT_FIRST_MOST) == self.reverse
+
     def show_sort(self):
+        """Each way once: a tap picks it, a tap on the picked one turns it; "Reset" goes back to the list's own."""
         owner = self.owner
         check = owner.resource("msg_text_check")
-        menu = owner.make_menu(self.title_view, False)
+        arrow = owner.resource("msg_arrowright")
+        menu = owner.make_menu(self.title_view, True)
         later = owner.player.start_menu()
-        modes = list(SORT_MODES)
+
+        def title(mode):
+            name = sort_name(mode, self.fav_dates)
+            if mode == self.sort_mode:
+                name += "  " + ("↑" if self.ascending() else "↓")
+            return name
+
+        def tap(mode):
+            if mode == self.sort_mode:
+                self.pick_sort(menu, mode, not self.reverse)
+            else:
+                self.pick_sort(menu, mode, False)
+
+        main = list(SORT_MAIN)
+        more = list(SORT_MORE)
         if self.default_sort == "track":
-            modes.insert(0, ("track", tr("По номеру")))
-        for mode, title in modes:
-            menu.add(check if mode == self.sort_mode else 0, title,
-                     later(lambda m=mode: self.pick_sort(menu, m, self.reverse)))
-        menu.addGap()
-        menu.add(check if self.reverse else 0, tr("В обратном порядке"), later(lambda: self.pick_sort(menu, self.sort_mode, not self.reverse)))
+            more.remove("track")
+            main.insert(0, "track")
+        submenu = menu.makeSwipeback()
+        submenu.add(owner.resource("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
+        submenu.addGap()
+        for mode in more:
+            submenu.add(check if mode == self.sort_mode else 0, title(mode), later(lambda m=mode: tap(m)))
+        for mode in main:
+            menu.add(check if mode == self.sort_mode else 0, title(mode), later(lambda m=mode: tap(m)))
+        rare = self.sort_mode in more
+        menu.add(check if rare else 0, (tr("Ещё: %s") % title(self.sort_mode)) if rare else tr("Ещё признаки"),
+                 later(lambda: menu.openSwipeback(submenu)))
+        last = menu.getLast()
+        if last is not None:
+            last.setRightIcon(arrow)
+        if (self.sort_mode, self.reverse) != (self.default_sort, False):
+            menu.addGap()
+            menu.add(owner.resource("msg_reset") or owner.resource("msg_retry"), tr("Сбросить"),
+                     later(lambda: self.pick_sort(menu, self.default_sort, False)))
         extensions = getattr(owner.plugin, "extensions", None)
         if self.list_id == "album" and getattr(extensions, "find_album", None) is not None:
             menu.addGap()
@@ -1005,27 +1067,67 @@ class SongsScreen(ListScreen):
     def when(self, track):
         return self.owner.data.favorites.get(track["path"], 0) if self.fav_dates else track.get("added", 0)
 
-    def sort_key(self, track):
-        mode = self.sort_mode
-        if mode == "artist":
-            return sort_text(track["artist"]), sort_text(track["title"])
-        if mode == "album":
-            # songs with no album go last, not first
-            album = sort_text(track["album"])
-            return not album, album, track_number(track), sort_text(track["title"])
-        if mode == "added":
-            return -self.when(track)
+    def sort_value(self, track, mode, played):
+        """What the way sorts by; None: the song has nothing for it and goes last either way."""
+        if mode == "title":
+            return sort_text(track["title"])
+        if mode == "file":
+            return sort_text(os.path.basename(track["path"]))
+        if mode in ("artist", "album", "album_artist", "composer", "genre"):
+            return sort_text(track.get(mode) or "") or None
+        if mode == "track":
+            number = track_number(track)
+            return number if number < NO_TRACK_NUMBER else None
         if mode == "duration":
             return track.get("duration", 0)
-        if mode == "track":
-            return track_number(track), sort_text(track["title"])
+        if mode == "year":
+            return year_of(track)
+        if mode == "modified":
+            return track.get("mtime") or None
+        if mode == "added":
+            return self.when(track) or None
+        if mode == "played":
+            return played.get(track["path"]) or None
+        if mode == "plays":
+            return played.get(track["path"], 0)
         return sort_text(track["title"])
+
+    def sort_values(self):
+        """For the ways that need the history: the last time or the count of each song, found once per sort."""
+        data = self.owner.data
+        if self.sort_mode == "played":
+            seen = {}
+            for entry in data.history:
+                seen.setdefault(entry["path"], entry["at"])
+            return seen
+        if self.sort_mode == "plays":
+            counts = dict(data.plays)
+            for entry in data.history:
+                counts.setdefault(entry["path"], 1)
+            return counts
+        return {}
+
+    def sorted_tracks(self, tracks):
+        """Ties keep the order of the song names (of the track numbers in an album); songs without the value last."""
+        mode = self.sort_mode
+        if mode in ("album", "artist", "album_artist"):
+            tracks.sort(key=lambda t: (sort_text(t.get("album") or ""), track_number(t), sort_text(t["title"])))
+        elif mode != "title":
+            tracks.sort(key=lambda t: sort_text(t["title"]))
+        played = self.sort_values()
+        valued, missing = [], []
+        for track in tracks:
+            value = self.sort_value(track, mode, played)
+            (missing if value is None else valued).append((value, track))
+        valued.sort(key=lambda pair: pair[0], reverse=not self.ascending())
+        self.sort_cache = played
+        return [t for _, t in valued] + [t for _, t in missing]
 
     def refresh(self):
         everything = list(self.source())
         tracks = self.filtered(everything) if self.FILTERED else everything
         if self.sort_mode is not None:
-            tracks.sort(key=self.sort_key, reverse=self.reverse)
+            tracks = self.sorted_tracks(tracks)
         self.tracks = tracks
         if self.FILTERED and self.filter_query:
             self.set_subtitle(tr("%d из %s") % (len(tracks), songs_label(len(everything))))
@@ -1045,17 +1147,23 @@ class SongsScreen(ListScreen):
     def letter(self, index):
         track = self.tracks[index]
         mode = self.sort_mode
-        if mode == "artist":
-            return first_letter(track["artist"])
-        if mode == "album":
-            return first_letter(track["album"])
-        if mode == "added":
-            return time.strftime("%m.%y", time.localtime(self.when(track)))
+        if mode == "file":
+            return first_letter(os.path.basename(track["path"]))
+        if mode in SORT_TEXT:
+            return first_letter(track.get(mode) or "")
+        if mode in SORT_DATES:
+            value = self.sort_value(track, mode, getattr(self, "sort_cache", {}))
+            return time.strftime("%m.%y", time.localtime(value)) if value else "#"
         if mode == "duration":
             return tr("%d мин") % (track.get("duration", 0) // 60)
         if mode == "track":
             number = track_number(track)
             return str(number % 1000) if number < NO_TRACK_NUMBER else "#"
+        if mode == "year":
+            year = year_of(track)
+            return str(year) if year else "#"
+        if mode == "plays":
+            return str(getattr(self, "sort_cache", {}).get(track["path"], 0))
         return first_letter(track["title"])
 
     def row_view(self, position, convert):
