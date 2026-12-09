@@ -5,7 +5,7 @@ services), the songs added and heard lately under it."""
 
 import re
 
-from android_utils import OnClickListener
+from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass, jint
 
 from .i18n import tr
@@ -43,6 +43,107 @@ def library_matches(tracks, query):
 
     found.sort(key=rank)
     return found
+
+
+class MixScreen(SongsScreen):
+    """A mix's songs. Nothing over the list: the header has play and shuffle, and under the play button a loupe;
+    the search field grows out of the loupe to its left, see-through (BroNik 2026-12-09)."""
+
+    def toolbar(self):
+        return None
+
+    def build(self, trailing=None, empty_text=""):
+        super().build(trailing, empty_text)
+        self.list.setItemsCanFocus(True)  # the field lives in the list's header
+
+    def search_field(self):
+        owner = self.owner
+        context = owner.context
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        pill = jclass("android.widget.LinearLayout")(context)
+        pill.setOrientation(0)
+        pill.setGravity(16)
+        pill.setPadding(_dp(6), 0, _dp(46), 0)  # the loupe stays over the field's end
+        field = jclass("android.widget.EditText")(context)
+        field.setHint(tr("Искать в списке"))
+        field.setTextSize(2, 15.0)
+        field.setSingleLine(True)
+        field.setBackground(None)
+        field.setPadding(_dp(10), 0, _dp(4), 0)
+        field.setImeOptions(6)  # EditorInfo.IME_ACTION_DONE: the list narrows as one types
+        self.filter_field = field
+        self.filter_watcher = TextChanged(lambda text: self.guarded(self.filter_changed, text))
+        field.addTextChangedListener(self.filter_watcher)
+        pill.addView(field, Params(0, -1, 1.0))
+        # the cross clears what was typed, and closes the field when there is nothing to clear
+        self.filter_clear = self.icon_button(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_filter)
+        pill.addView(self.filter_clear, owner.params(36, 36))
+        self.filter_pill = pill
+        pill.setVisibility(8)
+        self.wash = None
+        self.paint_search()
+        return pill
+
+    def paint_search(self, wash=None):
+        """The field is a see-through of the text's color over the header's wash: it reads on a dark and a light
+        screen."""
+        from .mix_art import _alpha
+        owner = self.owner
+        if self.filter_pill is None:
+            return
+        ink = owner.color("text")
+        self.filter_pill.setBackground(owner.rounded(_alpha(ink, 34), _dp(10)))
+        self.filter_field.setTextColor(ink)
+        self.filter_field.setHintTextColor(_alpha(ink, 150))
+        owner.tint(self.filter_clear, _alpha(ink, 190))
+
+    def paint_filter(self):
+        pass
+
+    def paint_bar(self):
+        self.paint_search()
+
+    def filter_changed(self, text):
+        """As in the song lists, but the list keeps its place: the field is in its header, and a jump to the
+        first row would scroll the field away and take its focus (and the keyboard) with it."""
+        query = text.strip()
+        if query == self.filter_query:
+            return
+        self.filter_query = query
+        self.refresh()
+        field = self.filter_field
+        if not field.hasFocus():
+            run_on_ui_thread(lambda: field.isAttachedToWindow() and field.requestFocus())
+
+    def clear_filter(self):
+        if self.filter_field is not None and str(self.filter_field.getText()):
+            super().clear_filter()
+            return
+        self.close_search()
+
+    def close_search(self):
+        self.close_keyboard()
+        self.filter_pill.animate().cancel()
+        self.filter_pill.setVisibility(8)
+
+    def toggle_search(self):
+        if self.filter_pill.getVisibility() == 0:
+            if str(self.filter_field.getText()):
+                self.filter_field.setText("")
+            self.close_search()
+        else:
+            self.open_search()
+
+    def open_search(self):
+        pill = self.filter_pill
+        width = pill.getParent().getWidth()
+        pill.setPivotX(float(width))  # it grows out of the loupe at its end
+        pill.setScaleX(0.0)
+        pill.setAlpha(0.0)
+        pill.setVisibility(0)
+        pill.animate().scaleX(1.0).alpha(1.0).setDuration(260).start()
+        self.filter_field.requestFocus()
+        jclass("org.telegram.messenger.AndroidUtilities").showKeyboard(self.filter_field)
 
 
 class AllMatches(SearchScreen):
@@ -329,8 +430,8 @@ class HomeScreen(Screen):
         if mix is None:
             return
         tracks = list(mix["tracks"])
-        self.owner.push(SongsScreen(self.owner, mix["title"], lambda: tracks, None, None,
-                                    list_header=lambda screen: self.mix_header(screen, mix)))
+        self.owner.push(MixScreen(self.owner, mix["title"], lambda: tracks, None, None,
+                                  list_header=lambda screen: self.mix_header(screen, mix)))
 
     def mix_header(self, screen, mix):
         """Over the mix's songs: its picture large, the name, who is in it, how long it plays and a round play
@@ -377,7 +478,18 @@ class HomeScreen(Screen):
         stats = screen.label(13, "textSecondary")
         stats.setText(songs_label(len(tracks)) + ("  ·  " + length_label(seconds) if seconds else ""))
         row.addView(stats, Params(0, -2, 1.0))
-        play = jclass("android.widget.ImageView")(context)
+        ImageView = jclass("android.widget.ImageView")
+        CENTER = jclass("android.widget.ImageView$ScaleType").CENTER
+        shuffle = ImageView(context)
+        owner.set_icon(shuffle, ("player_new_shuffle", "player_shuffle", "msg_shuffle"))
+        shuffle.setScaleType(CENTER)
+        shuffle.setContentDescription(tr("Перемешать: включить случайную песню из этого списка"))
+        self.click(shuffle, screen.shuffle)
+        place = owner.params(40, 40)
+        place.setMarginStart(_dp(6))
+        place.setMarginEnd(_dp(10))
+        row.addView(shuffle, place)
+        play = ImageView(context)
         owner.set_icon(play, ("msg_play", "player_play"))
         play.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         play.setContentDescription(tr("Играть микс"))
@@ -387,6 +499,26 @@ class HomeScreen(Screen):
         place = Params(-1, -2)
         place.topMargin = _dp(14)
         block.addView(row, place)
+
+        # under the play button, a thin loupe; it slides the search field out in its place (BroNik)
+        Frame = jclass("android.widget.FrameLayout")
+        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+        search = Frame(context)
+        loupe = ImageView(context)
+        owner.set_icon(loupe, ("sculpt_loupe",))
+        loupe.setScaleType(CENTER)
+        loupe.setContentDescription(tr("Искать в списке"))
+        screen.tint_icon(loupe, "textSecondary")
+        self.click(loupe, screen.toggle_search)
+        screen.loupe = loupe
+        search.addView(screen.search_field(), FrameParams(-1, _dp(40)))
+        at = FrameParams(_dp(40), _dp(40), 0x800005)  # end
+        at.setMarginEnd(_dp(6))
+        search.addView(loupe, at)
+        place = Params(-1, -2)
+        place.topMargin = _dp(6)
+        block.addView(search, place)
+        block.setLayoutTransition(jclass("android.animation.LayoutTransition")())
 
         def paint(color=None):
             if color is None:
@@ -401,6 +533,9 @@ class HomeScreen(Screen):
                                          jarray(jint)([_alpha(wash, 150), _alpha(wash, 0)])))
             play.setBackground(owner.rounded(button, _dp(26)))
             owner.tint(play, ink)
+            shuffle.setBackground(owner.rounded(_alpha(button, 56), _dp(20)))
+            owner.tint(shuffle, button)
+            screen.paint_search()
 
         paint()
         art.listener = lambda color: paint(color)

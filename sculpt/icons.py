@@ -27,7 +27,15 @@ def _house():
     return path
 
 
-PATHS = {"sculpt_house": (_house, 1.9)}  # name -> (path in a 24 x 24 box, stroke width in that box)
+def _loupe():
+    path = jclass("android.graphics.Path")()
+    path.addCircle(10.5, 10.5, 6.5, jclass("android.graphics.Path$Direction").CW)
+    path.moveTo(15.4, 15.4)
+    path.lineTo(20.0, 20.0)
+    return path
+
+
+PATHS = {"sculpt_house": (_house, 1.9), "sculpt_loupe": (_loupe, 1.8)}  # name -> (path in a 24 x 24 box, stroke width in that box)
 
 # The Succubus design's own thin icons (icon_paths.py, Tabler), standing in for the client's names everywhere the
 # player draws an icon by name. "su_" names are the design's alone: elsewhere they are skipped for the next name.
