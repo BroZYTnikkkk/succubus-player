@@ -289,6 +289,7 @@ class Extensions:
         os.makedirs(folder, exist_ok=True)
         try:
             request = request_for(manager, dict(track), service=self.listen_service(manager, track, ctx))
+            request["skip_checks"] = True  # a service that wants its check is passed over while another has the song
             result = DownloadPlanner(manager, folder).run(request, ctx)
         except Exception as e:
             result = {"success": False, "error": str(e), "error_type": ""}

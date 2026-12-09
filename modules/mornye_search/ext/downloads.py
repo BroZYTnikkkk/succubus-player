@@ -237,6 +237,7 @@ class DownloadPlanner:
         tried = set()
         last = None
         failures = []
+        checks = []  # with skip_checks (listening): services passed over for their session check
         for ext, direct in attempts:
             ctx.check()
             if not ext or (ext, direct) in tried or (not direct and (ext, True) in tried and ext == source):
@@ -264,7 +265,11 @@ class DownloadPlanner:
                     if account_mode:
                         return response
                     if response["error_type"] == "verification_required":
-                        return _failure(ext, "Download failed: %s" % e, "verification_required")
+                        if not request.get("skip_checks"):
+                            return _failure(ext, "Download failed: %s" % e, "verification_required")
+                        checks.append(ext)
+                        failures.append("%s: verification required" % ext)
+                        continue
                     last = response
                     failures.append("%s: %s" % (ext, response.get("error") or ""))
                     continue
@@ -294,6 +299,9 @@ class DownloadPlanner:
                 return _failure(ext, "Download failed: %s" % message, kind)
             last = response
             failures.append("%s: %s" % (ext, message or "no reason supplied"))
+        if checks:
+            # nothing else had the song: the first service that wanted its check is the one to offer
+            return _failure(checks[0], "Verification required before download", "verification_required")
         if last:
             kind = last.get("error_type") or "not_found"
             return _failure(selected or last.get("service") or "", "All providers failed. %s" % " | ".join(failures),
