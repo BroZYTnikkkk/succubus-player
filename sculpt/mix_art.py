@@ -237,7 +237,7 @@ class MixArt:
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
         if kind == "playlist":  # its covers large and in even rows, as on its card (BroNik); the screen names it
-            cell = 104
+            cell = 140
             step = cell + 6
             columns = int(width * 1.3 / step) + 2
             rows = int(height * 1.3 / step) + 2
