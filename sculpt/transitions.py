@@ -43,6 +43,30 @@ def _has_file(message):
         return False
 
 
+def next_song(plugin, controller, message):
+    """The song MediaController will play next, or None at the end of the queue."""
+    config = jclass("org.telegram.messenger.SharedConfig")
+    try:
+        songs = plugin.media_fields.get(controller, "shuffledPlaylist") if config.shuffleMusic else controller.getPlaylist()
+    except Exception:
+        songs = controller.getPlaylist()
+    if songs is None or songs.size() < 2:
+        return None
+    index = songs.indexOf(message)
+    if index < 0:
+        return None
+    try:
+        direction = int(controller.getNextTrackDirection())
+    except Exception:
+        direction = -1 if config.shuffleMusic or not config.playOrderReversed else 1
+    following = index + direction
+    if following < 0 or following >= songs.size():
+        if config.repeatMode != 1:
+            return None
+        following = 0 if following >= songs.size() else songs.size() - 1
+    return songs.get(following)
+
+
 class Transitions:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -181,28 +205,5 @@ class Transitions:
         stop_after = self.plugin.stop_after
         if stop_after is not None and self.plugin.song_identity(message) == stop_after:
             return False  # the music stops after this one
-        following = self.peek_next(controller, message)
+        following = next_song(self.plugin, controller, message)
         return following is not None and following.isMusic() and _has_file(following)
-
-    def peek_next(self, controller, message):
-        """The song MediaController will play next, or None at the end of the queue."""
-        config = jclass("org.telegram.messenger.SharedConfig")
-        try:
-            songs = self.plugin.media_fields.get(controller, "shuffledPlaylist") if config.shuffleMusic else controller.getPlaylist()
-        except Exception:
-            songs = controller.getPlaylist()
-        if songs is None or songs.size() < 2:
-            return None
-        index = songs.indexOf(message)
-        if index < 0:
-            return None
-        try:
-            direction = int(controller.getNextTrackDirection())
-        except Exception:
-            direction = -1 if config.shuffleMusic or not config.playOrderReversed else 1
-        following = index + direction
-        if following < 0 or following >= songs.size():
-            if config.repeatMode != 1:
-                return None
-            following = 0 if following >= songs.size() else songs.size() - 1
-        return songs.get(following)

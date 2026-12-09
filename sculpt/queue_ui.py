@@ -392,7 +392,11 @@ class QueueScreen:
         if path is not None:
             track = self.music.by_path.get(path)
             if track is not None:
-                return Row(track.get("title") or os.path.basename(path), track.get("artist") or "", track.get("album") or "",
+                artist = track.get("artist") or ""
+                endless = self.plugin.endless
+                if endless is not None and path in endless.added:
+                    artist = "∞ " + artist  # added by the endless playlist
+                return Row(track.get("title") or os.path.basename(path), artist, track.get("album") or "",
                            track.get("duration") or 0, path, message)
         title = message.getMusicTitle()
         author = message.getMusicAuthor()

@@ -1112,6 +1112,18 @@ class PlayHook(_Hook):
             self.fail(e)
 
 
+class OrderButtonsHook(_Hook):
+    """MusicPlayerSheet.updateOrderButtons(animated): the repeat button shows the endless playlist (endless.py)."""
+
+    def after_hooked_method(self, param):
+        try:
+            endless = self.plugin.endless
+            if endless is not None:
+                endless.order_buttons(param.thisObject, param.args[0])
+        except Exception as e:
+            self.fail(e)
+
+
 class SongFadeHook(_Hook):
     """MediaController.playMessage, both overloads: the song heard now fades out under the new one (transitions.py)."""
 

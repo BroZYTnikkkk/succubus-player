@@ -168,6 +168,7 @@ class Player:
 
         self.apply_wave()
         self.setup_time_left()
+        self.setup_repeat()
         self.build_panel(context)
         self.style.apply()
         try:
@@ -1103,6 +1104,23 @@ class Player:
                 wave = not self.plugin.get_setting("flat_seek", True)
         amplitude = 3.0 if wave else 0.0
         self.seekBar.setWaveStyle(4.0, amplitude, 40.0, 24.0, 4.0, 18.0)
+
+    def setup_repeat(self):
+        """The repeat button gets one more state, the endless playlist (endless.py)."""
+        endless = self.plugin.endless
+        if endless is not None:
+            def pressed(view):
+                try:
+                    endless.repeat_pressed(self.sheet)
+                except Exception as e:
+                    self.plugin.report("repeat", e)
+
+            self.repeat_listener = OnClickListener(pressed)
+            self.repeatButton.setOnClickListener(self.repeat_listener)
+            try:
+                self.sheet.updateOrderButtons(False)
+            except Exception as e:
+                self.plugin.report("orderButtons", e)
 
     def setup_time_left(self):
         """A tap on the song's length shows the time left instead, in every design, and the choice is kept:

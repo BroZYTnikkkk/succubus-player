@@ -22,7 +22,7 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -54,6 +54,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
+        self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.sleep_timer = SleepTimer(self)
         self.stats = None
         self.media_fields = None
@@ -191,11 +192,17 @@ class SculptPlayerPlugin(BasePlugin):
             self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", profiler.wrap_hook("playMessage", PlayHook(self, "playMessage"))))
             try:
                 from .transitions import Transitions
+                from .endless import Endless
+                self.endless = Endless(self)
                 self.transitions = Transitions(self)
                 self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", SongFadeHook(self, "songFade")))
             except Exception as e:
                 self.transitions = None
                 _log("transitions hook: %s" % type(e).__name__)  # songs then change the client's way, without a crossfade
+            try:
+                self.install(sheet, "updateOrderButtons", (b,), OrderButtonsHook(self, "orderButtons"))
+            except Exception as e:
+                _log("order buttons hook: %s" % type(e).__name__)  # the repeat button then never shows the endless playlist
             try:
                 self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.plugins.PluginsController"),
                                                     "openPluginSettings", SettingLinkHook(self, "settingLink")))
@@ -813,6 +820,8 @@ class SculptPlayerPlugin(BasePlugin):
         if self.queues is not None:
             self.queues.snapshot()  # the queue comes back at this song after a restart
             self.queues.save()
+        if self.endless is not None:
+            self.endless.song_started()
         if self.transitions is not None:
             self.transitions.song_started()
         if self.stats is not None:
