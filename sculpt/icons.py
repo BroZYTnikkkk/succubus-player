@@ -42,7 +42,7 @@ SUCCUBUS = {
     "msg_sort": "arrows-sort", "msg2_sort": "arrows-sort", "msg_share": "share", "msg_remove": "circle-minus",
     "msg_photos": "photo", "msg_gallery": "library-photo", "msg_photo_settings": "adjustments-horizontal",
     "msg_message": "message", "msg_help": "help-circle", "msg_folders": "records-shelf", "msg2_folder": "folder",
-    "msg2_devices": "devices", "menu_devices": "devices", "player_new_queue": "playlist",
+    "msg2_devices": "link-devices", "menu_devices": "link-devices", "player_new_queue": "playlist",
     "player_new_shuffle": "arrows-shuffle", "player_new_next": "arrow-bar-to-up", "msg_shuffle": "arrows-shuffle",
     "msg_video": "movie", "msg_theme": "palette", "msg_palette": "palette", "msg_stats": "chart-bar",
     "msg_report": "flag", "msg_reorder": "menu-order", "msg_more": "dots", "msg_go_up": "chevron-up",
@@ -57,7 +57,8 @@ SUCCUBUS = {
     # the design's own
     "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "circle-plus",
     "su_player": "player-play", "su_player_circle": "player-circle", "su_disc": "disc", "su_headphones": "headphones",
-    "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots",
+    "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots-vertical",
+    "su_all_songs": "music", "su_albums": "vinyl", "su_playlists": "playlist-add",
 }
 PLAYER_TAB = "player_tab_icon"  # setting: the Player tab's icon in the Succubus design, an index of PLAYER_ICONS
 PLAYER_ICONS = ("player-play", "player-circle")

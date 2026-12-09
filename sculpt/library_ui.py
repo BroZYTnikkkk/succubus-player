@@ -1498,7 +1498,7 @@ class RootScreen(Screen):
         if groups == "chips":
             self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
-        self.nav("all", ("su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
+        self.nav("all", ("su_all_songs", "su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
         self.week = self.week_preview()
@@ -1507,11 +1507,11 @@ class RootScreen(Screen):
                 self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t))
         elif groups == "tiles":
             self.tiles()
-        self.nav(None, ("msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
+        self.nav(None, ("su_playlists", "msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
         self.colors_changed()
         self.refresh()
 
-    GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("msg_media",)),
+    GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("su_albums", "msg_media")),
               ("genres", tr("Жанры"), ("su_disc", "msg_voice_headphones")))
 
     def colors_changed(self):

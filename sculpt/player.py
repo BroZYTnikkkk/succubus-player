@@ -1257,6 +1257,8 @@ class Player:
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         self.volume.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.equalizer.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
+        if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
+            self.remote_button.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_tabs(colors)
         if self.mini is not None:
             self.mini.colors(colors)

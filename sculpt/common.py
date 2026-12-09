@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.82.0"
+VERSION = "0.82.1"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -70,7 +70,7 @@ PANEL_TABS = (
     (tr("Плеер"), ("su_player", "msg_played", "tab_music")),
     (tr("Медиатека"), ("msg_folders", "msg2_folder")),
     (tr("Главная"), ("sculpt_house", "filter_home", "msg_search")),  # sculpt_house: icons.py
-    (tr("Плейлисты"), ("msg_list", "files_music")),
+    (tr("Плейлисты"), ("su_playlists", "msg_list", "files_music")),
     (tr("Модули"), ("msg_plugins", "msg_bots")),
     (tr("Настройки"), ("msg_settings",)),
     (tr("Загрузки"), ("menu_download_round", "msg_download")),  # with the module mornye_search only, beside Settings
