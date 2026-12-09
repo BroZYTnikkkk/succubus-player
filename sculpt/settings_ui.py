@@ -821,12 +821,31 @@ class SoundScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .transitions import MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT
+        from .common import advanced
+        from .transitions import LENGTH_CHOICES, LENGTH_OWN, LENGTH_SECONDS, MIX_AUTOMIX, OWN_DEFAULT, MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT
         self.clear_body()
         self.section(self.body, tr("Переходы между песнями"))
-        self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд")], MIX_OFF)
-        if int(self.plugin.get_setting("mix_mode", MIX_OFF)) != MIX_OFF:
+        self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
+        mode = int(self.plugin.get_setting("mix_mode", MIX_OFF))
+        if mode != MIX_OFF and mode != MIX_AUTOMIX:
             self.choice("mix_seconds", tr("Длина перехода"), [tr("%d с") % s for s in SECONDS], SECONDS_DEFAULT)
+        if mode == MIX_AUTOMIX:
+            words = [tr("Короче"), tr("Авто"), tr("Длиннее"), tr("Намного длиннее"), tr("Своё")]
+            self.choice("automix_length", tr("Длина перехода"), words, 0, values=LENGTH_CHOICES)
+            if int(self.plugin.get_setting("automix_length", 0)) == LENGTH_OWN:
+                self.choice("automix_own", tr("Сколько"), [tr("%d с") % s for s in LENGTH_SECONDS], OWN_DEFAULT,
+                            values=LENGTH_SECONDS)
+            self.note(self.body, tr("AutoMix слушает конец песни и начало следующей и сводит их по такту, как диджей: "
+                                    "следующая начинается с первой доли и сначала чуть подстраивает темп. Если такт не "
+                                    "найден или темпы слишком разные, будет плавный кроссфейд. Длину AutoMix выбирает сам: по "
+                                    "такту и по тому, как песня затихает в конце; «Короче» и «Длиннее» сдвигают её в "
+                                    "свою сторону."))
+            if advanced(self.plugin):
+                self.choice("automix_effect", tr("Уходящая песня"),
+                            [tr("Авто"), tr("Приглушается"), tr("С эхом")], 0)
+                self.choice("automix_strict", tr("Сводить по такту"),
+                            [tr("Только уверенно"), tr("Чаще"), tr("Почти всегда")], 0)
+        elif mode != MIX_OFF:
             self.note(self.body, tr("Конец песни плавно затихает, а следующая в это время уже звучит. Песня из чата, "
                                     "которая ещё не скачана, начинается как обычно."))
         self.choice("skip_fade", tr("Плавно при переключении"),

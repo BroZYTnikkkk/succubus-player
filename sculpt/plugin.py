@@ -196,6 +196,8 @@ class SculptPlayerPlugin(BasePlugin):
                 self.endless = Endless(self)
                 self.transitions = Transitions(self)
                 self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", SongFadeHook(self, "songFade")))
+                # a song already playing (the plugin was updated mid-song) gets its crossfade too
+                run_on_ui_thread(self.transitions.song_started, 1500)
             except Exception as e:
                 self.transitions = None
                 _log("transitions hook: %s" % type(e).__name__)  # songs then change the client's way, without a crossfade

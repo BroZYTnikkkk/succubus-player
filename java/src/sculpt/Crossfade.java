@@ -34,7 +34,20 @@ public final class Crossfade {
         boolean inDone;
         long start;
         long ms;
+        // AutoMix: the plan's beat matching (planStart < 0 for a plain crossfade)
+        long planStart = -1; // ms in the old song where the fade starts
+        long inStart; // ms in the new song where it starts
+        float rate = 1f; // the new song's speed at first, back to 1 over RECOVERY after the fade
+        int effect; // EFFECT_*
+        boolean assisted; // the old song's bass goes away (no shared beat, but both have a pulse)
+        boolean seeked, aligned, volumeDone;
+        long alignedAt;
+        float userSpeed = 1f, pitch = 1f, rateNow = 1f, wetNow;
+        Object eq, reverb;
     }
+
+    public static final int EFFECT_NONE = 0, EFFECT_MUFFLED = 1, EFFECT_ECHO = 2;
+    private static final long RECOVERY = 8000;
 
     private static final ArrayList<Fade> fades = new ArrayList<>();
     private static Object pending;
@@ -193,6 +206,15 @@ public final class Crossfade {
 
     /** After the client started the next song: the detached player fades out and the new one in, over ms. */
     public static String attach(Object mc, int ms) {
+        return attachMix(mc, ms, -1, 0, 1f, EFFECT_NONE, false);
+    }
+
+    /**
+     * attach() with an AutoMix plan: the new song starts at inStartMs, at rate times its speed (back to normal over
+     * RECOVERY after the fade), its beat lined up with the old one's (planStartMs is where the fade was planned in the
+     * old song; -1: no beat matching). effect shapes the old song while it goes.
+     */
+    public static String attachMix(Object mc, int ms, int planStartMs, int inStartMs, float rate, int effect, boolean assisted) {
         Object out = pending;
         pending = null;
         if (out == null) {
@@ -205,6 +227,14 @@ public final class Crossfade {
             fade.outFrom = pendingFrom;
             fade.ms = Math.max(50, ms);
             fade.start = SystemClock.uptimeMillis();
+            fade.planStart = planStartMs;
+            fade.inStart = Math.max(0, inStartMs);
+            fade.rate = rate > 0.5f && rate < 2f ? rate : 1f;
+            fade.effect = effect;
+            fade.assisted = assisted;
+            if (effect != EFFECT_NONE || assisted) {
+                outEffects(fade);
+            }
             Object now = audioPlayer.get(mc);
             if (now != null && now != out) {
                 fade.in = now;
@@ -231,7 +261,10 @@ public final class Crossfade {
             pending = null;
         }
         for (Fade fade : fades) {
-            release(fade.out);
+            release(fade);
+            if (fade.in != null && !fade.inDone && fade.rateNow != 1f) {
+                speed(fade, 1f);
+            }
         }
         fades.clear();
         restoreVolume();
@@ -239,6 +272,194 @@ public final class Crossfade {
 
     private static void release(Object player) {
         call(player, "releasePlayer", new Class<?>[]{boolean.class}, true);
+    }
+
+    private static void release(Fade fade) {
+        for (Object fx : new Object[]{fade.eq, fade.reverb}) {
+            call(fx, "release", new Class<?>[0]);
+        }
+        fade.eq = fade.reverb = null;
+        release(fade.out);
+        fade.out = null;
+    }
+
+    // -- AutoMix: the new song's start and speed, the old song's sound
+
+    private static void log(String format, Object... args) {
+        android.util.Log.i("SculptPlayer", String.format(java.util.Locale.US, format, args));
+    }
+
+    private static Object exo(Object player) {
+        try {
+            return player.getClass().getField("player").get(player);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static void seek(Object player, long ms) {
+        call(player, "seekTo", new Class<?>[]{long.class}, ms);
+    }
+
+    private static long position(Object player) {
+        try {
+            return ((Number) player.getClass().getMethod("getCurrentPosition").invoke(player)).longValue();
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    /** The speed the listener chose and the pitch the client set, read once from the new player. */
+    private static void readSpeed(Fade fade) {
+        try {
+            Object params = exo(fade.in).getClass().getMethod("getPlaybackParameters").invoke(exo(fade.in));
+            fade.userSpeed = params.getClass().getField("speed").getFloat(params);
+            fade.pitch = params.getClass().getField("pitch").getFloat(params);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void speed(Fade fade, float rate) {
+        try {
+            Object exo = exo(fade.in);
+            Object params = exo.getClass().getMethod("getPlaybackParameters").invoke(exo);
+            Object next = params.getClass().getConstructor(float.class, float.class).newInstance(fade.userSpeed * rate, fade.pitch);
+            for (Method m : exo.getClass().getMethods()) {
+                if (m.getName().equals("setPlaybackParameters") && m.getParameterTypes().length == 1) {
+                    m.invoke(exo, next);
+                    break;
+                }
+            }
+        } catch (Throwable e) {
+            call(fade.in, "setPlaybackSpeed", new Class<?>[]{float.class}, fade.userSpeed * rate);
+        }
+        fade.rateNow = rate;
+    }
+
+    /**
+     * The audio session of a player. The client's build strips ExoPlayer's getAudioSessionId() and its field, so the
+     * player's own AudioTrack is looked up among the objects it holds (the renderers, their audio sink).
+     */
+    static int session(Object player) {
+        Object exo = exo(player);
+        if (exo == null) {
+            return 0;
+        }
+        try {
+            return ((Number) exo.getClass().getMethod("getAudioSessionId").invoke(exo)).intValue();
+        } catch (Throwable ignored) {
+        }
+        java.util.ArrayDeque<Object[]> queue = new java.util.ArrayDeque<>();
+        java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
+        queue.add(new Object[]{exo, 0});
+        seen.put(exo, true);
+        while (!queue.isEmpty() && seen.size() < 4000) {
+            Object[] item = queue.poll();
+            Object obj = item[0];
+            int depth = (Integer) item[1];
+            if (obj instanceof android.media.AudioTrack) {
+                try {
+                    return ((android.media.AudioTrack) obj).getAudioSessionId();
+                } catch (Throwable e) {
+                    return 0;
+                }
+            }
+            if (depth >= 7) {
+                continue;
+            }
+            if (obj instanceof Object[]) {
+                for (Object v : (Object[]) obj) {
+                    if (v != null && !seen.containsKey(v)) {
+                        seen.put(v, true);
+                        queue.add(new Object[]{v, depth + 1});
+                    }
+                }
+                continue;
+            }
+            for (Class<?> c = obj.getClass(); c != null && !c.getName().startsWith("java."); c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    Class<?> type = f.getType();
+                    if (type.isPrimitive() || java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    Object v;
+                    try {
+                        f.setAccessible(true);
+                        v = f.get(obj);
+                    } catch (Throwable e) {
+                        continue;
+                    }
+                    if (v == null || seen.containsKey(v)) {
+                        continue;
+                    }
+                    String name = v.getClass().getName();
+                    // the client's build renames the player's classes: everything but the platform's own is walked
+                    if (v instanceof android.media.AudioTrack || v instanceof Object[] && !(v instanceof String[])
+                            || !(name.startsWith("java.") || name.startsWith("android.") || name.startsWith("kotlin.")
+                            || name.startsWith("dalvik.") || name.startsWith("[") || v instanceof android.view.View)) {
+                        seen.put(v, true);
+                        queue.add(new Object[]{v, depth + 1});
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** For a probe: the session the old player would get effects on, and how long finding it took. */
+    public static String sessionOf(Object mc) {
+        try {
+            bind(mc);
+            long t = SystemClock.elapsedRealtimeNanos();
+            int session = session(audioPlayer.get(mc));
+            return session + " in " + (SystemClock.elapsedRealtimeNanos() - t) / 1000 + " us";
+        } catch (Throwable e) {
+            return "failed: " + e;
+        }
+    }
+
+    private static void outEffects(Fade fade) {
+        try {
+            int session = session(fade.out);
+            log("automix: effect %d on the old song, session %d", fade.effect, session);
+            if (session == 0) {
+                return;
+            }
+            if (fade.effect == EFFECT_ECHO) {
+                android.media.audiofx.PresetReverb reverb = new android.media.audiofx.PresetReverb(0, session);
+                reverb.setPreset(android.media.audiofx.PresetReverb.PRESET_LARGEHALL);
+                fade.reverb = reverb;
+            } else {
+                android.media.audiofx.Equalizer eq = new android.media.audiofx.Equalizer(0, session);
+                fade.eq = eq;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** The old song's sound at wet (0..1): highs or bass taken away, or the echo switched on. */
+    private static void shape(Fade fade, float wet) {
+        if (Math.abs(wet - fade.wetNow) < 0.04f && wet < 1f) {
+            return;
+        }
+        fade.wetNow = wet;
+        try {
+            if (fade.reverb != null) {
+                ((android.media.audiofx.PresetReverb) fade.reverb).setEnabled(wet > 0.05f);
+            }
+            if (fade.eq != null) {
+                android.media.audiofx.Equalizer eq = (android.media.audiofx.Equalizer) fade.eq;
+                short low = eq.getBandLevelRange()[0];
+                short bands = eq.getNumberOfBands();
+                for (short b = 0; b < bands; b++) {
+                    int hz = eq.getCenterFreq(b) / 1000;
+                    boolean cut = fade.effect == EFFECT_MUFFLED ? hz > 1200 : hz < 260;
+                    eq.setBandLevel(b, (short) (cut ? low * wet : 0));
+                }
+                eq.setEnabled(wet > 0.01f);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void restoreVolume() {
@@ -272,27 +493,82 @@ public final class Crossfade {
         boolean restore = false;
         for (int i = fades.size() - 1; i >= 0; i--) {
             Fade fade = fades.get(i);
-            float t = Math.min(1f, (now - fade.start) / (float) fade.ms);
+            long elapsed = now - fade.start;
+            float t = Math.min(1f, elapsed / (float) fade.ms);
             if (fade.in == null && current != null && current != fade.out && !fade.inDone) {
                 fade.in = current; // the new song started late (it was still loading)
             }
             boolean finished = t >= 1f || paused;
-            if (fade.out != null) {
-                if (finished) {
-                    release(fade.out);
-                    fade.out = null;
-                } else {
-                    volume(fade.out, fade.outFrom * (float) Math.cos(t * Math.PI / 2));
+            if (fade.in != null && !fade.inDone && !fade.seeked && fade.in == current) {
+                fade.seeked = true;
+                if (fade.inStart > 50) {
+                    seek(fade.in, fade.inStart);
+                }
+                if (fade.rate != 1f) {
+                    readSpeed(fade);
+                    speed(fade, fade.rate);
+                }
+                if (fade.planStart >= 0) {
+                    log("automix: next song from %d ms at speed %.3f", fade.inStart, fade.rate);
                 }
             }
+            if (fade.out != null && fade.in != null && fade.seeked && fade.planStart >= 0 && !fade.aligned && !finished) {
+                // The new song stays silent until it really plays (it loads for a moment); then its beat is put onto
+                // the old one's and only after that it is heard: a seek while it is heard sounds like a stutter.
+                long actual = position(fade.in);
+                if (actual > fade.inStart + 20 || elapsed > 1500) {
+                    fade.aligned = true;
+                    fade.alignedAt = now;
+                    long outPos = position(fade.out);
+                    if (outPos >= 0 && actual >= 0) {
+                        long target = fade.inStart + (long) ((outPos - fade.planStart) * fade.rate);
+                        if (target > 0 && Math.abs(actual - target) > 25) {
+                            seek(fade.in, target);
+                        }
+                        log("automix: beats lined up after %d ms, off by %d ms", elapsed, actual - target);
+                    }
+                }
+            }
+            if (fade.out != null) {
+                if (finished) {
+                    release(fade);
+                } else {
+                    volume(fade.out, fade.outFrom * (float) Math.cos(t * Math.PI / 2));
+                    if (fade.eq != null || fade.reverb != null) {
+                        shape(fade, t * t * (3 - 2 * t));
+                    }
+                }
+            }
+            boolean speedDone = true;
             if (fade.in != null && !fade.inDone) {
                 if (fade.in != current) {
                     fade.inDone = true; // another song was chosen meanwhile: the client owns that one
-                } else if (finished) {
-                    fade.inDone = true;
-                    restore = true;
                 } else {
-                    volume(fade.in, level * (float) Math.sin(t * Math.PI / 2));
+                    if (!finished) {
+                        float gain = (float) Math.sin(t * Math.PI / 2);
+                        if (fade.planStart >= 0) {
+                            gain *= fade.aligned ? Math.min(1f, (now - fade.alignedAt) / 150f) : 0f;
+                        }
+                        volume(fade.in, level * gain);
+                    } else if (!fade.volumeDone) {
+                        fade.volumeDone = true; // the client's own volume from here (the speed may still recover)
+                        restore = true;
+                    }
+                    if (fade.rateNow != 1f) {
+                        float recovery = paused ? 1f : Math.max(0f, Math.min(1f, (elapsed - fade.ms) / (float) RECOVERY));
+                        float smooth = recovery * recovery * (3 - 2 * recovery);
+                        float rate = recovery >= 1f ? 1f : fade.rate + (1f - fade.rate) * smooth;
+                        if (Math.abs(rate - fade.rateNow) >= 0.001f || rate == 1f) {
+                            speed(fade, rate);
+                        }
+                        speedDone = fade.rateNow == 1f;
+                        if (speedDone) {
+                            log("automix: speed back to normal");
+                        }
+                    }
+                    if (finished && speedDone) {
+                        fade.inDone = true;
+                    }
                 }
             }
             if (fade.out == null && (fade.inDone || fade.in == null && finished)) {

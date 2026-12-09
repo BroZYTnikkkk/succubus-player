@@ -1,22 +1,29 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # The transitions follow Mornye and Mornye Player (https://github.com/mornyeapp/Mornye, LGPL-3.0-only).
 
-"""Transitions between songs: a crossfade before a song ends, and a short one when the listener switches songs.
+"""Transitions between songs: a crossfade before a song ends, AutoMix (the crossfade on the beat), and a short fade
+when the listener switches songs.
 
 The fade itself is Java (sculpt.Crossfade, on the frame clock). Python only decides when: once per song a check is
 posted for the moment the fade must start (and every few seconds before that, so a seek is noticed); then it calls
-MediaController.playNextMessage() and the playMessage hook hands the old player to Java."""
+MediaController.playNextMessage() and the playMessage hook hands the old player to Java. For AutoMix the end of the
+song and the start of the next one are analyzed in Java (sculpt.AutoMix) about AHEAD seconds before; the plan below
+(a port of Mornye's AutoMixPlan.create) says where the fade starts, how long it is and how fast the next song begins."""
 
+import math
 import os
 
 from android_utils import run_on_ui_thread
 from java import jclass
+from java.lang import Boolean as JBoolean
+from java.lang import Double as JDouble
+from java.lang import Float as JFloat
 from java.lang import Integer as JInteger
 
-from .common import MEDIA_CONTROLLER, _log, sculpt_method
+from .common import MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
 from .music import local_path
 
-MIX_OFF, MIX_CROSSFADE = 0, 1
+MIX_OFF, MIX_CROSSFADE, MIX_AUTOMIX = 0, 1, 2
 SECONDS = (3, 5, 6, 8, 10, 12, 15)  # crossfade lengths offered
 SECONDS_DEFAULT = 2  # 6 s
 SKIP_SECONDS = (0.0, 0.5, 1.0, 2.0)  # the fade when the listener switches songs
@@ -24,23 +31,128 @@ SKIP_DEFAULT = 0
 NEAR = 12.0  # seconds before the fade: from here the check is posted for the exact moment
 LATE = 1.0  # a fade shorter than this is no fade: the song ends its own way
 
+# AutoMix
+AHEAD = 45.0  # seconds before the end the two songs are analyzed
+WINDOW = 24.0  # seconds of each song analyzed
+OUTRO_EARLY = 8.0  # the beat of the end is looked for this much before the last second: fade-outs hide it
+AUTO_FADE = 6.0  # AutoMix's crossfade when the end of the song says nothing better
+# AutoMix length: a share of what the songs ask for, or the listener's own seconds
+LENGTH_SCALE = {-1: 0.5, 0: 1.0, 1: 1.5, 2: 2.0}  # shorter, auto, longer, much longer; on the beat 4/8/12/16 beats
+LENGTH_OWN = 3
+LENGTH_CHOICES = (-1, 0, 1, 2, LENGTH_OWN)
+LENGTH_SECONDS = (3, 4, 5, 6, 8, 10, 12)
+OWN_DEFAULT = 6
+LONGEST = 12.0  # no AutoMix fade is longer
+EFFECT_AUTO, EFFECT_MUFFLED, EFFECT_ECHO = 0, 1, 2  # the old song: bass away when the beats differ / highs away / echo
+JAVA_EFFECT = {EFFECT_AUTO: 0, EFFECT_MUFFLED: 1, EFFECT_ECHO: 2}
+# how sure the beat must be and how much the next song's speed may change: usual, softer, softest
+STRICTNESS = ((0.55, 0.08), (0.4, 0.10), (0.3, 0.12))
+
 
 def _controller():
     return jclass(MEDIA_CONTROLLER).getInstance()
 
 
-def _has_file(message):
-    """The song can start at once: a file on the phone, or a chat's song already downloaded."""
-    if local_path(message) is not None:
-        return True
+def _file(message):
+    """The song's file on the phone (from the library, or a chat's song already downloaded), else None."""
+    path = local_path(message)
+    if path is not None:
+        return path
     try:
         attach = message.messageOwner.attachPath
         if attach and os.path.exists(str(attach)):
-            return True
+            return str(attach)
         loader = jclass("org.telegram.messenger.FileLoader").getInstance(message.currentAccount)
-        return bool(loader.getPathToMessage(message.messageOwner).exists())
+        cached = loader.getPathToMessage(message.messageOwner)
+        return str(cached.getAbsolutePath()) if cached.exists() else None
     except Exception:
-        return False
+        return None
+
+
+def _has_file(message):
+    """The song can start at once."""
+    return _file(message) is not None
+
+
+def _identity(message):
+    return (int(message.getId()), int(message.getDialogId())) if message is not None else None
+
+
+class Grid:
+    """A beat grid inside an analyzed window (seconds), as sculpt.AutoMix returns it."""
+
+    def __init__(self, text, sure):
+        values = [float(x) for x in text.split()]
+        values += [values[-1]] * (7 - len(values))
+        bpm, phase, confidence, first_sound, offset, fade_start, last_sound = values[:7]
+        self.bpm, self.phase, self.confidence, self.first_sound, self.offset = bpm, phase, confidence, first_sound, offset
+        self.fade_start, self.last_sound = offset + fade_start, offset + last_sound  # seconds in the song
+        self.reliable = confidence >= sure and 60 <= bpm <= 180
+        self.period = 60.0 / bpm if bpm > 0 else 0.0
+
+    def beat_at_or_after(self, seconds):
+        if self.period <= 0:
+            return seconds
+        return self.phase + math.ceil((seconds - self.phase) / self.period) * self.period
+
+
+class Plan:
+    def __init__(self, start, incoming_start, duration, rate, matched, reason, assisted):
+        self.start, self.incoming_start, self.duration, self.rate = start, incoming_start, duration, rate
+        self.matched, self.reason, self.assisted = matched, reason, assisted
+        self.key = None
+
+
+def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, scale=1.0):
+    """After Mornye's AutoMixPlan.create: on the beat when both songs have a sure one of near tempo and the next
+    song starts soon; else a crossfade. Its length: manual seconds when the listener chose them (whole beats on the
+    beat); else 8 beats on the beat, or the old song's own fade-out (4-10 s), or crossfade seconds, times scale.
+    Both end where the old song goes quiet, and the next one starts where its sound does. Seconds."""
+    if out_len < 20 or in_len < 20:
+        return None
+    maximum = min(60.0, out_len / 2, in_len / 2)
+    end = out_len
+    fade = float(manual or crossfade)
+    if outro is not None:
+        end = max(out_len - 30.0, min(out_len, outro.last_sound))
+        fading = end - outro.fade_start
+        if fading >= 3.0 and not manual:
+            fade = min(10.0, max(4.0, fading))
+    if not manual:
+        fade = min(LONGEST, fade * scale)
+    fade = min(max(fade, 3.0), maximum)
+    starts = intro.first_sound if intro is not None and intro.first_sound > 0.3 else 0.0
+    plan = Plan(end - fade, starts, fade, 1.0, False, None, False)
+    if outro is None or intro is None:
+        plan.reason = "no analysis"
+    elif not outro.reliable or not intro.reliable:
+        plan.reason = "no sure beat"
+    else:
+        rate = min((outro.bpm / (intro.bpm * factor) for factor in (0.5, 1.0, 2.0)), key=lambda c: abs(c - 1))
+        first_beat = intro.beat_at_or_after(intro.first_sound)
+        if abs(rate - 1) > max_change:
+            plan.reason = "tempo too far"
+        elif first_beat > min(12.0, in_len * 0.1):
+            plan.reason = "long intro"
+        else:
+            if manual:
+                fade = min(max(round(manual / outro.period), 4) * outro.period, maximum)
+            else:
+                beats = 8 * scale
+                fade = beats * outro.period
+                while fade > min(maximum, LONGEST) and beats > 4:
+                    beats -= 4
+                    fade = beats * outro.period
+                while fade < 3.0 and fade + 4 * outro.period <= maximum:
+                    beats += 4
+                    fade = beats * outro.period
+            phase = outro.offset + outro.phase
+            plan = Plan(phase + math.floor((end - fade - phase) / outro.period) * outro.period,
+                        first_beat, fade, rate, True, None, False)
+    if not plan.matched and outro is not None and intro is not None:
+        plan.assisted = (60 <= outro.bpm <= 180 and 60 <= intro.bpm <= 180
+                         and outro.confidence >= 0.25 and intro.confidence >= 0.25)
+    return plan
 
 
 def next_song(plugin, controller, message):
@@ -73,6 +185,11 @@ class Transitions:
         self.token = 0
         self.mixing = 0  # ms of the fade the next playMessage gets (a planned crossfade)
         self.detached = 0  # ms: a player was taken from MediaController, waiting for the new song
+        self.plan = None  # AutoMix plan for (this song, the next one); Plan.key says which
+        self.plan_asked = None  # the pair whose analysis was started
+        self.mix_plan = None  # the plan of the crossfade starting now
+        self.detached_plan = None
+        self.analysis = {}  # (path, "outro"/"intro") -> sculpt.AutoMix text
 
     # -- settings
 
@@ -82,6 +199,21 @@ class Transitions:
     def seconds(self):
         index = int(self.plugin.get_setting("mix_seconds", SECONDS_DEFAULT))
         return SECONDS[max(0, min(len(SECONDS) - 1, index))]
+
+    def effect(self):
+        return int(self.plugin.get_setting("automix_effect", EFFECT_AUTO))
+
+    def automix_length(self):
+        """(manual seconds or 0, scale) for AutoMix's length."""
+        value = int(self.plugin.get_setting("automix_length", 0))
+        if value in LENGTH_SCALE:
+            return 0, LENGTH_SCALE[value]
+        own = int(self.plugin.get_setting("automix_own", OWN_DEFAULT))
+        return max(3, min(int(LONGEST), own)), 1.0
+
+    def strictness(self):
+        index = int(self.plugin.get_setting("automix_strict", 0))
+        return STRICTNESS[max(0, min(len(STRICTNESS) - 1, index))]
 
     def skip_seconds(self):
         index = int(self.plugin.get_setting("skip_fade", SKIP_DEFAULT))
@@ -118,6 +250,7 @@ class Transitions:
         result = str(self._method("detach").invoke(None, controller))
         if result == "ok":
             self.detached = ms
+            self.detached_plan = self.mix_plan if self.mixing else None
         else:
             _log("crossfade: detach: %s" % result)
 
@@ -125,8 +258,17 @@ class Transitions:
         if not self.detached:
             return
         ms = self.detached
+        plan = self.detached_plan
         self.detached = 0
-        result = str(self._method("attach").invoke(None, _controller(), JInteger(ms)))
+        self.detached_plan = None
+        if plan is None:
+            result = str(self._method("attach").invoke(None, _controller(), JInteger(ms)))
+        else:
+            result = str(self._method("attachMix").invoke(
+                None, _controller(), JInteger(ms), JInteger(int(plan.start * 1000) if plan.matched else -1),
+                JInteger(int(plan.incoming_start * 1000)), JFloat(float(plan.rate)),
+                JInteger(JAVA_EFFECT.get(self.effect(), 0)),
+                JBoolean(bool(plan.assisted and self.effect() == EFFECT_AUTO))))
         if not result.startswith("ok"):
             _log("crossfade: attach: %s" % result)
 
@@ -178,9 +320,19 @@ class Transitions:
             self._post(token, 1000)
             return
         position = max(0.0, player.getCurrentPosition() / 1000.0)
-        fade = min(float(self.seconds()), duration / 3.0)
+        if self.mode() == MIX_AUTOMIX:
+            manual, scale = self.automix_length()
+            fade = min(float(manual or AUTO_FADE * scale), duration / 3.0)
+        else:
+            fade = min(float(self.seconds()), duration / 3.0)
         remaining = duration - position
-        wait = remaining - fade
+        start = duration - fade
+        plan = None
+        if self.mode() == MIX_AUTOMIX and remaining <= AHEAD:
+            plan = self._automix(controller, message, duration, position)
+            if plan is not None:
+                start, fade = plan.start, plan.duration
+        wait = start - position
         if wait > NEAR:
             self._post(token, min(10000.0, (wait - NEAR + 1.0) * 1000))
             return
@@ -191,12 +343,83 @@ class Transitions:
             return  # a seek went past the fade: this song ends as usual
         if not self._can_mix(controller, message):
             return
+        if plan is not None and wait < -0.5:
+            plan = None  # a seek went past the planned beat: a plain crossfade from here
         self.mixing = int(min(remaining, fade) * 1000)
-        _log("crossfade: %.1f s into the next song" % (self.mixing / 1000.0))
+        self.mix_plan = plan
+        if plan is not None:
+            _log("automix: %s, %.1f s into the next song, speed %.3f%s" % (
+                "on the beat" if plan.matched else "crossfade", self.mixing / 1000.0, plan.rate,
+                ", " + plan.reason if plan.reason else ""))
+        else:
+            _log("crossfade: %.1f s into the next song" % (self.mixing / 1000.0))
         try:
             controller.playNextMessage()
         finally:
             self.mixing = 0
+            self.mix_plan = None
+
+    # -- AutoMix
+
+    def _automix(self, controller, message, duration, position):
+        """The plan for this song and the next, once the analysis is done; starts the analysis the first time."""
+        following = next_song(self.plugin, controller, message)
+        if following is None:
+            return None
+        key = (_identity(message), _identity(following))
+        if self.plan is not None and self.plan.key == key:
+            return self.plan
+        if self.plan_asked == key:
+            return None  # still analyzing: until then the plain crossfade stands
+        self.plan_asked = key
+        here, there = _file(message), _file(following)
+        if here is None or there is None:
+            return None
+        in_len = float(following.getDuration() or 0)
+        crossfade = AUTO_FADE
+        manual, scale = self.automix_length()
+        sure, max_change = self.strictness()
+        token = self.token
+
+        def analyze(path, part, offset, length):
+            cache_key = (path, part, int(offset))
+            text = self.analysis.get(cache_key)
+            if text is None:
+                text = str(sculpt_method("sculpt.AutoMix", "analyze").invoke(
+                    None, path, JDouble(offset), JDouble(length), JDouble(WINDOW)))
+                if len(self.analysis) > 40:
+                    self.analysis.pop(next(iter(self.analysis)))
+                self.analysis[cache_key] = text
+            return Grid(text, sure) if text else None
+
+        def work():
+            try:
+                outro = analyze(here, "outro", max(0.0, duration - WINDOW - OUTRO_EARLY), WINDOW + OUTRO_EARLY)
+                intro = analyze(there, "intro", 0.0, WINDOW)
+                plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual, scale)
+            except Exception as e:
+                _log("automix: analysis failed: %s" % e)
+                return
+            if plan is None:
+                return
+            plan.key = key
+            _log("automix: plan %s at %.1f of %.1f s, %.1f s long, next from %.2f s; bpm %.1f / %.1f, sure %.2f / %.2f, "
+                 "speed %.3f, quiet from %.1f s%s" % (
+                     "on the beat" if plan.matched else "crossfade", plan.start, duration, plan.duration,
+                     plan.incoming_start, outro.bpm if outro else 0, intro.bpm if intro else 0,
+                     outro.confidence if outro else 0, intro.confidence if intro else 0, plan.rate,
+                     outro.last_sound if outro else duration, ", " + plan.reason if plan.reason else ""))
+
+            def adopt():
+                self.plan = plan
+                if token == self.token:
+                    self.token += 1  # the checks start over: the fade may now start earlier than planned before
+                    self._post(self.token, 30)
+
+            run_on_ui_thread(adopt)
+
+        run_on_work(work)
+        return None
 
     def _can_mix(self, controller, message):
         config = jclass("org.telegram.messenger.SharedConfig")
