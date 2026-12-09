@@ -114,8 +114,9 @@ class SettingsRoot(Screen):
                  (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas))
         parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings),
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
-                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini))
-        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
+                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
+                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound))
+        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 2)):
             self.section_title(column, heading)
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)
@@ -806,6 +807,34 @@ class ModulePage:
         self.screen.show()
 
 
+class SoundScreen(LookScreen):
+    """How songs follow each other: the crossfade before a song ends and the short fade when switching songs."""
+
+    LINK = "sound"
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Звук и переходы"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from .transitions import MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT
+        self.clear_body()
+        self.section(self.body, tr("Переходы между песнями"))
+        self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд")], MIX_OFF)
+        if int(self.plugin.get_setting("mix_mode", MIX_OFF)) != MIX_OFF:
+            self.choice("mix_seconds", tr("Длина перехода"), [tr("%d с") % s for s in SECONDS], SECONDS_DEFAULT)
+            self.note(self.body, tr("Конец песни плавно затихает, а следующая в это время уже звучит. Песня из чата, "
+                                    "которая ещё не скачана, начинается как обычно."))
+        self.choice("skip_fade", tr("Плавно при переключении"),
+                    [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in SKIP_SECONDS],
+                    SKIP_DEFAULT)
+        self.note(self.body, tr("Когда ты сам переключаешь песню, прошлая затихает за это время, а новая нарастает."))
+
+
 class MiniScreen(LookScreen):
     """The mini player over the other tabs: on or off, and its visualizer."""
 
@@ -1013,6 +1042,9 @@ class SettingsView(MornyeView):
     def open_mini(self):
         self.push(MiniScreen(self))
 
+    def open_sound(self):
+        self.push(SoundScreen(self))
+
     def open_dock(self):
         self.push(DockScreen(self))
 
@@ -1041,7 +1073,7 @@ class SettingsView(MornyeView):
             if key:
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
-        opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock,
+        opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "about": self.open_about_player, "updates": self.open_updates}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))

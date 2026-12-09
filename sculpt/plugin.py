@@ -22,7 +22,7 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -53,6 +53,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.cover_from_cache = False  # inside PlayerCovers.setCover for a song whose square cover is kept
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
         self.listen = None
+        self.transitions = None  # transitions.Transitions: crossfades between songs
         self.sleep_timer = SleepTimer(self)
         self.stats = None
         self.media_fields = None
@@ -188,6 +189,13 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("file loaded hook: %s" % type(e).__name__)  # a neighbor downloaded later shows the small cover once
             self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", profiler.wrap_hook("playMessage", PlayHook(self, "playMessage"))))
+            try:
+                from .transitions import Transitions
+                self.transitions = Transitions(self)
+                self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", SongFadeHook(self, "songFade")))
+            except Exception as e:
+                self.transitions = None
+                _log("transitions hook: %s" % type(e).__name__)  # songs then change the client's way, without a crossfade
             try:
                 self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.plugins.PluginsController"),
                                                     "openPluginSettings", SettingLinkHook(self, "settingLink")))
@@ -525,6 +533,8 @@ class SculptPlayerPlugin(BasePlugin):
 
         on_ui(take_out)
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
+        if self.transitions is not None:
+            self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
         if self._canvas_video is not None and not self._canvas_video[1]:
             try:
                 background = self._canvas_background()
@@ -803,6 +813,8 @@ class SculptPlayerPlugin(BasePlugin):
         if self.queues is not None:
             self.queues.snapshot()  # the queue comes back at this song after a restart
             self.queues.save()
+        if self.transitions is not None:
+            self.transitions.song_started()
         if self.stats is not None:
             self.stats.new_run()  # the next seconds of playing are a new run, toward one more play
         self.update_pill()

@@ -1112,6 +1112,26 @@ class PlayHook(_Hook):
             self.fail(e)
 
 
+class SongFadeHook(_Hook):
+    """MediaController.playMessage, both overloads: the song heard now fades out under the new one (transitions.py)."""
+
+    def before_hooked_method(self, param):
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                transitions.before_play(param.args[0])
+        except Exception as e:
+            self.fail(e)
+
+    def after_hooked_method(self, param):
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                transitions.after_play()
+        except Exception as e:
+            self.fail(e)
+
+
 class SettingLinkHook(_Hook):
     """PluginsController.openPluginSettings(pluginId, alias): exteraGram opens a t.me/exteraSettings?p=..&s=.. link
     here. A link to this plugin (ext_ui.setting_link) opens the player on that setting instead of the SDK page."""
