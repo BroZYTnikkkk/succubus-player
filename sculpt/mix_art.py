@@ -156,12 +156,12 @@ class MixArt:
     def cover(self, path, side, x, y, rotation=0.0, round_=False, framed=True, radius=None):
         self.ops.append((self.xform, "cover", path, side, x, y, float(rotation), round_, framed, radius))
 
-    def grid(self, paths, width=None, height=None, cell=46):
+    def grid(self, paths, width=None, height=None, cell=54):  # cells grown a step (BroNik 2026-12-09)
         """The covers in rows, turned a little and wider than the place, so it is cut at the edges. Each row is
         pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
         (BroNik: the top and bottom rows were one row twice). The card has 5 x 4; a hero as many as cover it."""
         self.ops.append((self.xform, "grid", list(paths), width or self.size, height or self.size, cell,
-                         width is None and height is None and cell == 46))
+                         width is None and height is None))
 
     def fade(self, top, height):
         """A soft wash of the card's color under a text on bare covers: strongest at the card's edge."""
@@ -246,7 +246,7 @@ class MixArt:
             self.fade(True, 120)
             return
         if kind in ("genre", "year"):
-            self.grid(pick_covers(tracks, 30), width, height, cell=72)
+            self.grid(pick_covers(tracks, 30), width, height, cell=86)
             self.fade(True, 120)
             big = mix["title"].upper() if kind == "genre" else (mix.get("key") or mix["title"])
             self.text(big, 40 if len(big) > 9 else 56, 20, y=18, width=width - 40, lines=2, tone="white", shadow=True)
@@ -255,7 +255,7 @@ class MixArt:
             paths = pick_covers(tracks, 1)
             self.cover(paths[0] if paths else None, width, 0, (height - width) // 2, framed=False, radius=0)
             return
-        self.grid(pick_covers(tracks, 30), width, height, cell=64)
+        self.grid(pick_covers(tracks, 30), width, height, cell=76)
         self.veil(205)
         # the card's own picture, large in the middle; its texts (a decade's number, NEW) in a frame made as large
         side = self.size
