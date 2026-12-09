@@ -442,6 +442,10 @@ class PlayerSongMenu(SongMenu):
         if last is not None:
             last.setRightIcon(self.icon("msg_arrowright"))
 
+    def save_lyrics(self):
+        from .lyrics_save import open_save
+        open_save(self.player, self.row.message, self.row.path)
+
     def sleep_in(self, minutes):
         self.plugin.sleep_timer.start(minutes)
         self.screen.say(tr("Музыка остановится через %d мин.") % minutes)
@@ -476,6 +480,9 @@ class PlayerSongMenu(SongMenu):
         menu.add(self.icon("msg_info", "menu_info"), tr("Информация о песне"), later(self.info))
         if on_phone:
             menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
+            from .lyrics_save import exporter
+            if exporter(self.plugin) is not None:
+                menu.add(self.icon("msg_photo_text2", "msg_message"), tr("Сохранить текст в песню"), later(self.save_lyrics))
         menu.addGap()
         if on_phone:
             menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))

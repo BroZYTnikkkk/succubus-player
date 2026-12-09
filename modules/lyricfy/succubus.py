@@ -63,6 +63,7 @@ def setup(api):
     _state["lyricfy"] = lyricfy
     api.provide("lyrics_source", lyricfy.find)
     api.provide("lyrics_chosen", lyricfy.has_choice)
+    api.provide("lyrics_export", lyricfy.export)  # players 0.82 on: "Save the lyrics into the song"
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
@@ -191,6 +192,28 @@ class LyricFy:
 
     def find(self, title, artist, duration, cache_only=False):
         """{"ttml", "plain", "source", "words", "synced"} or None. Blocks: call off the UI thread."""
+        song = self.song(title, artist, duration, cache_only)
+        if song is None:
+            return None
+        try:
+            tokens.give(song, self.pane, self.api.log)  # LyricFy's own syllables for Predict, before the pane reads it
+        except Exception as e:
+            self.api.log("syllables: %s" % e)
+        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
+                "words": bool(song.words), "synced": bool(song.synced)}
+
+    def export(self, title, artist, duration):
+        """The song's lyrics as text to keep in its file: {"plain", "lrc" (None unsynced), "words" (Enhanced LRC, None
+        without word timings), "source"}; None without lyrics. As the player shows them: the song's shift is in the
+        times. Blocks: call off the UI thread."""
+        song = self.song(title, artist, duration)
+        if song is None:
+            return None
+        return {"plain": song.plain(), "lrc": model.to_lrc(song) if song.synced else None,
+                "words": model.to_lrc(song, words=True) if song.words else None, "source": song.source or ""}
+
+    def song(self, title, artist, duration, cache_only=False):
+        """The lyrics as the player shows them (voices, the shift in time), a model.Song; None without any."""
         if not title or self.closed:
             return None
         track = Track(title, artist or "", duration)
@@ -216,12 +239,7 @@ class LyricFy:
             song = model.shifted(song, shift)
         song.title = song.title or track.title
         song.artist = song.artist or track.display_artist
-        try:
-            tokens.give(song, self.pane, self.api.log)  # LyricFy's own syllables for Predict, before the pane reads it
-        except Exception as e:
-            self.api.log("syllables: %s" % e)
-        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
-                "words": bool(song.words), "synced": bool(song.synced)}
+        return song
 
     def beside(self, track):
         """The lyrics in a .lrc file named as the playing song's file, beside it (a bilingual one: the second line of

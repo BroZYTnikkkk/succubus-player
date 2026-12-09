@@ -501,6 +501,52 @@ def parse_any(text, fmt="", source="", title="", artist=""):
     return parse_plain(text, source)
 
 
+# -- LRC out
+
+def _lrc_stamp(seconds):
+    hundredths = int(round(max(0.0, float(seconds or 0.0)) * 100))
+    return "%02d:%02d.%02d" % (hundredths // 6000, hundredths // 100 % 60, hundredths % 100)
+
+
+def _word_marks(line):
+    """A line in Enhanced LRC's words: <mm:ss.xx> before each word, the spaces after a word kept with it, and the
+    last word's end as a closing mark."""
+    text = line.text
+    out = []
+    pos = 0
+    for start, end, a, b in line.words:
+        if a > pos:
+            if out:
+                out[-1] += text[pos:a]
+            else:
+                out.append(text[pos:a])
+        out.append("<%s>%s" % (_lrc_stamp(start), text[a:b]))
+        pos = b
+    if pos < len(text):
+        out.append(text[pos:])
+    last_end = line.words[-1][1] if line.words else None
+    if last_end is None:
+        last_end = line.end
+    if last_end is not None:
+        out.append("<%s>" % _lrc_stamp(last_end))
+    return "".join(out)
+
+
+def to_lrc(song, words=False):
+    """LRC: a time stamp at each line (backing lines are left out, as the plain text does). words: Enhanced LRC, a
+    mark at each word too, for the lines that have them. LyricFy's own parse_lrc reads both back."""
+    out = []
+    lines = [line for line in song.lines if not line.bg and line.time is not None]
+    for index, line in enumerate(lines):
+        body = _word_marks(line) if words and line.words else line.text
+        out.append("[%s]%s" % (_lrc_stamp(line.time), body))
+        if not words and line.end is not None:
+            following = lines[index + 1].time if index + 1 < len(lines) else None
+            if following is None or following - line.end >= MUSIC_GAP:
+                out.append("[%s]" % _lrc_stamp(line.end))  # an empty stamp: the singing stops here
+    return "\n".join(out) + "\n" if out else ""
+
+
 # -- TTML out
 
 def _clock(seconds):
