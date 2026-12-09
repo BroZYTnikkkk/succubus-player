@@ -36,13 +36,10 @@ AHEAD = 45.0  # seconds before the end the two songs are analyzed
 WINDOW = 24.0  # seconds of each song analyzed
 OUTRO_EARLY = 8.0  # the beat of the end is looked for this much before the last second: fade-outs hide it
 AUTO_FADE = 6.0  # AutoMix's crossfade when the end of the song says nothing better
-# AutoMix length: a share of what the songs ask for, or the listener's own seconds
-LENGTH_SCALE = {-1: 0.5, 0: 1.0, 1: 1.5, 2: 2.0}  # shorter, auto, longer, much longer; on the beat 4/8/12/16 beats
-LENGTH_OWN = 3
-LENGTH_CHOICES = (-1, 0, 1, 2, LENGTH_OWN)
+# AutoMix length: chosen by the songs, or the listener's own seconds
+LENGTH_AUTO, LENGTH_OWN = 0, 3  # stored values; 3 as in 0.90.0's dev builds, where 1 and 2 meant longer
 LENGTH_SECONDS = (3, 4, 5, 6, 8, 10, 12)
 OWN_DEFAULT = 6
-LONGEST = 12.0  # no AutoMix fade is longer
 EFFECT_AUTO, EFFECT_MUFFLED, EFFECT_ECHO = 0, 1, 2  # the old song: bass away when the beats differ / highs away / echo
 JAVA_EFFECT = {EFFECT_AUTO: 0, EFFECT_MUFFLED: 1, EFFECT_ECHO: 2}
 # how sure the beat must be and how much the next song's speed may change: usual, softer, softest
@@ -103,10 +100,10 @@ class Plan:
         self.key = None
 
 
-def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, scale=1.0):
+def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0):
     """After Mornye's AutoMixPlan.create: on the beat when both songs have a sure one of near tempo and the next
     song starts soon; else a crossfade. Its length: manual seconds when the listener chose them (whole beats on the
-    beat); else 8 beats on the beat, or the old song's own fade-out (4-10 s), or crossfade seconds, times scale.
+    beat); else 8 beats on the beat, or the old song's own fade-out (4-10 s), or crossfade seconds.
     Both end where the old song goes quiet, and the next one starts where its sound does. Seconds."""
     if out_len < 20 or in_len < 20:
         return None
@@ -118,8 +115,6 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, sca
         fading = end - outro.fade_start
         if fading >= 3.0 and not manual:
             fade = min(10.0, max(4.0, fading))
-    if not manual:
-        fade = min(LONGEST, fade * scale)
     fade = min(max(fade, 3.0), maximum)
     starts = intro.first_sound if intro is not None and intro.first_sound > 0.3 else 0.0
     plan = Plan(end - fade, starts, fade, 1.0, False, None, False)
@@ -136,16 +131,10 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, sca
             plan.reason = "long intro"
         else:
             if manual:
-                fade = min(max(round(manual / outro.period), 4) * outro.period, maximum)
+                beats = max(round(manual / outro.period), math.ceil(3.0 / outro.period), 4)
+                fade = min(beats * outro.period, maximum)
             else:
-                beats = 8 * scale
-                fade = beats * outro.period
-                while fade > min(maximum, LONGEST) and beats > 4:
-                    beats -= 4
-                    fade = beats * outro.period
-                while fade < 3.0 and fade + 4 * outro.period <= maximum:
-                    beats += 4
-                    fade = beats * outro.period
+                fade = min(max(8 * outro.period, 3.0), min(8.0, maximum))
             phase = outro.offset + outro.phase
             plan = Plan(phase + math.floor((end - fade - phase) / outro.period) * outro.period,
                         first_beat, fade, rate, True, None, False)
@@ -203,13 +192,11 @@ class Transitions:
     def effect(self):
         return int(self.plugin.get_setting("automix_effect", EFFECT_AUTO))
 
-    def automix_length(self):
-        """(manual seconds or 0, scale) for AutoMix's length."""
-        value = int(self.plugin.get_setting("automix_length", 0))
-        if value in LENGTH_SCALE:
-            return 0, LENGTH_SCALE[value]
-        own = int(self.plugin.get_setting("automix_own", OWN_DEFAULT))
-        return max(3, min(int(LONGEST), own)), 1.0
+    def automix_seconds(self):
+        """The listener's own AutoMix length, or 0: chosen by the songs."""
+        if int(self.plugin.get_setting("automix_length", LENGTH_AUTO)) != LENGTH_OWN:
+            return 0
+        return max(LENGTH_SECONDS[0], min(LENGTH_SECONDS[-1], int(self.plugin.get_setting("automix_own", OWN_DEFAULT))))
 
     def strictness(self):
         index = int(self.plugin.get_setting("automix_strict", 0))
@@ -321,8 +308,7 @@ class Transitions:
             return
         position = max(0.0, player.getCurrentPosition() / 1000.0)
         if self.mode() == MIX_AUTOMIX:
-            manual, scale = self.automix_length()
-            fade = min(float(manual or AUTO_FADE * scale), duration / 3.0)
+            fade = min(float(self.automix_seconds() or AUTO_FADE), duration / 3.0)
         else:
             fade = min(float(self.seconds()), duration / 3.0)
         remaining = duration - position
@@ -377,7 +363,7 @@ class Transitions:
             return None
         in_len = float(following.getDuration() or 0)
         crossfade = AUTO_FADE
-        manual, scale = self.automix_length()
+        manual = self.automix_seconds()
         sure, max_change = self.strictness()
         token = self.token
 
@@ -396,7 +382,7 @@ class Transitions:
             try:
                 outro = analyze(here, "outro", max(0.0, duration - WINDOW - OUTRO_EARLY), WINDOW + OUTRO_EARLY)
                 intro = analyze(there, "intro", 0.0, WINDOW)
-                plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual, scale)
+                plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual)
             except Exception as e:
                 _log("automix: analysis failed: %s" % e)
                 return
