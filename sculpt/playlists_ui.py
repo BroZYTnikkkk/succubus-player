@@ -124,7 +124,7 @@ class PlaylistScreen(SongsScreen):
         self.owner.back()
         self.store.delete(self.playlist_id)
 
-    def row_long_clicked(self, index, view):
+    def row_more(self, index, view):
         path = self.tracks[index]["path"]
 
         def extra(menu, later):
@@ -155,9 +155,10 @@ class TelegramSongsScreen(SongsScreen):
     def row_view(self, position, convert):
         owner = self.owner
         if convert is None:
-            convert = owner.song_row(self.holders)
+            convert = owner.song_row(self.holders, self)
         holder = self.holders[convert.hashCode()]
         track = self.tracks[position]
+        owner.bind_more(holder, position)
         message = self.found.get(track["key"])
         receiver = holder["image"].getImageReceiver()
         if message is not None:
@@ -188,14 +189,18 @@ class TelegramSongsScreen(SongsScreen):
             self.owner.plugin.queues.changed()
         self.owner.player.show_tab(PANEL_ACTIVE)
 
-    def row_clicked(self, index, view):
-        self.start(index)
-
     def shuffle(self):
         if self.tracks:
             self.start(random.randrange(len(self.tracks)))
 
     def row_long_clicked(self, index, view):
+        # songs from chats are not files: they are not chosen with the others, a long press opens their menu
+        self.row_more(index, view)
+
+    def row_clicked(self, index, view):
+        self.start(index)
+
+    def row_more(self, index, view):
         owner = self.owner
         track = self.tracks[index]
         menu = owner.make_menu(view)

@@ -63,6 +63,7 @@ class HomeScreen(Screen):
         self.found = []
         self.found_rows = []  # (row, holder) kept and given new songs as the query changes
         self.holders = {}
+        owner.player.selection.watch(self)
         self.providers = []
         self.provider = ""
         self.providers_asked = False
@@ -397,11 +398,12 @@ class HomeScreen(Screen):
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         while len(self.found_rows) < len(tracks):
             index = len(self.found_rows)
-            row = owner.song_row(self.holders)
+            row = owner.song_row(self.holders, self)
             holder = self.holders[row.hashCode()]
-            row.setBackground(owner.selector(0))
+            holder["base"] = owner.selector(0)
+            row.setBackground(holder["base"])
             self.click(row, self.open_found, index)
-            self.long_click(row, lambda view, i=index: self.found_menu(view, i))
+            self.long_click(row, lambda view, i=index: self.found_chosen(i))
             self.rows_box.addView(row, Params(-1, int(_dp(look.row_h) * text_grow())))
             self.found_rows.append((row, holder))
         playing = owner.playing_path()
@@ -410,6 +412,8 @@ class HomeScreen(Screen):
                 row.setVisibility(8)
                 continue
             track = tracks[index]
+            owner.bind_more(holder, index)
+            owner.mark_row(row, holder, owner.player.selection.has(track["path"]), base=holder["base"])
             owner.bind_cover(holder["image"], track["path"], 48)
             holder["title"].setText(track["title"])
             holder["subtitle"].setText(track["artist"])
@@ -425,6 +429,9 @@ class HomeScreen(Screen):
         """A found song leads into "All songs" at that song, as the library's search does; nothing starts."""
         if index >= len(self.found):
             return
+        if self.owner.player.selection.active():
+            self.found_chosen(index)
+            return
         self.close_keyboard()
         path = self.found[index]["path"]
         screen = self.owner.all_screen()
@@ -434,6 +441,20 @@ class HomeScreen(Screen):
     def found_menu(self, view, index):
         if index < len(self.found):
             self.owner.song_menu(view, self.found[index])
+
+    def more_clicked(self, holder):
+        self.found_menu(holder["more"], holder.get("index", -1))
+
+    def found_chosen(self, index):
+        if index < len(self.found):
+            self.close_keyboard()
+            self.owner.player.selection.toggle(self.found[index], self.owner)
+
+    def selection_changed(self):
+        selection = self.owner.player.selection
+        for index, (row, holder) in enumerate(self.found_rows):
+            if index < len(self.found) and row.getVisibility() == 0:
+                self.owner.mark_row(row, holder, selection.has(self.found[index]["path"]), base=holder["base"])
 
     def open_all_matches(self):
         self.close_keyboard()
@@ -598,6 +619,7 @@ class HomeScreen(Screen):
 
     def dispose(self):
         self.alive = False
+        self.owner.player.selection.unwatch(self)
         self.close_keyboard()
         self.release_extra()
         if self.watcher is not None:

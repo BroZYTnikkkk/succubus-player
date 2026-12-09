@@ -436,11 +436,16 @@ class MiniPlayer:
     # -- shown with every tab but the player
 
     def tab_changed(self, index):
-        shown = index != PANEL_ACTIVE and self.enabled() and self.message() is not None
+        # songs chosen (selection.py): their panel stands here instead
+        shown = index != PANEL_ACTIVE and self.enabled() and self.message() is not None and not self.choosing()
         self.show(shown)
         if shown:
             # another tab under the card: once laid out, the card steps off its search field or back home
             run_on_ui_thread(self.step_aside, 80)
+
+    def choosing(self):
+        selection = getattr(self.player, "selection", None)
+        return selection is not None and selection.active()
 
     def step_aside(self):
         if self.disposed or not self.shown or self.gesture is not None or self.root is None:
@@ -492,6 +497,9 @@ class MiniPlayer:
 
     def pad_screens(self):
         room = _dp(HEIGHT) + _dp(GAP) + self.extra() if self.shown else 0
+        selection = getattr(self.player, "selection", None)
+        if selection is not None:
+            room = max(room, selection.room())
         self.room_now = room
         for _, stack in self.player.stacks():
             root = getattr(stack, "root", None) if stack is not None else None

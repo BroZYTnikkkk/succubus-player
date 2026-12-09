@@ -905,6 +905,10 @@ class DockScreen(LookScreen):
                 self.item_row(self.body, title, None, icons=icons,
                               trailing=self.switch(False, lambda on, i=index: self.shown(i, on), title))
         self.action_row(tr("Как было"), self.reset)
+        self.section(self.body, tr("Списки песен"))
+        self.toggle("row_more", tr("Кнопка «Ещё» (⋯) у песен"),
+                    tr("Справа в строке песни — её меню. Без кнопки долгое нажатие выбирает песни, и всё нужное есть "
+                       "в «Опциях» выбора."))
 
     def action_row(self, title, action):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"))

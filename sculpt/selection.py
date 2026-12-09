@@ -1,0 +1,955 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Choosing several songs at once. A long press on a song's row starts it; while songs are chosen, a tap chooses or
+lets go instead of playing. The choice is one for every list: songs chosen in an album stay chosen in "All songs".
+
+A panel takes the mini player's place while songs are chosen: how many and how long, an arrow that unfolds the chosen
+songs upwards (each with "−"), and "Options", "Advanced selection", "Cancel". Options is a sheet of what can be done
+with all of them at once; under it a box says whether the choice ends after an option (on unless turned off).
+
+The panel's views are plain Android views held by Python; it is measured and placed by the player, as the mini player
+is (Player.measure / Player.place), and like it belongs to the tab bar."""
+
+import os
+import random
+
+from android_utils import OnClickListener, run_on_ui_thread
+from java import jclass
+
+from .i18n import tr
+from .common import PANEL_ACTIVE, _dp
+from .music import format_time, songs_label
+
+SIDE = 20.0  # dp from the screen's sides, as the mini player
+GAP = 8.0  # dp between the panel and the tab bar
+CARD = 108.0  # dp, the panel itself
+LIST_MAX = 300.0  # dp the unfolded list of chosen songs may take
+LIST_ROW = 52.0
+FADE_MS = 160
+CLOSE_AFTER = "select_close_after"  # setting: an option ends the choice (default on)
+SHUFFLE_THEN = "select_shuffle_then"  # setting: "Shuffle, then:" ticked
+
+
+def _icon_id(context, names):
+    res = context.getResources()
+    package = context.getPackageName()
+    for name in names:
+        found = res.getIdentifier(name, "drawable", package)
+        if found:
+            return found
+    return 0
+
+
+class Selection:
+    """The chosen songs, path -> track, in the order they were chosen."""
+
+    def __init__(self, player):
+        self.player = player
+        self.plugin = player.plugin
+        self.items = {}
+        self.screens = []  # song lists shown now: they mark the chosen rows again on every change
+        self.owner = None  # the library stack the last song was chosen in: covers, menus and pushes go through it
+        self.panel = None
+
+    # -- the choice
+
+    def active(self):
+        return bool(self.items)
+
+    def has(self, path):
+        return path in self.items
+
+    def tracks(self):
+        return list(self.items.values())
+
+    def seconds(self):
+        return sum(int(t.get("duration") or 0) for t in self.items.values())
+
+    def toggle(self, track, owner=None):
+        path = track.get("path")
+        if not path:
+            return
+        if owner is not None:
+            self.owner = owner
+        if path in self.items:
+            del self.items[path]
+        else:
+            self.items[path] = track
+        self.changed()
+
+    def choose(self, tracks, chosen=True):
+        for track in tracks:
+            path = track.get("path")
+            if not path:
+                continue
+            if chosen:
+                self.items.setdefault(path, track)
+            else:
+                self.items.pop(path, None)
+        self.changed()
+
+    def clear(self):
+        if self.items:
+            self.items = {}
+            self.changed()
+
+    def changed(self):
+        for screen in list(self.screens):
+            try:
+                screen.selection_changed()
+            except Exception as e:
+                self.plugin.report("selection", e)
+        if self.panel is not None:
+            self.panel.update()
+
+    def watch(self, screen):
+        if screen not in self.screens:
+            self.screens.append(screen)
+
+    def unwatch(self, screen):
+        self.screens = [s for s in self.screens if s is not screen]
+
+    # -- the player's calls
+
+    def build(self, context):
+        self.panel = Panel(self)
+        self.panel.build(context)
+
+    def measure(self, measure, pane):
+        if self.panel is not None:
+            self.panel.measure(measure, pane)
+
+    def place(self, put, pane_left, panel_top):
+        if self.panel is not None:
+            self.panel.place(put, pane_left, panel_top)
+
+    def colors(self, colors):
+        if self.panel is not None:
+            self.panel.colors(colors)
+
+    def tab_changed(self, index):
+        if self.panel is not None:
+            self.panel.update()
+
+    def raise_up(self):
+        if self.panel is not None and self.panel.shown:
+            self.panel.root.bringToFront()
+
+    def room(self):
+        """px the tabs' lists keep free at their ends while the panel is over them."""
+        return _dp(CARD) + _dp(GAP) if self.panel is not None and self.panel.shown else 0
+
+    def root(self):
+        return getattr(self.panel, "root", None)
+
+    def dispose(self):
+        self.screens = []
+        if self.panel is not None:
+            self.panel.dispose()
+            self.panel = None
+
+    # -- what the panel acts on
+
+    def current_list(self):
+        """The song list open in the tab shown now, None when the tab shows something else."""
+        player = self.player
+        for index, stack in player.stacks():
+            if index == player.active_tab and stack is not None and stack.stack:
+                top = stack.stack[-1]
+                if hasattr(top, "selection_changed") and hasattr(top, "tracks"):
+                    return top
+        return None
+
+    def say(self, text, animation="info"):
+        self.plugin.bulletin(self.player.sheet, animation, text)
+
+
+class _RowsSource:
+    """What library_ui.RowsAdapter asks of a screen, for the unfolded list."""
+
+    def __init__(self, panel):
+        self.panel = panel
+        self.owner = panel
+
+    def count(self):
+        return len(self.panel.listed)
+
+    def row_view(self, position, convert):
+        return self.panel.row_view(position, convert)
+
+
+class Panel:
+    def __init__(self, selection):
+        self.selection = selection
+        self.player = selection.player
+        self.plugin = selection.plugin
+        self.root = None
+        self.card = None
+        self.list_card = None
+        self.list = None
+        self.adapter = None
+        self.source = None
+        self.title = None
+        self.time = None
+        self.arrow = None
+        self.pills = []
+        self.listeners = []
+        self.holders = {}
+        self.listed = []  # the chosen songs as the unfolded list shows them
+        self.colors_now = None
+        self.shown = False
+        self.unfolded = False
+        self.runs = []
+
+    # -- views
+
+    def build(self, context):
+        FrameLayout = jclass("android.widget.FrameLayout")
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Frame = jclass("android.widget.FrameLayout$LayoutParams")
+        Linear = jclass("android.widget.LinearLayout$LayoutParams")
+        bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
+        self.context = context
+
+        # the root takes no touch: over the card, where the list is folded away, touches reach the screen under it
+        self.root = FrameLayout(context)
+        self.root.setClipChildren(False)
+        self.root.setVisibility(8)
+        self.root.setAlpha(0.0)
+
+        self.list_card = FrameLayout(context)
+        self.list_card.setClipToOutline(True)
+        self.list_card.setVisibility(8)
+        self.list_card.setClickable(True)
+        self.list = jclass("android.widget.ListView")(context)
+        self.list.setDivider(None)
+        self.list.setDividerHeight(0)
+        self.list.setVerticalScrollBarEnabled(False)
+        self.list.setOverScrollMode(2)
+        self.list.setClipToPadding(False)
+        self.list.setPadding(0, _dp(6), 0, _dp(6))
+        self.list.setSelector(jclass("android.graphics.drawable.ColorDrawable")(0))
+        from .library_ui import RowsAdapter
+        self.source = _RowsSource(self)
+        self.adapter = RowsAdapter(self.source)
+        self.list.setAdapter(self.adapter)
+        self.list_card.addView(self.list, Frame(-1, -1))
+        at = Frame(-1, _dp(LIST_ROW), 80)
+        at.bottomMargin = _dp(CARD) + _dp(GAP)
+        self.root.addView(self.list_card, at)
+
+        self.card = LinearLayout(context)
+        self.card.setOrientation(1)
+        self.card.setClipToOutline(True)
+        self.card.setClickable(True)  # a tap between the buttons stays on the card
+        self.card.setTag("succubus_drag")  # gestures.DRAG_TAG: the player's tab swipes leave it alone
+        self.card.setPadding(_dp(8), _dp(8), _dp(10), _dp(10))
+        self.root.addView(self.card, Frame(-1, _dp(CARD), 80))
+
+        top = LinearLayout(context)
+        top.setOrientation(0)
+        top.setGravity(16)
+        self.card.addView(top, Linear(-1, _dp(44)))
+        self.arrow = jclass("android.widget.ImageView")(context)
+        self.arrow.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        arrow = _icon_id(context, ("arrow_more", "ic_ab_back"))
+        if arrow:
+            self.arrow.setImageResource(arrow)
+        self.arrow_base = 180.0 if _icon_id(context, ("arrow_more",)) else 90.0  # pointing up
+        self.arrow.setRotation(self.arrow_base)
+        self.arrow.setContentDescription(tr("Показать выбранные песни"))
+        self.click(self.arrow, self.fold)
+        top.addView(self.arrow, Linear(_dp(40), _dp(40)))
+        texts = LinearLayout(context)
+        texts.setOrientation(1)
+        texts.setPadding(_dp(6), 0, _dp(4), 0)
+        top.addView(texts, Linear(0, -2, 1.0))
+        TruncateAt = jclass("android.text.TextUtils$TruncateAt")
+        self.title = jclass("android.widget.TextView")(context)
+        self.title.setTextSize(1, 15.0)
+        self.title.setTypeface(bold)
+        self.time = jclass("android.widget.TextView")(context)
+        self.time.setTextSize(1, 12.0)
+        for view in (self.title, self.time):
+            view.setSingleLine(True)
+            view.setEllipsize(TruncateAt.END)
+            texts.addView(view, Linear(-1, -2))
+        self.click(texts, self.fold)
+
+        buttons = LinearLayout(context)
+        buttons.setOrientation(0)
+        at = Linear(-1, _dp(40))
+        at.topMargin = _dp(6)
+        self.card.addView(buttons, at)
+        for text, weight, action, kind in ((tr("Опции"), 1.0, self.options, "primary"),
+                                           (tr("Расширенный выбор"), 1.7, self.advanced, "tonal"),
+                                           (tr("Отмена"), 1.0, lambda _: self.selection.clear(), "tonal")):
+            pill = jclass("android.widget.TextView")(context)
+            pill.setText(text)
+            pill.setTextSize(1, 13.0)
+            pill.setTypeface(bold)
+            pill.setGravity(17)
+            pill.setSingleLine(True)
+            pill.setEllipsize(TruncateAt.END)
+            pill.setPadding(_dp(6), 0, _dp(6), 0)
+            at = Linear(0, -1, weight)
+            at.leftMargin = at.rightMargin = _dp(3)
+            buttons.addView(pill, at)
+            self.click(pill, action, pill)
+            self.pills.append((pill, kind))
+
+        self.player.layout.addOwnView(self.root)
+        self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
+
+    def click(self, view, action, *args):
+        def pressed(_):
+            try:
+                action(*args)
+            except Exception as e:
+                self.plugin.report("selection", e)
+        view.setOnClickListener(OnClickListener(pressed))
+        self.listeners.append(view)
+
+    def colors(self, colors):
+        if self.root is None or colors is None:
+            return
+        self.colors_now = colors
+        from .library_ui import shaped
+        from .sheets import pressable, with_alpha
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        try:
+            surface = colors.surfaceContainer
+        except Exception:
+            surface = ColorUtils.blendARGB(colors.background, colors.tonal, 0.5)
+        for card in (self.card, self.list_card):
+            plate = jclass("android.graphics.drawable.GradientDrawable")()
+            plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
+            plate.setCornerRadius(float(shaped(_dp(18))))
+            card.setBackground(plate)
+        self.title.setTextColor(colors.text)
+        self.time.setTextColor(colors.textSecondary)
+        Filter = jclass("android.graphics.PorterDuffColorFilter")
+        self.arrow.setColorFilter(Filter(colors.icon, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
+        self.arrow.setBackground(self.player.library.selector(_dp(20)) if getattr(self.player, "library", None) is not None else None)
+        accent = int(colors.accent)
+        light = float(ColorUtils.calculateLuminance(accent)) > 0.5
+        on_accent = -16777216 if light else -1
+        for pill, kind in self.pills:
+            if kind == "primary":
+                pill.setTextColor(on_accent)
+                pressable(pill, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
+            else:
+                pill.setTextColor(accent)
+                pressable(pill, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
+        self.holders_look = None
+        if self.adapter is not None:
+            self.adapter.changed()
+
+    # -- size and place
+
+    def height(self):
+        return _dp(CARD) + _dp(GAP) + _dp(LIST_MAX)
+
+    def measure(self, measure, pane):
+        if self.root is not None:
+            from .mini_player import SIDE as MINI_SIDE
+            measure(self.root, pane - 2 * _dp(MINI_SIDE), self.height())
+
+    def place(self, put, pane_left, panel_top):
+        if self.root is not None:
+            from .mini_player import SIDE as MINI_SIDE
+            put(self.root, pane_left + _dp(MINI_SIDE), panel_top - _dp(GAP) - self.height())
+
+    # -- shown while songs are chosen, with every tab but the player
+
+    def update(self):
+        if self.root is None:
+            return
+        selection = self.selection
+        shown = selection.active() and self.player.active_tab != PANEL_ACTIVE
+        count = len(selection.items)
+        if count:
+            self.title.setText(tr("Выбрано: %s") % songs_label(count))
+            self.time.setText(format_time(selection.seconds()))
+        if not count and self.unfolded:
+            self.fold()
+        if self.unfolded:
+            self.fill_list()
+        self.show(shown)
+
+    def show(self, shown):
+        if shown == self.shown:
+            return
+        self.shown = shown
+        root = self.root
+        root.animate().cancel()
+        mini = self.player.mini
+        if shown:
+            if mini is not None:
+                mini.show(False)
+            root.setVisibility(0)
+            root.bringToFront()
+            root.setTranslationY(float(_dp(8)))
+            root.animate().alpha(1.0).translationY(0.0).setDuration(FADE_MS).start()
+        else:
+            from .library_ui import Run
+            end = Run(lambda: root.setVisibility(8) if not self.shown else None)
+            self.runs = [end]  # held until the fade ends
+            root.animate().alpha(0.0).setDuration(FADE_MS).withEndAction(end).start()
+            if mini is not None:
+                mini.tab_changed(self.player.active_tab)
+        if mini is not None:
+            try:
+                mini.pad_screens()
+            except Exception as e:
+                self.plugin.report("selection room", e)
+
+    # -- the unfolded list
+
+    def fold(self):
+        self.unfolded = not self.unfolded and self.selection.active()
+        if self.unfolded:
+            self.fill_list()
+            self.list_card.setVisibility(0)
+            self.list_card.setAlpha(0.0)
+            self.list_card.setTranslationY(float(_dp(12)))
+            self.list_card.animate().alpha(1.0).translationY(0.0).setDuration(FADE_MS).start()
+        else:
+            self.list_card.animate().cancel()
+            self.list_card.setVisibility(8)
+        self.arrow.animate().rotation(self.arrow_base + (180.0 if self.unfolded else 0.0)).setDuration(FADE_MS).start()
+        self.arrow.setContentDescription(tr("Скрыть выбранные песни") if self.unfolded else tr("Показать выбранные песни"))
+
+    def fill_list(self):
+        self.listed = self.selection.tracks()
+        height = min(_dp(LIST_MAX), len(self.listed) * _dp(LIST_ROW) + _dp(12))
+        params = self.list_card.getLayoutParams()
+        if params.height != height:
+            params.height = height
+            self.list_card.setLayoutParams(params)
+        self.adapter.changed()
+
+    def row_view(self, position, convert):
+        context = self.context
+        Linear = jclass("android.widget.LinearLayout$LayoutParams")
+        if convert is None:
+            LinearLayout = jclass("android.widget.LinearLayout")
+            convert = LinearLayout(context)
+            convert.setOrientation(0)
+            convert.setGravity(16)
+            convert.setPadding(_dp(12), 0, _dp(4), 0)
+            convert.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, _dp(LIST_ROW)))
+            holder = {}
+            image = jclass("org.telegram.ui.Components.BackupImageView")(context)
+            image.setRoundRadius(_dp(8))
+            convert.addView(image, Linear(_dp(38), _dp(38)))
+            texts = LinearLayout(context)
+            texts.setOrientation(1)
+            texts.setPadding(_dp(10), 0, _dp(4), 0)
+            convert.addView(texts, Linear(0, -2, 1.0))
+            TruncateAt = jclass("android.text.TextUtils$TruncateAt")
+            for name, size in (("title", 14.0), ("artist", 12.0)):
+                view = jclass("android.widget.TextView")(context)
+                view.setTextSize(1, size)
+                view.setSingleLine(True)
+                view.setEllipsize(TruncateAt.END)
+                texts.addView(view, Linear(-1, -2))
+                holder[name] = view
+            holder["title"].setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+            minus = jclass("android.widget.TextView")(context)
+            minus.setText("−")
+            minus.setTextSize(1, 24.0)
+            minus.setGravity(17)
+            minus.setContentDescription(tr("Убрать из выбранных"))
+            convert.addView(minus, Linear(_dp(44), _dp(44)))
+            holder["image"] = image
+            holder["minus"] = minus
+            self.click(minus, self.unchoose, holder)
+            self.holders[convert.hashCode()] = holder
+        holder = self.holders[convert.hashCode()]
+        track = self.listed[position]
+        holder["index"] = position
+        holder["title"].setText(track.get("title") or "")
+        holder["artist"].setText(track.get("artist") or "")
+        colors = self.colors_now
+        if colors is not None and holder.get("look") != int(colors.text):
+            holder["look"] = int(colors.text)
+            holder["title"].setTextColor(colors.text)
+            holder["artist"].setTextColor(colors.textSecondary)
+            holder["minus"].setTextColor(colors.textSecondary)
+            holder["minus"].setBackground(self.player.library.selector(_dp(22)) if getattr(self.player, "library", None) is not None else None)
+        owner = self.selection.owner
+        if owner is not None:
+            owner.bind_cover(holder["image"], track["path"], 48)
+        return convert
+
+    def unchoose(self, holder):
+        index = holder.get("index", -1)
+        if 0 <= index < len(self.listed):
+            path = self.listed[index]["path"]
+            self.selection.items.pop(path, None)
+            self.selection.changed()
+
+    # -- the buttons
+
+    def advanced(self, anchor):
+        player = self.player
+        selection = self.selection
+        screen = selection.current_list()
+        if screen is None or not screen.tracks:
+            selection.say(tr("Открой список песен: расширенный выбор работает в нём."))
+            return
+        menu = self.plugin.sheet_menu(player.sheet, anchor, False)
+        later = player.start_menu()
+        context = self.context
+
+        def item(icons, text, action):
+            def run():
+                try:
+                    menu.dismiss()
+                except Exception:
+                    pass
+                action()
+            menu.add(_icon_id(context, icons), text, later(run))
+
+        tracks = list(screen.tracks)
+        item(("msg_select", "msg_check"), tr("Выбрать весь список"), lambda: selection.choose(tracks, True))
+        item(("msg_cancel", "msg_close"), tr("Снять выбор в списке"), lambda: selection.choose(tracks, False))
+        item(("msg_list", "menu_select_quote"), tr("Всё между первой и последней"), lambda: self.between(tracks))
+        item(("msg_retry", "msg_reset"), tr("Инвертировать выбор"), lambda: self.invert(tracks))
+        player.show_menu(menu)
+
+    def between(self, tracks):
+        marked = [i for i, t in enumerate(tracks) if self.selection.has(t["path"])]
+        if len(marked) < 1:
+            self.selection.say(tr("В этом списке ещё ничего не выбрано."))
+            return
+        self.selection.choose(tracks[marked[0]:marked[-1] + 1], True)
+
+    def invert(self, tracks):
+        items = self.selection.items
+        for track in tracks:
+            path = track.get("path")
+            if not path:
+                continue
+            if path in items:
+                del items[path]
+            else:
+                items[path] = track
+        self.selection.changed()
+
+    def options(self, anchor=None):
+        Options(self.selection).show()
+
+    def dispose(self):
+        for view in self.listeners:
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
+        self.listeners = []
+        self.holders = {}
+        if self.list is not None:
+            try:
+                self.list.setAdapter(None)
+            except Exception:
+                pass
+        if self.adapter is not None:
+            self.adapter.observers = []
+        if self.root is not None:
+            try:
+                self.player.layout.removeView(self.root)
+            except Exception:
+                pass
+        self.root = None
+
+
+class Options:
+    """The sheet of what can be done with all the chosen songs at once."""
+
+    def __init__(self, selection):
+        self.selection = selection
+        self.player = selection.player
+        self.plugin = selection.plugin
+        self.data = self.plugin.music
+        self.sheet = None
+        self.tracks = selection.tracks()
+
+    def setting(self, key, default):
+        return bool(self.plugin.get_setting(key, default))
+
+    def show(self):
+        from .sheets import Sheet
+        tracks = self.tracks
+        if not tracks:
+            return
+        sheet = Sheet(self.player.context, self.player)
+        self.sheet = sheet
+        sheet.title(tr("Выбрано: %s") % songs_label(len(tracks)))
+        sheet.text(format_time(self.selection.seconds()))
+        LinearLayout = jclass("android.widget.LinearLayout")
+        column = LinearLayout(self.player.context)
+        column.setOrientation(1)
+        self.column = column
+
+        self.row(("msg_played", "player_play"), tr("Играть"), self.play)
+        self.row(("player_new_shuffle", "player_shuffle", "msg_shuffle"), tr("Перемешать и играть"), self.shuffle_play)
+        self.gap()
+        self.check(tr("Перемешать, а потом:"), SHUFFLE_THEN, False)
+        self.row(("player_new_next", "msg_forward"), tr("Играть после текущей"), self.play_next)
+        self.row(("player_new_queue", "msg_list"), tr("Добавить в текущую очередь"), self.play_last)
+        self.row(("msg_list", "msg_add"), tr("Добавить в другую очередь"), self.other_queue, arrow=True)
+        self.row(("msg_addfolder",), tr("Добавить в плейлисты"), self.playlists, arrow=True)
+        self.gap()
+        all_liked = all(self.data.is_favorite(t["path"]) for t in tracks)
+        if all_liked:
+            self.row(("media_like_active",), tr("Убрать из любимых"), lambda: self.favorite(False))
+        else:
+            self.row(("media_like",), tr("В любимые"), lambda: self.favorite(True))
+        if len(tracks) == 1:
+            self.row(("menu_tag_edit", "msg_edit"), tr("Изменить теги"), self.edit_tags)
+        self.row(("msg_share",), tr("Поделиться"), self.share)
+        self.row(("msg_clear_recent", "msg_delete"), tr("Очистить историю воспроизведения"), self.clear_history, arrow=True)
+        self.row(("msg_delete",), tr("Удалить навсегда"), self.delete, danger=True, arrow=True)
+        self.gap()
+        self.check(tr("Закрыть режим выбора после выбора опции"), CLOSE_AFTER, True)
+        sheet.view(column, top=16)
+        sheet.button(tr("Закрыть"), None, kind="tonal")
+        sheet.show()
+
+    # -- pieces
+
+    def gap(self):
+        self.column.addView(jclass("android.view.View")(self.player.context), self.sheet.params(-1, _dp(10)))
+
+    def row(self, icons, text, action, danger=False, arrow=False):
+        """A plate with an icon and its words; a tap closes the sheet and does it. arrow: something to choose or
+        confirm comes next, so the choice is not ended yet."""
+        from .sheets import drawable, pressable, with_alpha
+        sheet = self.sheet
+        colors = sheet.colors
+        context = self.player.context
+        row = jclass("android.widget.LinearLayout")(context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(14), 0, _dp(14), 0)
+        tint = colors.danger if danger else colors.accent
+        image = jclass("android.widget.ImageView")(context)
+        icon = drawable(context, icons)
+        if icon is not None:
+            icon.setTint(tint)
+            image.setImageDrawable(icon)
+        image.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        row.addView(image, jclass("android.widget.LinearLayout$LayoutParams")(_dp(28), _dp(28)))
+        label = sheet.label(15, colors.danger if danger else colors.text)
+        label.setText(text)
+        label.setPadding(_dp(14), 0, 0, 0)
+        row.addView(label, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
+        pressable(row, colors.plate, _dp(14), with_alpha(colors.text, 40))
+
+        def pressed():
+            sheet.close()
+            if arrow:
+                # the next sheet once this one has gone: its blurred backdrop would catch this one mid-way
+                run_on_ui_thread(lambda: self.guarded(action), 260)
+            else:
+                self.guarded(action)
+                self.finish()
+
+        sheet.click(row, pressed)
+        top = 6 if self.column.getChildCount() else 0
+        self.column.addView(row, sheet.params(-1, _dp(48), top=top))
+
+    def check(self, text, key, default):
+        """A box ticked or not, kept as a setting; a tap turns it."""
+        from .sheets import drawable, rounded, with_alpha
+        sheet = self.sheet
+        colors = sheet.colors
+        context = self.player.context
+        row = jclass("android.widget.LinearLayout")(context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(14), 0, _dp(14), 0)
+        box = jclass("android.widget.ImageView")(context)
+        box.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+        box.setPadding(_dp(2), _dp(2), _dp(2), _dp(2))
+        row.addView(box, jclass("android.widget.LinearLayout$LayoutParams")(_dp(22), _dp(22)))
+        label = sheet.label(15, colors.soft)
+        label.setText(text)
+        label.setPadding(_dp(14), 0, 0, 0)
+        row.addView(label, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
+        tick = drawable(context, ("msg_check_s", "msg_check", "checkbig"))
+
+        def paint(on):
+            if on:
+                box.setBackground(rounded(colors.accent, _dp(6)))
+                if tick is not None:
+                    tick.setTint(colors.on_accent)
+                    box.setImageDrawable(tick)
+            else:
+                box.setBackground(rounded(0, _dp(6), _dp(2), with_alpha(colors.text, 110)))
+                box.setImageDrawable(None)
+
+        state = [self.setting(key, default)]
+        paint(state[0])
+
+        def turned():
+            state[0] = not state[0]
+            self.plugin.set_setting(key, state[0])
+            paint(state[0])
+
+        row.setBackground(self.player.library.selector(_dp(14)) if getattr(self.player, "library", None) is not None else None)
+        sheet.click(row, turned)
+        top = 6 if self.column.getChildCount() else 0
+        self.column.addView(row, sheet.params(-1, _dp(44), top=top))
+
+    def finish(self):
+        """After an option: the choice ends, unless the box under the options says otherwise."""
+        if self.setting(CLOSE_AFTER, True):
+            self.selection.clear()
+
+    def say(self, text, animation="info"):
+        self.selection.say(text, animation)
+
+    def guarded(self, action):
+        try:
+            action()
+        except Exception as e:
+            self.plugin.report("selection", e)
+
+    def owner(self):
+        return self.selection.owner or getattr(self.player, "library", None)
+
+    def ordered(self):
+        tracks = list(self.tracks)
+        if self.setting(SHUFFLE_THEN, False):
+            random.shuffle(tracks)
+        return tracks
+
+    # -- options
+
+    def play(self):
+        self.player.show_tab(PANEL_ACTIVE)
+        self.data.play(list(self.tracks), 0, tr("Выбранные песни"))
+
+    def shuffle_play(self):
+        tracks = list(self.tracks)
+        random.shuffle(tracks)
+        self.player.show_tab(PANEL_ACTIVE)
+        self.data.play(tracks, 0, tr("Выбранные песни"))
+
+    def nothing_plays(self):
+        controller = jclass("org.telegram.messenger.MediaController").getInstance()
+        return controller.getPlayingMessageObject() is None
+
+    def play_next(self):
+        tracks = self.ordered()
+        if self.nothing_plays():
+            self.data.play(tracks, 0, tr("Выбранные песни"))
+        else:
+            for track in reversed(tracks):  # each goes right after the current one: the last first
+                self.data.play_next(track)
+        self.refresh_queue()
+        self.say(tr("%s заиграют после текущей.") % songs_label(len(tracks)) if len(tracks) > 1
+                 else tr("Песня заиграет следующей"), "saved_messages")
+
+    def play_last(self):
+        tracks = self.ordered()
+        if self.nothing_plays():
+            self.data.play(tracks, 0, tr("Выбранные песни"))
+        else:
+            for track in tracks:
+                self.data.play_last(track)
+        self.refresh_queue()
+        self.say(tr("Добавлено в конец очереди: %s.") % songs_label(len(tracks)), "saved_messages")
+
+    def refresh_queue(self):
+        if self.player.queue_visible():
+            self.player.queue_screen.refresh_soon()
+
+    def other_queue(self):
+        from .sheets import pick
+        store = self.plugin.queues
+        others = [e for e in store.entries if e.get("kind") == "library" and e["key"] != store.active]
+        if not others:
+            self.say(tr("Других очередей из Медиатеки пока нет."))
+            return
+        options = [(tr(e["title"]), songs_label(len(e.get("paths") or []))) for e in others]
+
+        def chosen(index):
+            entry = others[index]
+            known = set(entry.get("paths") or [])
+            paths = [t["path"] for t in self.ordered() if t["path"] not in known]
+            entry["paths"] = list(entry.get("paths") or []) + paths
+            store.save()
+            self.say(tr("Добавлено в очередь «%s».") % tr(entry["title"]), "saved_messages")
+            self.finish()
+
+        pick(self.player.context, tr("Добавить в другую очередь"), options, -1, chosen, owner=self.player)
+
+    def playlists(self):
+        from .sheets import Sheet, drawable, pressable, with_alpha
+        from .playlists_ui import ask_name
+        store = self.plugin.playlists
+        paths = [t["path"] for t in self.ordered()]
+        sheet = Sheet(self.player.context, self.player)
+        colors = sheet.colors
+        context = self.player.context
+        sheet.title(tr("Добавить в плейлисты"))
+        sheet.text(tr("Отметь плейлисты, куда добавить: %s.") % songs_label(len(paths)))
+        LinearLayout = jclass("android.widget.LinearLayout")
+        column = LinearLayout(context)
+        column.setOrientation(1)
+        picked = set()
+
+        def created(name):
+            item = store.create(name, paths)
+            self.say(tr("Добавлено в «%s».") % item["name"], "saved_messages")
+            self.finish()
+
+        def new_list():
+            ask_name(self.player, tr("Новый плейлист"), "", created, tr("Создать"))
+
+        def add_row(text, icon_names, action, top):
+            row = LinearLayout(context)
+            row.setOrientation(0)
+            row.setGravity(16)
+            row.setPadding(_dp(16), 0, _dp(14), 0)
+            label = sheet.label(16, colors.text)
+            label.setText(text)
+            row.addView(label, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
+            mark = jclass("android.widget.ImageView")(context)
+            icon = drawable(context, icon_names) if icon_names else None
+            if icon is not None:
+                icon.setTint(colors.accent)
+                mark.setImageDrawable(icon)
+            row.addView(mark, jclass("android.widget.LinearLayout$LayoutParams")(_dp(24), _dp(24)))
+            pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 40))
+            sheet.click(row, lambda: action(row, mark))
+            column.addView(row, sheet.params(-1, _dp(50), top=top))
+            return row, mark
+
+        add_row(tr("Создать плейлист"), ("msg_add",), lambda row, mark: (sheet.close(), new_list()), 0)
+        tick = ("msg_check_s", "msg_check", "checkbig")
+        for item in store.items:
+            def toggle(row, mark, playlist_id=item["id"]):
+                if playlist_id in picked:
+                    picked.discard(playlist_id)
+                    mark.setImageDrawable(None)
+                    pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 40))
+                else:
+                    picked.add(playlist_id)
+                    icon = drawable(context, tick)
+                    if icon is not None:
+                        icon.setTint(colors.accent)
+                        mark.setImageDrawable(icon)
+                    pressable(row, with_alpha(colors.accent, 26), _dp(16), with_alpha(colors.text, 40),
+                              outline=with_alpha(colors.accent, 140))
+            row, mark = add_row(item["name"], None, toggle, 8)
+
+        def add():
+            if not picked:
+                self.say(tr("Не отмечено ни одного плейлиста."))
+                return
+            names = []
+            for playlist_id in picked:
+                store.add(playlist_id, paths)
+                found = store.find(playlist_id)
+                if found is not None:
+                    names.append(found["name"])
+            self.say(tr("Добавлено в «%s».") % "», «".join(names), "saved_messages")
+            self.finish()
+
+        sheet.view(column, top=18)
+        sheet.button(tr("Добавить"), add)
+        sheet.button(tr("Закрыть"), None, kind="tonal")
+        sheet.show()
+
+    def favorite(self, liked):
+        for track in self.tracks:
+            if self.data.is_favorite(track["path"]) != liked:
+                self.data.toggle_favorite(track["path"])
+        owner = self.owner()
+        if owner is not None:
+            owner.data_changed()
+        self.player.update_like()
+        count = songs_label(len(self.tracks))
+        self.say(tr("Добавлено в любимые: %s.") % count if liked else tr("Убрано из любимых: %s.") % count,
+                 "saved_messages" if liked else "ic_delete")
+
+    def edit_tags(self):
+        owner = self.owner()
+        if owner is not None and self.tracks:
+            owner.edit_tags(self.tracks[0]["path"])
+
+    def share(self):
+        files = [t["path"] for t in self.tracks if os.path.isfile(t["path"])]
+        if not files:
+            self.say(tr("Этих песен нет на телефоне."))
+            return
+        context = self.player.context
+        Intent = jclass("android.content.Intent")
+        application = jclass("org.telegram.messenger.ApplicationLoader").getApplicationId()
+        Provider = jclass("androidx.core.content.FileProvider")
+        uris = jclass("java.util.ArrayList")()
+        for path in files:
+            uris.add(Provider.getUriForFile(context, application + ".provider", jclass("java.io.File")(path)))
+        if uris.size() == 1:
+            intent = Intent(Intent.ACTION_SEND)
+            intent.putExtra(Intent.EXTRA_STREAM, uris.get(0))
+        else:
+            intent = Intent(Intent.ACTION_SEND_MULTIPLE)
+            intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        intent.setType("audio/*")
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        chooser = Intent.createChooser(intent, tr("Поделиться песнями") if uris.size() > 1 else tr("Поделиться песней"))
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+
+    def clear_history(self):
+        from .sheets import confirm
+        tracks = list(self.tracks)
+
+        def clear():
+            for track in tracks:
+                self.data.clear_history(track["path"])
+            self.say(tr("История воспроизведения очищена: %s.") % songs_label(len(tracks)), "ic_delete")
+            self.finish()
+
+        confirm(self.player.context, tr("Очистить историю воспроизведения?"),
+                tr("%s пропадут из истории, а их прослушивания обнулятся. Вернуть это нельзя.") % songs_label(len(tracks)),
+                tr("Очистить"), clear, owner=self.player, icons=("msg_clear_recent", "msg_delete"), danger=True)
+
+    def delete(self):
+        """Android asks the person itself before files another app owns are deleted; this only starts the ask."""
+        from .sheets import confirm
+        tracks = list(self.tracks)
+
+        def delete():
+            MediaStore = jclass("android.provider.MediaStore")
+            resolver = self.player.context.getContentResolver()
+            external = MediaStore.Audio.Media.getContentUri("external")
+            String = jclass("java.lang.String")
+            from java import jarray
+            uris = jclass("java.util.ArrayList")()
+            for track in tracks:
+                cursor = resolver.query(external, jarray(String)(["_id"]), "_data=?", jarray(String)([track["path"]]), None)
+                if cursor is None:
+                    continue
+                try:
+                    if cursor.moveToFirst():
+                        uris.add(jclass("android.content.ContentUris").withAppendedId(external, cursor.getLong(0)))
+                finally:
+                    cursor.close()
+            activity = jclass("org.telegram.ui.LaunchActivity").instance
+            if uris.isEmpty() or activity is None or jclass("android.os.Build$VERSION").SDK_INT < 30:
+                self.say(tr("Android не дал удалить эти файлы отсюда."))
+                return
+            pending = MediaStore.createDeleteRequest(resolver, uris)
+            activity.startIntentSenderForResult(pending.getIntentSender(), 7302, None, 0, 0, 0)
+            self.finish()
+
+        count = songs_label(len(tracks))
+        confirm(self.player.context, tr("Удалить навсегда: %s?") % count,
+                tr("Файлы удалятся с телефона вместе с тегами и обложками. Android спросит ещё раз, вернуть их будет нельзя."),
+                tr("Удалить"), delete, owner=self.player, icons=("msg_delete",), danger=True)

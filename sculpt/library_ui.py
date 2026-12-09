@@ -806,6 +806,7 @@ class SongsScreen(ListScreen):
         self.flash_token = 0  # a newer glow (or the screen's end) retires the older one's timer
         self.tracks = []
         self.sort_mode, self.reverse = self.read_sort()
+        owner.player.selection.watch(self)
         trailing = None
         if list_id is not None:
             trailing = self.icon_button(("msg_filter",), tr("Сортировка"), self.show_sort)
@@ -955,6 +956,7 @@ class SongsScreen(ListScreen):
                 pass
 
     def dispose(self):
+        self.owner.player.selection.unwatch(self)
         self.flash_token += 1
         self.flash_path = None
         if self.filter_watcher is not None:
@@ -1169,10 +1171,11 @@ class SongsScreen(ListScreen):
     def row_view(self, position, convert):
         owner = self.owner
         if convert is None:
-            convert = owner.song_row(self.holders)
+            convert = owner.song_row(self.holders, self)
         holder = self.holders[convert.hashCode()]
         track = self.tracks[position]
         path = track["path"]
+        owner.bind_more(holder, position)
         owner.bind_cover(holder["image"], path, 48)
         holder["title"].setText(track["title"])
         holder["subtitle"].setText(track["artist"])
@@ -1189,7 +1192,28 @@ class SongsScreen(ListScreen):
         self.paint_flash(convert, holder, path)
         return convert
 
+    def selection_changed(self):
+        self.adapter.changed()
+
+    def more_clicked(self, holder):
+        index = holder.get("index", -1)
+        if 0 <= index < len(self.tracks):
+            self.row_more(index, holder["more"])
+
+    def row_more(self, index, view):
+        self.owner.song_menu(view, self.tracks[index])
+
+    def choosing(self, index):
+        """While songs are chosen a tap chooses or lets go: True when it did."""
+        selection = self.owner.player.selection
+        if not selection.active():
+            return False
+        selection.toggle(self.tracks[index], self.owner)
+        return True
+
     def row_clicked(self, index, view):
+        if self.choosing(index):
+            return
         self.close_keyboard()
         if self.FILTERED and self.filter_query:
             # a found song: the search ends and the whole list shows it, so starting it plays the list
@@ -1198,7 +1222,8 @@ class SongsScreen(ListScreen):
         self.owner.play(self.tracks, index, self.title_text)
 
     def row_long_clicked(self, index, view):
-        self.owner.song_menu(view, self.tracks[index])
+        self.close_keyboard()
+        self.owner.player.selection.toggle(self.tracks[index], self.owner)
 
     def leave_filter(self, path):
         """Drops the query without the usual jump to the top, then shows the song in the full list."""
@@ -1245,13 +1270,9 @@ class SongsScreen(ListScreen):
         return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(self.owner.color("accent"), max(1, alpha))
 
     def paint_flash(self, row, holder, path):
+        # a recycled row never keeps the glow or the mark of the song it showed before
         color = self.flash_color() if path == self.flash_path else None
-        if color is not None:
-            row.setBackground(self.owner.rounded(color, 0))
-            holder["glow"] = True
-        elif holder.get("glow"):
-            row.setBackground(None)  # a recycled row never keeps the glow of the song it showed before
-            holder["glow"] = False
+        self.owner.mark_row(row, holder, self.owner.player.selection.has(path), color)
 
     def flash_step(self, token):
         """Repaints the visible rows until the glow is gone; the rows' own binding covers the recycled ones."""
@@ -1407,6 +1428,8 @@ class SearchScreen(SongsScreen):
 
     def row_clicked(self, index, view):
         """A found song leads into "All songs" at that song; nothing starts, and Back goes past the search."""
+        if self.choosing(index):
+            return
         if self.leaving:
             return
         self.leaving = True
@@ -2046,20 +2069,92 @@ class LibraryView:
         place.setMarginStart(_dp(look.row_gap))
         row.addView(column, place)
 
-    def song_row(self, holders):
+    def song_row(self, holders, screen=None):
+        """screen: a list whose rows get the "More" button (⋯) at the end; its more_clicked(holder) opens the menu."""
         holder = {}
         look = look_now()
         row = self._row()
         side = look.row_cover
+        frame = jclass("android.widget.FrameLayout")(self.context)
         holder["image"] = self.cover_view(look.row_radius, side)
-        row.addView(holder["image"], self.params(side, side))
+        frame.addView(holder["image"], jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        holder["frame"] = frame
+        row.addView(frame, self.params(side, side))
         self._texts(row, holder)
         holder["time"] = self.text_view(13)
         place = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
         place.setMarginStart(_dp(8))
         row.addView(holder["time"], place)
+        if screen is not None:
+            more = jclass("android.widget.ImageView")(self.context)
+            self.set_icon(more, ("ic_ab_other",))
+            more.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            more.setContentDescription(tr("Ещё"))
+            more.setBackground(self.selector(_dp(18)))
+            place = jclass("android.widget.LinearLayout$LayoutParams")(_dp(34), _dp(40))
+            place.setMarginStart(_dp(2))
+            row.addView(more, place)
+            screen.click(more, screen.more_clicked, holder)
+            holder["more"] = more
         holders[row.hashCode()] = holder
         return row
+
+    def more_shown(self):
+        """The setting "⋯ in song rows", asked by every row bound: read once a second at most."""
+        now = time.monotonic()
+        if now - getattr(self, "more_at", -9.0) > 1.0:
+            self.more_at = now
+            self.more_cached = bool(self.plugin.get_setting("row_more", True))
+        return self.more_cached
+
+    def bind_more(self, holder, index):
+        holder["index"] = index
+        more = holder.get("more")
+        if more is None:
+            return
+        shown = self.more_shown()
+        if holder.get("more_on") != shown:
+            holder["more_on"] = shown
+            more.setVisibility(0 if shown else 8)
+        color = self.color("textSecondary")
+        if holder.get("more_color") != color:
+            holder["more_color"] = color
+            self.tint(more, color)
+
+    def mark_row(self, row, holder, chosen, glow=None, base=None):
+        """A chosen song (selection.py): a check over its cover and the row in the accent's tint. glow: the color of
+        the moment's glow after a search, over all. base: the row's background otherwise (None in a ListView)."""
+        if glow is not None:
+            row.setBackground(self.rounded(glow, 0))
+            holder["back"] = "glow"
+        else:
+            accent = self.color("accent")
+            key = ("chosen", accent) if chosen else ("base", id(base))
+            if holder.get("back") != key:
+                holder["back"] = key
+                row.setBackground(self.rounded(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(accent, 40), 0)
+                                  if chosen else base)
+        check = holder.get("check")
+        if chosen and check is None and holder.get("frame") is not None:
+            check = jclass("android.widget.ImageView")(self.context)
+            self.set_icon(check, ("msg_check_s", "msg_check", "checkbig"))
+            check.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+            check.setPadding(_dp(3), _dp(3), _dp(3), _dp(3))
+            at = jclass("android.widget.FrameLayout$LayoutParams")(_dp(20), _dp(20), 8388693)  # bottom end
+            holder["frame"].addView(check, at)
+            holder["check"] = check
+        if check is not None:
+            if chosen:
+                accent = self.color("accent")
+                if holder.get("check_color") != accent:
+                    holder["check_color"] = accent
+                    plate = jclass("android.graphics.drawable.GradientDrawable")()
+                    plate.setShape(1)  # oval
+                    plate.setColor(accent)
+                    plate.setStroke(_dp(2), self.color("background"))
+                    check.setBackground(plate)
+                    self.tint(check, self.color("onAccent"))
+            check.setVisibility(0 if chosen else 8)
 
     def group_row(self, kind, holders):
         holder = {}

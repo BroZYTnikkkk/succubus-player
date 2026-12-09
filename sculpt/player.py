@@ -23,6 +23,7 @@ from .mornye_ui import DownloadsView, MornyeView, SearchView
 from .playlists_ui import PlaylistsView, ask_name
 from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
+from .selection import Selection
 
 MAIN_LIFT = 4.5  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
 ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
@@ -97,6 +98,7 @@ class Player:
         self.menu_runs = []
         self.backdrop = None
         self.mini = None  # the strip over the tab bar while another tab is open (mini_player.py)
+        self.selection = Selection(self)  # songs chosen together, and their panel (selection.py)
         from .styles import make_style
         self.style = make_style(self)  # the design: where the page's views go (styles.py)
         self.labels = []  # names under the tab bar's icons, for the designs that show them
@@ -276,6 +278,10 @@ class Player:
                 except Exception:
                     pass
             self.mini = None
+        try:
+            self.selection.build(context)
+        except Exception as e:
+            self.plugin.report("selection panel", e)
         if self.backdrop is not None:
             self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
 
@@ -346,6 +352,9 @@ class Player:
         mini = getattr(getattr(self, "mini", None), "root", None)
         if mini is not None:
             views = views + [mini]
+        chosen = self.selection.root() if getattr(self, "selection", None) is not None else None
+        if chosen is not None:
+            views = views + [chosen]
         holder = getattr(getattr(self, "backdrop", None), "holder", None)
         return views + [holder] if holder is not None else views  # the glass under the tabs stays with them
 
@@ -430,6 +439,8 @@ class Player:
         if self.mini is not None:
             self.mini.tab_changed(index)
             self.mini.raise_up()
+        self.selection.tab_changed(index)
+        self.selection.raise_up()
         self.paint_tabs(colors)
         self.place_indicator()
         if getattr(self, "backdrop", None) is not None:
@@ -973,6 +984,8 @@ class Player:
         if getattr(self, "mini", None) is not None:
             self.mini.dispose()
             self.mini = None
+        if getattr(self, "selection", None) is not None:
+            self.selection.dispose()
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.dispose()
             self.backdrop = None
@@ -1048,6 +1061,8 @@ class Player:
             return
         self.panel_hidden = hidden
         extra = [self.mini.root] if self.mini is not None and self.mini.root is not None else []
+        if self.selection.root() is not None:
+            extra.append(self.selection.root())
         for view in self.tabs + self.labels + [self.divider, self.indicator] + extra:
             view.setAlpha(0.0 if hidden else 1.0)
             view.setEnabled(not hidden)
@@ -1245,6 +1260,7 @@ class Player:
         self.paint_tabs(colors)
         if self.mini is not None:
             self.mini.colors(colors)
+        self.selection.colors(colors)
         if self.queue_visible():
             self.queue_screen.set_colors(colors)
         if self.like is not None:
@@ -1360,6 +1376,7 @@ class Player:
         under = getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
         if self.mini is not None:
             self.mini.measure(measure, pane)
+        self.selection.measure(measure, pane)
         for _, stack in self.stacks():
             if stack is not None:
                 # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
@@ -1528,10 +1545,11 @@ class Player:
                 put(stack.root, pane_left, 0)
         if self.mini is not None:
             self.mini.place(put, pane_left, self.panel_top)
+        self.selection.place(put, pane_left, self.panel_top)
         if self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
                                       [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None),
-                                       getattr(self.mini, "root", None)])
+                                       getattr(self.mini, "root", None), self.selection.root()])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)
         # A layout pass with the lyrics open (a new title, the keyboard, a tab) puts the lyrics button back on its slot
