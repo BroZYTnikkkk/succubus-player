@@ -3,9 +3,10 @@
 """A song's menu in the Queue tab, the way Musicolet has it: the title with a heart on top, then what to do."""
 
 import os
+import threading
 from types import SimpleNamespace
 
-from android_utils import OnClickListener
+from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass
 from java.lang import Integer as JInteger
 
@@ -62,6 +63,7 @@ class SongMenu:
         menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
         menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
         self.similar_item(menu, later)
+        self.save_item(menu, later)
         menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
         self.player.show_menu(menu)
 
@@ -274,6 +276,28 @@ class SongMenu:
         if getattr(extensions, "find_related", None) is not None and self.row.title:
             menu.add(self.icon("msg_search"), tr("Похожие"), later(self.similar))
 
+    def save_item(self, menu, later):
+        """A song heard without saving (mornye_search's listen) can still go to the library."""
+        extensions = getattr(self.plugin, "extensions", None)
+        if self.row.path and getattr(extensions, "is_listened", None) is not None and extensions.is_listened(self.row.path):
+            menu.add(self.icon("msg_download"), tr("Сохранить в медиатеку"), later(self.save_listened))
+
+    def save_listened(self):
+        extensions = self.plugin.extensions
+        path, title = self.row.path, self.row.title or tr("Песня")
+        self.screen.say(tr("Сохраняю «%s»…") % title)
+
+        def work():
+            try:
+                extensions.save_listened(path)
+                message = tr("«%s» теперь в медиатеке.") % title
+            except Exception as e:
+                _log("save listened: %s" % e)
+                message = tr("Не получилось сохранить: %s") % e
+            run_on_ui_thread(lambda: self.screen.say(message))
+
+        threading.Thread(target=work, name="sculpt-save", daemon=True).start()
+
     def similar(self):
         track = self.plugin.music.by_path.get(self.row.path) if self.row.path else None
         self.player.show_tab(PANEL_LIBRARY)  # the page opens in the library, as the tag editor does
@@ -458,6 +482,7 @@ class PlayerSongMenu(SongMenu):
         else:
             self.chat_items(menu, later)
         self.similar_item(menu, later)
+        self.save_item(menu, later)
         stopping = self.plugin.stop_after is not None and self.plugin.stop_after == self.identity()
         menu.add(self.icon("msg_round_pause_m", "player_pause", "ic_pause"),
                  tr("Не останавливаться после этой песни") if stopping else tr("Остановиться после этой песни"), later(self.stop_after))

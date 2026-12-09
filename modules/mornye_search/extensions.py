@@ -184,6 +184,9 @@ def download_dir(plugin=None):
         return fallback
 
 
+LISTEN_KEEP = 25  # songs heard without saving that stay in the cache
+
+
 def primary_artist(text):
     """The first credited author: "A feat. B", "A & B", "A, B" give A."""
     import re
@@ -227,6 +230,7 @@ class Extensions:
         self.change_posted = False
         self.health_cache = {}  # ext -> (status, when)
         self.root = os.path.join(plugin.music.dir, "extensions")
+        self.listen_ctx = None  # the song being fetched to listen to: a newer tap cancels it
 
     def health(self, ext):
         """A download service's state, from its own health checks; cached for ten minutes. Off the UI thread."""
@@ -259,6 +263,113 @@ class Extensions:
             return 0
         with queue.lock:
             return sum(1 for item in queue.items if item.get("status") in ("queued", "running"))
+
+    # -- listening without saving (P-59): the song goes to the cache, not to the library
+
+    def listen_dir(self):
+        return os.path.join(str(_ctx().getCacheDir().getAbsolutePath()), "sculpt_listen")
+
+    def is_listened(self, path):
+        """Whether the file is a song heard without saving (it is not in the library)."""
+        return bool(path) and os.path.dirname(os.path.abspath(str(path))) == self.listen_dir()
+
+    def listen(self, track, progress=None):
+        """A service's song fetched to play at once: the download queue's own way (its service, quality and
+        fallback), into the cache, where Android does not look for music. The fetch before it, if still running,
+        stops. Returns the planner's result ({"success", "file_path", ...}). Off the UI thread."""
+        from .ext.downloads import DownloadPlanner, request_for, tag_download
+        from .ext.ext_runtime import CallContext
+        manager = self.get()
+        old = self.listen_ctx
+        if old is not None:
+            old.cancel()
+        ctx = CallContext("listen", on_progress=progress)
+        self.listen_ctx = ctx
+        folder = self.listen_dir()
+        os.makedirs(folder, exist_ok=True)
+        try:
+            request = request_for(manager, dict(track), service=self.listen_service(manager, track, ctx))
+            result = DownloadPlanner(manager, folder).run(request, ctx)
+        except Exception as e:
+            result = {"success": False, "error": str(e), "error_type": ""}
+        finally:
+            if self.listen_ctx is ctx:
+                self.listen_ctx = None
+        if ctx.cancelled:
+            return {"success": False, "error": "", "error_type": "cancelled"}
+        if not result.get("success"):
+            return result
+        # the planner notes a download's ISRC as a song on the phone; a cached one is not
+        isrc = str(result.get("isrc") or "").upper()
+        if isrc and str(manager.isrc_index.get(isrc) or "").startswith(folder):
+            with manager.lock:
+                manager.isrc_index.pop(isrc, None)
+            manager.save_isrc_index()
+        if not result.get("already_exists"):
+            tag_download(result["file_path"], result)
+        self.trim_listened(result["file_path"])
+        return result
+
+    @staticmethod
+    def listen_service(manager, track, ctx):
+        """The service to listen from: the usual one, unless it wants its session check first and fallback is on;
+        then the next download service that needs no check. None: the usual one (the check is asked for then)."""
+        from .ext.downloads import request_for
+        first = request_for(manager, dict(track)).get("service") or ""
+        if not manager.state.get("auto_fallback", True):
+            return None
+        order = [first] + [ext for ext in manager.priorities("download") if ext != first]
+        for ext in order:
+            manifest = manager.manifest(ext)
+            if manifest is None or not manager.is_enabled(ext) or not manifest.has_type("download_provider"):
+                continue
+            try:
+                if not manager.preflight(ext, ctx):
+                    return ext
+            except Exception as e:
+                _log("listen: %s preflight failed: %s" % (ext, e))
+            if ctx.cancelled:
+                return None
+        return None
+
+    def verify_service(self, ext, say, then=None):
+        """The service's session check (the one Downloads offers), then() after it passed. On the UI thread."""
+        from .verify import verify
+        manager = self.manager
+        manifest = manager.manifest(ext) if manager is not None else None
+        verify(self.plugin, ext, getattr(manifest, "display_name", None) or ext, say, then)
+
+    def trim_listened(self, keep):
+        """The newest LISTEN_KEEP songs stay in the cache, so a song heard again plays at once; older ones go."""
+        folder = self.listen_dir()
+        try:
+            names = [os.path.join(folder, n) for n in os.listdir(folder)]
+            files = sorted((p for p in names if os.path.isfile(p)), key=os.path.getmtime, reverse=True)
+        except OSError:
+            return
+        for path in files[LISTEN_KEEP:]:
+            if path != keep:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    def save_listened(self, path):
+        """A song heard without saving goes to the downloads folder and into the library. Returns its new path.
+        Off the UI thread."""
+        import shutil
+        folder = download_dir(self.plugin)
+        name = os.path.basename(path)
+        target = os.path.join(folder, name)
+        stem, ext = os.path.splitext(name)
+        number = 2
+        while os.path.exists(target):
+            target = os.path.join(folder, "%s (%d)%s" % (stem, number, ext))
+            number += 1
+        # a copy: the queue still plays the cached file, which leaves the cache in its turn
+        shutil.copyfile(path, target)
+        self.done({"title": stem}, {"success": True, "file_path": target})
+        return target
 
     def changed(self):
         """From a download's thread, many times a second while it runs: the screens hear of it at most 4 times a second."""

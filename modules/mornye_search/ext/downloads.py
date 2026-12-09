@@ -506,6 +506,28 @@ def tag_download(path, info):
         log("[Mornye] cover tag: %s" % e)
 
 
+def request_for(m, track, service=None, quality=None):
+    """A download request the way the queue makes one: the song's own service when it downloads, else the default
+    one; the chosen quality, or the service's closest."""
+    if service is None:
+        source = track.get("provider_id") or ""
+        manifest = m.manifest(source) if source else None
+        if manifest is not None and m.is_enabled(source) and manifest.has_type("download_provider"):
+            service = source
+        else:
+            service = m.default_service()
+    quality = quality or m.state.get("quality") or "LOSSLESS"
+    manifest = m.manifest(service) if service else None
+    if manifest is not None and manifest.quality_options and manifest.find_quality(quality) is None:
+        # Mornye picks quality from the service's own options; a lossy-only service
+        # gets its closest option (or its best one) instead of failing on LOSSLESS.
+        try:
+            quality = manifest.resolve_download_quality(quality, None)
+        except ExtError:
+            quality = str(manifest.quality_options[0].get("id") or quality).strip()
+    return request_from_track(track, service, quality, m.state.get("auto_fallback", True))
+
+
 class DownloadQueue:
     """Mornye-style download queue: items with status and progress, two at a time."""
 
@@ -529,24 +551,7 @@ class DownloadQueue:
             self.workers.append(t)
 
     def _request(self, track, service=None, quality=None):
-        m = self.manager
-        if service is None:
-            source = track.get("provider_id") or ""
-            manifest = m.manifest(source) if source else None
-            if manifest is not None and m.is_enabled(source) and manifest.has_type("download_provider"):
-                service = source
-            else:
-                service = m.default_service()
-        quality = quality or m.state.get("quality") or "LOSSLESS"
-        manifest = m.manifest(service) if service else None
-        if manifest is not None and manifest.quality_options and manifest.find_quality(quality) is None:
-            # Mornye picks quality from the service's own options; a lossy-only service
-            # gets its closest option (or its best one) instead of failing on LOSSLESS.
-            try:
-                quality = manifest.resolve_download_quality(quality, None)
-            except ExtError:
-                quality = str(manifest.quality_options[0].get("id") or quality).strip()
-        return request_from_track(track, service, quality, m.state.get("auto_fallback", True))
+        return request_for(self.manager, track, service, quality)
 
     def add(self, track, service=None, quality=None):
         request = self._request(track, service, quality)

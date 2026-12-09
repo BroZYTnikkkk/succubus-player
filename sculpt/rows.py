@@ -343,10 +343,48 @@ class RemoteRows(ExtScreen):
     def track_pressed(self, item):
         if item.get("local_path"):
             self.play_local(item)
+        elif getattr(getattr(self.owner.plugin, "extensions", None), "listen", None) is not None:
+            self.listen(item)
         elif self.owner.plugin.get_setting("download_direct", False):
             self.download([item], False)
         else:
             self.pick_service(item)
+
+    def listen(self, item):
+        """The song plays without going to the library (mornye_search's listen): fetched into the cache, then
+        played; a newer tap wins."""
+        extensions = self.owner.plugin.extensions
+        name = item.get("name") or tr("песню")
+        token = object()
+        self.owner.listen_token = token
+        self.say(tr("Загружаю «%s» послушать…") % name)
+
+        def done(result):
+            if getattr(self.owner, "listen_token", None) is not token:
+                return  # another song was tapped since
+            if not result.get("success"):
+                if result.get("error_type") == "verification_required" and result.get("service")                         and getattr(extensions, "verify_service", None) is not None:
+                    self.ask_check(item, result["service"])
+                elif result.get("error_type") != "cancelled":
+                    self.say(tr("Не получилось загрузить «%s». %s") % (name, result.get("error") or ""))
+                return
+            track = {"path": result["file_path"], "title": item.get("name") or result.get("title") or "",
+                     "artist": item.get("artists") or result.get("artist") or "", "album": item.get("album_name") or "",
+                     "duration": int(item.get("duration_ms") or 0) // 1000}
+            self.owner.play([track], 0, name)
+
+        self.run(lambda manager: extensions.listen(dict(item)), done)
+
+    def ask_check(self, item, service):
+        """Every download service wants its session check first: the check, then the song again."""
+        from .sheets import confirm
+        extensions = self.owner.plugin.extensions
+        manager = getattr(extensions, "manager", None)
+        label = getattr(manager.manifest(service) if manager is not None else None, "display_name", None) or service
+        confirm(self.owner.context, tr("Нужна проверка"),
+                tr("«%s» просит пройти проверку, прежде чем отдать песню. Страница сервиса откроется здесь же.") % label,
+                tr("Пройти проверку"), lambda: extensions.verify_service(service, self.say, lambda: self.listen(item)),
+                owner=self.owner, icons=("msg_permissions", "msg_secret"))
 
     def play_local(self, item):
         track = self.owner.data.by_path.get(item["local_path"])
@@ -362,6 +400,8 @@ class RemoteRows(ExtScreen):
         icon = owner.resource
         if item.get("local_path"):
             menu.add(icon("msg_played"), tr("Слушать с телефона"), later(lambda: (menu.dismiss(), self.play_local(item))))
+        if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "listen", None) is not None:
+            menu.add(icon("msg_played"), tr("Слушать без сохранения"), later(lambda: (menu.dismiss(), self.listen(item))))
         menu.add(icon("msg_download"), tr("Скачать из…"), later(lambda: (menu.dismiss(), self.pick_service(item))))
         menu.add(icon("msg_download"), tr("Скачать основным сервисом"), later(lambda: (menu.dismiss(), self.download([item], False))))
         menu.add(icon("msg_played"), tr("Скачать и слушать"), later(lambda: (menu.dismiss(), self.download([item], True))))
