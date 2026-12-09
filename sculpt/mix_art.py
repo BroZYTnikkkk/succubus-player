@@ -283,12 +283,12 @@ class MixArt:
         size = self.size
         if kind == "playlist":
             width, height = self.shape
-            # big cells: three rows of two in sight (BroNik), from about the middle to past the right edge; one
-            # more column and two more rows are drawn so the turned grid still covers the corners
-            cell = int(height / 3.0) - 6
+            # big cells: two rows in sight (BroNik), from about the middle to past the right edge; one more
+            # column and two more rows are drawn so the turned grid still covers the corners
+            cell = int(height / 2.0) - 6
             step = cell + 6
             left = width * 0.44
-            self.ops.append((self.xform, "block", pick_covers(tracks, 15), 3, 5, cell,
+            self.ops.append((self.xform, "block", pick_covers(tracks, 12), 3, 4, cell,
                              left + (3 * step - 6) / 2.0, height / 2.0))
             self.ops.append((self.xform, "side", width * 0.34, width * 0.6))
             self.text(mix["title"], 16, 12, y=12, width=int(width * 0.58) - 12, lines=3)
