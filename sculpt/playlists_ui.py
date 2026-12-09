@@ -107,7 +107,8 @@ class PlaylistsRoot(ExtScreen):
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
         card = Frame(context)
-        card.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(self.look.tile_radius)))
+        from .library_ui import card_plate
+        card.setBackground(card_plate(owner, _dp(self.look.tile_radius), self.look))
         note = jclass("android.widget.ImageView")(context)
         owner.set_icon(note, ("msg_played",))
         note.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_CENTER)

@@ -82,6 +82,11 @@ class Look:
     queue_picker = "frame"  # "frame" outlined, "plain" a big title, "tonal", "chip", "card"
     queue_picker_sp = 20.0
     queue_field = "line"  # the search under the queue: "line" over it, or "plate"
+    # Succubus (BroNik 2026-12-09): cards as dark glass with a hairline, search fields as one line with the loupe,
+    # buttons as spaced capitals with a short mark under the main one, as under the chosen tab of the dock
+    glass = False
+    field_line = False
+    button_mark = False
 
 
 class ClassicLook(Look):
@@ -190,6 +195,14 @@ class SuccubusLook(MornyeLook):
     key = "succubus"
     groups = "tiles"
     settings_tiles = True  # BroNik 2026-12-08: plates for the main places, rows for the rest
+    glass = True
+    field_line = True
+    button_mark = True
+    field_h = 40
+    card_radius = 12
+    tile_radius = 12
+    button_radius = 12
+    shuffle = "mark"
 
 
 class SpotifyLook(Look):

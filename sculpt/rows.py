@@ -14,7 +14,7 @@ from .i18n import plural, tr
 from .common import SEARCH_HISTORY, _dp, _log, advanced
 from android_utils import run_on_ui_thread
 from .ext_ui import ExtScreen
-from .library_ui import TextChanged, chip_colors, field_radius, field_roles, shaped
+from .library_ui import TextChanged, card_plate, chip_colors, field_radius, field_roles, shaped
 from . import popularity
 
 URL = re.compile(r"^https?://", re.I)
@@ -233,7 +233,7 @@ class RemoteRows(ExtScreen):
             # rows divided by hairlines lie on the page itself, edge to edge
             place = Params(-1, -2)
         else:
-            plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(self.look.card_radius)))
+            plate.setBackground(card_plate(self.owner, _dp(self.look.card_radius), self.look))
             place = Params(-1, -2)
             place.setMargins(_dp(12), 0, _dp(12), 0)
         container.addView(plate, place)

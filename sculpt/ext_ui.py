@@ -10,7 +10,7 @@ from java import dynamic_proxy, jarray, jclass, jint
 
 from .i18n import tr
 from .common import _dp, _log, advanced
-from .library_ui import Screen, TextChanged
+from .library_ui import Screen, TextChanged, card_plate, chip_plate, mark_words
 
 SAVE_DELAY_MS = 800  # a typed setting is saved this long after the last letter
 
@@ -305,7 +305,7 @@ class ExtScreen(Screen):
         head.setOrientation(0)
         head.setGravity(16)
         head.setPadding(_dp(20), _dp(12), _dp(16), _dp(12))
-        head.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(self.look.card_radius)))
+        head.setBackground(card_plate(owner, _dp(self.look.card_radius), self.look))
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, icons)
         self.tint_icon(icon, "accent")
@@ -338,9 +338,31 @@ class ExtScreen(Screen):
         self.switches.append((view, listener))
         return view
 
-    def pill(self, text, filled, action):
-        """A small button at the end of a row. While its work runs, it keeps its strength and changes its words."""
+    def pill(self, text, filled, action, chip=False):
+        """A small button at the end of a row. While its work runs, it keeps its strength and changes its words.
+        chip: it is a filter that is on or off (filled = on); in Succubus it stays a capsule then."""
         owner = self.owner
+        if chip and self.look.glass:
+            button = self.label(14, "background" if filled else "text", True)
+            button.setText(text)
+            button.setGravity(17)
+            button.setPadding(_dp(14), 0, _dp(14), 0)
+            button.setMinHeight(_dp(34))
+            button.setBackground(chip_plate(owner, self.look, filled, _dp(17))[0])
+            if action is not None:
+                self.click(button, action)
+            return button
+        if self.look.button_mark:  # Succubus: spaced capitals, the main one with the tab's mark under it
+            button = self.label(13, "text" if filled else "textSecondary", True)
+            mark_words(button)
+            button.setText(text)
+            button.setGravity(17)
+            button.setPadding(_dp(10), _dp(8), _dp(10), _dp(10))
+            button.setMinHeight(_dp(36))
+            self.back(button, "mark" if filled else "bare", 0)
+            if action is not None:
+                self.click(button, action)
+            return button
         # the main action on the accent, the others on the tonal color: both from the cover, as in Mornye
         button = self.label(14, "onAccent" if filled else "onTonal", True)
         button.setText(text)

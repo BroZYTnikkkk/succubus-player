@@ -250,7 +250,7 @@ class Screen:
     def back(self, view, role, radius):
         """A plate in one of the player's colors behind the view; it follows the cover's colors."""
         self.backs.append((view, role, radius))
-        view.setBackground(self.owner.rounded(self.owner.color(role), radius))
+        view.setBackground(plate_for(self.owner, role, radius))
         return view
 
     def tint_text(self, view, role):
@@ -271,7 +271,7 @@ class Screen:
             else:
                 owner.tint(view, owner.color(role))
         for view, role, radius in self.backs:
-            view.setBackground(owner.rounded(owner.color(role), radius))
+            view.setBackground(plate_for(owner, role, radius))
         for view, start in self.lines:
             view.setBackground(owner.lined(start))
         self.colors_changed()
@@ -495,7 +495,7 @@ class Screen:
                 plate = LinearLayout(owner.context)
                 plate.setOrientation(1)
                 plate.setPadding(_dp(14), _dp(14), _dp(14), _dp(12))
-                self.back(plate, "surfaceContainer", radius)
+                self.back(plate, "card", radius)
                 plate.setClipToOutline(True)
                 plate.setForeground(owner.selector(0))
                 icon = jclass("android.widget.ImageView")(owner.context)
@@ -525,16 +525,16 @@ class Screen:
         pill.setGravity(16)
         look = self.look
         _, words = field_roles(look)
-        pill.setPadding(_dp(16 if look.field_h >= 44 else 10), 0, _dp(16), 0)
+        pill.setPadding(_dp(2 if look.field_line else 16 if look.field_h >= 44 else 10), 0, _dp(16), 0)
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
         self.tint_icon(icon, words)
-        side = 24 if look.field_h >= 44 else 20
+        side = 24 if look.field_h >= 44 and not look.field_line else 20
         pill.addView(icon, owner.params(side, side))
-        label = self.label(16, words, look.field_fill == "inverse")
+        label = self.label(15 if look.field_line else 16, words, look.field_fill == "inverse")
         label.setText(text)
         label_at = Params(0, -2, 1.0)
-        label_at.setMarginStart(_dp(12 if look.field_h >= 44 else 8))
+        label_at.setMarginStart(_dp(12 if look.field_h >= 44 and not look.field_line else 8))
         pill.addView(label, label_at)
         pill.setContentDescription(text)
         pill.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over it
@@ -548,9 +548,8 @@ class Screen:
 
     def paint_pills(self):
         owner = self.owner
-        back, _ = field_roles(self.look)
         for pill in getattr(self, "pills", ()):
-            pill.setBackground(owner.rounded(owner.color(back), field_radius(self.look, self.look.field_h)))
+            pill.setBackground(field_plate(owner, self.look, field_radius(self.look, self.look.field_h)))
 
     def sideways(self):
         """(scroller, row) for covers in a line."""
@@ -825,7 +824,7 @@ class SongsScreen(ListScreen):
         pill = jclass("android.widget.LinearLayout")(owner.context)
         pill.setOrientation(0)
         pill.setGravity(16)
-        pill.setPadding(_dp(14), 0, _dp(4), 0)
+        pill.setPadding(_dp(2 if self.look.field_line else 14), 0, _dp(4), 0)
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
         self.tint_icon(icon, "textSecondary")
@@ -851,7 +850,8 @@ class SongsScreen(ListScreen):
         look = self.look
         mode = look.shuffle
         words_role, mark_role = {"filled": ("onAccent", "onAccent"), "inverse": ("background", "background"),
-                                 "circle": ("onAccent", "onAccent"), "wide": ("accent", "accent")}.get(mode, ("accent", "accent"))
+                                 "circle": ("onAccent", "onAccent"), "wide": ("accent", "accent"),
+                                 "mark": ("text", "text")}.get(mode, ("accent", "accent"))
         shuffle = jclass("android.widget.LinearLayout")(owner.context)
         shuffle.setOrientation(0)
         shuffle.setGravity(17)
@@ -870,9 +870,12 @@ class SongsScreen(ListScreen):
             place.setMarginStart(_dp(12))
             bar.addView(shuffle, place)
         else:
-            shuffle.addView(mark, owner.params(20, 20))
+            shuffle.addView(mark, owner.params(18 if mode == "mark" else 20, 18 if mode == "mark" else 20))
             word = self.label(15, words_role, True)
             word.setText(tr("Перемешать"))
+            if mode == "mark":
+                mark_words(word)
+                shuffle.setPadding(_dp(10), 0, _dp(10), 0)
             at = Params(-2, -2)
             at.setMarginStart(_dp(6))
             shuffle.addView(word, at)
@@ -899,8 +902,11 @@ class SongsScreen(ListScreen):
     def paint_bar(self):
         owner = self.owner
         look = self.look
-        self.filter_pill.setBackground(owner.rounded(owner.color("surfaceContainer"), field_radius(look, min(44, look.field_h))))
+        self.filter_pill.setBackground(field_plate(owner, look, field_radius(look, min(44, look.field_h))))
         mode = look.shuffle
+        if mode == "mark":
+            self.shuffle_pill.setBackground(mark_plate(owner, True))
+            return
         if mode in ("filled", "circle"):
             color = owner.color("accent")
         elif mode == "inverse":
@@ -1518,10 +1524,10 @@ class RootScreen(Screen):
         owner = self.owner
         self.button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
         for tile in self.tile_views:
-            tile.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(16)))
-        plate, words = chip_colors(owner, self.look, False)
+            tile.setBackground(card_plate(owner, _dp(self.look.tile_radius if self.look.glass else 16), self.look))
         for chip, name in self.chip_views:
-            chip.setBackground(owner.rounded(plate, _dp(self.look.chip_radius)))
+            plate, words = chip_plate(owner, self.look, False, _dp(self.look.chip_radius))
+            chip.setBackground(plate)
             name.setTextColor(words)
         for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
             if block is not None and block.get("pill") is not None:
@@ -1836,6 +1842,96 @@ def chip_colors(owner, look, chosen):
         return owner.color("accent"), owner.color("onAccent")
     tint = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 60)
     return tint, owner.color("accent")
+
+
+def _alpha(color, alpha):
+    return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(color, alpha)
+
+
+GLASS_FILL = 225  # of 255: the cover's container color, almost solid (BroNik: glass, but with the color)
+GLASS_EDGE = 90  # the hairline around it, in the accent
+LINE_EDGE = 70  # a search field's line
+
+
+def glass_plate(owner, radius, fill=GLASS_FILL):
+    """A card in the glass designs: the cover's container color, a little see-through, with a hairline of the
+    accent around it."""
+    plate = jclass("android.graphics.drawable.GradientDrawable")()
+    plate.setColor(_alpha(owner.color("surfaceContainer"), fill))
+    plate.setCornerRadius(float(shaped(radius)))
+    plate.setStroke(max(1, _dp(1)), _alpha(owner.color("accent"), GLASS_EDGE))
+    return plate
+
+
+def card_plate(owner, radius, look=None):
+    """The plate of a card: the container's color, or glass where the design has it."""
+    look = look or look_now()
+    if look.glass:
+        return glass_plate(owner, radius)
+    return owner.rounded(owner.color("surfaceContainer"), radius)
+
+
+def chip_plate(owner, look, chosen, radius):
+    """(plate, words) of a chip as a drawable: in the glass designs one not chosen is only a hairline."""
+    plate, words = chip_colors(owner, look, chosen)
+    if look.glass and not chosen:
+        return glass_plate(owner, radius, 0), words
+    return owner.rounded(plate, radius), words
+
+
+def field_plate(owner, look, radius):
+    """A search field's plate: a filled pill, or in Succubus one line under the loupe and the words."""
+    if not look.field_line:
+        return owner.rounded(owner.color(field_roles(look)[0]), radius)
+    return line_plate(owner.color("text"), owner.selector(0))
+
+
+def line_plate(text, under=None):
+    """One line of the text's color along the bottom (under: what lies over the rest, a press shade)."""
+    Drawable = jclass("android.graphics.drawable.Drawable")
+    line = jclass("android.graphics.drawable.GradientDrawable")()
+    line.setColor(_alpha(text, LINE_EDGE))
+    base = under if under is not None else jclass("android.graphics.drawable.ColorDrawable")(0)
+    layers = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([base, line]))
+    layers.setLayerGravity(1, 80)  # Gravity.BOTTOM
+    layers.setLayerHeight(1, max(1, _dp(1)))
+    return layers
+
+
+MARK_W, MARK_H = 22, 3  # dp: the mark under the main button, as under the chosen tab
+
+
+def mark_plate(owner, main, color=None):
+    """The back of a Succubus button: a press shade, and under the main one a short mark in the accent."""
+    if not main:
+        return owner.selector(_dp(12))
+    Drawable = jclass("android.graphics.drawable.Drawable")
+    mark = jclass("android.graphics.drawable.GradientDrawable")()
+    mark.setColor(owner.color("accent") if color is None else color)
+    mark.setCornerRadius(float(_dp(2)))
+    layers = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([owner.selector(_dp(12)), mark]))
+    layers.setLayerGravity(1, 81)  # Gravity.BOTTOM | CENTER_HORIZONTAL
+    layers.setLayerSize(1, _dp(MARK_W), _dp(MARK_H))
+    layers.setLayerInsetBottom(1, _dp(2))
+    return layers
+
+
+def mark_words(view, size=13.0):
+    """A Succubus button's words: small spaced capitals."""
+    view.setAllCaps(True)
+    view.setLetterSpacing(0.12)
+    view.setTextSize(2, float(size))
+
+
+def plate_for(owner, role, radius):
+    """Screen.back's plates: a color of the player, or "card" (glass in Succubus), "mark" / "bare" (its buttons)."""
+    if role == "card":
+        return card_plate(owner, radius)
+    if role == "mark":
+        return mark_plate(owner, True)
+    if role == "bare":
+        return mark_plate(owner, False)
+    return owner.rounded(owner.color(role), radius)
 
 
 def shaped(radius):

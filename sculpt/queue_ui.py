@@ -16,7 +16,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 from .i18n import tr
 from .common import MARGIN, MEDIA_CONTROLLER, _dp, _log, sculpt_class, tab_scrim
 from .music import local_path
-from .library_ui import LibraryView, field_radius, shaped
+from .library_ui import LibraryView, field_radius, line_plate, shaped
 
 rounded = LibraryView.rounded
 
@@ -343,7 +343,10 @@ class QueueScreen:
             params.setMargins(_dp(16), _dp(6), _dp(16), _dp(8))
             params.height = _dp(min(48, look.field_h))
             self.search_row.setLayoutParams(params)
-        self.search_row.setBackground(rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))))
+        if look.field_line:  # Succubus: one line, as the library's
+            self.search_row.setBackground(line_plate(colors.text))
+        else:
+            self.search_row.setBackground(rounded(colors.surfaceContainer, field_radius(look, min(48, look.field_h))))
         mode = look.queue_current
         title, second = colors.accent, colors.accent
         plate_color = plate_end = 0

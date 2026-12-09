@@ -17,6 +17,11 @@ from .extensions import QUALITIES, STAGES, describe
 ExtScreen = part("ext_ui").ExtScreen
 TextChanged, chip_colors, field_radius, field_roles, shaped = names("library_ui", "TextChanged", "chip_colors", "field_radius", "field_roles", "shaped")
 popularity = part("popularity")
+_library = part("library_ui")
+# Succubus' glass cards, chips and line fields (player 0.87.0); an older player draws its plates
+card_plate = getattr(_library, "card_plate", None)
+chip_plate = getattr(_library, "chip_plate", None)
+field_plate = getattr(_library, "field_plate", None)
 # the rows of service results stay in the player (sculpt/rows.py): the tag editor and the song card use them too
 (BEST_ORDER, EditorAction, FILTER_ICONS, FocusChanged, HEALTH_AMBER, HEALTH_COLORS, KINDS, LIVE_SEARCH_MS, OnClick, QUALITY_NAMES, RemoteRows, SECTIONS, SIMPLE_QUALITIES, SUGGESTIONS, SheetClosed, URL, filter_kind, kind_of, mark_local, signed, simple_qualities) = names("rows", "BEST_ORDER", "EditorAction", "FILTER_ICONS", "FocusChanged", "HEALTH_AMBER", "HEALTH_COLORS", "KINDS", "LIVE_SEARCH_MS", "OnClick", "QUALITY_NAMES", "RemoteRows", "SECTIONS", "SIMPLE_QUALITIES", "SUGGESTIONS", "SheetClosed", "URL", "filter_kind", "kind_of", "mark_local", "signed", "simple_qualities")
 
@@ -416,7 +421,10 @@ class DownloadSearchScreen(RemoteRows):
         plate = jclass("android.widget.LinearLayout")(self.owner.context)
         plate.setOrientation(1)
         plate.setPadding(0, _dp(4), 0, _dp(4))
-        plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(self.look.card_radius)))
+        if card_plate is not None:
+            plate.setBackground(card_plate(self.owner, _dp(self.look.card_radius), self.look))
+        else:
+            plate.setBackground(self.owner.rounded(self.owner.color("surfaceContainer"), _dp(self.look.card_radius)))
         from android_utils import OnClickListener
         for query in queries:
             row, _, _ = self.item_row(plate, query, None, None, icons=("msg_recent", "msg_clock", "msg_search"))
@@ -429,6 +437,9 @@ class DownloadSearchScreen(RemoteRows):
         self.suggest.setVisibility(0)
 
     def paint_pill(self):
+        if field_plate is not None:
+            self.pill_view.setBackground(field_plate(self.owner, self.look, field_radius(self.look, 52)))
+            return
         back = field_roles(self.look)[0]
         self.pill_view.setBackground(self.owner.rounded(self.owner.color(back), field_radius(self.look, 52)))
 
@@ -582,7 +593,10 @@ class DownloadSearchScreen(RemoteRows):
         else:
             plate, words = chip_colors(owner, look, chosen)
             role = "text"
-        chip.setBackground(owner.rounded(plate, _dp(look.chip_radius)))
+        if chip_plate is not None and getattr(look, "glass", False):
+            chip.setBackground(chip_plate(owner, look, chosen, _dp(look.chip_radius))[0])
+        else:
+            chip.setBackground(owner.rounded(plate, _dp(look.chip_radius)))
         chip.setForeground(owner.selector(_dp(look.chip_radius)))  # a press shows on the chip, as on every other button
         key = str(option["id"] or "").lower()
         icon_name = next((name for word, name in FILTER_ICONS.items() if word in key), None)

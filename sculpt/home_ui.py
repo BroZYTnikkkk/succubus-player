@@ -11,7 +11,7 @@ from java import jarray, jclass, jint
 from .i18n import tr
 from .common import text_grow, _dp
 from .music import format_time, songs_label, sort_text
-from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, field_radius, field_roles
+from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, chip_plate, field_plate, field_radius, field_roles
 from .looks import current as look_now
 from .rows import EditorAction
 
@@ -94,7 +94,11 @@ class MixScreen(SongsScreen):
         if self.filter_pill is None:
             return
         ink = owner.color("text")
-        self.filter_pill.setBackground(owner.rounded(_alpha(ink, 34), _dp(10)))
+        if self.look.field_line:  # Succubus: one line under the words, as every search of the design
+            from .library_ui import field_plate
+            self.filter_pill.setBackground(field_plate(owner, self.look, 0))
+        else:
+            self.filter_pill.setBackground(owner.rounded(_alpha(ink, 34), _dp(10)))
         self.filter_field.setTextColor(ink)
         self.filter_field.setHintTextColor(_alpha(ink, 150))
         owner.tint(self.filter_clear, _alpha(ink, 190))
@@ -365,7 +369,7 @@ class HomeScreen(Screen):
 
     @staticmethod
     def field_place():
-        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(52))
+        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(44 if look_now().field_line else 52))
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
         return place
 
@@ -376,7 +380,7 @@ class HomeScreen(Screen):
         pill = jclass("android.widget.LinearLayout")(owner.context)
         pill.setOrientation(0)
         pill.setGravity(16)
-        pill.setPadding(_dp(16), 0, _dp(4), 0)
+        pill.setPadding(_dp(2 if self.look.field_line else 16), 0, _dp(4), 0)
         pill.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over it
         self.pill_view = pill
         words = field_roles(self.look)[1]
@@ -406,8 +410,7 @@ class HomeScreen(Screen):
 
     def paint_field(self):
         owner = self.owner
-        back = field_roles(self.look)[0]
-        self.pill_view.setBackground(owner.rounded(owner.color(back), field_radius(self.look, 52)))
+        self.pill_view.setBackground(field_plate(owner, self.look, field_radius(self.look, 52)))
         if self.look.field_fill == "inverse":
             words = owner.color("background")
             self.field.setTextColor(words)
@@ -701,8 +704,8 @@ class HomeScreen(Screen):
         return row
 
     def paint_chip(self):
-        plate, words = chip_colors(self.owner, self.look, False)
-        self.chip.setBackground(self.owner.rounded(plate, _dp(self.look.chip_radius)))
+        plate, words = chip_plate(self.owner, self.look, False, _dp(self.look.chip_radius))
+        self.chip.setBackground(plate)
         self.chip_name.setTextColor(words)
         self.owner.tint(self.chip_arrow, words)
 

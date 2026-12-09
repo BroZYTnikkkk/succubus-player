@@ -202,7 +202,7 @@ class TagScreen(RemoteRows):
         line, used = None, 0
         for key in PILL_KEYS:
             chosen = key in self.chosen
-            chip = self.pill(PILL_NAMES[key], chosen, lambda k=key: self.flip(k))
+            chip = self.pill(PILL_NAMES[key], chosen, lambda k=key: self.flip(k), chip=True)
             chip.setContentDescription("%s, %s" % (PILL_NAMES[key], tr("брать") if chosen else tr("не брать")))
             chip.measure(spec, spec)
             need = int(chip.getMeasuredWidth()) + _dp(8)

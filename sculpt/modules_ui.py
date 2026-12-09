@@ -333,7 +333,7 @@ class ModulesTab(ExtScreen):
         if self.look.divider:
             place.setMargins(0, _dp(0 if title else 12), 0, 0)
         else:
-            self.back(plate, "surfaceContainer", _dp(self.look.card_radius))
+            self.back(plate, "card", _dp(self.look.card_radius))
             plate.setPadding(0, _dp(4), 0, _dp(4))
             place.setMargins(_dp(12), _dp(4 if title else 12), _dp(12), 0)
         self.body.addView(plate, place)

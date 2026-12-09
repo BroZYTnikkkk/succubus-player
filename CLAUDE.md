@@ -154,6 +154,8 @@ python build.py                        # всегда перед установ�
 
 ## Ловушки Chaquopy и клиента (уже стоили времени)
 
+- `TextView.setSingleLine(True)` ставит свой способ показа текста и сбрасывает `setAllCaps(True)`: заглавные — после него.
+
 - `param.args[i]` = Python `int` упаковывается в `Long` и роняет приложение. Только `JInteger/JFloat/JBoolean`.
 - Поле и метод с одним именем: Python берёт метод. Поле читать через `Fields(...)` (`common.py`) или
   `Class.getField` (так с `Lyrics.synced`).
