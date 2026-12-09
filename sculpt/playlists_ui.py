@@ -10,9 +10,12 @@ from .i18n import tr
 from . import chat_songs
 from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
 from .ext_ui import ExtScreen
+from .home_ui import MixScreen
 from .library_ui import LibraryView, SongsScreen, format_time, songs_label
 
 NAME_MAX = 100
+CARD_EDGE = 16  # dp from the screen's sides to the playlist cards
+CARD_GAP = 10  # dp between two cards
 TELEGRAM_TITLE = tr("Песни из Telegram")
 
 
@@ -39,30 +42,95 @@ class PlaylistsRoot(ExtScreen):
         self.content = LinearLayout(owner.context)
         self.content.setOrientation(1)
         self.content.setPadding(0, 0, 0, _dp(16))
+        self.arts = []
         scroll.addView(self.content)
         page.addView(scroll, Params(-1, 0, 1.0))
         self.view = page
         self.start_body()
         self.refresh()
 
+    arts = []
+
     def create(self):
         store = self.owner.plugin.playlists
         ask_name(self.owner.player, tr("Новый плейлист"), "", lambda name: self.owner.open_playlist(store.create(name)["id"]), tr("Создать"))
 
     def refresh(self):
+        """Cards two in a row (BroNik 2026-12-09, option B4): the playlist's covers in a tilted grid on the right
+        half of a card in the cover's color, the name over it on the left (mix_art.py draws the picture)."""
         self.clear_body()
         store = self.owner.plugin.playlists
         if not store.items and not store.telegram:
             self.empty_state()
             return
+        cards = []
         if store.telegram:
-            self.item_row(self.body, TELEGRAM_TITLE, songs_label(len(store.telegram)), self.owner.open_telegram, icons=("msg_played",))
+            cards.append(lambda w, h: self.telegram_card(len(store.telegram), w, h))
         for item in store.items:
-            tracks = store.tracks(item["id"])
-            image = self.owner.cover_view(8, 40)
-            self.owner.bind_cover(image, tracks[0]["path"] if tracks else None, 40)
-            self.item_row(self.body, item["name"], songs_label(len(tracks)) if tracks else tr("Пока без песен"),
-                          lambda i=item["id"]: self.owner.open_playlist(i), image=image)
+            cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))
+        metrics = self.owner.context.getResources().getDisplayMetrics()
+        width = int((metrics.widthPixels / metrics.density - 2 * CARD_EDGE - CARD_GAP) / 2)
+        height = int(width * 0.68)  # well lower than square (BroNik)
+        Linear = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        for first in range(0, len(cards), 2):
+            row = Linear(self.owner.context)
+            row.setOrientation(0)
+            for index, make in enumerate(cards[first:first + 2]):
+                place = Params(_dp(width), _dp(height))
+                if index:
+                    place.setMarginStart(_dp(CARD_GAP))
+                row.addView(make(width, height), place)
+            place = Params(-1, -2)
+            place.setMargins(_dp(CARD_EDGE), _dp(4 if first else 8), _dp(CARD_EDGE), _dp(CARD_GAP - 4))
+            self.body.addView(row, place)
+
+    def card(self, item, tracks, width, height):
+        from .home_ui import length_label
+        from .mix_art import MixArt
+        owner = self.owner
+        square = jclass("android.widget.FrameLayout")(owner.context)
+        square.setClipToOutline(True)
+        seconds = sum(int(t.get("duration") or 0) for t in tracks)
+        about = (songs_label(len(tracks)) + ("\n" + length_label(seconds) if seconds else "")) if tracks else tr("Пока без песен")
+        art = MixArt(owner, square, width, self.look.tile_radius, shape=(width, height))
+        art.draw({"kind": "playlist", "key": item["id"], "title": item["name"], "tracks": tracks, "subtitle": about})
+        self.arts.append(art)
+        square.setContentDescription("%s. %s" % (item["name"], about.replace("\n", ", ")))
+        self.click(square, lambda i=item["id"]: owner.open_playlist(i))
+        return square
+
+    def telegram_card(self, count, width, height):
+        """Songs kept from chats have no files to take covers from: the card has the note instead."""
+        owner = self.owner
+        context = owner.context
+        Frame = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        card = Frame(context)
+        card.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(self.look.tile_radius)))
+        note = jclass("android.widget.ImageView")(context)
+        owner.set_icon(note, ("msg_played",))
+        note.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_CENTER)
+        owner.tint(note, jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 150))
+        note.setRotation(-14.0)
+        place = Params(_dp(int(width * 0.55)), _dp(int(width * 0.55)), 0x15)  # center_vertical | right
+        place.rightMargin = _dp(-8)
+        card.addView(note, place)
+        name = self.label(16, "text", True)
+        name.setText(TELEGRAM_TITLE)
+        name.setSingleLine(False)
+        name.setMaxLines(3)
+        place = Params(_dp(int(width * 0.58) - 12), -2)
+        place.leftMargin, place.topMargin = _dp(12), _dp(12)
+        card.addView(name, place)
+        about = self.label(11, "textSecondary")
+        about.setText(songs_label(count))
+        place = Params(-2, -2, 0x53)  # bottom | left
+        place.leftMargin, place.bottomMargin = _dp(12), _dp(10)
+        card.addView(about, place)
+        card.setContentDescription("%s. %s" % (TELEGRAM_TITLE, songs_label(count)))
+        self.click(card, self.owner.open_telegram)
+        return card
 
     def empty_state(self):
         Params = jclass("android.widget.LinearLayout$LayoutParams")
@@ -85,12 +153,30 @@ class PlaylistsRoot(ExtScreen):
         self.body.addView(button, place)
 
 
-class PlaylistScreen(SongsScreen):
+class PlaylistScreen(MixScreen):
+    """One playlist's songs under the same header as a mix (BroNik 2026-12-09): its covers across the top, the name,
+    shuffle, play and the loupe."""
+
     def __init__(self, owner, playlist_id):
         self.playlist_id = playlist_id
         self.store = owner.plugin.playlists
+        self.header_name = None
         super().__init__(owner, self.store.find(playlist_id)["name"], lambda: self.store.tracks(playlist_id),
-                         empty_text=tr("В этом плейлисте пока нет песен. Добавь их через «В плейлист» в меню песни."))
+                         empty_text=tr("В этом плейлисте пока нет песен. Добавь их через «В плейлист» в меню песни."),
+                         list_header=self.playlist_header)
+
+    def playlist_header(self, screen):
+        from .home_ui import mix_header
+        from .mixes import _authors_line
+        item = self.store.find(self.playlist_id)
+        tracks = self.store.tracks(self.playlist_id)
+        mix = {"kind": "playlist", "key": self.playlist_id, "title": item["name"], "tracks": tracks,
+               "subtitle": _authors_line(tracks) if tracks else tr("Пока без песен")}
+        return mix_header(screen, mix, self.play_all)
+
+    def play_all(self):
+        if self.tracks:
+            self.owner.play(list(self.tracks), 0, self.title_text)
 
     def build(self, trailing=None, empty_text=""):
         super().build(self.icon_button(("ic_ab_other",), tr("Действия с плейлистом"), self.actions), empty_text)
@@ -110,6 +196,8 @@ class PlaylistScreen(SongsScreen):
             self.store.rename(self.playlist_id, name)
             self.title_text = name
             self.title_view.setText(name)
+            if self.header_name is not None:
+                self.header_name.setText(name)
 
         ask_name(self.owner.player, tr("Переименовать плейлист"), item["name"], renamed)
 

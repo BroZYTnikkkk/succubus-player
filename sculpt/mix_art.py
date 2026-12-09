@@ -11,6 +11,8 @@
     loved   a heart made of three favourite covers
     fresh   "not heard yet": one cover, sealed, with a NEW mark
     other   three covers fanned like cards in a hand
+    playlist  a card of the Playlists tab (shape w x h): its covers in a tilted grid on the right half, three
+            rows of two in sight, melting into the cover's color under the name on the left (BroNik: option B4)
 
 The picture is drawn off the UI thread into one bitmap (covers, frames, grid, bands, washes) and kept for the
 day: a card is one ImageView and its few texts, not twenty cover views (opening the player on Home froze for a
@@ -35,7 +37,7 @@ BORDER = 3  # dp of the card's color around a framed cover
 _colors = {}  # jpeg path -> a pixel's color
 _lock = threading.Lock()
 _pictures = collections.OrderedDict()  # a mix's picture key -> (Bitmap, color or None), the latest few
-PICTURES_KEPT = 16
+PICTURES_KEPT = 32
 HEROES_KEPT = 2
 _queue = []  # pictures waiting for the drawing thread: (key, job)
 _queue_lock = threading.Lock()
@@ -130,8 +132,9 @@ class MixArt:
     Drawing a mix records what the picture is made of (self.ops) and adds the texts; a thread turns the record
     into one bitmap, which is kept, and the texts take their colors from the same cover."""
 
-    def __init__(self, owner, square, size, radius, hero=None):
+    def __init__(self, owner, square, size, radius, hero=None, shape=None):
         self.owner = owner
+        self.shape = shape  # (width, height) dp of a card that is not square (a playlist's)
         self.hero = hero  # (width, height) dp: the picture over a whole mix screen's top, with more covers in it
         self.bare = False  # no small texts (the hero's: the screen names the mix itself)
         self.context = owner.context
@@ -233,6 +236,15 @@ class MixArt:
         kind = mix.get("kind")
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
+        if kind == "playlist":  # its covers large and in even rows, as on its card (BroNik); the screen names it
+            cell = 104
+            step = cell + 6
+            columns = int(width * 1.3 / step) + 2
+            rows = int(height * 1.3 / step) + 2
+            self.ops.append((self.xform, "block", pick_covers(tracks, 30), columns, rows, cell, width / 2.0,
+                             height / 2.0))
+            self.fade(True, 120)
+            return
         if kind in ("genre", "year"):
             self.grid(pick_covers(tracks, 30), width, height, cell=72)
             self.fade(True, 120)
@@ -269,6 +281,19 @@ class MixArt:
         tracks = mix["tracks"]
         kind = mix.get("kind")
         size = self.size
+        if kind == "playlist":
+            width, height = self.shape
+            # big cells: three rows of two in sight (BroNik), from about the middle to past the right edge; one
+            # more column and two more rows are drawn so the turned grid still covers the corners
+            cell = int(height / 3.0) - 6
+            step = cell + 6
+            left = width * 0.44
+            self.ops.append((self.xform, "block", pick_covers(tracks, 15), 3, 5, cell,
+                             left + (3 * step - 6) / 2.0, height / 2.0))
+            self.ops.append((self.xform, "side", width * 0.34, width * 0.6))
+            self.text(mix["title"], 16, 12, y=12, width=int(width * 0.58) - 12, lines=3)
+            self.text(mix["subtitle"], 11, 12, bottom=10, width=int(width * 0.5), lines=2, bold=False, tone="soft")
+            return
         if kind in ("genre", "year"):
             self.grid(pick_covers(tracks, 12))  # the covers bare (BroNik: no color over them)
             big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
@@ -342,12 +367,12 @@ class MixArt:
         """The kept picture, or one drawn by the drawing thread; either way the texts get the cover's color."""
         mix = self.mix
         owner = self.owner
-        width, height = self.hero or (self.size, self.size)
+        width, height = self.hero or self.shape or (self.size, self.size)
         theme = (owner.color("surfaceContainer"), owner.color("text"), owner.color("textSecondary"),
                  owner.color("accent"))
         first = pick_covers(mix["tracks"], 1, by_artist=mix.get("kind") == "radio")
         key = (datetime.date.today().toordinal(), mix.get("kind"), mix.get("key"), mix["title"], len(mix["tracks"]),
-               tuple(t["path"] for t in mix["tracks"][:3]), width, height, theme[0], len(self.ops))
+               tuple(t["path"] for t in mix["tracks"][:3]), width, height, theme[0], len(self.ops), self.hero is not None)
         with _lock:
             kept = _pictures.get(key)
             if kept is not None:
@@ -439,7 +464,7 @@ def _work():
             continue
         with _lock:
             _pictures[key] = result
-            heroes = [k for k in _pictures if k[7] != k[6] or k[6] != 156]  # a hero is screen-wide: a few MB
+            heroes = [k for k in _pictures if k[-1]]  # a hero is screen-wide: a few MB
             for old in heroes[:-HEROES_KEPT]:
                 del _pictures[old]
             while len(_pictures) > PICTURES_KEPT:
@@ -580,6 +605,29 @@ def render(job):
                                      (row * step + cell / 2.0) * d)
                     tile(paths[(start + column) % count] if count else None, cell, corner, False)
                     canvas.restore()
+        elif kind == "block":
+            paths, columns, rows, cell, cx, cy = args
+            gap = 6
+            step = cell + gap
+            box_w, box_h = columns * step - gap, rows * step - gap  # even rows, no shift (BroNik)
+            canvas.translate(cx * d, cy * d)
+            canvas.rotate(-14.0)
+            canvas.translate(-box_w * d / 2.0, -box_h * d / 2.0)
+            count = len(paths)
+            for row in range(rows):
+                start = (row * columns + row // 2) % count if count else 0  # each row its own covers
+                for column in range(columns):
+                    canvas.save()
+                    canvas.translate((column * step + cell / 2.0) * d, (row * step + cell / 2.0) * d)
+                    tile(paths[(start + column) % count] if count else None, cell, 7 if cell < 60 else 12, False)
+                    canvas.restore()
+        elif kind == "side":
+            x0, x1 = args
+            fill.setShader(jclass("android.graphics.LinearGradient")(x0 * d, 0.0, x1 * d, 0.0, jint(base),
+                                                                    jint(_alpha(base, 0)),
+                                                                    jclass("android.graphics.Shader$TileMode").CLAMP))
+            canvas.drawRect(0.0, 0.0, x1 * d, area_h * d, fill)
+            fill.setShader(None)
         elif kind == "fade":
             top, tall = args
             span = tall * d
