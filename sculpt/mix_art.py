@@ -12,10 +12,14 @@
     fresh   "not heard yet": one cover, sealed, with a NEW mark
     other   three covers fanned like cards in a hand
 
-Built once when the shelf changes (once a day), never per frame. The card's color is a real pixel of the first
-cover (BroNik: colors only from the cover's own pixels), found off the UI thread and kept."""
+The picture is drawn off the UI thread into one bitmap (covers, frames, grid, bands, washes) and kept for the
+day: a card is one ImageView and its few texts, not twenty cover views (opening the player on Home froze for a
+third of a second with views, measured 2026-12-09). The texts stay real TextViews over it. The card's color is
+a real pixel of the first cover (BroNik: colors only from the cover's own pixels)."""
 
 import colorsys
+import collections
+import datetime
 import threading
 
 from android_utils import run_on_ui_thread
@@ -30,6 +34,12 @@ BORDER = 3  # dp of the card's color around a framed cover
 
 _colors = {}  # jpeg path -> a pixel's color
 _lock = threading.Lock()
+_pictures = collections.OrderedDict()  # a mix's picture key -> (Bitmap, color or None), the latest few
+PICTURES_KEPT = 16
+HEROES_KEPT = 2
+_queue = []  # pictures waiting for the drawing thread: (key, job)
+_queue_lock = threading.Lock()
+_worker = [None]
 
 
 def cover_color(jpg):
@@ -115,7 +125,10 @@ def pick_covers(tracks, most, by_artist=False):
 
 
 class MixArt:
-    """Draws one mix into a card's square (a FrameLayout of size x size dp)."""
+    """Draws one mix into a card's square (a FrameLayout of size x size dp), or into a mix screen's top (hero).
+
+    Drawing a mix records what the picture is made of (self.ops) and adds the texts; a thread turns the record
+    into one bitmap, which is kept, and the texts take their colors from the same cover."""
 
     def __init__(self, owner, square, size, radius, hero=None):
         self.owner = owner
@@ -126,41 +139,33 @@ class MixArt:
         self.size = size
         self.radius = radius
         self.mix = None
-        self.frames = []  # views drawn in the card's color: (view, radius)
-        self.texts = []  # (TextView, "light" or "soft")
-        self.overlay = None
-        self.covers = []
+        self.texts = []  # (TextView, tone)
+        self.ops = []
+        self.xform = None  # (center x, center y, scale) dp: the hero's card picture, made large
+        self.image = None
         self.faded = False
-        self.band = None
-        self.glass = None
-        self.fades = []
+        self.banded = False
         self.color = None
         self.listener = None  # told the cover's color once it is found (the mix screen's header)
 
-    # -- pieces
+    # -- pieces: recorded, drawn by render()
 
     def cover(self, path, side, x, y, rotation=0.0, round_=False, framed=True, radius=None):
-        Frame = jclass("android.widget.FrameLayout")
-        Params = jclass("android.widget.FrameLayout$LayoutParams")
-        corner = side / 2.0 if round_ else (8 if radius is None else radius)
-        image = self.owner.cover_view(corner, side)
-        self.owner.bind_cover(image, path, side)
-        self.covers.append(image)
-        if framed:
-            holder = Frame(self.context)
-            holder.setPadding(_dp(BORDER), _dp(BORDER), _dp(BORDER), _dp(BORDER))
-            holder.addView(image, Params(_dp(side), _dp(side)))
-            self.frames.append((holder, corner + BORDER))
-            view, outer = holder, side + 2 * BORDER
-            x, y = x - BORDER, y - BORDER
-        else:
-            view, outer = image, side
-        place = Params(_dp(outer), _dp(outer))
-        place.leftMargin = _dp(x)
-        place.topMargin = _dp(y)
-        view.setRotation(float(rotation))
-        self.square.addView(view, place)
-        return image
+        self.ops.append((self.xform, "cover", path, side, x, y, float(rotation), round_, framed, radius))
+
+    def grid(self, paths, width=None, height=None, cell=46):
+        """The covers in rows, turned a little and wider than the place, so it is cut at the edges. Each row is
+        pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
+        (BroNik: the top and bottom rows were one row twice). The card has 5 x 4; a hero as many as cover it."""
+        self.ops.append((self.xform, "grid", list(paths), width or self.size, height or self.size, cell,
+                         width is None and height is None and cell == 46))
+
+    def fade(self, top, height):
+        """A soft wash of the card's color under a text on bare covers: strongest at the card's edge."""
+        self.ops.append((self.xform, "fade", top, height))
+
+    def veil(self, alpha=158):
+        self.ops.append((self.xform, "veil", alpha))
 
     def text(self, value, sp, x, y=None, bottom=None, bold=True, tone="light", width=None, lines=1, right=None,
              shadow=False):
@@ -201,72 +206,24 @@ class MixArt:
             return None
         return self.text(value, 14, 10, bottom=9, width=self.size - 10 - room, lines=2)
 
-    def grid(self, paths, width=None, height=None, cell=46):
-        """The covers in rows, turned a little and wider than the place, so it is cut at the edges. Each row is
-        pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
-        (BroNik: the top and bottom rows were one row twice). The card has 5 x 4; a hero as many as cover it."""
-        Frame = jclass("android.widget.FrameLayout")
-        Params = jclass("android.widget.FrameLayout$LayoutParams")
-        width = width or self.size
-        height = height or self.size
-        gap = 6 if cell < 56 else 8
-        step = cell + gap
-        if width == self.size and height == self.size and cell == 46:
-            columns, rows = 5, 4
-        else:  # turned by 14 degrees, the box must still cover the corners
-            columns = int((width * 1.06 + height * 0.3) / step) + 2
-            rows = int((height * 1.06 + width * 0.3) / step) + 1
-        shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
-        room = -min(shifts)
-        box_w, box_h = columns * step - gap + room, rows * step - gap
-        box = Frame(self.context)
-        count = len(paths)
-        for row in range(rows):
-            start = (row * 7 + (row // 4) * 3) % count if count else 0
-            for column in range(columns):
-                image = self.owner.cover_view(8 if cell < 56 else 10, cell)
-                self.owner.bind_cover(image, paths[(start + column) % count] if count else None, cell)
-                self.covers.append(image)
-                place = Params(_dp(cell), _dp(cell))
-                place.leftMargin = _dp(column * step + shifts[row % 4] + room)
-                place.topMargin = _dp(row * step)
-                box.addView(image, place)
-        place = Params(_dp(box_w), _dp(box_h))
-        place.leftMargin = _dp((width - box_w) // 2)
-        place.topMargin = _dp((height - box_h) // 2)
-        box.setRotation(-14.0)
-        self.square.addView(box, place)
-
-    def fade(self, top, height):
-        """A soft wash of the card's color under a text on bare covers: strongest at the card's edge."""
-        view = jclass("android.view.View")(self.context)
-        place = jclass("android.widget.FrameLayout$LayoutParams")(-1, _dp(height))
-        place.gravity = 0x30 if top else 0x50  # top or bottom
-        self.square.addView(view, place)
-        self.fades.append((view, top))
-
-    def veil(self, alpha=158):
-        self.veil_alpha = alpha
-        self.overlay = jclass("android.view.View")(self.context)
-        self.square.addView(self.overlay, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
-
     # -- the kinds
 
     def draw(self, mix):
         self.square.removeAllViews()
         self.mix = mix
-        self.frames, self.texts, self.covers = [], [], []
-        self.overlay = None
-        self.band = None
-        self.glass = None
-        self.fades = []
+        self.texts, self.ops = [], []
+        self.xform = None
         self.faded = False
+        self.banded = False
+        self.image = jclass("android.widget.ImageView")(self.context)
+        self.image.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_XY)
+        self.square.addView(self.image, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
         if self.hero is not None:
             self.draw_hero(mix)
         else:
             self.compose(mix)
-        self.paint(self.owner.color("surfaceContainer"))
-        self.find_color()
+        self.paint(None)
+        self.request()
 
     def draw_hero(self, mix):
         """The card's picture made large for the top of the mix's screen, with more covers: the grids fill it,
@@ -288,22 +245,25 @@ class MixArt:
             return
         self.grid(pick_covers(tracks, 30), width, height, cell=64)
         self.veil(205)
-        inner = Frame(self.context)
+        # the card's own picture, large in the middle; its texts (a decade's number, NEW) in a frame made as large
         side = self.size
+        scale = float(height - 40) / side
+        inner = Frame(self.context)
         place = Params(_dp(side), _dp(side))
         place.leftMargin = _dp((width - side) // 2)
         place.topMargin = _dp((height - side) // 2)
-        scale = float(height - 40) / side
         inner.setScaleX(scale)
         inner.setScaleY(scale)
         self.square.addView(inner, place)
         outer, self.square = self.square, inner
+        self.xform = (width / 2.0, height / 2.0, scale)
         self.bare = True
         try:
             self.compose(mix)
         finally:
             self.square = outer
             self.bare = False
+            self.xform = None
 
     def compose(self, mix):
         tracks = mix["tracks"]
@@ -344,24 +304,17 @@ class MixArt:
             self.name(mix["title"], room=50)
         elif kind == "artist":
             # the author's cover over the whole card, the name on a slanted band of its color (BroNik: option 2,
-            # the picture instead of the grid)
+            # the picture instead of the grid); above the solid band, a see-through one of the same color
             paths = pick_covers(tracks, 1)
             self.cover(paths[0] if paths else None, size, 0, 0, framed=False, radius=0)
-            Params = jclass("android.widget.FrameLayout$LayoutParams")
-            # above the solid band, a see-through one of the same color and slant (BroNik)
-            for top, height in ((size - 58, 22), (size - 38, 70)):
-                band = jclass("android.view.View")(self.context)
-                place = Params(_dp(size + 40), _dp(height))
-                place.leftMargin, place.topMargin = _dp(-20), _dp(top)
-                band.setRotation(-8.0)
-                self.square.addView(band, place)
-                self.glass, self.band = (band, None) if self.glass is None else (self.glass, band)
+            self.ops.append((self.xform, "bands", size))
+            self.banded = True
             self.text(mix["title"], 15, 10, bottom=10, width=size - 60, lines=1, tone="band")
         elif kind == "deep":
             paths = pick_covers(tracks, 3)
+            self.faded = True
             for path, (x, y, turn) in zip(paths, ((14, 24, -8.0), (46, 14, 4.0), (78, 26, 12.0))):
                 self.cover(path, 58, x, y, rotation=turn)
-            self.faded = True
             self.name(mix["title"])
         elif kind == "loved":
             paths = pick_covers(tracks, 3)
@@ -373,11 +326,7 @@ class MixArt:
         elif kind == "fresh":
             paths = pick_covers(tracks, 1)
             self.cover(paths[0] if paths else None, 92, (size - 92) // 2, 12, framed=False, radius=10)
-            seal = jclass("android.view.View")(self.context)
-            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(92), _dp(92))
-            place.leftMargin, place.topMargin = _dp((size - 92) // 2), _dp(12)
-            self.square.addView(seal, place)
-            self.frames.append((seal, -10))  # an outline, not a fill: see paint
+            self.ops.append((self.xform, "seal", (size - 92) // 2, 12, 92, 10))
             badge = self.text("NEW", 10, 0, y=6, right=10, tone="badge")
             badge.setPadding(_dp(7), _dp(2), _dp(7), _dp(2))
             self.name(mix["title"])
@@ -387,77 +336,281 @@ class MixArt:
                 self.cover(path, side, x, y, rotation=turn)
             self.name(mix["title"])
 
-    # -- the color
+    # -- the picture
 
-    def find_color(self):
+    def request(self):
+        """The kept picture, or one drawn by the drawing thread; either way the texts get the cover's color."""
         mix = self.mix
-        paths = pick_covers(mix["tracks"], 1, by_artist=mix.get("kind") == "radio")
-        if not paths:
-            return
-        known, jpg = self.owner.data.covers.cached(paths[0])
-        if jpg is None:
-            if not known:  # not read yet: asked again once it is
-                run_on_ui_thread(lambda: self.mix is mix and self.find_color(), 1500)
-            return
-
-        def work():
-            try:
-                color = cover_color(jpg)
-            except Exception as e:
-                self.owner.plugin.report("mix color", e)
-                return
-            if color is not None:
-                run_on_ui_thread(lambda: self.mix is mix and self.paint(color, True))
-
-        threading.Thread(target=work, name="sculpt-mix-color", daemon=True).start()
-
-    def paint(self, color, from_cover=False):
-        """Everything in the card in shades of one color: dark under the light text."""
         owner = self.owner
+        width, height = self.hero or (self.size, self.size)
+        theme = (owner.color("surfaceContainer"), owner.color("text"), owner.color("textSecondary"),
+                 owner.color("accent"))
+        first = pick_covers(mix["tracks"], 1, by_artist=mix.get("kind") == "radio")
+        key = (datetime.date.today().toordinal(), mix.get("kind"), mix.get("key"), mix["title"], len(mix["tracks"]),
+               tuple(t["path"] for t in mix["tracks"][:3]), width, height, theme[0], len(self.ops))
+        with _lock:
+            kept = _pictures.get(key)
+            if kept is not None:
+                _pictures.move_to_end(key)
+        if kept is not None:
+            self.show(kept)
+            return
+        job = dict(ops=list(self.ops), width=width, height=height, theme=theme, faded=self.faded,
+                   hero=self.hero is not None,
+                   first=first[0] if first else None, covers=owner.data.covers,
+                   density=float(owner.context.getResources().getDisplayMetrics().density),
+                   done=lambda result: run_on_ui_thread(lambda: self.mix is mix and self.show(result)),
+                   report=lambda e: owner.plugin.report("mix picture", e))
+        _enqueue(key, job)
+
+    def show(self, result):
+        bitmap, color = result
+        if bitmap is not None:
+            self.image.setImageBitmap(bitmap)
+        self.paint(color)
+
+    def paint(self, color):
+        """The texts in shades of the cover's color (the theme's before it is known); the square's own
+        background is what shows while the picture is drawn."""
+        owner = self.owner
+        from_cover = color is not None
         if from_cover:
             self.color = color
             if self.listener is not None:
                 self.listener(color)
-        if self.faded:
-            color = _gray(color)
-        base = _blend(color, BLACK, 0.5) if from_cover else color
-        light = _blend(color, WHITE, 0.86) if from_cover else owner.color("text")
-        soft = _blend(color, WHITE, 0.62) if from_cover else owner.color("textSecondary")
-        accent = _blend(color, WHITE, 0.25) if from_cover else owner.color("accent")
+            shade = _gray(color) if self.faded else color
+        else:
+            shade = owner.color("surfaceContainer")
+        base, light, soft, accent = tones(shade, from_cover, owner)
         self.square.setBackground(owner.rounded(base, _dp(self.radius)))
-        for view, corner in self.frames:
-            if corner < 0:  # the sealed cover's outline
-                view.setBackground(jclass("android.graphics.drawable.GradientDrawable")())
-                outline = view.getBackground()
-                outline.setCornerRadius(float(_dp(-corner)))
-                outline.setStroke(_dp(2), _alpha(light, 150))
-            else:
-                view.setBackground(owner.rounded(base, _dp(corner)))
-        if self.overlay is not None:
-            self.overlay.setBackgroundColor(_alpha(base, getattr(self, "veil_alpha", 158)))
-        Gradient = jclass("android.graphics.drawable.GradientDrawable")
-        Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
-        for view, top in self.fades:
-            view.setBackground(Gradient(Orientation.TOP_BOTTOM if top else Orientation.BOTTOM_TOP,
-                                        jarray(jint)([_alpha(base, 120), _alpha(base, 0)])))
         band_ink = light
-        if self.band is not None:
-            band = color if from_cover else owner.color("surfaceContainer")
-            self.band.setBackgroundColor(band)
-            if self.glass is not None:
-                self.glass.setBackgroundColor(_alpha(band, 190))  # about 75% (BroNik)
-            dark = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(band)) > 0.45
-            band_ink = _blend(band, BLACK, 0.8) if dark else _blend(band, WHITE, 0.92)
+        if self.banded:
+            band = shade if from_cover else owner.color("surfaceContainer")
+            band_ink = _band_ink(band)
         for view, tone in self.texts:
             if tone == "badge":
                 view.setTextColor(base)
                 view.setBackground(owner.rounded(light, _dp(8)))
             else:
                 view.setTextColor({"light": light, "soft": soft, "accent": accent, "white": WHITE, "band": band_ink}.get(tone, light))
-        if self.faded:
-            matrix = jclass("android.graphics.ColorMatrix")()
-            matrix.setSaturation(0.45)  # faded, with a little color left (BroNik)
-            fade = jclass("android.graphics.ColorMatrixColorFilter")(matrix)
-            for image in self.covers:
-                image.getImageReceiver().setColorFilter(fade)
-                image.setAlpha(0.92)
+
+
+def tones(color, from_cover, owner=None, theme=None):
+    """(base, light, soft, accent): the card's background and its texts' colors from one color."""
+    if from_cover:
+        return (_blend(color, BLACK, 0.5), _blend(color, WHITE, 0.86), _blend(color, WHITE, 0.62),
+                _blend(color, WHITE, 0.25))
+    if theme is None:
+        theme = (owner.color("surfaceContainer"), owner.color("text"), owner.color("textSecondary"), owner.color("accent"))
+    return theme[0], theme[1], theme[2], theme[3]
+
+
+def _band_ink(band):
+    dark = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(band)) > 0.45
+    return _blend(band, BLACK, 0.8) if dark else _blend(band, WHITE, 0.92)
+
+
+# -- the drawing thread
+
+def _enqueue(key, job):
+    with _queue_lock:
+        for index, (waiting, _) in enumerate(_queue):
+            if waiting == key:  # asked again (the card was drawn anew): the newer view gets it
+                _queue[index] = (key, job)
+                break
+        else:
+            _queue.append((key, job))
+        if _worker[0] is None or not _worker[0].is_alive():
+            _worker[0] = threading.Thread(target=_work, name="sculpt-mix-art", daemon=True)
+            _worker[0].start()
+
+
+def _work():
+    while True:
+        with _queue_lock:
+            if not _queue:
+                _worker[0] = None
+                return
+            key, job = _queue.pop(0)
+        try:
+            result = render(job)
+        except Exception as e:
+            job["report"](e)
+            continue
+        with _lock:
+            _pictures[key] = result
+            heroes = [k for k in _pictures if k[7] != k[6] or k[6] != 156]  # a hero is screen-wide: a few MB
+            for old in heroes[:-HEROES_KEPT]:
+                del _pictures[old]
+            while len(_pictures) > PICTURES_KEPT:
+                _pictures.popitem(last=False)
+        job["done"](result)
+
+
+def _load(covers, path, px, cache):
+    """A cover's bitmap about px wide (read from the song now if it was not yet), None without a cover."""
+    if path is None:
+        return None
+    found = cache.get(path)
+    if found is not None and found[1] >= px:
+        return found[0]
+    known, jpg = covers.cached(path)
+    if not known:
+        covers.ensure(path)
+        known, jpg = covers.cached(path)
+    if jpg is None:
+        return None
+    Factory = jclass("android.graphics.BitmapFactory")
+    options = jclass("android.graphics.BitmapFactory$Options")()
+    options.inJustDecodeBounds = True
+    Factory.decodeFile(jpg, options)
+    sample = 1
+    while min(options.outWidth, options.outHeight) // (sample * 2) >= px:
+        sample *= 2
+    options = jclass("android.graphics.BitmapFactory$Options")()
+    options.inSampleSize = sample
+    bitmap = Factory.decodeFile(jpg, options)
+    if bitmap is None:
+        return None
+    cache[path] = (bitmap, min(bitmap.getWidth(), bitmap.getHeight()))
+    return bitmap
+
+
+def render(job):
+    """One mix's picture as a bitmap and the cover's color (None without one). On the drawing thread."""
+    density = job["density"]
+    covers = job["covers"]
+    theme = job["theme"]
+    color = None
+    if job["first"] is not None:
+        known, jpg = covers.cached(job["first"])
+        if not known:
+            covers.ensure(job["first"])
+            known, jpg = covers.cached(job["first"])
+        if jpg is not None:
+            color = cover_color(jpg)
+    shade = color
+    if shade is not None and job["faded"]:
+        shade = _gray(shade)
+    base, light, _, _ = tones(shade, shade is not None, theme=theme)
+    width, height = job["width"], job["height"]
+    Bitmap = jclass("android.graphics.Bitmap")
+    bitmap = Bitmap.createBitmap(max(1, int(width * density)), max(1, int(height * density)),
+                                 jclass("android.graphics.Bitmap$Config").ARGB_8888)
+    canvas = jclass("android.graphics.Canvas")(bitmap)
+    canvas.drawColor(jint(base))
+    Paint = jclass("android.graphics.Paint")
+    RectF = jclass("android.graphics.RectF")
+    Path = jclass("android.graphics.Path")
+    CW = jclass("android.graphics.Path$Direction").CW
+    picture = Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG)
+    if job["faded"]:
+        matrix = jclass("android.graphics.ColorMatrix")()
+        matrix.setSaturation(0.45)  # faded, with a little color left (BroNik)
+        picture.setColorFilter(jclass("android.graphics.ColorMatrixColorFilter")(matrix))
+        picture.setAlpha(235)
+    fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    cache = {}
+    d = density
+
+    def tile(path, side, corner, round_):
+        """A cover in a box centered at the canvas origin, clipped round or to rounded corners."""
+        half = side * d / 2.0
+        box = RectF(-half, -half, half, half)
+        clip = Path()
+        if round_:
+            clip.addCircle(0.0, 0.0, half, CW)
+        else:
+            clip.addRoundRect(box, corner * d, corner * d, CW)
+        canvas.save()
+        canvas.clipPath(clip)
+        bitmap_ = _load(covers, path, int(side * d), cache)
+        if bitmap_ is None:
+            canvas.drawColor(jint(theme[0]))
+        else:
+            canvas.drawBitmap(bitmap_, None, box, picture)
+        canvas.restore()
+
+    for op in job["ops"]:
+        xform, kind, args = op[0], op[1], op[2:]
+        canvas.save()
+        area_w, area_h = width, height
+        if xform is not None:  # the card's picture made large in a hero's middle
+            cx, cy, scale = xform
+            canvas.translate(cx * d, cy * d)
+            canvas.scale(scale, scale)
+            canvas.translate(-78.0 * d, -78.0 * d)
+            area_w = area_h = 156
+        if kind == "cover":
+            path, side, x, y, rotation, round_, framed, radius = args
+            corner = side / 2.0 if round_ else (8 if radius is None else radius)
+            canvas.translate((x + side / 2.0) * d, (y + side / 2.0) * d)
+            canvas.rotate(rotation)
+            if framed:
+                outer = (side / 2.0 + BORDER) * d
+                fill.setColor(jint(base))
+                rim = (corner + BORDER) * d
+                if round_:
+                    canvas.drawCircle(0.0, 0.0, outer, fill)
+                else:
+                    canvas.drawRoundRect(RectF(-outer, -outer, outer, outer), rim, rim, fill)
+            tile(path, side, corner, round_)
+        elif kind == "grid":
+            paths, gw, gh, cell, card = args
+            gap = 6 if cell < 56 else 8
+            step = cell + gap
+            if card:
+                columns, rows = 5, 4
+            else:  # turned by 14 degrees, the box must still cover the corners
+                columns = int((gw * 1.06 + gh * 0.3) / step) + 2
+                rows = int((gh * 1.06 + gw * 0.3) / step) + 1
+            shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
+            room = -min(shifts)
+            box_w, box_h = columns * step - gap + room, rows * step - gap
+            canvas.translate(gw * d / 2.0, gh * d / 2.0)
+            canvas.rotate(-14.0)
+            canvas.translate(-box_w * d / 2.0, -box_h * d / 2.0)
+            count = len(paths)
+            corner = 8 if cell < 56 else 10
+            for row in range(rows):
+                start = (row * 7 + (row // 4) * 3) % count if count else 0
+                for column in range(columns):
+                    canvas.save()
+                    canvas.translate((column * step + shifts[row % 4] + room + cell / 2.0) * d,
+                                     (row * step + cell / 2.0) * d)
+                    tile(paths[(start + column) % count] if count else None, cell, corner, False)
+                    canvas.restore()
+        elif kind == "fade":
+            top, tall = args
+            span = tall * d
+            y0 = 0.0 if top else area_h * d - span
+            first, last = (_alpha(base, 120), _alpha(base, 0)) if top else (_alpha(base, 0), _alpha(base, 120))
+            fill.setShader(jclass("android.graphics.LinearGradient")(0.0, y0, 0.0, y0 + span, jint(first), jint(last),
+                                                                    jclass("android.graphics.Shader$TileMode").CLAMP))
+            canvas.drawRect(0.0, y0, area_w * d, y0 + span, fill)
+            fill.setShader(None)
+        elif kind == "veil":
+            canvas.drawColor(jint(_alpha(base, args[0])))
+        elif kind == "bands":
+            size = args[0]
+            band = shade if shade is not None else theme[0]
+            for top, tall, alpha in ((size - 58, 22, 190), (size - 38, 70, 255)):  # see-through ~75% (BroNik)
+                canvas.save()
+                canvas.translate((size / 2.0) * d, (top + tall / 2.0) * d)
+                canvas.rotate(-8.0)
+                fill.setColor(jint(_alpha(band, alpha)))
+                half_w, half_h = (size + 40) / 2.0 * d, tall / 2.0 * d
+                canvas.drawRect(-half_w, -half_h, half_w, half_h, fill)
+                canvas.restore()
+        elif kind == "seal":
+            x, y, side, corner = args
+            stroke = Paint(Paint.ANTI_ALIAS_FLAG)
+            stroke.setStyle(Paint.Style.STROKE)
+            stroke.setStrokeWidth(2.0 * d)
+            stroke.setColor(jint(_alpha(light, 150)))
+            canvas.drawRoundRect(RectF((x + 1) * d, (y + 1) * d, (x + side - 1) * d, (y + side - 1) * d),
+                                 corner * d, corner * d, stroke)
+        canvas.restore()
+    for kept, _ in cache.values():
+        kept.recycle()
+    return bitmap, color
