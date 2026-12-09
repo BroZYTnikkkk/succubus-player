@@ -1,0 +1,350 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""The pictures on the Home tab's mix cards (BroNik 2026-12-09), one for each kind of mix (mixes.py):
+
+    genre   a tilted grid of the mix's covers, the genre's name large over it
+    year    the same, the year large
+    decade  the decade's number very large, one cover leaning in front of it
+    radio   "X and similar": three authors' covers in circles, overlapping
+    artist  one author: one large circle
+    deep    "not heard for long": three leaning covers, faded
+    loved   a heart made of three favourite covers
+    fresh   "not heard yet": one cover, sealed, with a NEW mark
+    other   three covers fanned like cards in a hand
+
+Built once when the shelf changes (once a day), never per frame. The card's color is a real pixel of the first
+cover (BroNik: colors only from the cover's own pixels), found off the UI thread and kept."""
+
+import colorsys
+import threading
+
+from android_utils import run_on_ui_thread
+from java import jarray, jclass, jint
+
+from .common import _dp
+from .i18n import tr
+
+BLACK = -16777216
+WHITE = -1
+BORDER = 3  # dp of the card's color around a framed cover
+
+_colors = {}  # jpeg path -> a pixel's color
+_lock = threading.Lock()
+
+
+def cover_color(jpg):
+    """A pixel of the cover that stands for its color: from the hue most of the picture has (weighed by how vivid
+    it is), the pixel closest to that hue's mean; the middle pixel by lightness for a gray cover. Off the UI thread."""
+    with _lock:
+        if jpg in _colors:
+            return _colors[jpg]
+    Factory = jclass("android.graphics.BitmapFactory")
+    options = jclass("android.graphics.BitmapFactory$Options")()
+    options.inSampleSize = 8
+    bitmap = Factory.decodeFile(jpg, options)
+    if bitmap is None:
+        return None
+    side = 16
+    small = jclass("android.graphics.Bitmap").createScaledBitmap(bitmap, side, side, True)
+    pixels = jarray(jint)(side * side)
+    small.getPixels(pixels, 0, side, 0, 0, side, side)
+    if small is not bitmap:
+        small.recycle()
+    bitmap.recycle()
+    bins = {}
+    plain = []
+    for color in pixels:
+        r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
+        h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+        plain.append((v, color))
+        if s < 0.18 or v < 0.16:
+            continue
+        entry = bins.setdefault(int(h * 12) % 12, [0.0, 0.0, 0.0, 0.0, []])
+        weight = s * v
+        entry[0] += weight
+        entry[1] += r * weight
+        entry[2] += g * weight
+        entry[3] += b * weight
+        entry[4].append(color)
+    if bins and max(e[0] for e in bins.values()) > side * side * 0.04:
+        best = max(bins.values(), key=lambda e: e[0])
+        mean = (best[1] / best[0], best[2] / best[0], best[3] / best[0])
+        found = min(best[4], key=lambda c: sum((((c >> s) & 255) - m) ** 2 for s, m in zip((16, 8, 0), mean)))
+    else:
+        plain.sort()
+        found = plain[len(plain) // 2][1]
+    found = int(found) | BLACK
+    if found > 0x7FFFFFFF:
+        found -= 0x100000000
+    with _lock:
+        _colors[jpg] = found
+    return found
+
+
+def _blend(a, b, amount):
+    return jclass("androidx.core.graphics.ColorUtils").blendARGB(a, b, float(amount))
+
+
+def _alpha(color, alpha):
+    return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(color, alpha)
+
+
+def _gray(color):
+    r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
+    y = int(0.3 * r + 0.59 * g + 0.11 * b)
+    return _blend(color, BLACK | (y << 16) | (y << 8) | y, 0.8)
+
+
+def pick_covers(tracks, most, by_artist=False):
+    """Paths of songs with different albums (or authors), in the mix's order."""
+    from .music import split_artists
+    paths, seen = [], set()
+    for track in tracks:
+        if by_artist:
+            names = split_artists(track.get("artist") or "")
+            key = (names[0] if names else "").casefold()
+        else:
+            key = (track.get("album") or track["path"]).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(track["path"])
+        if len(paths) == most:
+            break
+    return paths
+
+
+class MixArt:
+    """Draws one mix into a card's square (a FrameLayout of size x size dp)."""
+
+    def __init__(self, owner, square, size, radius):
+        self.owner = owner
+        self.context = owner.context
+        self.square = square
+        self.size = size
+        self.radius = radius
+        self.mix = None
+        self.frames = []  # views drawn in the card's color: (view, radius)
+        self.texts = []  # (TextView, "light" or "soft")
+        self.overlay = None
+        self.covers = []
+        self.faded = False
+        self.color = None
+
+    # -- pieces
+
+    def cover(self, path, side, x, y, rotation=0.0, round_=False, framed=True, radius=None):
+        Frame = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        corner = side / 2.0 if round_ else (8 if radius is None else radius)
+        image = self.owner.cover_view(corner, side)
+        self.owner.bind_cover(image, path, side)
+        self.covers.append(image)
+        if framed:
+            holder = Frame(self.context)
+            holder.setPadding(_dp(BORDER), _dp(BORDER), _dp(BORDER), _dp(BORDER))
+            holder.addView(image, Params(_dp(side), _dp(side)))
+            self.frames.append((holder, corner + BORDER))
+            view, outer = holder, side + 2 * BORDER
+            x, y = x - BORDER, y - BORDER
+        else:
+            view, outer = image, side
+        place = Params(_dp(outer), _dp(outer))
+        place.leftMargin = _dp(x)
+        place.topMargin = _dp(y)
+        view.setRotation(float(rotation))
+        self.square.addView(view, place)
+        return image
+
+    def text(self, value, sp, x, y=None, bottom=None, bold=True, tone="light", width=None, lines=1, right=None):
+        view = jclass("android.widget.TextView")(self.context)
+        view.setText(value)
+        view.setTextSize(2, float(sp))
+        view.setIncludeFontPadding(False)
+        view.setMaxLines(lines)
+        view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+        if lines > 1:
+            view.setLineSpacing(0.0, 0.92)
+        else:
+            view.setSingleLine(True)
+        if bold:
+            view.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        place = Params(_dp(width) if width else -2, -2)
+        if right is not None:
+            place.gravity = 0x35  # top | right
+            place.rightMargin = _dp(right)
+            place.topMargin = _dp(y or 0)
+        elif bottom is not None:
+            place.gravity = 0x53  # bottom | left
+            place.leftMargin = _dp(x)
+            place.bottomMargin = _dp(bottom)
+        else:
+            place.leftMargin = _dp(x)
+            place.topMargin = _dp(y or 0)
+        self.square.addView(view, place)
+        self.texts.append((view, tone))
+        return view
+
+    def name(self, value, room=56):
+        """The mix's name at the bottom, clear of the play button."""
+        return self.text(value, 14, 10, bottom=9, width=self.size - 10 - room, lines=2)
+
+    def grid(self, paths):
+        """Twelve covers in rows of four, turned a little: wider than the card, so it is cut at the edges."""
+        Frame = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
+        cell, gap, columns, rows = 46, 6, 4, 4
+        width, height = columns * cell + (columns - 1) * gap, rows * cell + (rows - 1) * gap
+        box = Frame(self.context)
+        for index in range(columns * rows):
+            image = self.owner.cover_view(8, cell)
+            self.owner.bind_cover(image, paths[index % len(paths)] if paths else None, cell)
+            self.covers.append(image)
+            place = Params(_dp(cell), _dp(cell))
+            place.leftMargin = _dp((index % columns) * (cell + gap))
+            place.topMargin = _dp((index // columns) * (cell + gap))
+            box.addView(image, place)
+        place = Params(_dp(width), _dp(height))
+        place.leftMargin = _dp((self.size - width) // 2)
+        place.topMargin = _dp((self.size - height) // 2)
+        box.setRotation(-14.0)
+        self.square.addView(box, place)
+
+    def veil(self):
+        self.overlay = jclass("android.view.View")(self.context)
+        self.square.addView(self.overlay, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+
+    # -- the kinds
+
+    def draw(self, mix):
+        self.square.removeAllViews()
+        self.mix = mix
+        self.frames, self.texts, self.covers = [], [], []
+        self.overlay = None
+        self.faded = False
+        tracks = mix["tracks"]
+        kind = mix.get("kind")
+        size = self.size
+        if kind in ("genre", "year"):
+            self.grid(pick_covers(tracks, 12))
+            self.veil()
+            big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
+            big = big.upper() if kind == "genre" else big
+            long_ = len(big) > 7
+            self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1)
+            if kind == "genre":  # the authors: one quiet line, the genre's name says the rest
+                self.text(mix["subtitle"], 11, 10, bottom=12, width=size - 10 - 52, bold=False, tone="soft")
+            else:
+                self.name(tr("Новое за год"))
+        elif kind == "decade":
+            key = mix.get("key") or ""
+            number = key[-2:] if key.isdigit() and int(key) < 2000 else key
+            if len(number) <= 2:
+                self.text(number, 92, 0, y=-10, right=-6, tone="accent")
+            else:
+                self.text(number, 44, 0, y=8, right=10, tone="accent")
+            paths = pick_covers(tracks, 1)
+            self.cover(paths[0] if paths else None, 56, 12, 58, rotation=-6.0)
+            self.name(mix["title"])
+        elif kind == "radio":
+            paths = pick_covers(tracks, 3, by_artist=True)
+            for path in pick_covers(tracks, 3):  # fewer authors than circles: other albums fill them
+                if len(paths) < 3 and path not in paths:
+                    paths.append(path)
+            for path, (x, y) in zip(paths, ((14, 18), (48, 30), (82, 14))):
+                self.cover(path, 58, x, y, round_=True)
+            self.name(mix["title"], room=50)
+        elif kind == "artist":
+            paths = pick_covers(tracks, 1)
+            self.cover(paths[0] if paths else None, 92, (size - 92) // 2, 10, round_=True, framed=False)
+            self.name(mix["title"])
+        elif kind == "deep":
+            paths = pick_covers(tracks, 3)
+            for path, (x, y, turn) in zip(paths, ((14, 24, -8.0), (46, 14, 4.0), (78, 26, 12.0))):
+                self.cover(path, 58, x, y, rotation=turn)
+            self.faded = True
+            self.name(mix["title"])
+        elif kind == "loved":
+            paths = pick_covers(tracks, 3)
+            paths += [paths[0] if paths else None] * (3 - len(paths))
+            self.cover(paths[0], 54, 51, 40, rotation=45.0, framed=False, radius=6)
+            self.cover(paths[1], 42, 33, 22, round_=True, framed=False)
+            self.cover(paths[2], 42, 69, 22, round_=True, framed=False)
+            self.name(mix["title"])
+        elif kind == "fresh":
+            paths = pick_covers(tracks, 1)
+            self.cover(paths[0] if paths else None, 92, (size - 92) // 2, 12, framed=False, radius=10)
+            seal = jclass("android.view.View")(self.context)
+            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(92), _dp(92))
+            place.leftMargin, place.topMargin = _dp((size - 92) // 2), _dp(12)
+            self.square.addView(seal, place)
+            self.frames.append((seal, -10))  # an outline, not a fill: see paint
+            badge = self.text("NEW", 10, 0, y=6, right=10, tone="badge")
+            badge.setPadding(_dp(7), _dp(2), _dp(7), _dp(2))
+            self.name(mix["title"])
+        else:
+            paths = pick_covers(tracks, 3)
+            for path, (x, y, turn, side) in zip(paths, ((20, 34, -20.0, 50), (82, 34, 20.0, 50), (44, 16, 0.0, 62))):
+                self.cover(path, side, x, y, rotation=turn)
+            self.name(mix["title"])
+        self.paint(self.owner.color("surfaceContainer"))
+        self.find_color()
+
+    # -- the color
+
+    def find_color(self):
+        mix = self.mix
+        paths = pick_covers(mix["tracks"], 1, by_artist=mix.get("kind") == "radio")
+        if not paths:
+            return
+        known, jpg = self.owner.data.covers.cached(paths[0])
+        if jpg is None:
+            if not known:  # not read yet: asked again once it is
+                run_on_ui_thread(lambda: self.mix is mix and self.find_color(), 1500)
+            return
+
+        def work():
+            try:
+                color = cover_color(jpg)
+            except Exception as e:
+                self.owner.plugin.report("mix color", e)
+                return
+            if color is not None:
+                run_on_ui_thread(lambda: self.mix is mix and self.paint(color, True))
+
+        threading.Thread(target=work, name="sculpt-mix-color", daemon=True).start()
+
+    def paint(self, color, from_cover=False):
+        """Everything in the card in shades of one color: dark under the light text."""
+        owner = self.owner
+        if self.faded:
+            color = _gray(color)
+        base = _blend(color, BLACK, 0.5) if from_cover else color
+        light = _blend(color, WHITE, 0.86) if from_cover else owner.color("text")
+        soft = _blend(color, WHITE, 0.62) if from_cover else owner.color("textSecondary")
+        accent = _blend(color, WHITE, 0.25) if from_cover else owner.color("accent")
+        self.square.setBackground(owner.rounded(base, _dp(self.radius)))
+        for view, corner in self.frames:
+            if corner < 0:  # the sealed cover's outline
+                view.setBackground(jclass("android.graphics.drawable.GradientDrawable")())
+                outline = view.getBackground()
+                outline.setCornerRadius(float(_dp(-corner)))
+                outline.setStroke(_dp(2), _alpha(light, 150))
+            else:
+                view.setBackground(owner.rounded(base, _dp(corner)))
+        if self.overlay is not None:
+            self.overlay.setBackgroundColor(_alpha(base, 158))
+        for view, tone in self.texts:
+            if tone == "badge":
+                view.setTextColor(base)
+                view.setBackground(owner.rounded(light, _dp(8)))
+            else:
+                view.setTextColor({"light": light, "soft": soft, "accent": accent}.get(tone, light))
+        if self.faded:
+            matrix = jclass("android.graphics.ColorMatrix")()
+            matrix.setSaturation(0.15)
+            fade = jclass("android.graphics.ColorMatrixColorFilter")(matrix)
+            for image in self.covers:
+                image.getImageReceiver().setColorFilter(fade)
+                image.setAlpha(0.85)

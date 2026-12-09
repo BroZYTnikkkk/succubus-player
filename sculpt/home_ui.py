@@ -276,75 +276,44 @@ class HomeScreen(Screen):
             self.mixes_scroller.scrollTo(0, 0)
 
     def mix_card(self, index):
-        """Four covers of the mix in a square with round corners (one when it has fewer albums), a round play button
-        on them, the name and a line under it. The views stay; a new day gives them new mixes."""
+        """A square with the mix's own picture (mix_art.py: its name is in it) and a round play button on it. The
+        views stay; a new day draws new mixes into them."""
+        from .mix_art import MixArt
         owner = self.owner
         context = owner.context
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         Frame = jclass("android.widget.FrameLayout")
         FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
         size = MIX_TILE
-        half = size // 2
         radius = self.look.tile_radius
-        card = jclass("android.widget.LinearLayout")(context)
-        card.setOrientation(1)
+        card = Frame(context)
         square = Frame(context)
-        square.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(radius)))
         square.setClipToOutline(True)
-        images = []
-        for corner in range(4):
-            image = owner.cover_view(0, half)
-            place = FrameParams(_dp(half), _dp(half))
-            place.leftMargin = _dp(half) * (corner % 2)
-            place.topMargin = _dp(half) * (corner // 2)
-            square.addView(image, place)
-            images.append(image)
-        big = owner.cover_view(0, size)
-        square.addView(big, FrameParams(_dp(size), _dp(size)))
+        card.addView(square, FrameParams(_dp(size), _dp(size)))
         play = jclass("android.widget.ImageView")(context)
         owner.set_icon(play, ("msg_play", "player_play"))
         play.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-        play.setBackground(owner.rounded(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(-16777216, 150), _dp(20)))
+        play.setBackground(owner.rounded(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(-16777216, 120), _dp(18)))
         owner.tint(play, -1)
         play.setContentDescription(tr("Играть микс"))
-        place = FrameParams(_dp(40), _dp(40))
+        place = FrameParams(_dp(36), _dp(36))
         place.gravity = 85  # bottom | end
         place.setMargins(0, 0, _dp(8), _dp(8))
-        square.addView(play, place)
-        card.addView(square, owner.params(size, size))
-        name = self.label(14, "text", True)
-        top = Params(_dp(size), -2)
-        top.topMargin = _dp(6)
-        card.addView(name, top)
-        second = self.label(12, "textSecondary")
-        card.addView(second, Params(_dp(size), -2))
-        held = {"view": card, "images": images, "big": big, "name": name, "second": second, "mix": None}
+        card.addView(play, place)
+        held = {"view": card, "art": MixArt(owner, square, size, radius), "mix": None}
         self.click(card, lambda: self.open_mix(held["mix"]))
         self.click(play, lambda: self.play_mix(held["mix"]))
-        place = Params(-2, -2)
+        place = Params(_dp(size), _dp(size))
         place.setMarginEnd(_dp(12))
         self.mixes_row.addView(card, place)
         return held
 
     def bind_mix(self, card, mix):
         card["mix"] = mix
-        card["name"].setText(mix["title"])
-        card["second"].setText(mix["subtitle"])
-        # covers of four different albums, where the mix has them
-        paths, albums = [], set()
-        for track in mix["tracks"]:
-            album = (track.get("album") or track["path"]).casefold()
-            if album not in albums:
-                albums.add(album)
-                paths.append(track["path"])
-                if len(paths) == 4:
-                    break
-        four = len(paths) == 4
-        for image, path in zip(card["images"], paths if four else [None] * 4):
-            image.setVisibility(0 if four else 8)
-            self.owner.bind_cover(image, path, MIX_TILE // 2)
-        card["big"].setVisibility(8 if four else 0)
-        self.owner.bind_cover(card["big"], None if four else paths[0], MIX_TILE)
+        try:
+            card["art"].draw(mix)
+        except Exception as e:
+            self.owner.plugin.report("mix card", e)
         card["view"].setContentDescription("%s. %s" % (mix["title"], mix["subtitle"]))
         card["view"].setVisibility(0)
 
