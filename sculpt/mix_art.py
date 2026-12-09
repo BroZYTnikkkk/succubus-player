@@ -133,6 +133,7 @@ class MixArt:
         self.glass = None
         self.fades = []
         self.color = None
+        self.listener = None  # told the cover's color once it is found (the mix screen's header)
 
     # -- pieces
 
@@ -203,7 +204,7 @@ class MixArt:
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
         cell, gap, columns, rows = 46, 6, 5, 4
-        shifts = (0, -27, -11, -36)  # dp each row is moved left
+        shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
         starts = (0, 7, 3, 10)  # where in the list each row begins
         step = cell + gap
         room = -min(shifts)
@@ -356,6 +357,10 @@ class MixArt:
     def paint(self, color, from_cover=False):
         """Everything in the card in shades of one color: dark under the light text."""
         owner = self.owner
+        if from_cover:
+            self.color = color
+            if self.listener is not None:
+                self.listener(color)
         if self.faded:
             color = _gray(color)
         base = _blend(color, BLACK, 0.5) if from_cover else color

@@ -6,17 +6,25 @@ services), the songs added and heard lately under it."""
 import re
 
 from android_utils import OnClickListener
-from java import jclass
+from java import jarray, jclass, jint
 
 from .i18n import tr
 from .common import text_grow, _dp
-from .music import format_time, sort_text
+from .music import format_time, songs_label, sort_text
 from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, field_radius, field_roles
 from .looks import current as look_now
 from .rows import EditorAction
 
 FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
 MIX_TILE = 156  # a mix card's side in dp: a little larger than the song tiles, it stands for many songs
+
+
+def length_label(seconds):
+    """How long a list plays: "1 ч 20 мин", "45 мин"."""
+    minutes = max(1, (seconds + 30) // 60)
+    if minutes < 60:
+        return tr("%d мин") % minutes
+    return tr("%d ч %d мин") % (minutes // 60, minutes % 60)
 
 
 def library_matches(tracks, query):
@@ -321,7 +329,83 @@ class HomeScreen(Screen):
         if mix is None:
             return
         tracks = list(mix["tracks"])
-        self.owner.push(SongsScreen(self.owner, mix["title"], lambda: tracks, None, None))
+        self.owner.push(SongsScreen(self.owner, mix["title"], lambda: tracks, None, None,
+                                    list_header=lambda screen: self.mix_header(screen, mix)))
+
+    def mix_header(self, screen, mix):
+        """Over the mix's songs: its picture large, the name, who is in it, how long it plays and a round play
+        button, on a wash of the cover's color that fades into the screen (BroNik 2026-12-09)."""
+        from .mix_art import MixArt, _alpha, _blend, BLACK, WHITE
+        owner = self.owner
+        context = owner.context
+        Linear = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        Frame = jclass("android.widget.FrameLayout")
+        tracks = mix["tracks"]
+        block = Linear(context)
+        block.setOrientation(1)
+        block.setGravity(1)  # center_horizontal
+        block.setPadding(_dp(20), _dp(12), _dp(20), _dp(14))
+        block.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, -2))
+
+        size = MIX_TILE
+        square = Frame(context)
+        square.setClipToOutline(True)
+        square.setElevation(float(_dp(6)))
+        art = MixArt(owner, square, size, self.look.tile_radius)
+        block.addView(square, Params(_dp(size), _dp(size)))
+
+        name = screen.heavy_label(26, "text", self.look.preview_heavy)
+        name.setText(mix["title"])
+        name.setGravity(1)
+        name.setMaxLines(2)
+        place = Params(-1, -2)
+        place.topMargin = _dp(16)
+        block.addView(name, place)
+        who = screen.label(14, "textSecondary")
+        who.setText(mix["subtitle"])
+        who.setGravity(1)
+        who.setMaxLines(2)
+        place = Params(-1, -2)
+        place.topMargin = _dp(4)
+        block.addView(who, place)
+
+        row = Linear(context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        seconds = sum(int(t.get("duration") or 0) for t in tracks)
+        stats = screen.label(13, "textSecondary")
+        stats.setText(songs_label(len(tracks)) + ("  ·  " + length_label(seconds) if seconds else ""))
+        row.addView(stats, Params(0, -2, 1.0))
+        play = jclass("android.widget.ImageView")(context)
+        owner.set_icon(play, ("msg_play", "player_play"))
+        play.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        play.setContentDescription(tr("Играть микс"))
+        play.setElevation(float(_dp(3)))
+        self.click(play, lambda: self.play_mix(mix))
+        row.addView(play, owner.params(52, 52))
+        place = Params(-1, -2)
+        place.topMargin = _dp(14)
+        block.addView(row, place)
+
+        def paint(color=None):
+            if color is None:
+                wash, button, ink = owner.color("surfaceContainer"), owner.color("accent"), owner.color("onAccent")
+            else:
+                wash = _blend(color, BLACK, 0.35)
+                button = _blend(color, WHITE, 0.2)
+                light = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(button)) > 0.45
+                ink = _blend(button, BLACK, 0.85) if light else WHITE
+            Gradient = jclass("android.graphics.drawable.GradientDrawable")
+            block.setBackground(Gradient(jclass("android.graphics.drawable.GradientDrawable$Orientation").TOP_BOTTOM,
+                                         jarray(jint)([_alpha(wash, 150), _alpha(wash, 0)])))
+            play.setBackground(owner.rounded(button, _dp(26)))
+            owner.tint(play, ink)
+
+        paint()
+        art.listener = lambda color: paint(color)
+        art.draw(mix)
+        return block
 
     def play_mix(self, mix):
         if mix is not None and mix["tracks"]:
