@@ -2,12 +2,12 @@
 
 """The pictures on the Home tab's mix cards (BroNik 2026-12-09), one for each kind of mix (mixes.py):
 
-    genre   a tilted grid of the mix's covers, the genre's name large over it
+    genre   a tilted grid of the mix's bare covers, the genre's name large over it
     year    the same, the year large
-    decade  the decade's number very large, one cover leaning in front of it
+    decade  the decade's number very large, one big cover leaning in front of it
     radio   "X and similar": three authors' covers in circles, overlapping
-    artist  one author: one large circle
-    deep    "not heard for long": three leaning covers, faded
+    artist  one author: the author's cover over the card, the name on a slanted band of its color
+    deep    "not heard for long": three leaning covers, faded, a little color left
     loved   a heart made of three favourite covers
     fresh   "not heard yet": one cover, sealed, with a NEW mark
     other   three covers fanned like cards in a hand
@@ -92,7 +92,7 @@ def _alpha(color, alpha):
 def _gray(color):
     r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
     y = int(0.3 * r + 0.59 * g + 0.11 * b)
-    return _blend(color, BLACK | (y << 16) | (y << 8) | y, 0.8)
+    return _blend(color, BLACK | (y << 16) | (y << 8) | y, 0.5)
 
 
 def pick_covers(tracks, most, by_artist=False):
@@ -129,6 +129,7 @@ class MixArt:
         self.overlay = None
         self.covers = []
         self.faded = False
+        self.band = None
         self.color = None
 
     # -- pieces
@@ -156,8 +157,11 @@ class MixArt:
         self.square.addView(view, place)
         return image
 
-    def text(self, value, sp, x, y=None, bottom=None, bold=True, tone="light", width=None, lines=1, right=None):
+    def text(self, value, sp, x, y=None, bottom=None, bold=True, tone="light", width=None, lines=1, right=None,
+             shadow=False):
         view = jclass("android.widget.TextView")(self.context)
+        if shadow:  # over bare covers: a soft shade keeps it readable
+            view.setShadowLayer(float(_dp(6)), 0.0, float(_dp(1)), 0xB0000000 - 0x100000000)
         view.setText(value)
         view.setTextSize(2, float(sp))
         view.setIncludeFontPadding(False)
@@ -222,31 +226,32 @@ class MixArt:
         self.mix = mix
         self.frames, self.texts, self.covers = [], [], []
         self.overlay = None
+        self.band = None
         self.faded = False
         tracks = mix["tracks"]
         kind = mix.get("kind")
         size = self.size
         if kind in ("genre", "year"):
-            self.grid(pick_covers(tracks, 12))
-            self.veil()
+            self.grid(pick_covers(tracks, 12))  # the covers bare (BroNik: no color over them)
             big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
             big = big.upper() if kind == "genre" else big
             long_ = len(big) > 7
-            self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1)
+            self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1, tone="white",
+                      shadow=True)
             if kind == "genre":  # the authors: one quiet line, the genre's name says the rest
-                self.text(mix["subtitle"], 11, 10, bottom=12, width=size - 10 - 52, bold=False, tone="soft")
+                self.text(mix["subtitle"], 11, 10, bottom=12, width=size - 10 - 52, bold=False, tone="white",
+                          shadow=True)
             else:
-                self.name(tr("Новое за год"))
+                self.text(tr("Новое за год"), 14, 10, bottom=9, width=size - 66, tone="white", shadow=True)
         elif kind == "decade":
             key = mix.get("key") or ""
             number = key[-2:] if key.isdigit() and int(key) < 2000 else key
             if len(number) <= 2:
                 self.text(number, 92, 0, y=-10, right=-6, tone="accent")
             else:
-                self.text(number, 44, 0, y=8, right=10, tone="accent")
+                self.text(number, 44, 0, y=2, right=10, tone="accent")
             paths = pick_covers(tracks, 1)
-            self.cover(paths[0] if paths else None, 56, 12, 58, rotation=-6.0)
-            self.name(mix["title"])
+            self.cover(paths[0] if paths else None, 104, 10, 52 if len(number) > 2 else 40, rotation=-6.0)  # the number says the decade
         elif kind == "radio":
             paths = pick_covers(tracks, 3, by_artist=True)
             for path in pick_covers(tracks, 3):  # fewer authors than circles: other albums fill them
@@ -256,9 +261,17 @@ class MixArt:
                 self.cover(path, 58, x, y, round_=True)
             self.name(mix["title"], room=50)
         elif kind == "artist":
+            # the author's cover over the whole card, the name on a slanted band of its color (BroNik: option 2,
+            # the picture instead of the grid)
             paths = pick_covers(tracks, 1)
-            self.cover(paths[0] if paths else None, 92, (size - 92) // 2, 10, round_=True, framed=False)
-            self.name(mix["title"])
+            self.cover(paths[0] if paths else None, size, 0, 0, framed=False, radius=0)
+            band = jclass("android.view.View")(self.context)
+            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(size + 40), _dp(70))
+            place.leftMargin, place.topMargin = _dp(-20), _dp(size - 48)
+            band.setRotation(-8.0)
+            self.square.addView(band, place)
+            self.band = band
+            self.text(mix["title"], 15, 10, bottom=10, width=size - 60, lines=1, tone="band")
         elif kind == "deep":
             paths = pick_covers(tracks, 3)
             for path, (x, y, turn) in zip(paths, ((14, 24, -8.0), (46, 14, 4.0), (78, 26, 12.0))):
@@ -335,16 +348,22 @@ class MixArt:
                 view.setBackground(owner.rounded(base, _dp(corner)))
         if self.overlay is not None:
             self.overlay.setBackgroundColor(_alpha(base, 158))
+        band_ink = light
+        if self.band is not None:
+            band = color if from_cover else owner.color("surfaceContainer")
+            self.band.setBackgroundColor(band)
+            dark = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(band)) > 0.45
+            band_ink = _blend(band, BLACK, 0.8) if dark else _blend(band, WHITE, 0.92)
         for view, tone in self.texts:
             if tone == "badge":
                 view.setTextColor(base)
                 view.setBackground(owner.rounded(light, _dp(8)))
             else:
-                view.setTextColor({"light": light, "soft": soft, "accent": accent}.get(tone, light))
+                view.setTextColor({"light": light, "soft": soft, "accent": accent, "white": WHITE, "band": band_ink}.get(tone, light))
         if self.faded:
             matrix = jclass("android.graphics.ColorMatrix")()
-            matrix.setSaturation(0.15)
+            matrix.setSaturation(0.45)  # faded, with a little color left (BroNik)
             fade = jclass("android.graphics.ColorMatrixColorFilter")(matrix)
             for image in self.covers:
                 image.getImageReceiver().setColorFilter(fade)
-                image.setAlpha(0.85)
+                image.setAlpha(0.92)
