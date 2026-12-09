@@ -457,8 +457,89 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /**
+     * Three bars by the playing song, beside its menu button: they bounce while the music plays and stand still on a
+     * pause. The pause is read from MediaController on each frame; paused, it is looked at again three times a second.
+     */
+    private static final class PlayingBars extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float bar;
+        private final float gap;
+        private final float[] phases = {0f, 2.1f, 4.2f};
+        private final float[] speeds = {7.3f, 9.1f, 6.2f};
+        private final float[] still = {0.45f, 0.8f, 0.6f};
+        private float[] last = {0.45f, 0.8f, 0.6f};
+        private boolean running;
+        private final Runnable recheck = this::invalidate;
+
+        PlayingBars(Context context, float density) {
+            super(context);
+            bar = 3f * density;
+            gap = 2.5f * density;
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(bar);
+        }
+
+        void setColor(int color) {
+            if (paint.getColor() != color) {
+                paint.setColor(color);
+                invalidate();
+            }
+        }
+
+        private static boolean paused() {
+            try {
+                org.telegram.messenger.MediaController controller = org.telegram.messenger.MediaController.getInstance();
+                return controller.getPlayingMessageObject() == null || controller.isMessagePaused();
+            } catch (Throwable e) {
+                return true;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            removeCallbacks(recheck);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (getVisibility() != VISIBLE) {
+                return;
+            }
+            boolean paused = paused();
+            if (!paused) {
+                double t = android.os.SystemClock.uptimeMillis() / 1000.0;
+                float[] now = new float[3];
+                for (int i = 0; i < 3; i++) {
+                    now[i] = 0.25f + 0.75f * (float) Math.abs(Math.sin(t * speeds[i] * 0.5 + phases[i]));
+                }
+                last = now;
+            } else if (running) {
+                last = still;
+            }
+            running = !paused;
+            float total = 3 * bar + 2 * gap;
+            float left = (getWidth() - total) / 2f + bar / 2f;
+            float height = Math.min(getHeight(), bar * 6f);
+            float bottom = (getHeight() + height) / 2f - bar / 2f;
+            float room = height - bar;
+            for (int i = 0; i < 3; i++) {
+                float x = left + i * (bar + gap);
+                canvas.drawLine(x, bottom, x, bottom - room * last[i], paint);
+            }
+            removeCallbacks(recheck);
+            if (paused) {
+                postDelayed(recheck, 330);
+            } else {
+                postInvalidateOnAnimation();
+            }
+        }
+    }
+
     private class Holder extends RecyclerView.ViewHolder {
         final ImageView handle;
+        final PlayingBars bars;
         final CoverView cover;
         final TextView title;
         final TextView artist;
@@ -520,6 +601,12 @@ public class QueueList extends RecyclerView {
             FrameLayout.LayoutParams timeParams = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
             middle.addView(time, timeParams);
             row.addView(middle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            bars = new PlayingBars(context, context.getResources().getDisplayMetrics().density);
+            bars.setVisibility(View.GONE);
+            LinearLayout.LayoutParams barsParams = new LinearLayout.LayoutParams(dp(18), dp(48));
+            barsParams.leftMargin = dp(6);
+            row.addView(bars, barsParams);
 
             menu = new ImageView(context);
             menu.setScaleType(ImageView.ScaleType.CENTER);
@@ -611,6 +698,8 @@ public class QueueList extends RecyclerView {
             handle.setAlpha(dragEnabled ? 1f : 0.3f);
             menu.setImageResource(menuIcon);
             menu.setColorFilter(tint);
+            bars.setVisibility(playing ? View.VISIBLE : View.GONE);
+            bars.setColor(accentColor);
             itemView.setSelected(playing);
             Object message = position < messages.length ? messages[position] : null;
             if (covers[position] == null && message instanceof MessageObject) {
