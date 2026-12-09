@@ -130,6 +130,8 @@ class MixArt:
         self.covers = []
         self.faded = False
         self.band = None
+        self.glass = None
+        self.fades = []
         self.color = None
 
     # -- pieces
@@ -195,25 +197,41 @@ class MixArt:
         return self.text(value, 14, 10, bottom=9, width=self.size - 10 - room, lines=2)
 
     def grid(self, paths):
-        """Twelve covers in rows of four, turned a little: wider than the card, so it is cut at the edges."""
+        """The covers in four rows, turned a little and wider than the card, so it is cut at the edges. Each row is
+        pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
+        (BroNik: the top and bottom rows were one row twice)."""
         Frame = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
-        cell, gap, columns, rows = 46, 6, 4, 4
-        width, height = columns * cell + (columns - 1) * gap, rows * cell + (rows - 1) * gap
+        cell, gap, columns, rows = 46, 6, 5, 4
+        shifts = (0, -27, -11, -36)  # dp each row is moved left
+        starts = (0, 7, 3, 10)  # where in the list each row begins
+        step = cell + gap
+        room = -min(shifts)
+        width, height = columns * step - gap + room, rows * step - gap
         box = Frame(self.context)
-        for index in range(columns * rows):
-            image = self.owner.cover_view(8, cell)
-            self.owner.bind_cover(image, paths[index % len(paths)] if paths else None, cell)
-            self.covers.append(image)
-            place = Params(_dp(cell), _dp(cell))
-            place.leftMargin = _dp((index % columns) * (cell + gap))
-            place.topMargin = _dp((index // columns) * (cell + gap))
-            box.addView(image, place)
+        for row in range(rows):
+            for column in range(columns):
+                image = self.owner.cover_view(8, cell)
+                path = paths[(starts[row] + column) % len(paths)] if paths else None
+                self.owner.bind_cover(image, path, cell)
+                self.covers.append(image)
+                place = Params(_dp(cell), _dp(cell))
+                place.leftMargin = _dp(column * step + shifts[row] + room)
+                place.topMargin = _dp(row * step)
+                box.addView(image, place)
         place = Params(_dp(width), _dp(height))
         place.leftMargin = _dp((self.size - width) // 2)
         place.topMargin = _dp((self.size - height) // 2)
         box.setRotation(-14.0)
         self.square.addView(box, place)
+
+    def fade(self, top, height):
+        """A soft wash of the card's color under a text on bare covers: strongest at the card's edge."""
+        view = jclass("android.view.View")(self.context)
+        place = jclass("android.widget.FrameLayout$LayoutParams")(-1, _dp(height))
+        place.gravity = 0x30 if top else 0x50  # top or bottom
+        self.square.addView(view, place)
+        self.fades.append((view, top))
 
     def veil(self):
         self.overlay = jclass("android.view.View")(self.context)
@@ -227,6 +245,8 @@ class MixArt:
         self.frames, self.texts, self.covers = [], [], []
         self.overlay = None
         self.band = None
+        self.glass = None
+        self.fades = []
         self.faded = False
         tracks = mix["tracks"]
         kind = mix.get("kind")
@@ -236,6 +256,8 @@ class MixArt:
             big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
             big = big.upper() if kind == "genre" else big
             long_ = len(big) > 7
+            self.fade(True, 80 if long_ else 60)  # just a little color under the texts (BroNik)
+            self.fade(False, 44)
             self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1, tone="white",
                       shadow=True)
             if kind == "genre":  # the authors: one quiet line, the genre's name says the rest
@@ -246,12 +268,12 @@ class MixArt:
         elif kind == "decade":
             key = mix.get("key") or ""
             number = key[-2:] if key.isdigit() and int(key) < 2000 else key
-            if len(number) <= 2:
-                self.text(number, 92, 0, y=-10, right=-6, tone="accent")
-            else:
-                self.text(number, 44, 0, y=2, right=10, tone="accent")
             paths = pick_covers(tracks, 1)
-            self.cover(paths[0] if paths else None, 104, 10, 52 if len(number) > 2 else 40, rotation=-6.0)  # the number says the decade
+            self.cover(paths[0] if paths else None, 104, 10, 30, rotation=-6.0)  # the number says the decade
+            if len(number) <= 2:  # over the cover, so it stays whole
+                self.text(number, 92, 0, y=-10, right=-6, tone="accent", shadow=True)
+            else:
+                self.text(number, 44, 0, y=2, right=10, tone="accent", shadow=True)
         elif kind == "radio":
             paths = pick_covers(tracks, 3, by_artist=True)
             for path in pick_covers(tracks, 3):  # fewer authors than circles: other albums fill them
@@ -265,12 +287,15 @@ class MixArt:
             # the picture instead of the grid)
             paths = pick_covers(tracks, 1)
             self.cover(paths[0] if paths else None, size, 0, 0, framed=False, radius=0)
-            band = jclass("android.view.View")(self.context)
-            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(size + 40), _dp(70))
-            place.leftMargin, place.topMargin = _dp(-20), _dp(size - 48)
-            band.setRotation(-8.0)
-            self.square.addView(band, place)
-            self.band = band
+            Params = jclass("android.widget.FrameLayout$LayoutParams")
+            # above the solid band, a see-through one of the same color and slant (BroNik)
+            for top, height in ((size - 58, 22), (size - 38, 70)):
+                band = jclass("android.view.View")(self.context)
+                place = Params(_dp(size + 40), _dp(height))
+                place.leftMargin, place.topMargin = _dp(-20), _dp(top)
+                band.setRotation(-8.0)
+                self.square.addView(band, place)
+                self.glass, self.band = (band, None) if self.glass is None else (self.glass, band)
             self.text(mix["title"], 15, 10, bottom=10, width=size - 60, lines=1, tone="band")
         elif kind == "deep":
             paths = pick_covers(tracks, 3)
@@ -348,10 +373,17 @@ class MixArt:
                 view.setBackground(owner.rounded(base, _dp(corner)))
         if self.overlay is not None:
             self.overlay.setBackgroundColor(_alpha(base, 158))
+        Gradient = jclass("android.graphics.drawable.GradientDrawable")
+        Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
+        for view, top in self.fades:
+            view.setBackground(Gradient(Orientation.TOP_BOTTOM if top else Orientation.BOTTOM_TOP,
+                                        jarray(jint)([_alpha(base, 120), _alpha(base, 0)])))
         band_ink = light
         if self.band is not None:
             band = color if from_cover else owner.color("surfaceContainer")
             self.band.setBackgroundColor(band)
+            if self.glass is not None:
+                self.glass.setBackgroundColor(_alpha(band, 190))  # about 75% (BroNik)
             dark = float(jclass("androidx.core.graphics.ColorUtils").calculateLuminance(band)) > 0.45
             band_ink = _blend(band, BLACK, 0.8) if dark else _blend(band, WHITE, 0.92)
         for view, tone in self.texts:
