@@ -371,6 +371,9 @@ class DrawHook(_Hook):
                 if blur_mode == 2:
                     blur = 1.0  # "Размытие видео Canvas: везде": the video behind the player stays blurred
                 video = player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
+                if video and blur < 1.0 and self.plugin.canvas_grain:
+                    # under the blur passes: where they draw, the grain is covered with the sharp video
+                    player.grain_canvas(canvas, player.canvas_amount())
                 if blur > 0.0 and video:
                     player.blur_canvas(canvas, blur)
                 if blur_mode == 1 and video and blur < 1.0:

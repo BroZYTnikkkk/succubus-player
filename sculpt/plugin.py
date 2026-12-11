@@ -45,6 +45,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.landscape_at = 0.0
         self.canvas_delegate_hooked = False
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
+        self.canvas_grain = True  # grain over the sharp Canvas video (setting canvas_grain)
         self.canvas_pause = True  # the Canvas video stands still while the song is paused (setting canvas_pause)
         self._canvas_video = None  # (background hash, playing) last given to CanvasFx.play
         self._canvas_play = None  # CanvasFx.play, found when first needed
@@ -949,6 +950,7 @@ class SculptPlayerPlugin(BasePlugin):
 
     def read_canvas_place(self):
         self.canvas_in_cover = int(self.get_setting("canvas_place", 0)) == 1
+        self.canvas_grain = bool(self.get_setting("canvas_grain", True))
         # the full-screen video stays blurred behind the cover, not only under the tabs (DrawHook)
         # 0: blurred only under the tabs, 1: only where the cover is (behind the see-through cover), 2: everywhere;
         # the switch of 0.54.0 ("canvas_blur_always") meant 2

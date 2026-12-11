@@ -2,7 +2,9 @@
 package sculpt;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -147,6 +149,66 @@ public final class CanvasFx {
             broken = true;  // another build of the app: the tab simply shows the sharp video
             return null;
         }
+    }
+
+    // -- grain over the sharp video (setting canvas_grain): a Canvas video is often 720p or less and looks soft
+    // stretched over the screen; fine noise hides that. More of it the more the video is stretched, grains of about
+    // half a dp whatever the screen, a new pattern with every new frame of the video: it moves at the video's rate
+    // and stands still with a paused video.
+
+    private static final int GRAIN_TILE = 128;
+    private static Bitmap grainTile;
+    private static BitmapShader grainShader;
+    private static final Paint grainPaint = new Paint();
+    private static final Matrix grainMatrix = new Matrix();
+    private static final java.util.Random grainRandom = new java.util.Random();
+    private static long grainFrame = Long.MIN_VALUE;
+    private static float grainX;
+    private static float grainY;
+
+    /**
+     * background: the player's CanvasBackground; rect: where the video is drawn; amount: 0..1, how far the video has
+     * come in; density: the screen's pixels per dp. Returns false when there was no frame.
+     */
+    public static boolean grain(Object background, Canvas canvas, RectF rect, float amount, float density) {
+        if (amount <= 0.01f || rect.isEmpty() || background == null) {
+            return false;
+        }
+        Bitmap frame = frame(background);
+        if (frame == null || frame.isRecycled() || frame.getWidth() <= 0 || frame.getHeight() <= 0) {
+            return false;
+        }
+        if (grainTile == null) {
+            int[] pixels = new int[GRAIN_TILE * GRAIN_TILE];
+            java.util.Random random = new java.util.Random(7);
+            for (int i = 0; i < pixels.length; i++) {
+                // light and dark grains, see-through by how far they are from nothing: they show on a dark video
+                // too (OVERLAY over mid grey left the dark Canvas videos nearly untouched)
+                double n = random.nextGaussian();
+                int a = Math.min(255, (int) Math.round(Math.abs(n) * 90));
+                pixels[i] = (a << 24) | (n > 0 ? 0xFFFFFF : 0);
+            }
+            grainTile = Bitmap.createBitmap(pixels, GRAIN_TILE, GRAIN_TILE, Bitmap.Config.ARGB_8888);
+            grainShader = new BitmapShader(grainTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+            grainPaint.setShader(grainShader);
+        }
+        long key = ((long) System.identityHashCode(frame) << 32) ^ frame.getGenerationId();
+        if (key != grainFrame) {
+            grainFrame = key;
+            grainX = grainRandom.nextInt(GRAIN_TILE);
+            grainY = grainRandom.nextInt(GRAIN_TILE);
+        }
+        // how many screen pixels one pixel of the video covers
+        float stretch = Math.max(rect.width() / frame.getWidth(), rect.height() / frame.getHeight());
+        float strength = Math.max(0.07f, Math.min(0.22f, 0.07f + (stretch - 1f) * 0.06f));
+        float cell = Math.max(1f, density * 0.5f);
+        grainMatrix.setScale(cell, cell);
+        grainMatrix.postTranslate(rect.left + grainX * cell, rect.top + grainY * cell);
+        grainShader.setLocalMatrix(grainMatrix);
+        float alpha = strength * Math.min(1f, amount);
+        grainPaint.setAlpha(Math.round(255 * alpha));
+        canvas.drawRect(rect, grainPaint);
+        return true;
     }
 
     // -- the video inside the big cover instead of behind the whole player (setting canvas_place)
@@ -319,6 +381,10 @@ public final class CanvasFx {
         }
         small = null;
         smallCanvas = null;
+        grainTile = null;
+        grainShader = null;
+        grainPaint.setShader(null);
+        grainFrame = Long.MIN_VALUE;
         broken = false;
         slotsField = null;
         receiverField = null;

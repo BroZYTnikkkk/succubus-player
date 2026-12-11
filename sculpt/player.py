@@ -71,6 +71,7 @@ class Player:
         self.gestures = None
         self.immersive = None
         self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
+        self._canvas_grain = None  # CanvasFx.grain, False when missing or broken
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
@@ -625,6 +626,26 @@ class Player:
         except Exception as e:
             self._canvas_blur = None
             self.plugin.report("blur_canvas", e)
+
+    def grain_canvas(self, canvas, amount):
+        """Grain over the sharp Spotify Canvas video (CanvasFx.grain), more of it the softer the video."""
+        method = self._canvas_grain
+        if method is False:
+            return
+        if method is None:
+            method = self._canvas_grain = sculpt_method("sculpt.CanvasFx", "grain") or False
+            if method is False:
+                return
+        try:
+            f = self.plugin.sheet_fields
+            background = f.get(self.sheet, f.pick(CANVAS_FIELDS))
+            mode = min(1.0, max(0.0, f.float(self.sheet, "modeProgress")))
+            rect = self.plugin.layout_fields.get(self.layout, "backgroundRect")
+            method.invoke(None, background, canvas, rect, JFloat(float(amount * (1.0 - mode))),
+                          JFloat(float(_dp(1000)) / 1000.0))
+        except Exception as e:
+            self._canvas_grain = False
+            self.plugin.report("grain_canvas", e)
 
     def cover_square(self):
         """The big cover's square in the player's terms, (left, top, right, bottom, radius), or None when a blur

@@ -672,7 +672,7 @@ class CanvasScreen(LookScreen):
     """Canvas: the short video instead of the cover, where it goes, its blur, and the services it comes from."""
 
     TITLE = "Видео Canvas"
-    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "vis_over_canvas")
+    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas")
 
     def show(self):
         from .kit import slider_row, release_sliders
@@ -691,6 +691,9 @@ class CanvasScreen(LookScreen):
                                 "«Везде»: размыт весь экран за плеером."))
         self.toggle("canvas_pause", tr("Пауза видео"),
                     tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
+        self.toggle("canvas_grain", tr("Зерно на видео"),
+                    tr("Лёгкий шум поверх видео, чтобы растянутое видео не выглядело мылом. Чем ниже его качество, тем зерна больше."),
+                    True)
         slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
         self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))

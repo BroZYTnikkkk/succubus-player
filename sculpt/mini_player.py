@@ -358,7 +358,9 @@ class MiniPlayer:
                 # the cover's colors were drawn at 235 of 255 and shouted over the card: softer now
                 fill, alpha = 1.0, (150 if classic else 180)
             else:
-                fill, alpha = VIZ_BACK_FILL[self.viz_height()], (56 if classic else 64)
+                # behind the cover and the words: softened only a little (BroNik 2026-12-11: at 64 they read as if
+                # behind the card itself)
+                fill, alpha = VIZ_BACK_FILL[self.viz_height()], (125 if classic else 160)
             params = jarray(jfloat)([float(v) for layer in VIS_LAYERS for v in layer])
             attach.invoke(None, self.viz_top if mode == VIZ_TOP else self.viz_back)
             style.invoke(None, JInteger(count), JFloat(float(fill)), jarray(jint)([int(c) for c in parts]),
