@@ -66,6 +66,7 @@ class SongMenu:
         menu.add(self.icon("msg_forward", "msg_share"), tr("Отправить в чат…"), later(self.send_to_chat))
         self.similar_item(menu, later)
         self.save_item(menu, later)
+        self.hide_item(menu, later)
         menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
         self.player.show_menu(menu)
 
@@ -283,6 +284,32 @@ class SongMenu:
         extensions = getattr(self.plugin, "extensions", None)
         if self.row.path and getattr(extensions, "is_listened", None) is not None and extensions.is_listened(self.row.path):
             menu.add(self.icon("msg_download"), tr("Сохранить в медиатеку"), later(self.save_listened))
+
+    def hide_item(self, menu, later):
+        """Hide a local library song from library lists without touching the queue, playlists or file (P-19)."""
+        path = self.row.path
+        if not path:
+            return
+        extensions = getattr(self.plugin, "extensions", None)
+        if getattr(extensions, "is_listened", None) is not None and extensions.is_listened(path):
+            return
+        hidden = self.plugin.music.is_hidden(path)
+        if not hidden and path not in self.plugin.music.by_path:
+            return  # a song from a chat, not from the library: nothing to hide it from
+        icon = self.icon("msg_archive", "msg_retry") if hidden else self.icon("msg_archive_hide", "msg_archive", "msg_block")
+        menu.add(icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"), later(self.toggle_hidden))
+
+    def toggle_hidden(self):
+        path = self.row.path
+        if not path:
+            return
+        music = self.plugin.music
+        if music.is_hidden(path):
+            music.unhide([path])
+            self.screen.say(tr("Песня возвращена в медиатеку."), "saved_messages")
+        else:
+            music.hide([{"path": path, "title": self.row.title or "", "artist": self.row.artist or ""}])
+            self.screen.say(tr("Песня скрыта. Вернуть можно в Настройках."), "info")
 
     def save_listened(self):
         extensions = self.plugin.extensions
@@ -508,6 +535,7 @@ class PlayerSongMenu(SongMenu):
         self.sleep_items(menu, later)
         if on_phone:
             menu.addGap()
+            self.hide_item(menu, later)
             menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
         # exteraGram's own menu, with whatever other plugins put there: people will look for its settings
         menu.addGap()

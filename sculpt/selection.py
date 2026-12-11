@@ -614,6 +614,14 @@ class Options:
         # DESIGN: icon and row placement for "Отправить в чат…" in selection options
         self.row(("msg_forward", "msg_share"), tr("Отправить в чат…"), self.send_to_chat, arrow=True)
         self.row(("msg_clear_recent", "msg_delete"), tr("Очистить историю воспроизведения"), self.clear_history, arrow=True)
+        # DESIGN: icon, placement and wording of the hide action in the selection Options sheet
+        all_hidden = all(self.data.is_hidden(t["path"]) for t in tracks)
+        if all_hidden:
+            self.row(("msg_archive", "msg_retry"), tr("Показать в медиатеке"), lambda: self.set_hidden(False))
+        else:
+            self.row(("msg_archive_hide", "msg_archive", "msg_block"),
+                     tr("Скрыть песни") if len(tracks) > 1 else tr("Скрыть песню"),
+                     lambda: self.set_hidden(True))
         self.row(("msg_delete",), tr("Удалить навсегда"), self.delete, danger=True, arrow=True)
         self.gap()
         self.check(tr("Закрыть режим выбора после выбора опции"), CLOSE_AFTER, True)
@@ -886,6 +894,18 @@ class Options:
         count = songs_label(len(self.tracks))
         self.say(tr("Добавлено в любимые: %s.") % count if liked else tr("Убрано из любимых: %s.") % count,
                  "saved_messages" if liked else "ic_delete")
+
+    def set_hidden(self, hidden):
+        if hidden:
+            count = self.data.hide(self.tracks)
+            if count:
+                self.say(tr("Скрыто: %s. Вернуть можно в Настройках.") % songs_label(count), "info")
+            else:
+                self.say(tr("Эти песни уже скрыты."), "info")
+        else:
+            count = self.data.unhide([t["path"] for t in self.tracks])
+            if count:
+                self.say(tr("Возвращено в медиатеку: %s.") % songs_label(count), "saved_messages")
 
     def edit_tags(self):
         owner = self.owner()

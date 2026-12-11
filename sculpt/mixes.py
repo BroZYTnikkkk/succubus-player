@@ -87,7 +87,7 @@ class Mixes:
 
     def get(self):
         music = self.music
-        key = (_day(), id(music.tracks), len(music.tracks))
+        key = (_day(), music.revision)
         if key != self.made_for:
             started = time.time()
             self.shelf = make_shelf(music)
@@ -218,7 +218,7 @@ def make_shelf(music, day=None):
         kinds["fresh"] = [_mix("fresh", "", tr("Ещё не слушал"), _pick(rng("fresh"), fresh, {}),
                                tr("Новое на телефоне"))]
 
-    loved = [music.by_path[p] for p in music.favorites if p in music.by_path]
+    loved = music.favorite_tracks()
     if len(loved) >= MIN_SONGS:
         kinds["loved"] = [_mix("loved", "", tr("Любимое вперемешку"), _pick(rng("loved"), loved, plays))]
 

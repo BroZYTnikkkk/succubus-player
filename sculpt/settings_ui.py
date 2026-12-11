@@ -115,7 +115,9 @@ class SettingsRoot(Screen):
         parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings),
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
                  (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
-                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound))
+                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
+                 # DESIGN: decide whether "Медиатека" belongs in the "Части плеера" grid/list or its own section, and its icon
+                 (("su_all_songs", "msg_folders", "msg_music"), tr("Медиатека"), owner.open_library_settings))
         for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 2)):
             self.section_title(column, heading)
             if self.look.settings_tiles:
@@ -1046,6 +1048,33 @@ class DockScreen(LookScreen):
         self.store(list(DEFAULT_ORDER))
 
 
+class LibrarySettingsScreen(LookScreen):
+    """Settings of the media library: hidden songs (P-19)."""
+
+    LINK = "library"
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Медиатека"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.page()
+        self.start_body()
+        self.show()
+
+    def refresh(self):
+        self.show()
+
+    def show(self):
+        self.clear_body()
+        count = self.plugin.music.hidden_count()
+        # DESIGN: decide what other library settings belong on this screen and how the hidden count is shown
+        row, _, _ = self.item_row(self.body, tr("Скрытые песни (%d)") % count,
+                                  tr("Песни, скрытые из списков медиатеки. Файлы остаются на телефоне."),
+                                  action=self.owner.open_hidden_songs,
+                                  icons=("msg_archive_hide", "msg_archive", "msg_block"))
+        self.linked(row, "hidden")
+
+
 class SettingsView(MornyeView):
     """The settings tab: Mornye's own screens (downloads, extensions, about) under one root with the player's."""
 
@@ -1079,6 +1108,13 @@ class SettingsView(MornyeView):
     def open_dock(self):
         self.push(DockScreen(self))
 
+    def open_library_settings(self):
+        self.push(LibrarySettingsScreen(self))
+
+    def open_hidden_songs(self):
+        from .hidden_ui import HiddenSongsScreen
+        self.push(HiddenSongsScreen(self))
+
     def open_versions(self):
         from .versions_ui import VersionsScreen
         self.push(VersionsScreen(self))
@@ -1105,6 +1141,7 @@ class SettingsView(MornyeView):
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
+                  "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "about": self.open_about_player, "updates": self.open_updates}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))

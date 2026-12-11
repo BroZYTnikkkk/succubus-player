@@ -1818,7 +1818,7 @@ class RootScreen(Screen):
 
     def refresh(self):
         data = self.owner.data
-        has_songs = bool(data.tracks)
+        has_songs = bool(data.all_tracks)
         if not has_songs and not data.has_permission():
             self.message.setText(tr("Разреши доступ к музыке на телефоне, чтобы песни появились в медиатеке."))
             self.button.setVisibility(0)
@@ -2340,6 +2340,11 @@ class LibraryView:
             menu.add(self.resource("msg_search"), tr("Похожие"),
                      later(lambda: self.menu_action(menu, self.similar, track["title"], track["artist"], track.get("album") or "",
                                                     track.get("duration") or 0)))
+        # DESIGN: icon, placement and wording of the hide item in the library song menu
+        hidden = self.data.is_hidden(path)
+        icon = self.resource("msg_archive" if hidden else "msg_archive_hide") or self.resource("msg_archive") or self.resource("msg_block")
+        menu.add(icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"),
+                 later(lambda: self.menu_action(menu, self.toggle_hidden, track)))
         self.player.show_menu(menu)
 
     def similar(self, title, artist, album="", duration=0):
@@ -2401,6 +2406,15 @@ class LibraryView:
         self.plugin.bulletin(self.player.sheet, "saved_messages" if added else "ic_delete", tr("Добавлено в любимые") if added else tr("Убрано из любимых"))
         self.data_changed()
         self.player.update_like()
+
+    def toggle_hidden(self, track):
+        path = track["path"]
+        if self.data.is_hidden(path):
+            self.data.unhide([path])
+            self.plugin.bulletin(self.player.sheet, "saved_messages", tr("Песня возвращена в медиатеку."))
+        else:
+            self.data.hide([track])
+            self.plugin.bulletin(self.player.sheet, "info", tr("Песня скрыта. Вернуть можно в Настройках."))
 
     # -- navigation ----------------------------------------------------------
 
@@ -2605,14 +2619,15 @@ class LibraryView:
         self.push(GroupsScreen(self, kind, title))
 
     def open_group(self, kind, item):
+        visible = lambda: [t for t in item["tracks"] if not self.data.is_hidden(t["path"])]
         if kind == "artists":
             albums = self.data.artist_albums(item["tracks"])
-            self.push(SongsScreen(self, item["name"], lambda: item["tracks"], "artist", "title",
+            self.push(SongsScreen(self, item["name"], visible, "artist", "title",
                                   list_header=lambda screen: self.albums_header(screen, albums)))
         elif kind == "albums":
-            self.push(SongsScreen(self, item["name"], lambda: item["tracks"], "album", "track"))
+            self.push(SongsScreen(self, item["name"], visible, "album", "track"))
         else:
-            self.push(SongsScreen(self, item["name"], lambda: item["tracks"], "genre", "title"))
+            self.push(SongsScreen(self, item["name"], visible, "genre", "title"))
 
     def albums_header(self, screen, albums):
         """The author's albums above the songs, when there is more than one to choose from."""

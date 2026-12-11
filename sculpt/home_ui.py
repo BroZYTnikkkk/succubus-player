@@ -468,6 +468,8 @@ class HomeScreen(Screen):
                 text = tr("Разреши доступ к музыке на телефоне, чтобы песни появились в медиатеке.")
             elif data.scanning or not data.loaded:
                 text = tr("Ищу музыку на телефоне.")
+            elif data.all_tracks:
+                text = tr("Все песни скрыты. Вернуть их можно в Настройках.")
             else:
                 text = tr("На телефоне пока нет песен. Добавь музыку, и она появится здесь.")
             self.message.setText(text)
@@ -553,7 +555,8 @@ class HomeScreen(Screen):
         if mix is None:
             return
         tracks = list(mix["tracks"])
-        self.owner.push(MixScreen(self.owner, mix["title"], lambda: tracks, None, None,
+        self.owner.push(MixScreen(self.owner, mix["title"],
+                                  lambda: [t for t in tracks if not self.owner.data.is_hidden(t["path"])], None, None,
                                   list_header=lambda screen: self.mix_header(screen, mix)))
 
     def mix_header(self, screen, mix):

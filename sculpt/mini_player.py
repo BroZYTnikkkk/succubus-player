@@ -481,6 +481,7 @@ class MiniPlayer:
         if shown:
             root.setVisibility(0)
             root.bringToFront()
+            self.rest_slider()
             self.update(force=True)
             try:
                 self.fields = self.input_fields()
@@ -496,7 +497,9 @@ class MiniPlayer:
         else:
             from .library_ui import Run
             end = Run(lambda: root.setVisibility(8) if not self.shown else None)
-            self.runs = [end]  # held until the fade ends
+            # held until the fade ends; not in self.runs, which also holds a running swipe's ends: dropping them
+            # left the song's cover and words half transparent for good (BroNik 2026-12-11)
+            self.fade_end = end
             root.animate().alpha(0.0).setDuration(FADE_MS).withEndAction(end).start()
         try:
             self.pad_screens()
@@ -602,6 +605,7 @@ class MiniPlayer:
             self.track = [(now, x, y)]
             self.root.animate().cancel()
             self.root.setAlpha(1.0)
+            self.rest_slider()
             return True
         if self.gesture is None:
             return False
@@ -750,6 +754,15 @@ class MiniPlayer:
         self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(260).start()
 
     # -- swiping: the contents slide out with a motion blur, the song changes, the new one slides in
+
+    def rest_slider(self):
+        """The song's cover and words fully seen again, unless a swipe is moving them: a swipe cut short (the touch
+        taken away, the card hidden mid-slide) must not leave them faded."""
+        if self.sliding or self.animators or self.slider is None:
+            return
+        self.slider.animate().cancel()
+        self.slider.setAlpha(1.0)
+        self.slider.setTranslationX(0.0)
 
     def release_swipe(self, dx, speed):
         width = float(max(1, self.card.getWidth()))

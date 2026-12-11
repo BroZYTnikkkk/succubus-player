@@ -668,8 +668,10 @@ class MusicData:
         # space, and a full phone wiped the covers every few minutes, in the middle of writing them too
         self.covers = CoverCache(self.dir)
         self.covers.describe = self._cover_words
+        self.all_tracks = []
         self.tracks = []
         self.by_path = {}
+        self.revision = 0
         self.queue_settling = False  # a saved queue is being built around the song it started from
         self.loaded = False
         self.scanning = False
@@ -680,6 +682,8 @@ class MusicData:
         self.history = self._load("history.json", [])
         # how many times each song was heard (the same 30 seconds the history counts), from 0.15.0 on
         self.plays = self._load("plays.json", {})
+        # hidden songs (P-19): path -> {at, title, artist}; hidden files stay on disk, in queues and in playlists
+        self.hidden = self._load_hidden()
         # MediaController sorts negative ids from the largest down and plays towards larger ids: ids grow in listening order.
         self.id_seq = -2000000000 + int(time.time() * 10) % 500000000
         # the queue started from the library: a new start makes the parts of the last one that are still coming stale
@@ -694,6 +698,28 @@ class MusicData:
                 return json.load(f)
         except Exception:
             return default
+
+    def _load_hidden(self):
+        raw = self._load("hidden.json", {})
+        if isinstance(raw, list):
+            return {str(p): {"at": 0, "title": "", "artist": ""} for p in raw if p}
+        if not isinstance(raw, dict):
+            return {}
+        out = {}
+        for path, info in raw.items():
+            if not path:
+                continue
+            key = str(path)
+            if isinstance(info, dict):
+                out[key] = {"at": int(info.get("at") or 0), "title": str(info.get("title") or ""),
+                            "artist": str(info.get("artist") or "")}
+            else:
+                try:
+                    at = int(info or 0)
+                except (TypeError, ValueError):
+                    at = 0
+                out[key] = {"at": at, "title": "", "artist": ""}
+        return out
 
     def _save(self, name, data):
         try:
@@ -773,7 +799,8 @@ class MusicData:
                     len(tracks), (time.monotonic() - started) * 1000, self.fixes or "none"))
                 self._save("library.json", tracks)
                 run_on_ui_thread(lambda: self._publish(tracks))
-                self.covers.warm([t["path"] for t in tracks])
+                hidden = set(self.hidden)
+                self.covers.warm([t["path"] for t in tracks if t["path"] not in hidden])
             except Exception as e:
                 failure = e
                 run_on_ui_thread(lambda: self.plugin.report("scan", failure))
@@ -803,28 +830,38 @@ class MusicData:
             return None
         return track.get("title") or "", track.get("artist") or "", int(track.get("duration") or 0), UNKNOWN_ARTIST
 
+    def _rebuild_visible(self):
+        hidden = self.hidden
+        self.tracks = [t for t in self.all_tracks if t["path"] not in hidden] if hidden else list(self.all_tracks)
+        self.grouped = None
+        self.revision += 1
+
     def _publish(self, tracks):
-        same = tracks == self.tracks
+        same = tracks == self.all_tracks
         self.loaded = True
         if same:
             return
-        self.tracks = tracks
+        self.all_tracks = tracks
         self.by_path = {t["path"]: t for t in tracks}
-        self.grouped = None
+        self._rebuild_visible()
         self._notify()
 
-    def _notify(self):
+    def _notify(self, include_queue=True):
         share = getattr(self.plugin, "link_share", None)
         if share is not None:
             share.library_changed()
         player = self.plugin.player
-        queue = getattr(player, "queue_screen", None) if player is not None else None
-        if queue is not None:
-            # a saved queue is made of the library's songs: opened right after a start, it waits for them
-            queue.guarded(queue.refresh)
-        player = self.plugin.player
-        if player is not None and player.library is not None:
-            player.library.data_changed()
+        if player is None:
+            return
+        if include_queue:
+            queue = getattr(player, "queue_screen", None)
+            if queue is not None:
+                # a saved queue is made of the library's songs: opened right after a start, it waits for them
+                queue.guarded(queue.refresh)
+        for name in ("library", "search_tab", "settings"):
+            changed = getattr(getattr(player, name, None), "data_changed", None)
+            if changed is not None:
+                changed()
 
     def _query(self, old):
         self.fixes = {}
@@ -970,11 +1007,79 @@ class MusicData:
 
     def history_tracks(self):
         found = (self.by_path.get(h["path"]) for h in self.history)
-        return [t for t in found if t is not None]
+        return [t for t in found if t is not None and t["path"] not in self.hidden]
 
     def favorite_tracks(self):
         found = (self.by_path.get(p) for p in self.favorites)
-        return [t for t in found if t is not None]
+        return [t for t in found if t is not None and t["path"] not in self.hidden]
+
+    def is_hidden(self, path):
+        return bool(path) and path in self.hidden
+
+    def hidden_count(self):
+        return len(self.hidden)
+
+    def hidden_entries(self):
+        """Hidden songs with live metadata when scanned, falling back to what was stored when hidden."""
+        items = []
+        for path, info in self.hidden.items():
+            track = self.by_path.get(path)
+            if track is not None:
+                title = track.get("title") or os.path.basename(path)
+                artist = track.get("artist") or UNKNOWN_ARTIST
+                duration = int(track.get("duration") or 0)
+            else:
+                title = info.get("title") or os.path.basename(path)
+                artist = info.get("artist") or UNKNOWN_ARTIST
+                duration = 0
+            items.append({"path": path, "title": title, "artist": artist, "duration": duration,
+                          "at": int(info.get("at") or 0), "present": track is not None})
+        items.sort(key=lambda e: (-e["at"], sort_text(e["title"])))
+        return items
+
+    def hide(self, items):
+        """Hides local songs (track dicts or paths) from library views without touching their files, queues or playlists."""
+        now = int(time.time())
+        added = 0
+        for item in items:
+            if isinstance(item, dict):
+                path = item.get("path")
+                title, artist = item.get("title") or "", item.get("artist") or ""
+            else:
+                path, title, artist = item, "", ""
+            if not path or path in self.hidden:
+                continue
+            known = self.by_path.get(path)
+            if known is not None:
+                title = title or known.get("title") or ""
+                artist = artist or known.get("artist") or ""
+            self.hidden[path] = {"at": now, "title": str(title), "artist": str(artist)}
+            added += 1
+        if not added:
+            return 0
+        data = {p: dict(v) for p, v in self.hidden.items()}
+        run_on_work(lambda: self._save("hidden.json", data))
+        self._rebuild_visible()
+        self._notify(include_queue=False)
+        return added
+
+    def unhide(self, paths):
+        """Brings hidden paths back into the library lists."""
+        removed = 0
+        for path in paths:
+            if path in self.hidden:
+                del self.hidden[path]
+                removed += 1
+        if not removed:
+            return 0
+        data = {p: dict(v) for p, v in self.hidden.items()}
+        run_on_work(lambda: self._save("hidden.json", data))
+        self._rebuild_visible()
+        self._notify(include_queue=False)
+        return removed
+
+    def unhide_all(self):
+        return self.unhide(list(self.hidden))
 
     def is_favorite(self, path):
         return path in self.favorites
