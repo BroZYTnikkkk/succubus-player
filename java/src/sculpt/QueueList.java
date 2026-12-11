@@ -45,12 +45,13 @@ import java.util.concurrent.Executors;
  *
  * The Python side owns the data and gets events through a Handler.Callback (an interface Chaquopy can
  * implement): ROW (arg1 = position), MENU (arg1 = position, obj = the button), MOVED (arg1 = from, arg2 = to,
- * sent once when the finger is lifted).
+ * sent once when the finger is lifted), HELD (arg1 = position: a long press, which chooses the song).
  */
 public class QueueList extends RecyclerView {
     public static final int ROW = 1;
     public static final int MENU = 2;
     public static final int MOVED = 3;
+    public static final int HELD = 4;
 
     private static final LruCache<String, Bitmap> COVERS = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override
@@ -73,6 +74,7 @@ public class QueueList extends RecyclerView {
     private String[] covers = new String[0];
     private Object[] messages = new Object[0];  // a chat's song has no file to read a cover from: its message has it
     private int current = -1;
+    private boolean[] chosen = new boolean[0];  // songs chosen together (the player's selection): a frame of the accent
     private boolean dragEnabled = true;
     private int dragFrom = -1;
     private int dragTo = -1;
@@ -128,6 +130,14 @@ public class QueueList extends RecyclerView {
         QueueList list = in(holder);
         if (list != null) {
             list.setRows(titles, artists, albums, times, covers, current, messages);
+        }
+    }
+
+    public static void chosen(ViewGroup holder, boolean[] marks) {
+        QueueList list = in(holder);
+        if (list != null && !java.util.Arrays.equals(list.chosen, marks)) {
+            list.chosen = marks;
+            list.adapter.notifyDataSetChanged();
         }
     }
 
@@ -625,6 +635,13 @@ public class QueueList extends RecyclerView {
                     send(ROW, position, 0, null);
                 }
             });
+            row.setOnLongClickListener(v -> {
+                int position = getAdapterPosition();
+                if (position >= 0) {
+                    send(HELD, position, 0, null);
+                }
+                return position >= 0;
+            });
         }
 
         /** The row in the design's look: cover size and corners, the playing row's plate and words. */
@@ -691,6 +708,10 @@ public class QueueList extends RecyclerView {
                 frame.setColor(playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0);
             }
             frame.setStroke(0, 0);
+            if (position < chosen.length && chosen[position]) {
+                frame.setColor((accentColor & 0x00ffffff) | 0x28000000);
+                frame.setStroke(dp(2), accentColor);
+            }
             coverBack.setColor(coverColor);
             PorterDuffColorFilter tint = new PorterDuffColorFilter(playing ? accentColor : iconColor, PorterDuff.Mode.SRC_IN);
             handle.setImageResource(handleIcon);

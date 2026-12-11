@@ -20,7 +20,7 @@ from .library_ui import LibraryView, field_radius, line_plate, shaped
 
 rounded = LibraryView.rounded
 
-ROW, MENU, MOVED = 1, 2, 3  # sculpt.QueueList's events
+ROW, MENU, MOVED, HELD = 1, 2, 3, 4  # sculpt.QueueList's events
 
 
 class Events(dynamic_proxy(jclass("android.os.Handler$Callback"))):
@@ -84,6 +84,7 @@ class QueueScreen:
         self.refresh_posted = False
         self.clicks = []
         self.events = Events(self)
+        player.selection.watch(self)  # songs chosen together (selection.py): their rows get a frame
         self.watcher = None
         self.list = None
         self.methods = {}
@@ -233,7 +234,8 @@ class QueueScreen:
 
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
-              "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look"}
+              "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
+              "setChosen": "chosen"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -522,6 +524,7 @@ class QueueScreen:
         if missing:
             covers.warm(list(reversed(missing[:40])), first=True)
             covers.warm(missing[40:300])
+        self.selection_changed()
         if not rows:
             self.empty.setText(tr("Ничего не нашлось.") if self.query else tr("Очередь пуста. Включите песню в Медиатеке или в чате."))
         self.empty.setVisibility(0 if not rows else 8)
@@ -564,12 +567,60 @@ class QueueScreen:
     def event(self, what, first, second, view):
         if what == ROW:
             self.guarded(self.row_pressed, self.order[first])
+        elif what == HELD:
+            self.guarded(self.choose, self.order[first])
         elif what == MENU:
             self.guarded(self.song_menu, self.order[first], view)
         elif what == MOVED:
             self.guarded(self.moved, first, second)
 
+    # -- choosing several (selection.py; BroNik 2026-12-11: in every list)
+
+    def track_of(self, row):
+        """The song as the selection keeps it: the library's, else made from the row; None without a file."""
+        if not row.path:
+            return None
+        found = self.music.by_path.get(row.path)
+        if found is not None:
+            return found
+        return {"path": row.path, "title": row.title, "artist": row.artist, "album": row.album,
+                "duration": row.seconds}
+
+    def choose(self, index):
+        track = self.track_of(self.rows[index])
+        if track is None:
+            self.say(tr("Песню из чата можно выбрать, когда она скачана."))
+            return
+        self.player.selection.toggle(track)
+
+    def selection_changed(self):
+        if self.list is None or not self.visible:
+            return
+        selection = self.player.selection
+        marks = [bool(r.path) and selection.has(r.path) for r in (self.rows[i] for i in self.order)]
+        from java import jboolean
+        self.call("setChosen", jarray(jboolean)(marks))
+
+    def remove_chosen(self):
+        """The chosen songs out of the queue shown (the playing one stays): how many went. Each removal builds
+        the rows again, so the next song is looked for anew."""
+        from .song_menu import SongMenu
+        selection = self.player.selection
+        paths = [r.path for r in self.rows if r.path and selection.has(r.path)]
+        gone = 0
+        for path in paths:
+            row = next((r for r in self.rows if r.path == path), None)
+            if row is None:
+                continue
+            before = len(self.rows)
+            SongMenu(self, row, None).remove()
+            gone += before > len(self.rows)
+        return gone
+
     def row_pressed(self, index):
+        if self.player.selection.active():
+            self.choose(index)
+            return
         row = self.rows[index]
         entry = self.shown_entry()
         self.hide_keyboard()
@@ -785,6 +836,7 @@ class QueueScreen:
 
     def dispose(self):
         self.visible = False
+        self.player.selection.unwatch(self)
         self.events.screen = None
         if self.watcher is not None:
             self.watcher.action = None

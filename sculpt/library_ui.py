@@ -1298,7 +1298,8 @@ class SongsScreen(ListScreen):
 
 
 class GroupsScreen(ListScreen):
-    """Authors, albums or genres; a tap opens the songs of one."""
+    """Authors, albums or genres; a tap opens the songs of one. A long press chooses all its songs (selection.py),
+    and while songs are chosen a tap chooses or lets go of the whole group (BroNik 2026-12-11)."""
 
     def __init__(self, owner, kind, title):
         super().__init__(owner, title)
@@ -1308,6 +1309,28 @@ class GroupsScreen(ListScreen):
                  "albums": tr("Здесь появятся альбомы. Песни без альбома в тегах сюда не попадают."),
                  "genres": tr("Здесь появятся жанры. Android знает их только из тегов файлов, а у этих песен жанр не указан.")}[kind]
         self.build(None, empty)
+        owner.player.selection.watch(self)
+
+    def dispose(self):
+        self.owner.player.selection.unwatch(self)
+        super().dispose()
+
+    def selection_changed(self):
+        self.adapter.changed()
+
+    def chosen(self, item):
+        """Whether every song of the group is chosen."""
+        selection = self.owner.player.selection
+        if not selection.active():
+            return False
+        paths = [t["path"] for t in item["tracks"] if t.get("path")]
+        return bool(paths) and all(selection.has(path) for path in paths)
+
+    def toggle(self, index):
+        item = self.items[index]
+        selection = self.owner.player.selection
+        selection.owner = self.owner
+        selection.choose(item["tracks"], not self.chosen(item))
 
     def refresh(self):
         self.items = self.owner.data.groups()[self.kind]
@@ -1336,10 +1359,17 @@ class GroupsScreen(ListScreen):
             holder["letter"].setTextColor(owner.color("textSecondary"))
         if "image" in holder:
             owner.bind_cover(holder["image"], owner.group_cover(item["tracks"]), 48)
+        owner.mark_row(convert, holder, self.chosen(item))
         return convert
 
     def row_clicked(self, index, view):
+        if self.owner.player.selection.active():
+            self.toggle(index)
+            return
         self.owner.open_group(self.kind, self.items[index])
+
+    def row_long_clicked(self, index, view):
+        self.toggle(index)
 
     def divider_start(self):
         return super().divider_start() if self.kind in ("artists", "albums") else _dp(self.look.row_pad)

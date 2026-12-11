@@ -600,6 +600,8 @@ class Options:
         self.row(("player_new_queue", "msg_list"), tr("Добавить в текущую очередь"), self.play_last)
         self.row(("msg_list", "msg_add"), tr("Добавить в другую очередь"), self.other_queue, arrow=True)
         self.row(("msg_addfolder",), tr("Добавить в плейлисты"), self.playlists, arrow=True)
+        if self.player.queue_visible() and self.player.queue_screen is not None:
+            self.row(("msg_remove", "msg_delete"), tr("Убрать из очереди"), self.out_of_queue)
         self.gap()
         all_liked = all(self.data.is_favorite(t["path"]) for t in tracks)
         if all_liked:
@@ -762,6 +764,12 @@ class Options:
                 self.data.play_last(track)
         self.refresh_queue()
         self.say(tr("Добавлено в конец очереди: %s.") % songs_label(len(tracks)), "saved_messages")
+
+    def out_of_queue(self):
+        screen = self.player.queue_screen
+        gone = screen.remove_chosen() if screen is not None else 0
+        self.say(tr("Убрано из очереди: %s.") % songs_label(gone) if gone else tr("В этой очереди нет выбранных песен."),
+                 "ic_delete" if gone else "info")
 
     def refresh_queue(self):
         if self.player.queue_visible():
