@@ -78,7 +78,9 @@ class Player:
         self.panel_top = 0
         self.divider = None
         self.indicator = None
-        self.badge = None
+        self.badges = {}  # tab -> the count on its icon
+        self.notice_counts = (0, 0)  # updates not looked at: (modules, the player) (notices.py)
+        self.notice_listener = None
         self.badge_listener = None
         self.panel_hidden = False
         self.context = None
@@ -250,16 +252,24 @@ class Player:
         self.indicator = View(context)
         self.layout.addOwnView(self.indicator)
         self.dock = dock_order(self.plugin)
-        # how many songs download now, on the Downloads tab's icon
-        self.badge = jclass("android.widget.TextView")(context)
-        self.badge.setTextSize(1, 10.0)
-        self.badge.setGravity(17)
-        self.badge.setSingleLine(True)
-        self.badge.setPadding(_dp(4), 0, _dp(4), 0)
-        self.badge.setVisibility(8)
-        self.badge.setImportantForAccessibility(2)  # the tab's own description says it (update_badge)
-        self.layout.addOwnView(self.badge)
+        # counts on tab icons: songs downloading now (Downloads, else Modules), module updates (Modules), a newer
+        # player (Settings) (BroNik 2026-12-11)
+        self.badges = {}
+        for index in (PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_SETTINGS):
+            badge = jclass("android.widget.TextView")(context)
+            badge.setTextSize(1, 10.0)
+            badge.setGravity(17)
+            badge.setSingleLine(True)
+            badge.setPadding(_dp(4), 0, _dp(4), 0)
+            badge.setVisibility(8)
+            badge.setImportantForAccessibility(2)  # the tab's own description says it (update_badge)
+            self.layout.addOwnView(badge)
+            self.badges[index] = badge
         self.badge_listener = lambda: self.update_badge()
+        from . import notices
+        self.notice_listener = lambda: self.count_notices()
+        notices.listeners(self.plugin).append(self.notice_listener)
+        self.count_notices(draw=False)
         self.watch_downloads()
         self.has_search_module = self.search_module()
         modules = getattr(self.plugin, "modules", None)
@@ -347,9 +357,7 @@ class Player:
         views = self.tabs + getattr(self, "labels", []) + [self.divider, self.indicator]
         if getattr(self, "light_holder", None) is not None:
             views = views + [self.light_holder]
-        badge = getattr(self, "badge", None)
-        if badge is not None:
-            views = views + [badge]
+        views = views + list(getattr(self, "badges", {}).values())
         mini = getattr(getattr(self, "mini", None), "root", None)
         if mini is not None:
             views = views + [mini]
@@ -359,26 +367,39 @@ class Player:
         holder = getattr(getattr(self, "backdrop", None), "holder", None)
         return views + [holder] if holder is not None else views  # the glass under the tabs stays with them
 
+    def count_notices(self, draw=True):
+        """Updates not looked at yet, counted again (reads the modules' files: not on every download's step)."""
+        from . import notices
+        try:
+            self.notice_counts = (notices.module_count(self.plugin), notices.player_count(self.plugin))
+        except Exception as e:
+            self.plugin.report("update counts", e)
+            self.notice_counts = (0, 0)
+        if draw:
+            self.update_badge()
+
     def update_badge(self):
-        badge = getattr(self, "badge", None)
-        if badge is None:
+        badges = getattr(self, "badges", None)
+        if not badges:
             return
         extensions = getattr(self.plugin, "extensions", None)
-        count = extensions.active_count() if extensions is not None else 0
-        where = self.badge_tab()
-        title = PANEL_TABS[where][0]
-        for index in (PANEL_MORNYE, PANEL_DOWNLOADS):
-            self.tabs[index].setContentDescription(PANEL_TABS[index][0])
-        if count <= 0:
-            badge.setVisibility(8)
-            return
+        counts = dict.fromkeys(badges, 0)
+        counts[self.badge_tab()] += extensions.active_count() if extensions is not None else 0
+        counts[PANEL_MORNYE] += self.notice_counts[0]
+        counts[PANEL_SETTINGS] += self.notice_counts[1]
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
-        if colors is not None:
-            badge.setBackground(self.rounded_plate(colors.accent, _dp(8)))
-            badge.setTextColor(colors.onAccent)
-        badge.setText(str(count) if count < 100 else "99+")
-        badge.setVisibility(0)
-        self.tabs[where].setContentDescription("%s, %d" % (title, count))
+        for index, badge in badges.items():
+            count = counts[index]
+            title = PANEL_TABS[index][0]
+            self.tabs[index].setContentDescription("%s, %d" % (title, count) if count > 0 else title)
+            if count <= 0:
+                badge.setVisibility(8)
+                continue
+            if colors is not None:
+                badge.setBackground(self.rounded_plate(colors.accent, _dp(8)))
+                badge.setTextColor(colors.onAccent)
+            badge.setText(str(count) if count < 100 else "99+")
+            badge.setVisibility(0)
         self.layout.requestLayout()
 
     def badge_tab(self):
@@ -414,6 +435,9 @@ class Player:
         if index == self.active_tab:
             return
         self.active_tab = index
+        if index in (PANEL_MORNYE, PANEL_SETTINGS) and self.notice_counts[index == PANEL_SETTINGS]:
+            from . import notices  # the tab opened: its updates are looked at, the count goes
+            (notices.player_seen if index == PANEL_SETTINGS else notices.modules_seen)(self.plugin)
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         for panel, stack in self.stacks():
             if index != panel and stack is not None and stack.visible:
@@ -937,6 +961,10 @@ class Player:
     def dispose(self):
         self.unwatch_downloads()
         self.badge_listener = None
+        from . import notices
+        if self.notice_listener in notices.listeners(self.plugin):
+            notices.listeners(self.plugin).remove(self.notice_listener)
+        self.notice_listener = None
         modules = getattr(self.plugin, "modules", None)
         if getattr(self, "modules_listener", None) is not None and modules is not None and self.modules_listener in modules.listeners:
             modules.listeners.remove(self.modules_listener)
@@ -1461,6 +1489,7 @@ class Player:
         """A module put in or taken out. mornye_search came or went: the Search tab's first screen and the Downloads
         tab are made again from what is there now (the open Search tab stays as it is until the player closes)."""
         self.update_remote_button()
+        self.count_notices()  # an updated module has no update left
         if getattr(self.plugin, "extensions", None) is not getattr(self, "badge_source", None):
             self.unwatch_downloads()
             self.watch_downloads()
@@ -1542,16 +1571,17 @@ class Player:
                 label.layout(0, 0, 0, 0)
                 continue
             put(label, pane_left + pos * slot + _dp(1), self.panel_top + _dp(PANEL_H) - _dp(17))
-        badge_pos = self.dock_pos(self.badge_tab())
-        if getattr(self, "badge", None) is not None and badge_pos < 0:
-            self.badge.layout(0, 0, 0, 0)
-        elif getattr(self, "badge", None) is not None and self.badge.getVisibility() == 0:
-            spec = jclass("android.view.View$MeasureSpec")
-            self.badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
-            width = max(_dp(16), self.badge.getMeasuredWidth())
-            self.badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
-            center = pane_left + badge_pos * slot + slot // 2
-            put(self.badge, center + _dp(4), self.panel_top + _dp(PANEL_H) // 2 - _dp(18) - lift)
+        for index, badge in getattr(self, "badges", {}).items():
+            badge_pos = self.dock_pos(index)
+            if badge_pos < 0:
+                badge.layout(0, 0, 0, 0)
+            elif badge.getVisibility() == 0:
+                spec = jclass("android.view.View$MeasureSpec")
+                badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                width = max(_dp(16), badge.getMeasuredWidth())
+                badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                center = pane_left + badge_pos * slot + slot // 2
+                put(badge, center + _dp(4), self.panel_top + _dp(PANEL_H) // 2 - _dp(18) - lift)
         self.place_indicator()
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
@@ -1569,7 +1599,7 @@ class Player:
         self.selection.place(put, pane_left, self.panel_top)
         if self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
-                                      [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator, getattr(self, "badge", None),
+                                      [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator] + list(getattr(self, "badges", {}).values()) + [
                                        getattr(self.mini, "root", None), self.selection.root()])
         if self.queue_screen is not None:
             put(self.queue_screen.root, pane_left, 0)

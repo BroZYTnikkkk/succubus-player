@@ -273,6 +273,8 @@ class SculptPlayerPlugin(BasePlugin):
             from . import updater
             updater.whats_new(self)
             updater.check_at_start(self)
+            from . import notices
+            notices.check_modules_at_start(self)
         except Exception as e:
             self.report("updates", e)
 

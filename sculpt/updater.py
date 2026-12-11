@@ -179,7 +179,9 @@ def fetch(plugin):
     found = best(releases, channel(plugin))
     plugin.set_setting("update_checked_at", int(time.time()))
     if found is None or not newer(found["version"], VERSION):
-        return None
+        found = None
+    from . import notices
+    notices.player_found(plugin, found and found["version"])  # the count over Settings
     return found
 
 

@@ -171,6 +171,11 @@ class ModuleScreen(ExtScreen):
             state = tr("Не запустился: %s") % record.error.strip().splitlines()[-1]
         else:
             state = tr("Работает") if enabled and record is not None else tr("Выключен")
+        update = self.update_entry()
+        if update is not None:  # first, not at the bottom (BroNik 2026-12-11)
+            self.item_row(self.body, tr("Обновить до %s") % update.get("version"),
+                          tr("Сейчас %s") % manifest.get("version"), lambda: self.install(update),
+                          icons=("msg_download", "menu_download_round"))
         switch = self.switch(enabled, lambda on: self.host.set_enabled(module_id, on), name)
         self.item_row(self.body, tr("Модуль включён"), state, trailing=switch)
         about = manifest.get("description") or ""
@@ -191,14 +196,34 @@ class ModuleScreen(ExtScreen):
         elif record is not None and not record.error:
             self.note(self.body, tr("У этого модуля нет своих настроек."))
         self.section(self.body, tr("Модуль"))
-        update = self.modules.update_for(module_id) if self.modules is not None else None
-        if update is not None:
-            self.item_row(self.body, tr("Обновить до %s") % update.get("version"), None,
-                          lambda: self.modules.install(update), icons=("msg_download", "menu_download_round"))
         if record is not None and record.error:
             self.item_row(self.body, tr("Скопировать ошибку"), None, lambda: self.copy(record.error),
                           icons=("msg_copy",))
         self.item_row(self.body, tr("Удалить"), None, lambda: self.remove(name), icons=("msg_delete",))
+
+    def update_entry(self):
+        """The catalog's newer version of this module, when the catalog was read this run; else None."""
+        if self.host.catalog is None:
+            return None
+        return {e["id"]: e for e in self.host.updates()}.get(self.module_id)
+
+    def install(self, entry):
+        if self.modules is not None:
+            self.modules.install(entry)
+            return
+        import threading
+        name = entry.get("name") or entry["id"]
+        self.say(tr("Ставлю «%s»…") % name)
+
+        def work():
+            try:
+                self.host.install_from_catalog(entry)
+                text = tr("Модуль «%s» обновлён до %s.") % (name, entry.get("version"))
+            except Exception as e:
+                text = tr("Модуль «%s» не обновлён: %s") % (name, describe_error(e))
+            run_on_ui_thread(lambda: self.alive and self.say(text))
+
+        threading.Thread(target=work, name="succubus-module-update", daemon=True).start()
 
     def copy(self, text):
         from android_utils import copy_to_clipboard
@@ -242,9 +267,73 @@ class ModulesTab(ExtScreen):
         self.listener = lambda: self.alive and run_on_ui_thread(lambda: self.alive and self.guarded(self.show))
         if self.host is not None:
             self.host.listeners.append(self.listener)
+        self.installing = set()  # module ids being updated now
         self.page(large=True)
         self.start_body()
         self.show()
+        if self.host is not None and self.host.catalog is None:
+            self.read_catalog()
+
+    def read_catalog(self):
+        """The catalog once per run of the player, for the updates over the cards (the host keeps it)."""
+        import threading
+
+        def work():
+            try:
+                self.host.read_catalog()
+            except Exception as e:
+                self.host.log("modules tab: catalog: %s" % e)
+                return
+            run_on_ui_thread(lambda: self.alive and self.guarded(self.show))
+
+        threading.Thread(target=work, name="succubus-modules-tab", daemon=True).start()
+
+    def update(self, entries):
+        """Puts the catalog's newer versions in, one after another, on a thread of its own."""
+        import threading
+        entries = [e for e in entries if e["id"] not in self.installing]
+        if not entries:
+            return
+        self.installing.update(e["id"] for e in entries)
+        self.show()
+
+        def work():
+            for entry in entries:
+                name = entry.get("name") or entry["id"]
+                try:
+                    self.host.install_from_catalog(entry)
+                    text, kind = tr("Модуль «%s» обновлён до %s.") % (name, entry.get("version")), "info"
+                except Exception as e:
+                    self.host.log("modules tab: update %s: %s" % (entry["id"], e))
+                    text, kind = tr("Модуль «%s» не обновлён: %s") % (name, describe_error(e)), None
+                finally:
+                    self.installing.discard(entry["id"])
+                run_on_ui_thread(lambda t=text, k=kind: self.alive and (self.say(t, k) if k else self.say(t)))
+            run_on_ui_thread(lambda: self.alive and self.guarded(self.show))
+
+        threading.Thread(target=work, name="succubus-modules-update", daemon=True).start()
+
+    def updates_plate(self):
+        """Newer versions on top of the tab (BroNik 2026-12-11: the update was at the very bottom)."""
+        host = self.host
+        if host is None or host.catalog is None:
+            return
+        entries = host.updates()
+        if not entries:
+            return
+        have = {m["id"]: m for m in host.installed()}
+        plate = self.plate(tr("Обновления"))
+        for entry in entries:
+            manifest = have.get(entry["id"]) or {}
+            name = entry.get("name") or manifest.get("name") or entry["id"]
+            if entry["id"] in self.installing:
+                second = tr("Обновляю…")
+            else:
+                second = tr("Сейчас %s, нажми, чтобы обновить") % manifest.get("version")
+            self.item_row(plate, tr("«%s» %s") % (name, entry.get("version")), second,
+                          lambda e=entry: self.update([e]), icons=("msg_download", "menu_download_round"))
+        if len(entries) > 1:
+            self.item_row(plate, tr("Обновить все"), None, lambda: self.update(entries), icons=("msg_retry", "msg_reset"))
 
     def dispose(self):
         if self.host is not None and self.listener in self.host.listeners:
@@ -266,6 +355,7 @@ class ModulesTab(ExtScreen):
         installed = host.installed() if host is not None else []
         off = []  # switched off or broken: one card of rows at the end
         shown = 0
+        self.updates_plate()
         for manifest in installed:
             module_id = manifest["id"]
             record = host.loaded.get(module_id)

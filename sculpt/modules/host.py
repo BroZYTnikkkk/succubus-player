@@ -368,6 +368,11 @@ class ModuleHost:
 
     def read_catalog(self):
         self.catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
+        try:
+            from .. import notices
+            notices.modules_found(self.plugin, self.updates())  # the count over the Modules tab
+        except Exception as e:
+            self.log("update count: %s" % e)
         return self.catalog.get("modules") or []
 
     def install_from_catalog(self, entry):
