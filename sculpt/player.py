@@ -714,6 +714,8 @@ class Player:
     def canvas_amount(self):
         """How far a Spotify Canvas video has come in behind the player, 0..1 (the sheet's own canvasProgress; the
         cover view itself never goes into its Canvas mode, NoCanvasHook)."""
+        if self.plugin.power.cut_canvas:
+            return 0.0
         try:
             return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.sheet, "canvasProgress")))
         except Exception:
@@ -1155,7 +1157,7 @@ class Player:
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
-            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True))))
+            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True)) and not self.plugin.power.cut_vis))
         one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
         if one_ui is not None:
             one_ui.invoke(None, JInteger(int(self.plugin.get_setting("oneui_wave", ONE_UI_LATEST))))
@@ -1406,8 +1408,10 @@ class Player:
         halo = sculpt_method("sculpt.PlayHalo", "attach")
         if halo is not None:
             try:
-                halo.invoke(None, self.controlsView, JInteger(int(self.style.halo_color(colors))),
-                            JBoolean(bool(self.plugin.get_setting("play_beat", True))))
+                power = self.plugin.power
+                halo_color = 0 if power.cut_glow else int(self.style.halo_color(colors))
+                halo_beat = bool(self.plugin.get_setting("play_beat", True)) and not power.cut_vis and not power.cut_glow
+                halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
             except Exception as e:
                 self.plugin.report("play halo", e)
         try:

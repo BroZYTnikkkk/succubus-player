@@ -216,6 +216,17 @@ class Visualizer:
         self.colors = colors
         self.shader_key = None
 
+    def clear(self):
+        """Clears any bars already laid out (used when power saving cuts the visualizer)."""
+        self.batches = []
+        self.geometry = ()
+        self.top_extent = 0.0
+        if self.bars is not None:
+            try:
+                self.bars[4].invoke(None)
+            except Exception:
+                pass
+
     def _config(self, now):
         """Reading settings goes through Java: once per second is enough, a change in the sheet resets it."""
         if self.settings is None or now - self.settings_at > 1.0:
@@ -224,8 +235,10 @@ class Visualizer:
             # the sliders' values; before them, a choice of three
             bars = get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1]
             height_dp = get("vis_height_dp", None) or VIS_HEIGHT_DP[height if 0 <= height < len(VIS_HEIGHT_DP) else 1]
-            self.settings = (get("vis_top", True), get("vis_bottom", True), int(bars), get("vis_color_mode", 0),
-                             float(height_dp), get("vis_style", 0), self.plugin.cover_radius())
+            cut = self.plugin.power.cut_vis
+            self.settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
+                             int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
+                             self.plugin.cover_radius())
             self.strip_on_top = int(get("lyrics_vis", 0)) == 1
             self.settings_at = now
         return self.settings
@@ -318,8 +331,8 @@ class Visualizer:
                 self._build = profiler.timed("vis.build", self._build)
                 self._config = profiler.timed("vis.config", self._config)
                 self.paint_batches = profiler.timed("vis.paint", self.paint_batches)
-        if self.player.library_visible() or self.player.queue_visible():
-            return  # hidden under the media library or the queue: nothing to draw, and no reason to keep redrawing
+        if self.player.library_visible() or self.player.queue_visible() or self.plugin.power.cut_vis:
+            return  # hidden under the media library or the queue, or cut by power saving: nothing to draw
         over = self.over_video()
         if self.bars is not None:
             # one call a frame: Java reads the player's state, paints the bars and says when to lay them out again
@@ -445,7 +458,7 @@ class Visualizer:
 
     def lyrics_progress(self):
         """How far the lyrics are open, as the last frame saw it; 0 while they are closed."""
-        if self.bars is not None:
+        if self.bars is not None and not self.plugin.power.cut_vis:
             return float(self.bars[5].invoke(None)) if self.flags & 1 else 0.0
         return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.player.sheet, "modeProgress")))
 
@@ -460,6 +473,8 @@ class Visualizer:
 
     def video(self):
         """Whether a Spotify Canvas video stands where the cover was and keeps the bars away."""
+        if self.plugin.power.cut_vis:
+            return False
         if self.bars is not None:
             return bool(self.flags & 2)
         return not self.over_video() and self.lyrics_progress() < 0.5 and self.player.canvas_amount() > 0.01

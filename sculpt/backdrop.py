@@ -6,7 +6,7 @@ from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .common import PANEL_H, _dp, _log, sculpt_method
-from .styles import BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_LIQUID, BACKDROP_STYLE
+from .styles import BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_STYLE
 
 PLATES = (BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS)  # kinds with a glass plate under the tab bar
 TAB_GLASS = "tabbar"  # the live glass under the tab bar (sculpt.Glass); more surfaces take other keys
@@ -37,6 +37,8 @@ class Backdrop:
         self.kind_value = None
         self.key = None
         if self.glass:
+            if self.kind() not in PLATES:
+                self.hide_glass()
             self.log_glass_later()
 
     def kind(self):
@@ -47,6 +49,8 @@ class Backdrop:
                 value = BACKDROP_STYLE
             if value == BACKDROP_STYLE:
                 value = self.player.style.backdrop
+            if self.plugin.power.cut_blur and value != BACKDROP_GRADIENT:
+                value = BACKDROP_GLOW
             self.kind_value = value
             self.strength = max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
         return self.kind_value

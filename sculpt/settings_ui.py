@@ -116,8 +116,8 @@ class SettingsRoot(Screen):
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
                  (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
                  (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
-                 # DESIGN: decide whether "Медиатека" belongs in the "Части плеера" grid/list or its own section, and its icon
-                 (("su_all_songs", "msg_folders", "msg_music"), tr("Медиатека"), owner.open_library_settings))
+                 (("su_all_songs", "msg_folders", "msg_music"), tr("Медиатека"), owner.open_library_settings),
+                 (("msg2_battery", "msg_battery", "msg_settings"), tr("Энергосбережение"), owner.open_power))
         for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 2)):
             self.section_title(column, heading)
             if self.look.settings_tiles:
@@ -183,6 +183,9 @@ class SettingsRoot(Screen):
         self.count(self.updates_count, "%s · %s" % (VERSION, updater.CHANNELS[updater.channel(self.plugin)]))
         self.count(self.dev_count, tr("Вкл.") if devmode.is_on(self.plugin) else "")
 
+    def power_updated(self):
+        self.show_counts()
+
     @staticmethod
     def count(view, text):
         if view is None:
@@ -239,6 +242,7 @@ class SettingsRoot(Screen):
         from . import presets
         presets.apply(preset)
         plugin = self.plugin
+        plugin.power.refresh(notify=False)
         plugin.settings_changed()
         try:
             plugin.register_entries()
@@ -911,6 +915,62 @@ class MiniScreen(LookScreen):
             mini.viz_changed()
 
 
+class PowerScreen(LookScreen):
+    """Power saving (ROADMAP P-20): off, follow Telegram's LiteMode, or own battery threshold, plus per-effect switches."""
+
+    LINK = "power"
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Энергосбережение"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from .kit import release_sliders, slider_row
+        from .power import EFFECTS, MODES, MODE_OFF, MODE_TELEGRAM, MODE_THRESHOLD
+        release_sliders(self)
+        self.clear_body()
+        power = self.plugin.power
+        power.refresh(notify=False)
+        # DESIGN: live status line at the top (may become a compact status card or banner)
+        self.status_label = self.note(self.body, power.status_line(), top=4)
+        self.choice("power_mode", tr("Режим"), [tr(label) for label in MODES], MODE_OFF)
+        mode = power.mode()
+        if mode == MODE_THRESHOLD:
+            # DESIGN: threshold slider labels and range (5..100%, where 100% = Always, like Telegram)
+            slider_row(self, self.body, tr("Включать ниже заряда"), 5, 100, 5, float(power.threshold()),
+                       lambda v: tr("Всегда") if int(v) >= 100 else "%d%%" % int(v),
+                       lambda v: self.save_threshold(int(v)))
+            self.note(self.body, tr("При пороге до 95% экономия включается, только когда телефон не на зарядке; "
+                                    "«Всегда» — независимо от заряда. Когда телефон снова зарядится, эффекты вернутся сами."))
+        elif mode == MODE_TELEGRAM:
+            self.note(self.body, tr("Следует за режимом энергосбережения Telegram (Настройки → Энергосбережение)."))
+        self.section(self.body, tr("Что отключать"))
+        # DESIGN: per-effect switches stay visible in all modes so they can be pre-configured; could fold when Off
+        for key, _flag, title, hint in EFFECTS:
+            self.toggle(key, tr(title), tr(hint), default=True)
+
+    def save(self, key, value):
+        self.plugin.set_setting(key, value)
+        before_canvas = self.plugin.power.cut_canvas
+        changed = self.plugin.power.refresh(notify=False)
+        if changed:
+            self.plugin.power_changed(before_canvas != self.plugin.power.cut_canvas)
+        else:
+            self.plugin.settings_changed()
+            self.power_updated()
+
+    def save_threshold(self, value):
+        self.save("power_threshold", int(value))
+
+    def power_updated(self):
+        if self.alive and getattr(self, "status_label", None) is not None:
+            self.status_label.setText(self.plugin.power.status_line())
+
+
 class DockScreen(LookScreen):
     """The player's bottom panel: which tabs it shows and in what order (setting dock_tabs)."""
 
@@ -1105,6 +1165,9 @@ class SettingsView(MornyeView):
     def open_sound(self):
         self.push(SoundScreen(self))
 
+    def open_power(self):
+        self.push(PowerScreen(self))
+
     def open_dock(self):
         self.push(DockScreen(self))
 
@@ -1142,7 +1205,7 @@ class SettingsView(MornyeView):
             return
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
-                  "about": self.open_about_player, "updates": self.open_updates}.get(screen)
+                  "power": self.open_power, "about": self.open_about_player, "updates": self.open_updates}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return

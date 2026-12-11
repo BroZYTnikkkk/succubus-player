@@ -189,6 +189,7 @@ public final class Glass {
         if (material == null || right <= left || bottom <= top || alpha <= 0.01f) {
             if (view.getVisibility() != View.GONE) {
                 view.setVisibility(View.GONE);
+                refreshTilt(view.getContext());
             }
             return;
         }
@@ -197,6 +198,7 @@ public final class Glass {
         boolean changed = view.set(material, kind, right - left, bottom - top, radius, surface, text, dark, strength, alpha, pad);
         if (view.getVisibility() != View.VISIBLE) {
             view.setVisibility(View.VISIBLE);
+            refreshTilt(view.getContext());
         }
         ViewGroup holder = view.holder();
         int dx = holder == null ? 0 : holder.getLeft();
@@ -225,6 +227,7 @@ public final class Glass {
         Surface view = get(key);
         if (view != null && view.getVisibility() != View.GONE) {
             view.setVisibility(View.GONE);
+            refreshTilt(view.getContext());
         }
     }
 

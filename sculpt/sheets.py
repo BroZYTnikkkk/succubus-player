@@ -179,7 +179,13 @@ class _Frame(dynamic_proxy(jclass("android.view.ViewTreeObserver$OnPreDrawListen
 
 
 def blur_allowed():
-    """Off when the user turned blur off in the client's power saving (Settings > Power saving > Blur)."""
+    """Off when the user turned blur off in the client's power saving (Settings > Power saving > Blur) or ours."""
+    try:
+        from . import power
+        if power.blur_cut():
+            return False
+    except Exception:
+        pass
     try:
         lite = jclass("org.telegram.messenger.LiteMode")
         return bool(lite.isEnabled(lite.FLAG_CHAT_BLUR))

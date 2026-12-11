@@ -19,11 +19,12 @@ from .queues import QueueStore
 from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
 from .speed import SpeedController
+from .power import PowerSaver
 from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -62,6 +63,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.speed = None
         self.speed_click_hooked = False
         self.speed_long_hooked = False
+        self.power = PowerSaver(self)
         self.stats = None
         self.media_fields = None
         self.sheet_methods = {}
@@ -99,6 +101,7 @@ class SculptPlayerPlugin(BasePlugin):
 
     def on_plugin_load(self):
         self.adopt_old_settings()
+        self.power.start()
         from . import profiler
         profiler.configure(self)
         self.warn_old_plugin()
@@ -168,6 +171,11 @@ class SculptPlayerPlugin(BasePlugin):
                                                     CanvasBackgroundHook(self, "canvasBackground")))
             except Exception as e:
                 _log("canvas background hook: %s" % e)  # only "Canvas in the cover" needs it
+            try:
+                self.install(_java_class("com.exteragram.messenger.player.motion.CanvasRepository"), "isEnabled", (),
+                             CanvasEnabledHook(self, "canvasEnabled"))
+            except Exception as e:
+                _log("canvas enabled hook: %s" % type(e).__name__)  # 13.1 has no CanvasRepository; CanvasBackgroundHook still hides it
             self.install(cover, "setCover", (_java_class(MESSAGE_OBJECT), b, i), CoverSwapHook(self, "coverSetCover"))
             self.install(cover, "dispatchTouchEvent", (_java_class("android.view.MotionEvent"),), CoverTouchHook(self, "coverTouch"))
             self.install(config, "getNewPlayerStyle", (), NewPlayerHook(self, "getNewPlayerStyle"))
@@ -611,6 +619,7 @@ class SculptPlayerPlugin(BasePlugin):
                 pill.unregister()
 
         on_ui(take_out)
+        self.power.stop()
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
         if self.speed is not None:
             self.speed.on_unload()
@@ -864,7 +873,7 @@ class SculptPlayerPlugin(BasePlugin):
             media = self._media
             if media is None:
                 media = self._media = jclass(MEDIA_CONTROLLER).getInstance()
-            playing = not (self.canvas_pause and bool(media.isMessagePaused()))
+            playing = not self.power.cut_canvas and not (self.canvas_pause and bool(media.isMessagePaused()))
             if not force and self._canvas_video is not None and self._canvas_video[1] == playing:
                 if self._canvas_video[0] == background.hashCode():
                     return
@@ -885,7 +894,7 @@ class SculptPlayerPlugin(BasePlugin):
         if self.player is None:
             return
 
-        if not self.canvas_pause and (self._canvas_video is None or self._canvas_video[1]):
+        if not self.canvas_pause and not self.power.cut_canvas and (self._canvas_video is None or self._canvas_video[1]):
             return  # the setting is off and nothing was stopped
 
         def apply():
@@ -1078,6 +1087,7 @@ class SculptPlayerPlugin(BasePlugin):
         return RADIUS_VALUES[index if 0 <= index < len(RADIUS_VALUES) else 1]
 
     def open_player(self, sheet, context):
+        self.power.refresh(notify=False)
         player = Player(self, sheet)
         player.build(context)
         self.player = player
@@ -1149,19 +1159,57 @@ class SculptPlayerPlugin(BasePlugin):
             self.report("set_style", e)
         player.visualizer.shader_key = None
         player.visualizer.settings = None
+        if self.power.cut_vis:
+            player.visualizer.clear()
         if player.effects is not None:
             player.effects.align()
+            player.effects.last = None
+            try:
+                player.effects.position(player.lyricsView)
+            except Exception:
+                pass
+        if player.mini is not None:
+            player.mini.viz_changed()
         player.apply_wave()
         player.apply_time_left()
         if getattr(player, "quality", None) is not None:
             player.quality.message_id = None
             player.quality.update()
+        self.canvas_pause_sync()
         player.layout.requestLayout()
         player.layout.invalidate()
         try:
             self.sheet_method("updateRhythm").invoke(player.sheet)  # the glow under the tabs follows its switch
         except Exception as e:
             self.report("updateRhythm", e)
+
+    def power_changed(self, canvas_changed=False):
+        """Battery or LiteMode crossed the power-saving boundary: reapply every effect on the open player."""
+        self.settings_changed()
+        player = self.player
+        if player is None:
+            return
+        if canvas_changed:
+            try:
+                from .common import CANVAS_CHANGED
+                from .settings_ui import sheet_options
+                wanted, delegate = sheet_options(self, player.sheet)
+                for name in CANVAS_CHANGED:
+                    try:
+                        wanted.getMethod(name).invoke(delegate)
+                        break
+                    except Exception:
+                        continue
+            except Exception as e:
+                _log("power canvas sync: %s" % type(e).__name__)
+        settings = getattr(player, "settings", None)
+        if settings is not None and settings.stack:
+            top = settings.stack[-1]
+            if hasattr(top, "power_updated"):
+                try:
+                    top.power_updated()
+                except Exception as e:
+                    _log("power screen update: %s" % e)
 
     def _slider(self, item_id, labels, key, default):
         plugin = self

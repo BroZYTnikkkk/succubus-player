@@ -278,6 +278,9 @@ class RhythmVisibleHook(_Hook):
 
     def before_hooked_method(self, param):
         try:
+            if self.plugin.power.cut_glow:
+                param.setResult(JBoolean.FALSE)
+                return
             player = self.plugin.player
             if player is not None and player.backdrop is not None and player.backdrop.covers_glow():
                 param.setResult(JBoolean.FALSE)
@@ -290,9 +293,21 @@ class CanvasBackgroundHook(_Hook):
     behind itself; CoverDrawHook draws the same frames in the cover's square."""
 
     def before_hooked_method(self, param):
+        if self.plugin.power.cut_canvas:
+            self.plugin.canvas_pause_check(param.thisObject)
+            param.setResult(JBoolean.FALSE)
+            return
         if self.plugin.canvas_pause:
             self.plugin.canvas_pause_check(param.thisObject)  # a pause that came by another way than the hooks
         if self.plugin.canvas_in_cover:
+            param.setResult(JBoolean.FALSE)
+
+
+class CanvasEnabledHook(_Hook):
+    """CanvasRepository.isEnabled: while power saving cuts Canvas, new songs do not fetch or start video."""
+
+    def before_hooked_method(self, param):
+        if self.plugin.power.cut_canvas:
             param.setResult(JBoolean.FALSE)
 
 
@@ -324,7 +339,7 @@ class CoverDrawHook(_Hook):
             self.fail(e)
 
     def after_hooked_method(self, param):
-        if not self.plugin.canvas_in_cover:
+        if not self.plugin.canvas_in_cover or self.plugin.power.cut_canvas:
             return
         player = self.plugin.player
         if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
@@ -360,29 +375,30 @@ class DrawHook(_Hook):
                 if mark:
                     mark("draw.backdrop")
                 progress = visualizer.lyrics_progress() if not covered else 0.0
-                if progress > 0.003 and player.effects is not None and player.style.lyrics_backdrop:
+                if progress > 0.003 and player.effects is not None and player.style.lyrics_backdrop and not self.plugin.power.cut_blur:
                     player.effects.draw(canvas, min(1.0, progress))
                 if player.backdrop is not None:
                     player.backdrop.draw_plate(canvas)
                 if mark:
                     mark("draw.lyrics_backdrop")
                 player.apply_cover_alpha()
-                if self.plugin.canvas_in_cover and player.canvas_amount() > 0.01:
+                if self.plugin.canvas_in_cover and not self.plugin.power.cut_canvas and player.canvas_amount() > 0.01:
                     # the video's frames wake the player's layout, not the cover view, which draws them now
                     player.coverView.invalidate()
                 blur = player.tab_amount()
                 blur_mode = getattr(self.plugin, "canvas_blur_mode", 0)
                 if blur_mode == 2:
                     blur = 1.0  # "Размытие видео Canvas: везде": the video behind the player stays blurred
-                video = player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
+                video = not self.plugin.power.cut_canvas and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
                 if video and blur < 1.0 and self.plugin.canvas_grain:
                     # under the blur passes: where they draw, the grain is covered with the sharp video
                     player.grain_canvas(canvas, player.canvas_amount())
-                if blur > 0.0 and video:
-                    player.blur_canvas(canvas, blur)
-                if blur_mode == 1 and video and blur < 1.0:
-                    # blurred only behind the see-through cover, over the video and under the cover view
-                    player.blur_canvas_in_cover(canvas)
+                if not self.plugin.power.cut_blur:
+                    if blur > 0.0 and video:
+                        player.blur_canvas(canvas, blur)
+                    if blur_mode == 1 and video and blur < 1.0:
+                        # blurred only behind the see-through cover, over the video and under the cover view
+                        player.blur_canvas_in_cover(canvas)
                 if mark:
                     mark("draw.canvas_blur")
                 # over a Spotify Canvas video the bars stay away from the moving picture; the names a swipe brings in
@@ -615,18 +631,27 @@ class RhythmHook(_Hook):
             if player is None:
                 return
             sheet = param.thisObject
+            power = self.plugin.power
+            background = self.plugin.sheet_fields.get(sheet, "rhythmBackground")
             covered = player.library_visible() or player.queue_visible()
             if covered and not self.plugin.get_setting("glow_under_tabs", True):
                 jclass(RHYTHM_TAP).setEnabled(False)
-                background = self.plugin.sheet_fields.get(sheet, "rhythmBackground")
                 if background is not None:
                     background.setAnimating(False)
                     background.setParticlesEnabled(False)
                 return
-            if not (self.plugin.get_setting("vis_top", True) or self.plugin.get_setting("vis_bottom", True)):
-                return
-            shown = sheet.isShowing() and not sheet.isDismissed() and player.layout.getWindowVisibility() == 0
-            jclass(RHYTHM_TAP).setEnabled(bool(shown))
+            if power.cut_glow and background is not None:
+                background.setActive(False)
+                background.setAnimating(False)
+                background.setParticlesEnabled(False)
+            elif power.cut_particles and background is not None:
+                background.setParticlesEnabled(False)
+            vis_on = not power.cut_vis and (self.plugin.get_setting("vis_top", True) or self.plugin.get_setting("vis_bottom", True))
+            if vis_on:
+                shown = sheet.isShowing() and not sheet.isDismissed() and player.layout.getWindowVisibility() == 0
+                jclass(RHYTHM_TAP).setEnabled(bool(shown))
+            elif power.cut_glow:
+                jclass(RHYTHM_TAP).setEnabled(False)
         except Exception as e:
             self.fail(e)
 

@@ -158,6 +158,8 @@ class MiniPlayer:
         return bool(self.plugin.get_setting("mini_player", True))
 
     def viz_mode(self):
+        if self.plugin.power.cut_vis:
+            return VIZ_OFF
         mode = int(self.plugin.get_setting("mini_viz", VIZ_BACK))
         return mode if mode in (VIZ_OFF, VIZ_TOP, VIZ_BACK) else VIZ_BACK
 
@@ -804,6 +806,8 @@ class MiniPlayer:
 
     def slide(self, start, end, duration, blur, done):
         """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
+        if self.plugin.power.cut_blur:
+            blur = 0.0
         slide = sculpt_class("sculpt.Slide")
         if slide is not None:
             # every frame in Java (sculpt.Slide); the Python below is only for a DEX that did not load

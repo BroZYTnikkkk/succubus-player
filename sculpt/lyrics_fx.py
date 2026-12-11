@@ -73,7 +73,7 @@ class LyricsEffects:
                     return
         user_scrolls = self.fields.field("userScrollUntil").getLong(view) > self.clock.elapsedRealtime()
         # by reflection: Lyrics also has a static synced(), and on a Java object Python finds the method, always true
-        blur = lyrics is not None and self.lyrics_fields.bool(lyrics, "synced") and not user_scrolls
+        blur = not self.plugin.power.cut_blur and lyrics is not None and self.lyrics_fields.bool(lyrics, "synced") and not user_scrolls
         state = (self.fields.int(view, "currentIndex"), blur, lyrics.hashCode() if lyrics is not None else 0)
         if state == self.last:
             return
@@ -256,6 +256,8 @@ class LyricsEffects:
             self.cover_key = key
 
     def draw(self, canvas, progress):
+        if self.plugin.power.cut_blur:
+            return
         draw = sculpt_method("sculpt.LyricsFx", "draw")
         if draw is None:
             return
