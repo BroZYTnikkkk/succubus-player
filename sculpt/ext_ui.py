@@ -352,12 +352,12 @@ class ExtScreen(Screen):
             if action is not None:
                 self.click(button, action)
             return button
-        if self.look.button_mark:  # Succubus: spaced capitals, the main one with the tab's mark under it
+        if self.look.button_mark:  # Succubus: spaced capitals on a plate of glass, the main one tinted
             button = self.label(13, "text" if filled else "textSecondary", True)
             mark_words(button)
             button.setText(text)
             button.setGravity(17)
-            button.setPadding(_dp(10), _dp(8), _dp(10), _dp(10))
+            button.setPadding(_dp(14), _dp(8), _dp(14), _dp(8))
             button.setMinHeight(_dp(36))
             self.back(button, "mark" if filled else "bare", 0)
             if action is not None:

@@ -480,27 +480,16 @@ class Sheet:
         filled = kind in ("primary", "danger")
         fill = colors.danger if kind == "danger" else colors.accent
         from .looks import current as look_now
-        if look_now().button_mark:  # Succubus: spaced capitals, the way on with the tab's mark under it
-            from .library_ui import MARK_H, MARK_W, mark_words
+        if look_now().button_mark:  # Succubus: spaced capitals on a plate of glass, the way on tinted
+            from .library_ui import glass_button, mark_words
             ink = colors.text if filled else with_alpha(colors.text, 170)
             view = self.label(13, ink, bold=True, center=True)
             view.setText(text)
             view.setSingleLine(True)
             view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
             mark_words(view)  # after setSingleLine, which would drop the capitals
-            view.setPadding(_dp(12), 0, _dp(12), _dp(4))
-            Drawable = jclass("android.graphics.drawable.Drawable")
-            touch = jclass("android.graphics.drawable.RippleDrawable")(
-                jclass("android.content.res.ColorStateList").valueOf(with_alpha(colors.text, 40)), None, rounded(-1, _dp(12)))
-            layers = [touch]
-            if filled:
-                layers.append(rounded(fill, _dp(2)))
-            back = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)(layers))
-            if filled:
-                back.setLayerGravity(1, 81)  # Gravity.BOTTOM | CENTER_HORIZONTAL
-                back.setLayerSize(1, _dp(MARK_W), _dp(MARK_H))
-                back.setLayerInsetBottom(1, _dp(6))
-            view.setBackground(back)
+            view.setPadding(_dp(12), 0, _dp(12), 0)
+            view.setBackground(glass_button(fill, colors.text, filled))
             springy(view)
         else:
             ink = (-1 if kind == "danger" else colors.on_accent) if filled else colors.accent

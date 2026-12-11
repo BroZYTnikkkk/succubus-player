@@ -875,7 +875,7 @@ class SongsScreen(ListScreen):
             word.setText(tr("Перемешать"))
             if mode == "mark":
                 mark_words(word)
-                shuffle.setPadding(_dp(10), 0, _dp(10), 0)
+                shuffle.setPadding(_dp(14), 0, _dp(14), 0)
             at = Params(-2, -2)
             at.setMarginStart(_dp(6))
             shuffle.addView(word, at)
@@ -1932,18 +1932,26 @@ MARK_W, MARK_H = 22, 3  # dp: the mark under the main button, as under the chose
 
 
 def mark_plate(owner, main, color=None):
-    """The back of a Succubus button: a press shade, and under the main one a short mark in the accent."""
-    if not main:
-        return owner.selector(_dp(12))
+    """The back of a Succubus button: a plate of frosted glass, the main one tinted with the accent."""
+    return glass_button(owner.color("accent") if color is None else color, owner.color("text"), main)
+
+
+GLASS_BUTTON = (60, 140, 18, 36)  # of 255: the main one's tint and edge in the accent, another's in the text's color
+
+
+def glass_button(tint, text, main, radius=12):
+    """A Succubus button (P-80, BroNik 2026-12-11 chose "glass plates" of five drawn kinds): frosted glass with a
+    hairline edge; the main one tinted with tint (the accent, or red for a dangerous one). The short mark under the
+    words that it had before read as plain text or did not fit."""
+    fill, edge, plain_fill, plain_edge = GLASS_BUTTON
+    corner = float(shaped(_dp(radius)))
+    plate = jclass("android.graphics.drawable.GradientDrawable")()
+    plate.setCornerRadius(corner)
+    plate.setColor(_alpha(tint if main else text, fill if main else plain_fill))
+    plate.setStroke(max(1, _dp(1)), _alpha(tint if main else text, edge if main else plain_edge))
+    press = jclass("org.telegram.ui.ActionBar.Theme").createRadSelectorDrawable(_alpha(text, 24), int(corner), int(corner))
     Drawable = jclass("android.graphics.drawable.Drawable")
-    mark = jclass("android.graphics.drawable.GradientDrawable")()
-    mark.setColor(owner.color("accent") if color is None else color)
-    mark.setCornerRadius(float(_dp(2)))
-    layers = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([owner.selector(_dp(12)), mark]))
-    layers.setLayerGravity(1, 81)  # Gravity.BOTTOM | CENTER_HORIZONTAL
-    layers.setLayerSize(1, _dp(MARK_W), _dp(MARK_H))
-    layers.setLayerInsetBottom(1, _dp(2))
-    return layers
+    return jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([plate, press]))
 
 
 def mark_words(view, size=13.0):
