@@ -11,7 +11,7 @@ import time
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
 
-from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, fenced
+from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, fenced
 from .i18n import tr
 
 TAP_MS = 350
@@ -282,6 +282,27 @@ class TabPager:
             pass
         return True
 
+    def passes(self, view, name, x, y):
+        """Views of exteraGram 13.2 larger than what they take: the seek bar takes a touch only near its line
+        (WavySeekBar.onTouchEvent, 24 dp either way of a line 16 dp above its bottom), the row of buttons only on a
+        button (PlayerControlsView.hitTest, 4 dp around each). Elsewhere a tap there is on empty space and closes
+        the lyrics (BroNik 2026-12-11)."""
+        try:
+            if name == "WavySeekBar":
+                _, top, _, bottom = self.bounds(view)
+                return abs(y - (bottom - _dp(16))) > _dp(24)
+            if name == "PlayerControlsView":
+                field = getattr(self, "button_rects", None)
+                if field is None:
+                    field = self.button_rects = view.getClass().getDeclaredField("buttonRects")
+                    field.setAccessible(True)
+                left, _, _, _ = self.bounds(view)
+                slop = _dp(4)
+                return not any(r.left - slop <= x - left <= r.right + slop for r in field.get(view))
+        except Exception:
+            pass
+        return False
+
     def scan(self, view, x, y, group, catchers, cover, handle):
         """A view that does nothing with a touch lets it through to the ones under it, the way Android hands it on."""
         if not group.isInstance(view):
@@ -302,6 +323,8 @@ class TabPager:
             if not (left <= x < right and top <= y < bottom):
                 continue
             name = str(child.getClass().getSimpleName())
+            if self.passes(child, name, x, y):
+                continue  # the view lets this place through to what is under it
             if ((cover is not None and child.equals(cover) and self.on_cover(child, x, y)) or child.canScrollHorizontally(1) or child.canScrollHorizontally(-1)
                     or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
                     or str(child.getTag() or "") == DRAG_TAG):
