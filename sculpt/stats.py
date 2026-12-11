@@ -812,8 +812,11 @@ class StatsScreen(Screen):
             empty = self.label(14, "textSecondary")
             empty.setText(tr("Пока пусто."))
             listing.addView(empty)
+        unknown = []
         for source, (seconds, count) in sources.items():
             name, kind = self.source_name(source)
+            if source.startswith("tg:") and name == tr("Чат") + " " + source[3:]:
+                unknown.append(source)
             row = self.source_row(name, "%s · %s" % (kind, songs_label(count)), duration_text(seconds))
             self.click(row, self.ask_remove, source, name, seconds, count)
             listing.addView(row)
@@ -828,6 +831,44 @@ class StatsScreen(Screen):
                 row = self.source_row(name, "%s · %s" % (kind, tr("больше не считается")), "")
                 self.click(row, self.ask_unblock, source, name)
                 listing.addView(row)
+        if unknown:
+            self.look_up_sources(unknown)
+
+    def look_up_sources(self, sources):
+        """Chats the app has on disk but not in memory (not opened since it started): read them from its database,
+        off the UI thread, then the panel shows their names. Once per source."""
+        looked = getattr(self, "sources_looked", None)
+        if looked is None:
+            looked = self.sources_looked = set()
+        wanted = [s for s in sources if s not in looked]
+        if not wanted:
+            return
+        looked.update(wanted)
+
+        def work():
+            found = False
+            try:
+                account = jclass("org.telegram.messenger.UserConfig").selectedAccount
+                storage = jclass("org.telegram.messenger.MessagesStorage").getInstance(account)
+                controller = jclass("org.telegram.messenger.MessagesController").getInstance(account)
+                for source in wanted:
+                    dialog = int(source[3:])
+                    if dialog < 0:
+                        chat = storage.getChatSync(-dialog)
+                        if chat is not None:
+                            controller.putChat(chat, True)
+                            found = True
+                    else:
+                        user = storage.getUserSync(dialog)
+                        if user is not None:
+                            controller.putUser(user, True)
+                            found = True
+            except Exception as e:
+                _log("stats: source names: %s" % e)
+            if found:
+                run_on_ui_thread(lambda: self.drawer is not None and self.fill_sources())
+
+        run_on_work(work)
 
     def source_row(self, name, line, value):
         owner = self.owner
