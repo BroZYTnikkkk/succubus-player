@@ -49,6 +49,9 @@ public class RecyclerView extends ViewGroup {
 
         public void onDrawOver(android.graphics.Canvas canvas, RecyclerView parent, State state) {
         }
+
+        public void getItemOffsets(android.graphics.Rect outRect, View view, RecyclerView parent, State state) {
+        }
     }
 
     public static class State {
