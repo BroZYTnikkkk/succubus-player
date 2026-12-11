@@ -277,8 +277,11 @@ public final class StatsRows {
                 ImageView cover = (ImageView) child;
                 cover.setTag(COVER);
                 cover.clearColorFilter();
-                cover.setImageBitmap(bitmap);
+                // the scale type first: ImageView works out its matrix when the picture is set, and setScaleType
+                // alone does not do it again while the view keeps its size. Set after the picture, the note's
+                // CENTER stayed and a 640 px cover showed only its middle (BroNik 2026-12-11: "zoomed in")
                 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                cover.setImageBitmap(bitmap);
                 cover.setAlpha(0f);
                 ObjectAnimator.ofFloat(cover, View.ALPHA, 0f, 1f).setDuration(200).start();
                 return;
