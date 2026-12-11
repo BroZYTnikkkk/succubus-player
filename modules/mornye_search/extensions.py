@@ -389,16 +389,26 @@ class Extensions:
         run_on_ui_thread(tell, 250)
 
     def done(self, item, result):
-        """A finished download: Android indexes the file, the library looks again, and the song plays if asked."""
+        """A finished download: Android indexes the file, the library looks again, and the song plays or opens the chat picker if asked."""
         if not result.get("success"):
             return
         path = result.get("file_path") or ""
         play = bool(item.get("play"))
+        send_chat = bool(item.get("send_to_chat"))
         title = item.get("title") or os.path.basename(path)
 
         def scanned():
             track = self.plugin.music.by_path.get(path)
             player = self.plugin.player
+            if send_chat and path:
+                try:
+                    sender = part("send_chat")
+                    if sender.send_files_to_chat(self.plugin, [path]):
+                        return
+                except Exception as e:
+                    _log("download send_chat: %s" % e)
+                BulletinHelper.show_info(tr("Скачано: «%s». Открой песню в медиатеке, чтобы отправить в чат.") % title)
+                return
             if play and track is not None and player is not None:
                 if player.library is None:
                     player.show_tab(PANEL_LIBRARY)

@@ -611,6 +611,8 @@ class Options:
         if len(tracks) == 1:
             self.row(("menu_tag_edit", "msg_edit"), tr("Изменить теги"), self.edit_tags)
         self.row(("msg_share",), tr("Поделиться"), self.share)
+        # DESIGN: icon and row placement for "Отправить в чат…" in selection options
+        self.row(("msg_forward", "msg_share"), tr("Отправить в чат…"), self.send_to_chat, arrow=True)
         self.row(("msg_clear_recent", "msg_delete"), tr("Очистить историю воспроизведения"), self.clear_history, arrow=True)
         self.row(("msg_delete",), tr("Удалить навсегда"), self.delete, danger=True, arrow=True)
         self.gap()
@@ -889,6 +891,14 @@ class Options:
         owner = self.owner()
         if owner is not None and self.tracks:
             owner.edit_tags(self.tracks[0]["path"])
+
+    def send_to_chat(self):
+        from .send_chat import send_files_to_chat
+        files = [t["path"] for t in self.tracks if os.path.isfile(t["path"])]
+        if not files:
+            self.say(tr("Этих песен нет на телефоне."))
+            return
+        send_files_to_chat(self.plugin, files, say=self.say, on_sent=self.finish)
 
     def share(self):
         files = [t["path"] for t in self.tracks if os.path.isfile(t["path"])]

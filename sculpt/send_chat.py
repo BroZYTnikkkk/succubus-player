@@ -1,0 +1,456 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Sending local songs to a chat chosen in the client's own DialogsActivity picker (P-62 / P-24 / P-66).
+
+The plugin never picks a chat or sends anything on its own: it opens Telegram's forward picker and only dispatches
+SendMessagesHelper once the user explicitly chooses chat(s) in didSelectDialogs. Files stay where they are.
+"""
+
+import inspect
+import os
+import time
+
+from android_utils import run_on_ui_thread
+from java import dynamic_proxy, jarray, jbyte, jclass, jfloat, jint, jlong
+from java.lang import Boolean as JBoolean, Integer as JInteger, Long as JLong
+from ui.bulletin import BulletinHelper
+
+from .common import _ctx, _java_class, _log, run_on_work
+from .i18n import plural, tr
+from .music import songs_label
+
+try:
+    import mutagen
+except Exception:
+    mutagen = None
+
+
+MIME_BY_EXT = {
+    "mp3": "audio/mpeg",
+    "flac": "audio/flac",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "alac": "audio/mp4",
+    "aac": "audio/aac",
+    "ogg": "audio/ogg",
+    "oga": "audio/ogg",
+    "opus": "audio/opus",
+    "wav": "audio/wav",
+    "wma": "audio/x-ms-wma",
+    "aif": "audio/aiff",
+    "aiff": "audio/aiff",
+}
+
+DIALOGS_TYPE_FORWARD_FALLBACK = 3
+_send_has_account = {"value": None}
+
+
+def _chats_label(count):
+    return "%d %s" % (count, plural(count, tr("чат"), tr("чата"), tr("чатов")))
+
+
+def _mime_for(path):
+    ext = os.path.splitext(path)[1][1:].lower()
+    return MIME_BY_EXT.get(ext, "audio/" + (ext or "mpeg"))
+
+
+def _say(say, text):
+    if say is not None:
+        say(text)
+    else:
+        BulletinHelper.show_info(text)
+
+
+def _topic_start_message(account, did, topic_id):
+    """Forum topic start message for replyToMsg/replyToTopMsg, modelled on PlayerActions.getTopicStartMessage."""
+    if not topic_id:
+        return None
+    try:
+        controller = jclass("org.telegram.messenger.MessagesController").getInstance(account)
+        is_mono = getattr(controller, "isMonoForum", None)
+        if is_mono is not None and is_mono(jlong(did)):
+            return None
+        topics = controller.getTopicsController()
+        if topics is None:
+            return None
+        topic = topics.findTopic(jlong(-did), jlong(topic_id))
+        if topic is None or topic.topicStartMessage is None:
+            return None
+        msg = jclass("org.telegram.messenger.MessageObject")(account, topic.topicStartMessage, False, False)
+        msg.isTopicMainMessage = True
+        return msg
+    except Exception as e:
+        _log("send_chat topic: %s" % e)
+        return None
+
+
+def _read_metadata(path, hint):
+    """(title, artist, duration_sec, cover_bitmap_or_None). Runs off the UI thread."""
+    title = (hint or {}).get("title") or ""
+    artist = (hint or {}).get("artist") or ""
+    duration = int((hint or {}).get("duration") or 0)
+    cover = None
+    try:
+        info = jclass("org.telegram.messenger.audioinfo.AudioInfo").getAudioInfo(jclass("java.io.File")(path))
+        if info is not None:
+            if not title and info.getTitle():
+                title = str(info.getTitle())
+            if not artist and info.getArtist():
+                artist = str(info.getArtist())
+            if not duration and info.getDuration():
+                duration = max(0, int(round(float(info.getDuration()) / 1000.0)))
+            cover = info.getCover() or info.getSmallCover()
+    except Exception as e:
+        _log("send_chat audioinfo: %s" % e)
+    if (not title or not artist or not duration) and mutagen is not None:
+        try:
+            easy = mutagen.File(path, easy=True)
+            if easy is not None:
+                if not title and easy.get("title"):
+                    title = str(easy.get("title")[0])
+                if not artist and easy.get("artist"):
+                    artist = str(easy.get("artist")[0])
+                if not duration and getattr(easy, "info", None) is not None and getattr(easy.info, "length", None):
+                    duration = max(0, int(round(float(easy.info.length))))
+        except Exception as e:
+            _log("send_chat mutagen: %s" % e)
+    if not title:
+        title = os.path.splitext(os.path.basename(path))[0]
+    return title, artist, duration, cover
+
+
+def _build_audio_document(plugin, path):
+    """Builds a local TLRPC.TL_document with audio tags, filename and cover thumbnail. Runs off the UI thread."""
+    music = getattr(plugin, "music", None)
+    hint = music.by_path.get(path) if music is not None else None
+    title, artist, duration, cover = _read_metadata(path, hint)
+    if cover is None and music is not None and getattr(music, "covers", None) is not None:
+        try:
+            _, jpg = music.covers.cached(path)
+            if jpg and os.path.isfile(jpg):
+                cover = jclass("android.graphics.BitmapFactory").decodeFile(jpg)
+        except Exception as e:
+            _log("send_chat cached cover: %s" % e)
+
+    TL = "org.telegram.tgnet.TLRPC$"
+    doc = jclass(TL + "TL_document")()
+    doc.id = 0
+    doc.access_hash = 0
+    doc.file_reference = jarray(jbyte)(0)
+    doc.date = int(time.time())
+    doc.dc_id = 0
+    doc.mime_type = _mime_for(path)
+    try:
+        doc.size = os.path.getsize(path)
+    except OSError:
+        doc.size = 0
+
+    audio = jclass(TL + "TL_documentAttributeAudio")()
+    is_double = str(audio.getClass().getField("duration").getType().getName()) == "double"
+    audio.duration = float(duration) if is_double else int(duration)
+    audio.title = title
+    audio.performer = artist
+    flags = 0
+    if title:
+        flags |= 1
+    if artist:
+        flags |= 2
+    audio.flags = flags
+    doc.attributes.add(audio)
+
+    fname = jclass(TL + "TL_documentAttributeFilename")()
+    fname.file_name = os.path.basename(path)
+    doc.attributes.add(fname)
+
+    if cover is not None:
+        try:
+            thumb = jclass("org.telegram.messenger.ImageLoader").scaleAndSaveImage(
+                cover, jfloat(320.0), jfloat(320.0), jint(80), False)
+            if thumb is not None:
+                doc.thumbs.add(thumb)
+        except Exception as e:
+            _log("send_chat thumb: %s" % e)
+        finally:
+            try:
+                cover.recycle()
+            except Exception:
+                pass
+    return doc
+
+
+def _dispatch_send(account, params):
+    """Sends one message dict via client_utils.send_message (compatible with both 13.2 and 13.1 SDKs)."""
+    from client_utils import send_message
+    has_account = _send_has_account["value"]
+    if has_account is None:
+        try:
+            has_account = "account" in inspect.signature(send_message).parameters
+        except Exception:
+            has_account = False
+        _send_has_account["value"] = has_account
+    if has_account:
+        send_message(params, account=account)
+    else:
+        send_message(params)
+
+
+def _short_chat_name(did):
+    try:
+        name = jclass("org.telegram.messenger.DialogObject").getShortName(jlong(did))
+        if name:
+            return str(name)
+    except Exception as e:
+        _log("send_chat dialog name: %s" % e)
+    return ""
+
+
+def _show_sent_bulletin(account, targets, file_count):
+    try:
+        self_id = int(jclass("org.telegram.messenger.UserConfig").getInstance(account).getClientUserId())
+    except Exception:
+        self_id = 0
+    if len(targets) == 1:
+        did = targets[0][0]
+        if did == self_id:
+            if file_count == 1:
+                text = tr("Отправлено в «Избранное».")
+            else:
+                text = tr("Отправлено в «Избранное»: %s.") % songs_label(file_count)
+        else:
+            name = _short_chat_name(did)
+            if name:
+                if file_count == 1:
+                    text = tr("Отправлено в «%s».") % name
+                else:
+                    text = tr("Отправлено в «%s»: %s.") % (name, songs_label(file_count))
+            else:
+                text = tr("Отправлено в чат.") if file_count == 1 else tr("Отправлено в чат: %s.") % songs_label(file_count)
+    else:
+        if file_count == 1:
+            text = tr("Отправлено в %s.") % _chats_label(len(targets))
+        else:
+            text = tr("Отправлено %s в %s.") % (songs_label(file_count), _chats_label(len(targets)))
+    BulletinHelper.show_success(text)
+
+
+class _DialogsDelegate(dynamic_proxy(jclass("java.lang.reflect.InvocationHandler"))):
+    """Proxy handler for DialogsActivity$DialogsActivityDelegate across client versions.
+
+    exteraGram 13.2.2 passes 8 args to didSelectDialogs (including scheduleRepeatPeriod); older Telegram/AyuGram 13.1
+    bases may pass 7 args without scheduleRepeatPeriod, and the interface may carry default methods (e.g.
+    canSelectStories) that Chaquopy's direct dynamic_proxy cannot implement.
+    """
+
+    def __init__(self, on_selected, plugin):
+        super().__init__()
+        self.on_selected = on_selected
+        self.plugin = plugin
+
+    def invoke(self, proxy, method, args):
+        name = str(method.getName())
+        if name == "didSelectDialogs":
+            try:
+                return JBoolean(bool(self._handle_select(method, args)))
+            except Exception as e:
+                self.plugin.report("send_chat", e)
+                return JBoolean(False)
+        if name == "equals":
+            other = args[0] if args is not None and len(args) > 0 else None
+            System = jclass("java.lang.System")
+            same = other is not None and int(System.identityHashCode(proxy)) == int(System.identityHashCode(other))
+            return JBoolean(same)
+        if name == "hashCode":
+            return JInteger(int(jclass("java.lang.System").identityHashCode(proxy)))
+        if name == "toString":
+            return "SculptDialogsDelegate"
+        try:
+            if method.isDefault():
+                return jclass("java.lang.reflect.InvocationHandler").invokeDefault(proxy, method, args)
+        except Exception:
+            pass
+        ret = str(method.getReturnType().getName())
+        _log("send_chat delegate method %s -> %s" % (name, ret))
+        if ret in ("boolean", "java.lang.Boolean"):
+            return JBoolean(False)
+        if ret in ("int", "java.lang.Integer"):
+            return JInteger(0)
+        if ret in ("long", "java.lang.Long"):
+            return JLong(0)
+        return None
+
+    def _handle_select(self, method, args):
+        if args is None or len(args) < 2:
+            return False
+        fragment = args[0]
+        dids = args[1]
+        message = args[2] if len(args) > 2 else None
+        text = str(message).strip() if message is not None else ""
+        bools = []
+        ints = []
+        topics_fragment = None
+        param_types = method.getParameterTypes()
+        for i in range(3, len(param_types)):
+            tname = str(param_types[i].getName())
+            val = args[i] if i < len(args) else None
+            if tname in ("boolean", "java.lang.Boolean"):
+                bools.append(bool(val))
+            elif tname in ("int", "java.lang.Integer"):
+                ints.append(int(val) if val is not None else 0)
+            elif val is not None and ("TopicsFragment" in tname or "BaseFragment" in tname):
+                topics_fragment = val
+        notify = bools[1] if len(bools) >= 2 else True
+        schedule_date = ints[0] if len(ints) >= 1 else 0
+        schedule_repeat = ints[1] if len(ints) >= 2 else 0
+        cb, self.on_selected = self.on_selected, None
+        if cb is not None:
+            cb(fragment, dids, text, notify, schedule_date, schedule_repeat, topics_fragment)
+        return True
+
+
+def _make_delegate(on_selected, plugin):
+    iface = _java_class("org.telegram.ui.DialogsActivity$DialogsActivityDelegate")
+    handler = _DialogsDelegate(on_selected, plugin)
+    Proxy = jclass("java.lang.reflect.Proxy")
+    Class = jclass("java.lang.Class")
+    return Proxy.newProxyInstance(_ctx().getClassLoader(), jarray(Class)([iface]), handler)
+
+
+def _dismiss_player(plugin):
+    """Closes the player BottomSheet so LaunchActivity's DialogsActivity fragment is visible above it.
+
+    MusicPlayerSheet is a Dialog window layered above LaunchActivity; presenting a fragment under it leaves the
+    picker hidden (same reason PlayerActions.forward calls host.dismissPlayer() and B5 ShareInHook dismisses it).
+    """
+    player = getattr(plugin, "player", None)
+    if player is None:
+        return
+    try:
+        if not player.sheet.isDismissed():
+            player.sheet.dismiss()
+    except Exception as e:
+        _log("send_chat dismiss player: %s" % e)
+
+
+def send_files_to_chat(plugin, paths, say=None, on_sent=None):
+    """Opens the client's chat picker for one or several local audio files and sends them after the user confirms."""
+    files = [p for p in paths if p and os.path.isfile(p)]
+    if not files:
+        _say(say, tr("Этих песен нет на телефоне.") if len(paths) > 1 else tr("Этого файла нет на телефоне."))
+        return False
+    activity = jclass("org.telegram.ui.LaunchActivity").instance
+    if activity is None:
+        _say(say, tr("Не получилось открыть выбор чата."))
+        return False
+    account = int(jclass("org.telegram.messenger.UserConfig").selectedAccount)
+    DialogsActivity = jclass("org.telegram.ui.DialogsActivity")
+    Bundle = jclass("android.os.Bundle")
+    args = Bundle()
+    args.putBoolean("onlySelect", True)
+    args.putInt("dialogsType", int(getattr(DialogsActivity, "DIALOGS_TYPE_FORWARD", DIALOGS_TYPE_FORWARD_FALLBACK)))
+    args.putBoolean("canSelectTopics", True)
+    fragment = DialogsActivity(args)
+
+    def chosen(picker, dids, text, notify, schedule_date, schedule_repeat, topics_fragment):
+        targets = []
+        if dids is not None:
+            for i in range(int(dids.size())):
+                entry = dids.get(i)
+                if hasattr(entry, "dialogId"):
+                    did = int(entry.dialogId)
+                    topic_id = int(getattr(entry, "topicId", 0) or 0)
+                else:
+                    did = int(entry)
+                    topic_id = 0
+                targets.append((did, _topic_start_message(account, did, topic_id)))
+        if topics_fragment is not None:
+            try:
+                topics_fragment.removeSelfFromStack()
+            except Exception as e:
+                _log("send_chat close topics: %s" % e)
+        if picker is not None:
+            try:
+                picker.finishFragment()
+            except Exception as e:
+                _log("send_chat close picker: %s" % e)
+        if not targets:
+            return
+        if on_sent is not None:
+            try:
+                on_sent()
+            except Exception as e:
+                _log("send_chat on_sent: %s" % e)
+
+        def prepare():
+            try:
+                prepared = [(path, _build_audio_document(plugin, path)) for path in files if os.path.isfile(path)]
+            except Exception as e:
+                run_on_ui_thread(lambda exc=e: plugin.report("send_chat", exc))
+                return
+            if not prepared:
+                run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Не получилось отправить: файл пропал.")))
+                return
+
+            def deliver():
+                try:
+                    for did, topic_msg in targets:
+                        base = {"peer": did, "notify": bool(notify)}
+                        if topic_msg is not None:
+                            base["replyToMsg"] = topic_msg
+                            base["replyToTopMsg"] = topic_msg
+                        if schedule_date:
+                            base["scheduleDate"] = int(schedule_date)
+                        if schedule_repeat:
+                            base["scheduleRepeatPeriod"] = int(schedule_repeat)
+                        if text and len(prepared) > 1:
+                            note = dict(base)
+                            note["message"] = text
+                            _dispatch_send(account, note)
+                        for path, doc in prepared:
+                            payload = dict(base)
+                            payload["document"] = doc
+                            payload["path"] = path
+                            if text and len(prepared) == 1:
+                                payload["caption"] = text
+                            _dispatch_send(account, payload)
+                    _show_sent_bulletin(account, targets, len(prepared))
+                except Exception as e:
+                    plugin.report("send_chat", e)
+
+            run_on_ui_thread(deliver)
+
+        run_on_work(prepare)
+
+    fragment.setDelegate(_make_delegate(chosen, plugin))
+    # LaunchActivity.presentFragment(BaseFragment) is void (None in Python); only an explicit False means rejected
+    if activity.presentFragment(fragment) is False:
+        _say(say, tr("Не получилось открыть выбор чата."))
+        return False
+    _dismiss_player(plugin)
+    return True
+
+
+def forward_message_to_chat(plugin, message, fallback_path=None, say=None):
+    """For a song that came from a Telegram chat: uses the client's own PlayerActions.forward, or sends its cached file."""
+    if message is None:
+        return False
+    player = getattr(plugin, "player", None)
+    actions = None
+    if player is not None:
+        try:
+            actions = plugin.sheet_actions(player.sheet)
+        except Exception as e:
+            _log("send_chat actions: %s" % e)
+    if actions is not None:
+        try:
+            PlayerActions = jclass("com.exteragram.messenger.player.PlayerActions")
+            if PlayerActions.isNoForwards(int(message.currentAccount), message):
+                _say(say, tr("Эту песню нельзя переслать из этого чата."))
+                return False
+        except Exception as e:
+            _log("send_chat noforwards: %s" % e)
+        actions.forward(message, False)
+        return True
+    if fallback_path:
+        return send_files_to_chat(plugin, [fallback_path], say=say)
+    _say(say, tr("Песня ещё не скачана. Включите её, чтобы она загрузилась, и попробуйте снова."))
+    return False

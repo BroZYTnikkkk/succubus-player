@@ -62,6 +62,8 @@ class SongMenu:
                  tr("Не останавливаться после этой песни") if stopping else tr("Остановиться после этой песни"), later(self.stop_after))
         menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
         menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
+        # DESIGN: icon and menu order for "Отправить в чат…" next to "Поделиться"
+        menu.add(self.icon("msg_forward", "msg_share"), tr("Отправить в чат…"), later(self.send_to_chat))
         self.similar_item(menu, later)
         self.save_item(menu, later)
         menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
@@ -332,6 +334,16 @@ class SongMenu:
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
 
+    def send_to_chat(self):
+        from .send_chat import forward_message_to_chat, send_files_to_chat
+        if self.row.path is not None:
+            send_files_to_chat(self.plugin, [self.row.path], say=self.screen.say)
+            return
+        if self.row.message is not None:
+            forward_message_to_chat(self.plugin, self.row.message, fallback_path=self.file(), say=self.screen.say)
+            return
+        self.screen.say(tr("Песня ещё не скачана. Включите её, чтобы она загрузилась, и попробуйте снова."))
+
     def share_file(self):
         path = self.file()
         if path is None:
@@ -484,6 +496,8 @@ class PlayerSongMenu(SongMenu):
         menu.addGap()
         if on_phone:
             menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
+            # DESIGN: icon and menu order for "Отправить в чат…" next to "Поделиться"
+            menu.add(self.icon("msg_forward", "msg_share"), tr("Отправить в чат…"), later(self.send_to_chat))
         else:
             self.chat_items(menu, later)
         self.similar_item(menu, later)

@@ -894,7 +894,10 @@ class DownloadsScreen(ExtScreen):
         else:
             button = self.icon_button(("msg_delete",), tr("Убрать из списка"), self.act, "remove", item["id"])
         action = (lambda: self.play(item["path"])) if status == "done" and item.get("path") else None
-        self.item_row(holder, item.get("title") or "", item.get("artist") or "", action, image=image, trailing=button)
+        row, _, _ = self.item_row(holder, item.get("title") or "", item.get("artist") or "", action, image=image, trailing=button)
+        if status == "done" and item.get("path"):
+            # DESIGN: long-press menu on a finished download row to send it to a chat (or play it)
+            self.long_click(row, lambda view, p=item["path"]: self.row_menu(p, view))
         status_line = self.label(13, "accent" if status == "failed" else "textSecondary")
         status_line.setSingleLine(False)
         status_line.setMaxLines(3)
@@ -949,6 +952,23 @@ class DownloadsScreen(ExtScreen):
             self.say(tr("Песни ещё нет в медиатеке: она появится через пару секунд после скачивания."))
             return
         self.owner.play([track], 0, tr("Скачанное"))
+
+    def send_to_chat(self, path):
+        try:
+            part("send_chat").send_files_to_chat(self.owner.plugin, [path], say=self.say)
+        except Exception as e:
+            _log("downloads send_chat: %s" % e)
+            self.say(tr("Не получилось открыть выбор чата."))
+
+    def row_menu(self, path, anchor):
+        owner = self.owner
+        menu = owner.make_menu(anchor, False)
+        later = owner.player.start_menu()
+        icon = owner.resource
+        menu.add(icon("msg_played"), tr("Слушать с телефона"), later(lambda: (menu.dismiss(), self.play(path))))
+        menu.add(icon("msg_forward") or icon("msg_share"), tr("Отправить в чат…"),
+                 later(lambda: (menu.dismiss(), self.send_to_chat(path))))
+        owner.player.show_menu(menu)
 
     def dispose(self):
         listeners = self.watched.listeners

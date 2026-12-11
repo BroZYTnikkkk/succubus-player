@@ -2333,6 +2333,9 @@ class LibraryView:
         menu.add(self.resource("media_like_active" if favorite else "media_like"), tr("Убрать из любимых") if favorite else tr("В любимые"),
                  later(lambda: self.menu_action(menu, self.toggle_favorite, path)))
         self.player.add_playlist_item(menu, path)
+        # DESIGN: icon and menu placement for "Отправить в чат…" in the library song menu
+        menu.add(self.resource("msg_forward") or self.resource("msg_share"), tr("Отправить в чат…"),
+                 later(lambda: self.menu_action(menu, self.send_to_chat, track)))
         if getattr(getattr(self.plugin, "extensions", None), "find_related", None) is not None:
             menu.add(self.resource("msg_search"), tr("Похожие"),
                      later(lambda: self.menu_action(menu, self.similar, track["title"], track["artist"], track.get("album") or "",
@@ -2374,6 +2377,11 @@ class LibraryView:
     def edit_tags(self, path):
         from .tag_ui import TagScreen
         self.push(TagScreen(self, path))
+
+    def send_to_chat(self, track):
+        from .send_chat import send_files_to_chat
+        send_files_to_chat(self.plugin, [track["path"]],
+                           say=lambda text: self.plugin.bulletin(self.player.sheet, "info", text))
 
     def song_info(self, track):
         from .song_info import SongInfo

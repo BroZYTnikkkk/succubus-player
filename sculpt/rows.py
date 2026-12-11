@@ -393,6 +393,10 @@ class RemoteRows(ExtScreen):
         else:
             self.say(tr("Песня ещё не в медиатеке: открой «Медиатеку», чтобы она нашлась."))
 
+    def send_local(self, item):
+        from .send_chat import send_files_to_chat
+        send_files_to_chat(self.owner.plugin, [item["local_path"]], say=self.say)
+
     def track_menu(self, item, anchor):
         owner = self.owner
         menu = owner.make_menu(anchor, False)
@@ -400,11 +404,18 @@ class RemoteRows(ExtScreen):
         icon = owner.resource
         if item.get("local_path"):
             menu.add(icon("msg_played"), tr("Слушать с телефона"), later(lambda: (menu.dismiss(), self.play_local(item))))
+            # DESIGN: icon and menu placement for "Отправить в чат…" on an already-downloaded search result
+            menu.add(icon("msg_forward") or icon("msg_share"), tr("Отправить в чат…"),
+                     later(lambda: (menu.dismiss(), self.send_local(item))))
         if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "listen", None) is not None:
             menu.add(icon("msg_played"), tr("Слушать без сохранения"), later(lambda: (menu.dismiss(), self.listen(item))))
         menu.add(icon("msg_download"), tr("Скачать из…"), later(lambda: (menu.dismiss(), self.pick_service(item))))
         menu.add(icon("msg_download"), tr("Скачать основным сервисом"), later(lambda: (menu.dismiss(), self.download([item], False))))
         menu.add(icon("msg_played"), tr("Скачать и слушать"), later(lambda: (menu.dismiss(), self.download([item], True))))
+        if not item.get("local_path"):
+            # DESIGN: icon and wording for downloading to the library and opening the chat picker once done
+            menu.add(icon("msg_forward") or icon("msg_share"), tr("Скачать и отправить в чат…"),
+                     later(lambda: (menu.dismiss(), self.download([item], False, send_to_chat=True))))
         if item.get("album_id"):
             menu.add(icon("msg_media"), tr("Открыть альбом"), later(lambda: (menu.dismiss(), owner.open_remote(
                 "album", item.get("provider_id"), item["album_id"], {"name": item.get("album_name"), "cover_url": item.get("cover_url")}))))
@@ -422,7 +433,7 @@ class RemoteRows(ExtScreen):
             return
         sheet(self, item).show()
 
-    def download(self, items, play, service=None, quality=None):
+    def download(self, items, play, service=None, quality=None, send_to_chat=False):
         tracks = [i for i in items if isinstance(i, dict) and kind_of(i) == "track"]
         if not tracks:
             return
@@ -436,10 +447,14 @@ class RemoteRows(ExtScreen):
             for track in tracks:
                 item = queue.add(track, service, quality)
                 item["play"] = bool(play) and len(tracks) == 1
+                if send_to_chat and len(tracks) == 1:
+                    item["send_to_chat"] = True
             return len(tracks)
 
         def done(count):
-            if count == 1:
+            if count == 1 and send_to_chat:
+                self.say(tr("Скачиваю «%s». Когда загрузится, откроется выбор чата.") % (tracks[0].get("name") or tr("песню")))
+            elif count == 1:
                 self.say(tr("Скачиваю «%s». Ход загрузки — в «Загрузках».") % (tracks[0].get("name") or tr("песню")))
             else:
                 self.say(tr("В очереди на скачивание: %s") % tracks_label(count))
