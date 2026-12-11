@@ -18,11 +18,12 @@ from .player import Player
 from .queues import QueueStore
 from .playlists import PlaylistStore
 from .sleep_timer import SleepTimer
+from .speed import SpeedController
 from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -57,6 +58,9 @@ class SculptPlayerPlugin(BasePlugin):
         self.transitions = None  # transitions.Transitions: crossfades between songs
         self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.sleep_timer = SleepTimer(self)
+        self.speed = None
+        self.speed_click_hooked = False
+        self.speed_long_hooked = False
         self.stats = None
         self.media_fields = None
         self.sheet_methods = {}
@@ -108,6 +112,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.queues = QueueStore(self)
             self.playlists = PlaylistStore(self)
             self.stats = StatsStore(self)
+            self.speed = SpeedController(self)
             self.listen = ListenTimer(self)
             self.layout_fields = Fields(LAYOUT)
             self.cover_fields = Fields(COVER)
@@ -212,6 +217,34 @@ class SculptPlayerPlugin(BasePlugin):
                 self.install(sheet, "updateOrderButtons", (b,), OrderButtonsHook(self, "orderButtons"))
             except Exception as e:
                 _log("order buttons hook: %s" % type(e).__name__)  # the repeat button then never shows the endless playlist
+            try:
+                handle = self.hook_all_methods(sheet, "cycleSpeed", profiler.wrap_hook("cycleSpeed", SpeedClickHook(self, "cycleSpeed")))
+                if handle:
+                    self.remember(handle)
+                    self.speed_click_hooked = True
+            except Exception as e:
+                _log("speed tap hook: %s" % type(e).__name__)
+            try:
+                handle = self.hook_all_methods(sheet, "showSpeedMenu", profiler.wrap_hook("showSpeedMenu", SpeedClickHook(self, "showSpeedMenu")))
+                if handle:
+                    self.remember(handle)
+                    self.speed_long_hooked = True
+            except Exception as e:
+                _log("speed menu hook: %s" % type(e).__name__)
+            try:
+                self.install(sheet, "updateSpeedButtons", (b,), SpeedButtonsHook(self, "updateSpeedButtons"))
+                self.speed.buttons_hooked = True
+            except Exception as e:
+                _log("speed buttons hook: %s" % type(e).__name__)
+            try:
+                self.install(self.media_fields.cls, "setPlaybackSpeed", (b, f), SetSpeedHook(self, "setPlaybackSpeed"))
+            except Exception as e:
+                _log("set speed hook: %s" % type(e).__name__)
+            try:
+                self.install(self.media_fields.cls, "restoreMusicPlaybackSpeed", (), RestoreSpeedHook(self, "restoreMusicPlaybackSpeed"))
+            except Exception as e:
+                _log("restore speed hook: %s" % type(e).__name__)
+            run_on_ui_thread(self.speed.sync_playing, 1500)
             try:
                 self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.plugins.PluginsController"),
                                                     "openPluginSettings", SettingLinkHook(self, "settingLink")))
@@ -556,6 +589,8 @@ class SculptPlayerPlugin(BasePlugin):
 
         on_ui(take_out)
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
+        if self.speed is not None:
+            self.speed.on_unload()
         if self.transitions is not None:
             self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
         if self._canvas_video is not None and not self._canvas_video[1]:
@@ -836,6 +871,8 @@ class SculptPlayerPlugin(BasePlugin):
         if self.queues is not None:
             self.queues.snapshot()  # the queue comes back at this song after a restart
             self.queues.save()
+        if self.speed is not None:
+            self.speed.on_song_started()  # before transitions: AutoMix reads the new player's PlaybackParameters
         if self.endless is not None:
             self.endless.song_started()
         if self.transitions is not None:

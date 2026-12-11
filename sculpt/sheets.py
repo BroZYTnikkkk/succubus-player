@@ -716,11 +716,11 @@ def field_plate(colors):
 
 
 def ask_text(context, title, value, button, done, owner=None, hint="", icons=None, text=None, empty=None,
-             max_length=0, center=True, steps=None):
+             max_length=0, center=True, steps=None, check=None):
     """One line to type, on a card in the middle of the screen: done(text) gets it stripped. empty: what to say when
     nothing is typed (the card stays). steps: (label, change) pairs, a row of small buttons under the line, each
     change(text) gives the new text ("−0,1", "+0,5" for a number); with them the keyboard waits for a tap on the line
-    (0.76.9)."""
+    (0.76.9). check: callable(text) returning an error string to show under the field while keeping the card open."""
     sheet = Sheet(context, owner, focus=True, center=center)
     if icons:
         sheet.icon(icons)
@@ -773,11 +773,29 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
             row.addView(step, at)
         sheet.view(row, top=10)
 
+    error_view = None
+    if check is not None:
+        error_view = sheet.label(13, colors.danger, center=True)
+        error_view.setVisibility(8)  # shown only when check/empty rejects what was typed
+        sheet.view(error_view, top=8)
+
+    def show_error(message):
+        if error_view is not None:
+            error_view.setText(message)
+            error_view.setVisibility(0)
+        else:
+            jclass("android.widget.Toast").makeText(context, message, 0).show()
+
     def confirmed():
         typed = str(field.getText()).strip()
         if not typed and empty:
-            jclass("android.widget.Toast").makeText(context, empty, 0).show()
+            show_error(empty)
             return
+        if check is not None:
+            problem = check(typed)
+            if problem:
+                show_error(problem)
+                return
         field.setOnEditorActionListener(None)
         sheet.close()
         done(typed)

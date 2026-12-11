@@ -308,6 +308,29 @@ public final class Crossfade {
         }
     }
 
+    /** Updates the target speed and pitch on active fades when the listener changes them mid-transition. */
+    public static void updateSpeed(float userSpeed, float pitch) {
+        if (fades.isEmpty()) {
+            return;
+        }
+        Object current = null;
+        if (audioPlayer != null && controller != null) {
+            try {
+                current = audioPlayer.get(controller);
+            } catch (Throwable ignored) {
+            }
+        }
+        for (Fade fade : fades) {
+            if (!fade.inDone && (fade.in == null || fade.in == current)) {
+                fade.userSpeed = userSpeed;
+                fade.pitch = pitch;
+                if (fade.in != null && fade.seeked && fade.rateNow != 1f) {
+                    speed(fade, fade.rateNow);
+                }
+            }
+        }
+    }
+
     /** Every fade ends at once: old players released, the new one at its normal volume (plugin unload). */
     public static void stopAll() {
         if (pending != null) {

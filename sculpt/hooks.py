@@ -89,10 +89,14 @@ class ColorsHook(_Hook):
 
 
 class SpeedColorsHook(_Hook):
-    """applySpeedColors: the speed button is a plain label like its neighbours, without the outline."""
+    """applySpeedColors: the speed button is a plain label like its neighbours, without the outline, and gets a dot
+    under it when the playing song has its own speed or tone."""
 
     def after_hooked_method(self, param):
         try:
+            speed = self.plugin.speed
+            if speed is not None:
+                speed.apply_button_colors(param.thisObject, param.args[0])
             player = self.plugin.player
             if player is not None and player.style.containers:
                 return
@@ -1147,6 +1151,54 @@ class OrderButtonsHook(_Hook):
             endless = self.plugin.endless
             if endless is not None:
                 endless.order_buttons(param.thisObject, param.args[0])
+        except Exception as e:
+            self.fail(e)
+
+
+class SpeedClickHook(_Hook):
+    """MusicPlayerSheet.cycleSpeed / showSpeedMenu: both open the plugin's speed and tone sheet."""
+
+    def before_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is not None and player.sheet == param.thisObject and player.open_speed_sheet():
+                param.setResult(None)
+        except Exception as e:
+            self.fail(e)
+
+
+class SpeedButtonsHook(_Hook):
+    """MusicPlayerSheet.updateSpeedButtons(animated): exact 0.01 label, highlight and per-song dot."""
+
+    def after_hooked_method(self, param):
+        try:
+            speed = self.plugin.speed
+            if speed is not None:
+                speed.update_button(param.thisObject, param.args[0])
+        except Exception as e:
+            self.fail(e)
+
+
+class SetSpeedHook(_Hook):
+    """MediaController.setPlaybackSpeed(music, speed): keep exact 0.01 speed/pitch when changed from outside."""
+
+    def after_hooked_method(self, param):
+        try:
+            speed = self.plugin.speed
+            if speed is not None:
+                speed.on_external_speed(bool(param.args[0]), param.args[1])
+        except Exception as e:
+            self.fail(e)
+
+
+class RestoreSpeedHook(_Hook):
+    """MediaController.restoreMusicPlaybackSpeed: re-apply exact 0.01 speed and pitch after fast-forward rewind."""
+
+    def after_hooked_method(self, param):
+        try:
+            speed = self.plugin.speed
+            if speed is not None:
+                speed.on_restore_speed()
         except Exception as e:
             self.fail(e)
 

@@ -61,6 +61,7 @@ class Player:
         self.volume = None
         self.equalizer = None
         self.listeners = []
+        self.speed_long_listener = None
         self.icon_ids = {}  # tab button hashCode -> its icon resource (even_icons)
         self.icon_buttons = []  # (button, its icon names): drawn again when the design changes (refresh_icons)
         self.client_icons = {}  # the client's own icons of its buttons the design redraws, to give back
@@ -172,6 +173,7 @@ class Player:
         self.apply_wave()
         self.setup_time_left()
         self.setup_repeat()
+        self.setup_speed()
         self.build_panel(context)
         self.style.apply()
         try:
@@ -1015,6 +1017,14 @@ class Player:
             except Exception:
                 pass
         self.listeners = []
+        if self.speed_long_listener is not None:
+            self.speed_long_listener.action = None
+            try:
+                if self.speedButton is not None:
+                    self.speedButton.setOnLongClickListener(None)
+            except Exception:
+                pass
+            self.speed_long_listener = None
         if self.queue_screen is not None:
             self.queue_screen.dispose()
             self.queue_screen = None
@@ -1184,6 +1194,37 @@ class Player:
                 self.sheet.updateOrderButtons(False)
             except Exception as e:
                 self.plugin.report("orderButtons", e)
+
+    def open_speed_sheet(self):
+        from . import speed
+        return speed.open_sheet(self)
+
+    def setup_speed(self):
+        """Fallback tap/long-press on speedButton for 13.1 builds without cycleSpeed / showSpeedMenu, plus first paint."""
+        if self.speedButton is None:
+            return
+        if not getattr(self.plugin, "speed_click_hooked", False):
+            def tapped(_):
+                try:
+                    self.open_speed_sheet()
+                except Exception as e:
+                    self.plugin.report("speedTap", e)
+
+            self.speedButton.setOnClickListener(OnClickListener(tapped))
+            self.listeners.append(self.speedButton)
+        if not getattr(self.plugin, "speed_long_hooked", False):
+            from .library_ui import LongClick
+
+            def held(_):
+                try:
+                    self.open_speed_sheet()
+                except Exception as e:
+                    self.plugin.report("speedLong", e)
+
+            self.speed_long_listener = LongClick(held)
+            self.speedButton.setOnLongClickListener(self.speed_long_listener)
+        if self.plugin.speed is not None:
+            self.plugin.speed.update_button(self.sheet, False)
 
     def setup_time_left(self):
         """A tap on the song's length shows the time left instead, in every design, and the choice is kept:
