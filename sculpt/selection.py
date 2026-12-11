@@ -281,18 +281,17 @@ class Panel:
         at = Linear(-1, _dp(40))
         at.topMargin = _dp(6)
         self.card.addView(buttons, at)
-        for text, weight, action, kind in ((tr("Опции"), 1.0, self.options, "primary"),
-                                           (tr("Расширенный выбор"), 1.7, self.advanced, "tonal"),
-                                           (tr("Отмена"), 1.0, lambda _: self.selection.clear(), "tonal")):
-            pill = jclass("android.widget.TextView")(context)
-            pill.setText(text)
-            pill.setTextSize(1, 13.0)
-            pill.setTypeface(bold)
-            pill.setGravity(17)
-            pill.setSingleLine(True)
-            pill.setEllipsize(TruncateAt.END)
-            pill.setPadding(_dp(6), 0, _dp(6), 0)
-            at = Linear(0, -1, weight)
+        # icons, not words (BroNik 2026-12-11): the words stay as the buttons' descriptions
+        for text, icons, action, kind in ((tr("Опции"), ("ic_ab_other", "msg_more"), self.options, "primary"),
+                                          (tr("Расширенный выбор"), ("msg_select", "msg_list"), self.advanced, "tonal"),
+                                          (tr("Отмена"), ("msg_close", "ic_close_white"), lambda _: self.selection.clear(), "tonal")):
+            pill = jclass("android.widget.ImageView")(context)
+            icon = _icon_id(context, icons)
+            if icon:
+                pill.setImageResource(icon)
+            pill.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            pill.setContentDescription(text)
+            at = Linear(0, -1, 1.0)
             at.leftMargin = at.rightMargin = _dp(3)
             buttons.addView(pill, at)
             self.click(pill, action, pill)
@@ -335,11 +334,12 @@ class Panel:
         light = float(ColorUtils.calculateLuminance(accent)) > 0.5
         on_accent = -16777216 if light else -1
         for pill, kind in self.pills:
+            mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
             if kind == "primary":
-                pill.setTextColor(on_accent)
+                pill.setColorFilter(Filter(on_accent, mode))
                 pressable(pill, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
             else:
-                pill.setTextColor(accent)
+                pill.setColorFilter(Filter(accent, mode))
                 pressable(pill, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
         self.holders_look = None
         if self.adapter is not None:

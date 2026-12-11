@@ -92,8 +92,9 @@ POPULAR_ARTISTS = 6  # rows of one answer whose popularity is asked of Last.fm o
 POPULAR_TRACKS = 20
 SUGGESTIONS = 6
 SECTIONS = (("artist", tr("Исполнители")), ("album", tr("Альбомы")), ("playlist", tr("Плейлисты")), ("track", tr("Песни")))
-FILTER_ICONS = {"track": "msg_played", "song": "msg_played", "music": "msg_played", "album": "msg_media",
-                "artist": "msg_contacts", "playlist": "msg_list", "video": "msg_video"}
+# the library's own icons (library_ui: all songs, albums, authors, playlists), so search and library match
+FILTER_ICONS = {"track": "su_all_songs", "song": "su_all_songs", "music": "su_all_songs", "album": "su_disc",
+                "artist": "msg_contacts", "playlist": "su_playlists", "video": "msg_video"}
 
 
 def signed(color):
@@ -375,7 +376,7 @@ class RemoteRows(ExtScreen):
 
         self.run(lambda manager: extensions.listen(dict(item)), done)
 
-    def ask_check(self, item, service):
+    def ask_check(self, item, service, then=None):
         """Every download service wants its session check first: the check, then the song again."""
         from .sheets import confirm
         extensions = self.owner.plugin.extensions
@@ -383,7 +384,7 @@ class RemoteRows(ExtScreen):
         label = getattr(manager.manifest(service) if manager is not None else None, "display_name", None) or service
         confirm(self.owner.context, tr("Нужна проверка"),
                 tr("«%s» просит пройти проверку, прежде чем отдать песню. Страница сервиса откроется здесь же.") % label,
-                tr("Пройти проверку"), lambda: extensions.verify_service(service, self.say, lambda: self.listen(item)),
+                tr("Пройти проверку"), lambda: extensions.verify_service(service, self.say, then or (lambda: self.listen(item))),
                 owner=self.owner, icons=("msg_permissions", "msg_secret"))
 
     def play_local(self, item):
@@ -412,10 +413,9 @@ class RemoteRows(ExtScreen):
         menu.add(icon("msg_download"), tr("Скачать из…"), later(lambda: (menu.dismiss(), self.pick_service(item))))
         menu.add(icon("msg_download"), tr("Скачать основным сервисом"), later(lambda: (menu.dismiss(), self.download([item], False))))
         menu.add(icon("msg_played"), tr("Скачать и слушать"), later(lambda: (menu.dismiss(), self.download([item], True))))
-        if not item.get("local_path"):
-            # DESIGN: icon and wording for downloading to the library and opening the chat picker once done
-            menu.add(icon("msg_forward") or icon("msg_share"), tr("Скачать и отправить в чат…"),
-                     later(lambda: (menu.dismiss(), self.download([item], False, send_to_chat=True))))
+        if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "fetch_for_chat", None) is not None:
+            menu.add(icon("msg_forward") or icon("msg_share"), tr("Скачать в чат…"),
+                     later(lambda: (menu.dismiss(), self.download_to_chat(item))))
         if item.get("album_id"):
             menu.add(icon("msg_media"), tr("Открыть альбом"), later(lambda: (menu.dismiss(), owner.open_remote(
                 "album", item.get("provider_id"), item["album_id"], {"name": item.get("album_name"), "cover_url": item.get("cover_url")}))))
@@ -433,7 +433,31 @@ class RemoteRows(ExtScreen):
             return
         sheet(self, item).show()
 
-    def download(self, items, play, service=None, quality=None, send_to_chat=False):
+    def download_to_chat(self, item):
+        """A song straight into a chat, not onto the phone (BroNik 2026-12-11: to keep songs in one's own chat or send
+        one to a friend): fetched into the cache while the player stays open (a service's check needs it), then the
+        client's chat picker; the library never sees the file."""
+        extensions = self.owner.plugin.extensions
+        name = item.get("name") or tr("песню")
+        self.say(tr("Скачиваю «%s» для чата…") % name)
+
+        def done(result):
+            _log("to chat: %s, %s" % (name, {k: result.get(k) for k in ("success", "error_type", "error", "service")}))
+            if not result.get("success") or not result.get("file_path"):
+                if result.get("error_type") == "verification_required" and result.get("service") \
+                        and getattr(extensions, "verify_service", None) is not None:
+                    self.ask_check(item, result["service"], lambda: self.download_to_chat(item))
+                elif result.get("error_type") != "cancelled":
+                    self.say(tr("Не получилось загрузить «%s». %s") % (name, result.get("error") or ""))
+                return
+            from .send_chat import pick_chats, send_files
+            plugin = self.owner.plugin
+            path = result["file_path"]
+            pick_chats(plugin, lambda choice: send_files(plugin, choice, [path]), say=self.say)
+
+        self.run(lambda manager: extensions.fetch_for_chat(dict(item)), done)
+
+    def download(self, items, play, service=None, quality=None):
         tracks = [i for i in items if isinstance(i, dict) and kind_of(i) == "track"]
         if not tracks:
             return
@@ -447,14 +471,10 @@ class RemoteRows(ExtScreen):
             for track in tracks:
                 item = queue.add(track, service, quality)
                 item["play"] = bool(play) and len(tracks) == 1
-                if send_to_chat and len(tracks) == 1:
-                    item["send_to_chat"] = True
             return len(tracks)
 
         def done(count):
-            if count == 1 and send_to_chat:
-                self.say(tr("Скачиваю «%s». Когда загрузится, откроется выбор чата.") % (tracks[0].get("name") or tr("песню")))
-            elif count == 1:
+            if count == 1:
                 self.say(tr("Скачиваю «%s». Ход загрузки — в «Загрузках».") % (tracks[0].get("name") or tr("песню")))
             else:
                 self.say(tr("В очереди на скачивание: %s") % tracks_label(count))

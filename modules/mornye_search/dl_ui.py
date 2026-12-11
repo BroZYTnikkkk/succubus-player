@@ -25,6 +25,9 @@ field_plate = getattr(_library, "field_plate", None)
 # the rows of service results stay in the player (sculpt/rows.py): the tag editor and the song card use them too
 (BEST_ORDER, EditorAction, FILTER_ICONS, FocusChanged, HEALTH_AMBER, HEALTH_COLORS, KINDS, LIVE_SEARCH_MS, OnClick, QUALITY_NAMES, RemoteRows, SECTIONS, SIMPLE_QUALITIES, SUGGESTIONS, SheetClosed, URL, filter_kind, kind_of, mark_local, signed, simple_qualities) = names("rows", "BEST_ORDER", "EditorAction", "FILTER_ICONS", "FocusChanged", "HEALTH_AMBER", "HEALTH_COLORS", "KINDS", "LIVE_SEARCH_MS", "OnClick", "QUALITY_NAMES", "RemoteRows", "SECTIONS", "SIMPLE_QUALITIES", "SUGGESTIONS", "SheetClosed", "URL", "filter_kind", "kind_of", "mark_local", "signed", "simple_qualities")
 
+FILTER_WORDS = (("track", tr("Песни")), ("song", tr("Песни")), ("music", tr("Песни")), ("album", tr("Альбомы")),
+                ("artist", tr("Исполнители")), ("playlist", tr("Плейлисты")))
+
 class DownloadSheet:
     """"Download from": the download services as chips with their health, then the chosen one's qualities."""
 
@@ -615,9 +618,11 @@ class DownloadSearchScreen(RemoteRows):
         else:
             name = owner.text_view(14, chosen)
             name.setTextColor(words)
-        name.setText(option["label"])
+        # the service names its filters in English: the known kinds get the player's own words
+        label = next((words for word, words in FILTER_WORDS if word in key), None) or option["label"]
+        name.setText(label)
         chip.addView(name)
-        chip.setContentDescription(option["label"] + (tr(", выбрано") if chosen else ""))
+        chip.setContentDescription(label + (tr(", выбрано") if chosen else ""))
         # not self.click: those listeners belong to the results, and every new answer let go of them, so the chips
         # (above the results, made after them) stopped answering after the first search
         from android_utils import OnClickListener

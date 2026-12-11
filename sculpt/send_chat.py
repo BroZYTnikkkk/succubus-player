@@ -43,6 +43,7 @@ MIME_BY_EXT = {
 
 DIALOGS_TYPE_FORWARD_FALLBACK = 3
 _send_has_account = {"value": None}
+_logged_methods = set()  # delegate methods answered with a default, logged once
 
 
 def _chats_label(count):
@@ -269,7 +270,9 @@ class _DialogsDelegate(dynamic_proxy(jclass("java.lang.reflect.InvocationHandler
         except Exception:
             pass
         ret = str(method.getReturnType().getName())
-        _log("send_chat delegate method %s -> %s" % (name, ret))
+        if name not in _logged_methods:
+            _logged_methods.add(name)  # asked on every redraw of the picker: once is enough
+            _log("send_chat delegate method %s -> %s" % (name, ret))
         if ret in ("boolean", "java.lang.Boolean"):
             return JBoolean(False)
         if ret in ("int", "java.lang.Integer"):
@@ -331,12 +334,21 @@ def _dismiss_player(plugin):
         _log("send_chat dismiss player: %s" % e)
 
 
-def send_files_to_chat(plugin, paths, say=None, on_sent=None):
-    """Opens the client's chat picker for one or several local audio files and sends them after the user confirms."""
-    files = [p for p in paths if p and os.path.isfile(p)]
-    if not files:
-        _say(say, tr("Этих песен нет на телефоне.") if len(paths) > 1 else tr("Этого файла нет на телефоне."))
-        return False
+class Choice:
+    """The chats the user picked in the client's picker, and how to send there (text, silent, scheduled)."""
+
+    def __init__(self, account, targets, text, notify, schedule_date, schedule_repeat):
+        self.account = account
+        self.targets = targets  # [(dialog_id, topic start message or None)]
+        self.text = text
+        self.notify = notify
+        self.schedule_date = schedule_date
+        self.schedule_repeat = schedule_repeat
+
+
+def pick_chats(plugin, on_chosen, say=None):
+    """Opens the client's own chat picker (the player closes so it shows); on_chosen(Choice) once the user picks.
+    Nothing is sent here. Returns False when the picker could not open."""
     activity = jclass("org.telegram.ui.LaunchActivity").instance
     if activity is None:
         _say(say, tr("Не получилось открыть выбор чата."))
@@ -372,53 +384,8 @@ def send_files_to_chat(plugin, paths, say=None, on_sent=None):
                 picker.finishFragment()
             except Exception as e:
                 _log("send_chat close picker: %s" % e)
-        if not targets:
-            return
-        if on_sent is not None:
-            try:
-                on_sent()
-            except Exception as e:
-                _log("send_chat on_sent: %s" % e)
-
-        def prepare():
-            try:
-                prepared = [(path, _build_audio_document(plugin, path)) for path in files if os.path.isfile(path)]
-            except Exception as e:
-                run_on_ui_thread(lambda exc=e: plugin.report("send_chat", exc))
-                return
-            if not prepared:
-                run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Не получилось отправить: файл пропал.")))
-                return
-
-            def deliver():
-                try:
-                    for did, topic_msg in targets:
-                        base = {"peer": did, "notify": bool(notify)}
-                        if topic_msg is not None:
-                            base["replyToMsg"] = topic_msg
-                            base["replyToTopMsg"] = topic_msg
-                        if schedule_date:
-                            base["scheduleDate"] = int(schedule_date)
-                        if schedule_repeat:
-                            base["scheduleRepeatPeriod"] = int(schedule_repeat)
-                        if text and len(prepared) > 1:
-                            note = dict(base)
-                            note["message"] = text
-                            _dispatch_send(account, note)
-                        for path, doc in prepared:
-                            payload = dict(base)
-                            payload["document"] = doc
-                            payload["path"] = path
-                            if text and len(prepared) == 1:
-                                payload["caption"] = text
-                            _dispatch_send(account, payload)
-                    _show_sent_bulletin(account, targets, len(prepared))
-                except Exception as e:
-                    plugin.report("send_chat", e)
-
-            run_on_ui_thread(deliver)
-
-        run_on_work(prepare)
+        if targets:
+            on_chosen(Choice(account, targets, text, notify, schedule_date, schedule_repeat))
 
     fragment.setDelegate(_make_delegate(chosen, plugin))
     # LaunchActivity.presentFragment(BaseFragment) is void (None in Python); only an explicit False means rejected
@@ -427,6 +394,69 @@ def send_files_to_chat(plugin, paths, say=None, on_sent=None):
         return False
     _dismiss_player(plugin)
     return True
+
+
+def send_files(plugin, choice, files):
+    """Sends local audio files as music to the chats of a Choice: the document is built off the UI thread."""
+
+    def prepare():
+        try:
+            prepared = [(path, _build_audio_document(plugin, path)) for path in files if os.path.isfile(path)]
+        except Exception as e:
+            run_on_ui_thread(lambda exc=e: plugin.report("send_chat", exc))
+            return
+        if not prepared:
+            run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Не получилось отправить: файл пропал.")))
+            return
+
+        def deliver():
+            try:
+                text = choice.text
+                for did, topic_msg in choice.targets:
+                    base = {"peer": did, "notify": bool(choice.notify)}
+                    if topic_msg is not None:
+                        base["replyToMsg"] = topic_msg
+                        base["replyToTopMsg"] = topic_msg
+                    if choice.schedule_date:
+                        base["scheduleDate"] = int(choice.schedule_date)
+                    if choice.schedule_repeat:
+                        base["scheduleRepeatPeriod"] = int(choice.schedule_repeat)
+                    if text and len(prepared) > 1:
+                        note = dict(base)
+                        note["message"] = text
+                        _dispatch_send(choice.account, note)
+                    for path, doc in prepared:
+                        payload = dict(base)
+                        payload["document"] = doc
+                        payload["path"] = path
+                        if text and len(prepared) == 1:
+                            payload["caption"] = text
+                        _dispatch_send(choice.account, payload)
+                _show_sent_bulletin(choice.account, choice.targets, len(prepared))
+            except Exception as e:
+                plugin.report("send_chat", e)
+
+        run_on_ui_thread(deliver)
+
+    run_on_work(prepare)
+
+
+def send_files_to_chat(plugin, paths, say=None, on_sent=None):
+    """Opens the client's chat picker for one or several local audio files and sends them after the user confirms."""
+    files = [p for p in paths if p and os.path.isfile(p)]
+    if not files:
+        _say(say, tr("Этих песен нет на телефоне.") if len(paths) > 1 else tr("Этого файла нет на телефоне."))
+        return False
+
+    def chosen(choice):
+        if on_sent is not None:
+            try:
+                on_sent()
+            except Exception as e:
+                _log("send_chat on_sent: %s" % e)
+        send_files(plugin, choice, files)
+
+    return pick_chats(plugin, chosen, say)
 
 
 def forward_message_to_chat(plugin, message, fallback_path=None, say=None):

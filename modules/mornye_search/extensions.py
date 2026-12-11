@@ -7,6 +7,7 @@
 from .player import names, part
 import os
 import threading
+import time
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
@@ -185,6 +186,7 @@ def download_dir(plugin=None):
 
 
 LISTEN_KEEP = 25  # songs heard without saving that stay in the cache
+CHAT_KEEP_HOURS = 6  # a song fetched to send to a chat stays this long in the cache: its upload has long ended by then
 
 
 def primary_artist(text):
@@ -311,6 +313,51 @@ class Extensions:
         self.trim_listened(result["file_path"])
         return result
 
+    def chat_dir(self):
+        """Songs fetched only to send to a chat: the cache, apart from those heard without saving."""
+        return os.path.join(str(_ctx().getCacheDir().getAbsolutePath()), "sculpt_to_chat")
+
+    def fetch_for_chat(self, track):
+        """A service's song fetched to send to a chat, not kept on the phone: into the cache, where Android does not
+        look for music and the library never sees it. Older ones go (CHAT_KEEP_HOURS). Off the UI thread."""
+        from .ext.downloads import DownloadPlanner, request_for, tag_download
+        from .ext.ext_runtime import CallContext
+        manager = self.get()
+        folder = self.chat_dir()
+        os.makedirs(folder, exist_ok=True)
+        self.trim_chat_dir()
+        ctx = CallContext("to_chat")
+        try:
+            request = request_for(manager, dict(track), service=self.listen_service(manager, track, ctx))
+            request["skip_checks"] = True
+            result = DownloadPlanner(manager, folder).run(request, ctx)
+        except Exception as e:
+            result = {"success": False, "error": str(e), "error_type": ""}
+        if not result.get("success"):
+            return result
+        isrc = str(result.get("isrc") or "").upper()
+        if isrc and str(manager.isrc_index.get(isrc) or "").startswith(folder):
+            with manager.lock:
+                manager.isrc_index.pop(isrc, None)
+            manager.save_isrc_index()
+        if not result.get("already_exists"):
+            tag_download(result["file_path"], result)
+        return result
+
+    def trim_chat_dir(self):
+        folder = self.chat_dir()
+        limit = time.time() - CHAT_KEEP_HOURS * 3600
+        try:
+            names = [os.path.join(folder, n) for n in os.listdir(folder)]
+        except OSError:
+            return
+        for path in names:
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < limit:
+                    os.remove(path)
+            except OSError:
+                pass
+
     @staticmethod
     def listen_service(manager, track, ctx):
         """The service to listen from: the usual one, unless it wants its session check first and fallback is on;
@@ -389,26 +436,16 @@ class Extensions:
         run_on_ui_thread(tell, 250)
 
     def done(self, item, result):
-        """A finished download: Android indexes the file, the library looks again, and the song plays or opens the chat picker if asked."""
+        """A finished download: Android indexes the file, the library looks again, and the song plays if asked."""
         if not result.get("success"):
             return
         path = result.get("file_path") or ""
         play = bool(item.get("play"))
-        send_chat = bool(item.get("send_to_chat"))
         title = item.get("title") or os.path.basename(path)
 
         def scanned():
             track = self.plugin.music.by_path.get(path)
             player = self.plugin.player
-            if send_chat and path:
-                try:
-                    sender = part("send_chat")
-                    if sender.send_files_to_chat(self.plugin, [path]):
-                        return
-                except Exception as e:
-                    _log("download send_chat: %s" % e)
-                BulletinHelper.show_info(tr("Скачано: «%s». Открой песню в медиатеке, чтобы отправить в чат.") % title)
-                return
             if play and track is not None and player is not None:
                 if player.library is None:
                     player.show_tab(PANEL_LIBRARY)

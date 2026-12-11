@@ -146,7 +146,7 @@
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.11",
+   "version": "1.0.12",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -156,8 +156,8 @@
    "files": [
     {
      "name": "dl_ui.py",
-     "sha256": "da5002b5c1d0867ea9f34f1d78638383582ba3fc5e2bf1df3198c306eedb9ddc",
-     "size": 59860
+     "sha256": "aac1a9196adf30716a4d1cdf6942592c9af992edd0c61b38946d1434fe8df0fd",
+     "size": 60276
     },
     {
      "name": "ext_screens.py",
@@ -166,8 +166,8 @@
     },
     {
      "name": "extensions.py",
-     "sha256": "4f4a23b7f368d11aba5e7817fe0ff5d788b9ef0ae86306d95365c59e7a91ca12",
-     "size": 32207
+     "sha256": "2fa85511c512e1bbacbecd4b45e0bd01740bf3e7b992bef82b1c52c0eddc8ab3",
+     "size": 33818
     },
     {
      "name": "folder_ui.py",
@@ -176,7 +176,7 @@
     },
     {
      "name": "module.json",
-     "sha256": "260a9adc7bfdad94fd31543568718ddd23b53368161a66bb8e09a7e5db551160",
+     "sha256": "6bdb47f9ec172fedf80d515a611f5bfedcbcf60987ca453e760574c0626573cf",
      "size": 682
     },
     {

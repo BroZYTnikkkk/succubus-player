@@ -35,12 +35,19 @@ public class RecyclerView extends ViewGroup {
     public void invalidateItemDecorations() {
     }
 
+    public ViewHolder getChildViewHolder(android.view.View child) {
+        return null;
+    }
+
     public int getChildAdapterPosition(View child) {
         return 0;
     }
 
     public static abstract class ItemDecoration {
         public void onDraw(android.graphics.Canvas canvas, RecyclerView parent, State state) {
+        }
+
+        public void onDrawOver(android.graphics.Canvas canvas, RecyclerView parent, State state) {
         }
     }
 

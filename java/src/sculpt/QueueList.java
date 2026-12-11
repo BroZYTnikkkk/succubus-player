@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -74,7 +75,11 @@ public class QueueList extends RecyclerView {
     private String[] covers = new String[0];
     private Object[] messages = new Object[0];  // a chat's song has no file to read a cover from: its message has it
     private int current = -1;
-    private boolean[] chosen = new boolean[0];  // songs chosen together (the player's selection): a frame of the accent
+    private boolean[] chosen = new boolean[0];  // songs chosen together (the player's selection): a plate and a check
+    private Drawable checkIcon;  // the check over a chosen song's cover, as the library draws it
+    private int onAccentColor = 0xff000000;
+    private int ringColor = 0xff000000;
+    private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean dragEnabled = true;
     private int dragFrom = -1;
     private int dragTo = -1;
@@ -169,6 +174,17 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** The check over a chosen song's cover: its icon, its color and the ring around its circle (the background). */
+    public static void check(ViewGroup holder, int icon, int onAccent, int ring) {
+        QueueList list = in(holder);
+        if (list != null) {
+            list.checkIcon = icon != 0 ? list.getContext().getResources().getDrawable(icon, null).mutate() : null;
+            list.onAccentColor = onAccent;
+            list.ringColor = ring;
+            list.invalidate();
+        }
+    }
+
     public static void icons(ViewGroup holder, int handle, int menu) {
         QueueList list = in(holder);
         if (list != null) {
@@ -213,6 +229,7 @@ public class QueueList extends RecyclerView {
         dragger = new ItemTouchHelper(new Drag());
         dragger.attachToRecyclerView(this);
         addItemDecoration(new Lines());
+        addItemDecoration(new Checks());
     }
 
     public void setLook(int cover, int coverRadius, int plateRadius, int inset, int divider, int plate, int plateEnd,
@@ -250,6 +267,42 @@ public class QueueList extends RecyclerView {
                 float start = child.getLeft() + child.getTranslationX() + dp(4 + 40 + 12) + coverSize;
                 float bottom = child.getBottom() + child.getTranslationY();
                 canvas.drawRect(start, bottom - height, child.getRight() - dp(8), bottom, dividerPaint);
+            }
+        }
+    }
+
+    /** A chosen song: a check in the accent's circle over the bottom end of its cover, as in the library. */
+    private class Checks extends RecyclerView.ItemDecoration {
+        @Override
+        public void onDrawOver(Canvas canvas, RecyclerView parent, RecyclerView.State state) {
+            if (chosen.length == 0) {
+                return;
+            }
+            float radius = dp(10);
+            float ring = dp(2);
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                int position = parent.getChildAdapterPosition(child);
+                if (position < 0 || position >= chosen.length || !chosen[position]) {
+                    continue;
+                }
+                RecyclerView.ViewHolder holder = parent.getChildViewHolder(child);
+                if (!(holder instanceof Holder)) {
+                    continue;
+                }
+                View cover = ((Holder) holder).cover;
+                float x = child.getLeft() + child.getTranslationX() + cover.getRight() - radius + dp(2);
+                float y = child.getTop() + child.getTranslationY() + cover.getBottom() - radius + dp(2);
+                badgePaint.setColor(ringColor);
+                canvas.drawCircle(x, y, radius + ring, badgePaint);
+                badgePaint.setColor(accentColor);
+                canvas.drawCircle(x, y, radius, badgePaint);
+                if (checkIcon != null) {
+                    int half = (int) (radius * 0.7f);
+                    checkIcon.setBounds((int) x - half, (int) y - half, (int) x + half, (int) y + half);
+                    checkIcon.setColorFilter(new PorterDuffColorFilter(onAccentColor, PorterDuff.Mode.SRC_IN));
+                    checkIcon.draw(canvas);
+                }
             }
         }
     }
@@ -719,7 +772,6 @@ public class QueueList extends RecyclerView {
             frame.setStroke(0, 0);
             if (position < chosen.length && chosen[position]) {
                 frame.setColor((accentColor & 0x00ffffff) | 0x28000000);
-                frame.setStroke(dp(2), accentColor);
             }
             coverBack.setColor(coverColor);
             PorterDuffColorFilter tint = new PorterDuffColorFilter(playing ? accentColor : iconColor, PorterDuff.Mode.SRC_IN);

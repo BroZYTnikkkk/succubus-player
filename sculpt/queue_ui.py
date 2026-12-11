@@ -236,7 +236,7 @@ class QueueScreen:
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
               "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
-              "setChosen": "chosen"}
+              "setChosen": "chosen", "setCheck": "check"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -300,6 +300,8 @@ class QueueScreen:
         self.search.setTextColor(colors.text)
         self.search.setHintTextColor(colors.textSecondary)
         self.call("setColors", JInteger(colors.text), JInteger(colors.textSecondary), JInteger(colors.accent), JInteger(colors.icon))
+        check = self.resource("msg_check_s") or self.resource("msg_check") or self.resource("checkbig")
+        self.call("setCheck", JInteger(check or 0), JInteger(colors.onAccent), JInteger(colors.background))
         self.paint_look(colors)
 
     def paint_picker(self, colors):
