@@ -56,6 +56,9 @@ def switches(plugin):
 register("chat_pill", "Пилл у поиска чатов",
          "Пилл в ряду exteraGram рядом с поиском: что играет сейчас, нажатие открывает плеер.",
          key="entry_pill", changed=lambda plugin, on: plugin.register_entries())
+# BroNik 2026-12-11: only in dev builds for now, not in betas and releases (services are slow to hand a song over)
+register("chat_download", "Скачать в чат",
+         "В меню песни из поиска и в окне скачивания: песня качается во временную папку и сама уходит в выбранный чат.")
 
 
 def is_on(plugin):

@@ -28,13 +28,24 @@ field_plate = getattr(_library, "field_plate", None)
 FILTER_WORDS = (("track", tr("Песни")), ("song", tr("Песни")), ("music", tr("Песни")), ("album", tr("Альбомы")),
                 ("artist", tr("Исполнители")), ("playlist", tr("Плейлисты")))
 
-class DownloadSheet:
-    """"Download from": the download services as chips with their health, then the chosen one's qualities."""
+# where a download goes (BroNik 2026-12-11: one sheet for every way to download, the menu stays short)
+TARGETS = (("phone", tr("На телефон"), ("msg_download",)), ("play", tr("Скачать и слушать"), ("msg_played",)),
+           ("chat", tr("В чат"), ("msg_forward", "msg_share")))
 
-    def __init__(self, screen, item):
+
+class DownloadSheet:
+    """The download sheet: where the song goes (the phone, the phone and play it, a chat), the download services as
+    chips with their health, then the chosen one's qualities; a quality row starts it."""
+
+    def __init__(self, screen, item, target="phone"):
         self.screen = screen
         self.owner = screen.owner
         self.item = item
+        # "to a chat" only where the player allows it (an experimental feature of developer mode for now)
+        allowed = getattr(screen, "chat_allowed", None)
+        self.targets = [t for t in TARGETS if t[0] != "chat" or (allowed is not None and allowed())]
+        self.target = target if target in [t[0] for t in self.targets] else "phone"
+        self.target_row = None
         self.sheet = None
         self.services = []
         self.health = {}
@@ -43,6 +54,7 @@ class DownloadSheet:
         self.qualities = None
         self.keep = []
         self.chip_views = []
+        self.target_views = []
 
     def show(self):
         def task(manager):
@@ -89,12 +101,20 @@ class DownloadSheet:
         at.setMarginStart(_dp(14))
         head.addView(names, at)
         column.addView(head)
-        column.addView(self.heading(tr("Скачать из")))
+        column.addView(self.heading(tr("Куда")))
+        self.target_row = LinearLayout(owner.context)
+        self.target_row.setOrientation(0)
+        self.target_row.setPadding(_dp(16), 0, _dp(16), 0)
+        targets = jclass("android.widget.HorizontalScrollView")(owner.context)
+        targets.setHorizontalScrollBarEnabled(False)
+        targets.addView(self.target_row)
+        column.addView(targets)
+        column.addView(self.heading(tr("Сервис")))
         self.chips = LinearLayout(owner.context)
         self.chips.setOrientation(1)
         self.chips.setPadding(_dp(16), 0, _dp(16), 0)
         column.addView(self.chips)
-        column.addView(self.heading(tr("Выбрать качество")))
+        column.addView(self.heading(tr("Качество")))
         self.qualities = LinearLayout(owner.context)
         self.qualities.setOrientation(1)
         column.addView(self.qualities)
@@ -104,6 +124,7 @@ class DownloadSheet:
         self.sheet.setCustomView(scroll)
         self.sheet.setBackgroundColor(owner.color("background"))
         self.sheet.setOnDismissListener(SheetClosed(self.release))
+        self.draw_targets()
         self.draw_chips()
         self.draw_qualities()
         self.sheet.show()
@@ -197,6 +218,41 @@ class DownloadSheet:
         self.chip_views.append(chip)
         return chip
 
+    def draw_targets(self):
+        owner = self.owner
+        for view in self.target_views:
+            view.setOnClickListener(None)
+        self.target_views = []
+        self.target_row.removeAllViews()
+        for key, label, icons in self.targets:
+            chosen = key == self.target
+            chip = jclass("android.widget.LinearLayout")(owner.context)
+            chip.setOrientation(0)
+            chip.setGravity(16)
+            chip.setPadding(_dp(14), 0, _dp(16), 0)
+            tint = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("accent"), 60 if chosen else 22)
+            chip.setBackground(owner.rounded(tint, _dp(22)))
+            icon = jclass("android.widget.ImageView")(owner.context)
+            owner.set_icon(icon, icons)
+            owner.tint(icon, owner.color("accent") if chosen else owner.color("text"))
+            chip.addView(icon, owner.params(18, 18))
+            name = owner.text_view(15, chosen)
+            name.setTextColor(owner.color("accent") if chosen else owner.color("text"))
+            name.setText(label)
+            at = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
+            at.setMarginStart(_dp(6))
+            chip.addView(name, at)
+            chip.setContentDescription(label + (tr(", выбрано") if chosen else ""))
+            chip.setOnClickListener(OnClick(lambda k=key: self.aim(k)))
+            self.target_views.append(chip)
+            at = jclass("android.widget.LinearLayout$LayoutParams")(-2, _dp(44))
+            at.setMarginEnd(_dp(8))
+            self.target_row.addView(chip, at)
+
+    def aim(self, target):
+        self.target = target
+        self.draw_targets()
+
     def choose(self, ext):
         self.chosen = ext
         self.draw_chips()
@@ -259,16 +315,20 @@ class DownloadSheet:
         sheet, self.sheet = self.sheet, None
         if sheet is not None:
             sheet.dismiss()
-        self.screen.download([self.item], False, service, quality)
+        if self.target == "chat":
+            self.screen.download_to_chat(self.item, service, quality)
+        else:
+            self.screen.download([self.item], self.target == "play", service, quality)
 
     def release(self):
-        for view in self.keep + self.chip_views:
+        for view in self.keep + self.chip_views + self.target_views:
             try:
                 view.setOnClickListener(None)
             except Exception:
                 pass
         self.keep = []
         self.chip_views = []
+        self.target_views = []
         self.sheet = None
 
 

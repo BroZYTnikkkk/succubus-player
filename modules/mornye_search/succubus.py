@@ -77,9 +77,9 @@ def setup(api):
         from .remote_ui import RemoteScreen
         return RemoteScreen(owner, kind, ext, item_id, preview, loaded)
 
-    def download_sheet(screen, item):
+    def download_sheet(screen, item, target="phone"):
         from .dl_ui import DownloadSheet
-        return DownloadSheet(screen, item)
+        return DownloadSheet(screen, item, target)
 
     for name, value in (("search_screen", search_screen), ("search_providers", search_providers),
                         ("downloads_root", downloads_root),

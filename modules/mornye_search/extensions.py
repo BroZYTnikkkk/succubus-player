@@ -317,9 +317,11 @@ class Extensions:
         """Songs fetched only to send to a chat: the cache, apart from those heard without saving."""
         return os.path.join(str(_ctx().getCacheDir().getAbsolutePath()), "sculpt_to_chat")
 
-    def fetch_for_chat(self, track):
+    def fetch_for_chat(self, track, service=None, quality=None):
         """A service's song fetched to send to a chat, not kept on the phone: into the cache, where Android does not
-        look for music and the library never sees it. Older ones go (CHAT_KEEP_HOURS). Off the UI thread."""
+        look for music and the library never sees it. Older ones go (CHAT_KEEP_HOURS). service and quality: the ones
+        picked in the download sheet (a quick lossy copy just to show a song, say); None: as listening picks them.
+        Off the UI thread."""
         from .ext.downloads import DownloadPlanner, request_for, tag_download
         from .ext.ext_runtime import CallContext
         manager = self.get()
@@ -328,7 +330,10 @@ class Extensions:
         self.trim_chat_dir()
         ctx = CallContext("to_chat")
         try:
-            request = request_for(manager, dict(track), service=self.listen_service(manager, track, ctx))
+            if service:
+                request = request_for(manager, dict(track), service=service, quality=quality or None)
+            else:
+                request = request_for(manager, dict(track), service=self.listen_service(manager, track, ctx))
             request["skip_checks"] = True
             result = DownloadPlanner(manager, folder).run(request, ctx)
         except Exception as e:

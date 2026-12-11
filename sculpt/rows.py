@@ -410,12 +410,12 @@ class RemoteRows(ExtScreen):
                      later(lambda: (menu.dismiss(), self.send_local(item))))
         if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "listen", None) is not None:
             menu.add(icon("msg_played"), tr("Слушать без сохранения"), later(lambda: (menu.dismiss(), self.listen(item))))
-        menu.add(icon("msg_download"), tr("Скачать из…"), later(lambda: (menu.dismiss(), self.pick_service(item))))
-        menu.add(icon("msg_download"), tr("Скачать основным сервисом"), later(lambda: (menu.dismiss(), self.download([item], False))))
-        menu.add(icon("msg_played"), tr("Скачать и слушать"), later(lambda: (menu.dismiss(), self.download([item], True))))
-        if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "fetch_for_chat", None) is not None:
+        # BroNik 2026-12-11: one "Download" sheet (where to, service, quality) instead of four ways in the menu;
+        # the chat has its own row, as it is used for showing a song to someone
+        menu.add(icon("msg_download"), tr("Скачать…"), later(lambda: (menu.dismiss(), self.pick_service(item))))
+        if not item.get("local_path") and self.chat_allowed():
             menu.add(icon("msg_forward") or icon("msg_share"), tr("Скачать в чат…"),
-                     later(lambda: (menu.dismiss(), self.download_to_chat(item))))
+                     later(lambda: (menu.dismiss(), self.pick_service(item, "chat"))))
         if item.get("album_id"):
             menu.add(icon("msg_media"), tr("Открыть альбом"), later(lambda: (menu.dismiss(), owner.open_remote(
                 "album", item.get("provider_id"), item["album_id"], {"name": item.get("album_name"), "cover_url": item.get("cover_url")}))))
@@ -424,38 +424,34 @@ class RemoteRows(ExtScreen):
                 "artist", item.get("provider_id"), item["artist_id"], {"name": item.get("artists")}))))
         owner.player.show_menu(menu)
 
-    def pick_service(self, item):
-        """The module mornye_search's "Download from" sheet."""
+    def chat_allowed(self):
+        """Download to chat is an experimental feature of developer mode for now (BroNik 2026-12-11)."""
+        from .devmode import feature
+        plugin = self.owner.plugin
+        return feature(plugin, "chat_download") \
+            and getattr(getattr(plugin, "extensions", None), "fetch_for_chat", None) is not None
+
+    def pick_service(self, item, target="phone"):
+        """The module mornye_search's download sheet: where to (target: phone, play, chat), service, quality."""
         modules = getattr(self.owner.plugin, "modules", None)
         sheet = modules.get("download_sheet") if modules is not None else None
         if sheet is None:
             self.say(tr("Скачивание — в модуле «Mornye: поиск и загрузки»: Настройки → Модули."))
             return
-        sheet(self, item).show()
+        try:
+            made = sheet(self, item, target)
+        except TypeError:  # the module before 1.0.13 knows no target
+            made = sheet(self, item)
+        made.show()
 
-    def download_to_chat(self, item):
+    def download_to_chat(self, item, service=None, quality=None):
         """A song straight into a chat, not onto the phone (BroNik 2026-12-11: to keep songs in one's own chat or send
-        one to a friend): fetched into the cache while the player stays open (a service's check needs it), then the
-        client's chat picker; the library never sees the file."""
-        extensions = self.owner.plugin.extensions
-        name = item.get("name") or tr("песню")
-        self.say(tr("Скачиваю «%s» для чата…") % name)
-
-        def done(result):
-            _log("to chat: %s, %s" % (name, {k: result.get(k) for k in ("success", "error_type", "error", "service")}))
-            if not result.get("success") or not result.get("file_path"):
-                if result.get("error_type") == "verification_required" and result.get("service") \
-                        and getattr(extensions, "verify_service", None) is not None:
-                    self.ask_check(item, result["service"], lambda: self.download_to_chat(item))
-                elif result.get("error_type") != "cancelled":
-                    self.say(tr("Не получилось загрузить «%s». %s") % (name, result.get("error") or ""))
-                return
-            from .send_chat import pick_chats, send_files
-            plugin = self.owner.plugin
-            path = result["file_path"]
-            pick_chats(plugin, lambda choice: send_files(plugin, choice, [path]), say=self.say)
-
-        self.run(lambda manager: extensions.fetch_for_chat(dict(item)), done)
+        one to a friend, a quick lossy copy just to show it). The chat is picked first, then the song is fetched with
+        the service and quality of the download sheet and sent by itself (send_chat)."""
+        from .send_chat import fetch_to_chat, pick_chats
+        plugin = self.owner.plugin
+        item = dict(item)
+        pick_chats(plugin, lambda choice: fetch_to_chat(plugin, item, choice, service, quality), say=self.say)
 
     def download(self, items, play, service=None, quality=None):
         tracks = [i for i in items if isinstance(i, dict) and kind_of(i) == "track"]

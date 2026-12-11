@@ -120,11 +120,15 @@ def _read_metadata(path, hint):
     return title, artist, duration, cover
 
 
-def _build_audio_document(plugin, path):
-    """Builds a local TLRPC.TL_document with audio tags, filename and cover thumbnail. Runs off the UI thread."""
+def _build_audio_document(plugin, path, about=None):
+    """Builds a local TLRPC.TL_document with audio tags, filename and cover thumbnail. Runs off the UI thread.
+    about: what a service said of the song (title, artist, duration, cover_url); it wins over the file, whose tags a
+    quick download may lack (YouTube Music gives "Artist - Title" and no cover)."""
     music = getattr(plugin, "music", None)
-    hint = music.by_path.get(path) if music is not None else None
+    hint = about or (music.by_path.get(path) if music is not None else None)
     title, artist, duration, cover = _read_metadata(path, hint)
+    if cover is None and about and about.get("cover_url"):
+        cover = _cover_from_url(about["cover_url"])
     if cover is None and music is not None and getattr(music, "covers", None) is not None:
         try:
             _, jpg = music.covers.cached(path)
@@ -396,12 +400,97 @@ def pick_chats(plugin, on_chosen, say=None):
     return True
 
 
-def send_files(plugin, choice, files):
-    """Sends local audio files as music to the chats of a Choice: the document is built off the UI thread."""
+def fetch_to_chat(plugin, item, choice, service=None, quality=None):
+    """A service song into the chats of a Choice (BroNik 2026-12-11: the chat first, then the song goes there by
+    itself): fetched into the cache (mornye_search's fetch_for_chat), then sent. The player is closed by now, so every
+    word goes to the client's own bulletins; the service check is a full-screen page of its own and needs no player."""
+    extensions = getattr(plugin, "extensions", None)
+    if extensions is None or getattr(extensions, "fetch_for_chat", None) is None:
+        BulletinHelper.show_error(tr("Для этого нужен модуль поиска Mornye."))
+        return
+    name = item.get("name") or tr("песню")
+    BulletinHelper.show_info(tr("Скачиваю «%s». Когда скачается, отправлю сам.") % name)
+
+    def done(result):
+        _log("to chat: %s, %s" % (name, {k: result.get(k) for k in ("success", "error_type", "error", "service")}))
+        if result.get("success") and result.get("file_path"):
+            path = result["file_path"]
+            send_files(plugin, choice, [path], {path: about_item(item)})
+            return
+        service = result.get("service")
+        if result.get("error_type") == "verification_required" and service \
+                and getattr(extensions, "verify_service", None) is not None:
+            manager = getattr(extensions, "manager", None)
+            label = getattr(manager.manifest(service) if manager is not None else None, "display_name", None) or service
+            BulletinHelper.show_with_button(
+                tr("«%s» просит пройти проверку, чтобы отдать «%s».") % (label, name),
+                _raw("info", "error"), tr("Пройти"),
+                on_click=lambda: extensions.verify_service(service, BulletinHelper.show_info,
+                                                           lambda: fetch_to_chat(plugin, item, choice, service, quality)))
+        elif result.get("error_type") != "cancelled":
+            BulletinHelper.show_error(tr("Не получилось скачать «%s». %s") % (name, result.get("error") or ""))
+
+    def failed(text):
+        _log("to chat: %s failed: %s" % (name, text))
+        BulletinHelper.show_error(tr("Не получилось скачать «%s». %s") % (name, text))
+
+    def guarded(result):
+        try:
+            done(result)
+        except Exception as e:
+            plugin.report("send_chat", e)
+
+    def task(manager):
+        if service:
+            try:
+                return extensions.fetch_for_chat(dict(item), service, quality)
+            except TypeError:  # mornye_search before 1.0.13 takes no service
+                pass
+        return extensions.fetch_for_chat(dict(item))
+
+    extensions.work(task, guarded, failed)
+
+
+def _raw(*names):
+    """The first of the client's raw animations by these names, 0 when it has none of them."""
+    try:
+        context = _ctx()
+        for name in names:
+            found = int(context.getResources().getIdentifier(name, "raw", context.getPackageName()))
+            if found:
+                return found
+    except Exception:
+        pass
+    return 0
+
+
+def _cover_from_url(url):
+    """A cover picture from the net as a Bitmap, or None. Off the UI thread."""
+    try:
+        import urllib.request
+        request = urllib.request.Request(str(url), headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            data = answer.read(4 * 1024 * 1024)
+        return jclass("android.graphics.BitmapFactory").decodeByteArray(data, 0, len(data))
+    except Exception as e:
+        _log("send_chat cover url: %s" % e)
+        return None
+
+
+def about_item(item):
+    """What a service's search item says of a song, for _build_audio_document."""
+    return {"title": item.get("name") or "", "artist": item.get("artists") or "",
+            "duration": int(item.get("duration_ms") or 0) // 1000, "cover_url": item.get("cover_url") or ""}
+
+
+def send_files(plugin, choice, files, about=None):
+    """Sends local audio files as music to the chats of a Choice: the document is built off the UI thread.
+    about: {path: what a service said of the song}, see _build_audio_document."""
 
     def prepare():
         try:
-            prepared = [(path, _build_audio_document(plugin, path)) for path in files if os.path.isfile(path)]
+            prepared = [(path, _build_audio_document(plugin, path, (about or {}).get(path)))
+                        for path in files if os.path.isfile(path)]
         except Exception as e:
             run_on_ui_thread(lambda exc=e: plugin.report("send_chat", exc))
             return
