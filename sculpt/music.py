@@ -1094,11 +1094,12 @@ class MusicData:
             items.add(self.message_for(track))
         return items, "python"
 
-    def play_in_place(self, tracks, index, title="", progress=0.0, order=None):
+    def play_in_place(self, tracks, index, title="", progress=0.0, order=None, paused=False):
         """A saved queue from one of its songs: its order stays, with the songs before that one built after it.
 
         order: the same songs in the order they play with shuffle on. MediaController would mix a queue anew
-        each time it starts; given this, it plays on in the order the queue had (and showed) before."""
+        each time it starts; given this, it plays on in the order the queue had (and showed) before.
+        paused: restore the queue paused (Player Resume), without starting audio or overwriting queues.json."""
         if not tracks:
             return
         queue = tracks[:QUEUE_MAX]
@@ -1115,7 +1116,7 @@ class MusicData:
                 index = played.index(listed)
                 queue = line
         queues = getattr(self.plugin, "queues", None)
-        if queues is not None:
+        if not paused and queues is not None:
             queues.library_started(title, tracks, listed, progress, played)
         self.queue_generation += 1
         generation = self.queue_generation
@@ -1132,7 +1133,7 @@ class MusicData:
                 first = items.get(0)
                 timing = {"songs": items.size(), "way": way, "waited": 0.0, "built": 0.0}
                 first_id = first.getId()
-                run_on_ui_thread(lambda: self._start(generation, items, first, title, len(queue), timing, progress, ids is not None))
+                run_on_ui_thread(lambda: self._start(generation, items, first, title, len(queue), timing, progress, ids is not None, paused=paused))
                 run_on_work(lambda: self._build_around(generation, queue, base, parts, first_id, ids))
             except Exception as e:
                 failure = e
@@ -1199,41 +1200,63 @@ class MusicData:
 
         run_on_work(head)
 
-    def _start(self, generation, items, first, title, total, timing, progress=0.0, kept=False):
+    def _start(self, generation, items, first, title, total, timing, progress=0.0, kept=False, paused=False):
         if generation != self.queue_generation:
             return
         queues = getattr(self.plugin, "queues", None)
+        resume = getattr(self.plugin, "resume", None) if paused else None
         try:
+            controller = jclass(MEDIA_CONTROLLER).getInstance()
+            if paused and controller.getPlayingMessageObject() is not None:
+                # something started playing while the first songs were being built: drop the restore
+                self.queue_settling = False
+                self.queue_generation += 1
+                return
             started = time.monotonic()
             # set before the playlist: starting it redraws the player's header, which reads these
             self.queue_title = title
             self.queue_total = total
             if progress > 0.0:
-                # MediaController seeks there itself once the file is open
-                first.forceSeekTo = float(progress)
-            controller = jclass(MEDIA_CONTROLLER).getInstance()
+                if paused:
+                    from .resume import apply_progress
+                    apply_progress(first, progress)
+                else:
+                    # MediaController seeks there itself once the file is open
+                    first.forceSeekTo = float(progress)
             if queues is not None:
                 queues.starting = True
+            if resume is not None:
+                resume.restoring = True
             try:
                 controller.setPlaylist(items, first, 0, False, None)
+                if kept and jclass("org.telegram.messenger.SharedConfig").shuffleMusic is True:
+                    # setPlaylist has just mixed these songs; they go back into the order the queue played in. The mixed
+                    # list is walked towards index 0, so the first song stands at its end
+                    mixed = self.plugin.media_fields.get(controller, "shuffledPlaylist")
+                    if mixed is not None:
+                        backwards = jclass("java.util.ArrayList")(items)
+                        jclass("java.util.Collections").reverse(backwards)
+                        mixed.clear()
+                        mixed.addAll(backwards)
+                        self.plugin.media_fields.set_int(controller, "currentPlaylistNum", items.size() - 1)
+                # This overload forces looping; the repeat button stays in charge.
+                self.plugin.media_fields.field("forceLoopCurrentPlaylist").setBoolean(controller, False)
+                if paused:
+                    controller.pauseMessage(first, False)
             finally:
+                if resume is not None:
+                    resume.restoring = False
                 if queues is not None:
                     queues.starting = False
-            if kept and jclass("org.telegram.messenger.SharedConfig").shuffleMusic is True:
-                # setPlaylist has just mixed these songs; they go back into the order the queue played in. The mixed
-                # list is walked towards index 0, so the first song stands at its end
-                mixed = self.plugin.media_fields.get(controller, "shuffledPlaylist")
-                if mixed is not None:
-                    backwards = jclass("java.util.ArrayList")(items)
-                    jclass("java.util.Collections").reverse(backwards)
-                    mixed.clear()
-                    mixed.addAll(backwards)
-                    self.plugin.media_fields.set_int(controller, "currentPlaylistNum", items.size() - 1)
-            # This overload forces looping; the repeat button stays in charge.
-            self.plugin.media_fields.field("forceLoopCurrentPlaylist").setBoolean(controller, False)
-            _log("queue: %d of %d songs via %s, waited %.0f ms, built %.0f ms, setPlaylist %.0f ms" % (
-                timing["songs"], total, timing["way"], timing["waited"] * 1000, timing["built"] * 1000,
-                (time.monotonic() - started) * 1000))
+            if paused:
+                self.plugin.last_song = self.plugin.song_identity(first)
+                self.plugin.update_pill()
+                _log("resume: library queue restored paused (%d of %d songs, %.0f%%, built %.0f ms)" % (
+                    timing["songs"], total, progress * 100.0, timing["built"] * 1000))
+            else:
+                _log("queue: %d of %d songs via %s, waited %.0f ms, built %.0f ms, setPlaylist %.0f ms" % (
+                    timing["songs"], total, timing["way"], timing["waited"] * 1000, timing["built"] * 1000,
+                    (time.monotonic() - started) * 1000))
         except Exception as e:
             self.plugin.report("play", e)
 
@@ -1436,6 +1459,9 @@ class ListenTimer:
                 if self.listened >= min(LISTEN_SECONDS, duration / 2.0 if duration > 0 else LISTEN_SECONDS):
                     self.counted = True
                     self.plugin.music.add_history(path)
+            resume = getattr(self.plugin, "resume", None)
+            if resume is not None:
+                resume.on_tick()
             run_on_ui_thread(self.tick, LISTEN_TICK_MS)
         except Exception as e:
             self.running = False

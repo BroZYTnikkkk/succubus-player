@@ -1134,8 +1134,19 @@ class NeedsArtworkHook(_Hook):
 class PlayHook(_Hook):
     """MediaController.playMessage: something started, so the time spent listening is counted from here."""
 
+    def before_hooked_method(self, param):
+        try:
+            resume = self.plugin.resume
+            if resume is not None:
+                resume.before_play(param.args[0] if len(param.args) else None)
+        except Exception as e:
+            self.fail(e)
+
     def after_hooked_method(self, param):
         try:
+            resume = self.plugin.resume
+            if resume is not None and resume.after_play():
+                return
             self.plugin.listen.kick()
             self.plugin.song_started()
             self.plugin.canvas_pause_sync()  # a resume comes through here too
@@ -1208,6 +1219,9 @@ class SongFadeHook(_Hook):
 
     def before_hooked_method(self, param):
         try:
+            resume = self.plugin.resume
+            if resume is not None and resume.restoring:
+                return
             transitions = self.plugin.transitions
             if transitions is not None:
                 transitions.before_play(param.args[0])
@@ -1216,6 +1230,9 @@ class SongFadeHook(_Hook):
 
     def after_hooked_method(self, param):
         try:
+            resume = self.plugin.resume
+            if resume is not None and resume.restoring:
+                return
             transitions = self.plugin.transitions
             if transitions is not None:
                 transitions.after_play()
@@ -1224,10 +1241,15 @@ class SongFadeHook(_Hook):
 
 
 class SongSilenceHook(_Hook):
-    """VideoPlayer.play(): the song that fades in starts at silence, before the client lets it be heard."""
+    """VideoPlayer.play(): the song that fades in starts at silence, before the client lets it be heard.
+    Also suppresses play() while PlayerResume restores a queue paused, so no audio blip can escape."""
 
     def before_hooked_method(self, param):
         try:
+            resume = self.plugin.resume
+            if resume is not None and resume.restoring:
+                param.setResult(None)
+                return
             transitions = self.plugin.transitions
             if transitions is not None:
                 transitions.silence(param.thisObject)
@@ -1271,11 +1293,15 @@ class SettingLinkHook(_Hook):
 
 
 class PauseHook(_Hook):
-    """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause)."""
+    """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause) and
+    PlayerResume saves the paused position."""
 
     def after_hooked_method(self, param):
         try:
             self.plugin.canvas_pause_sync()
+            resume = self.plugin.resume
+            if resume is not None:
+                resume.on_pause()
         except Exception as e:
             self.fail(e)
 
@@ -1406,6 +1432,57 @@ class OpenFileHook(_Hook):
                 return
             self.plugin.ask_install(str(args[0].getAbsolutePath()), name, args[3])
             param.setResult(JBoolean.TRUE)
+        except Exception as e:
+            self.fail(e)
+
+
+class AudioFocusHook(_Hook):
+    """MediaController.checkAudioFocus(MessageObject, boolean): skipped on request=true while PlayerResume
+    restores a queue paused, so audio in another app is not interrupted."""
+
+    def before_hooked_method(self, param):
+        try:
+            resume = self.plugin.resume
+            if resume is not None and resume.restoring and len(param.args) >= 2 and bool(param.args[1]):
+                param.setResult(None)
+        except Exception as e:
+            self.fail(e)
+
+
+class SeekHook(_Hook):
+    """MediaController.seekToProgress / seekToProgressMs: remembers a scrubbed position for Player Resume."""
+
+    def after_hooked_method(self, param):
+        try:
+            resume = self.plugin.resume
+            if resume is not None:
+                resume.on_seek()
+        except Exception as e:
+            self.fail(e)
+
+
+class AppLifecycleHook(_Hook):
+    """LaunchActivity.onPause / onResume: saves position when leaving Telegram and runs a deferred restore
+    if the app was woken up in the background."""
+
+    def __init__(self, plugin, name, action, on_before=False):
+        super().__init__(plugin, name)
+        self.action = action
+        self.on_before = on_before
+
+    def before_hooked_method(self, param):
+        if not self.on_before:
+            return
+        try:
+            self.action()
+        except Exception as e:
+            self.fail(e)
+
+    def after_hooked_method(self, param):
+        if self.on_before:
+            return
+        try:
+            self.action()
         except Exception as e:
             self.fail(e)
 

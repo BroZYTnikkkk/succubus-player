@@ -1,0 +1,395 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Player Resume (ROADMAP P-15): brings back the last active queue, song and position paused after a full Telegram
+restart, without ever starting audio on its own.
+
+State is already stored in queues.json by QueueStore; this module keeps progress fresh (on pause, seek, app pause,
+and periodically while playing) and restores the active queue once at startup when nothing else is playing."""
+
+import os
+import time
+
+from android_utils import run_on_ui_thread
+from java import jclass
+
+from .common import MEDIA_CONTROLLER, _log, run_on_work
+from .i18n import tr
+
+SETTING_KEY = "queue_resume"
+START_DELAY_MS = 1500
+SAVE_EVERY = 10.0  # seconds between periodic progress saves while playing
+SEEK_DEBOUNCE_MS = 450
+PROGRESS_MIN_DELTA = 0.002
+PROGRESS_MAX = 0.99  # >= 99% would trigger end-of-track as soon as ExoPlayer prepares
+
+
+def clean_progress(value):
+    try:
+        progress = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if progress != progress or progress <= 0.0 or progress >= PROGRESS_MAX:
+        return 0.0  # NaN, negative, or right at the end: start from the beginning of the song
+    return progress
+
+
+def apply_progress(message, progress):
+    """Sets both the pending seek and the displayed clock on a MessageObject before setPlaylist."""
+    if progress <= 0.0:
+        return
+    message.forceSeekTo = float(progress)
+    message.audioProgress = float(progress)
+    try:
+        duration = float(message.getDuration() or 0.0)
+    except Exception:
+        duration = 0.0
+    if duration > 0.0:
+        try:
+            message.audioProgressSec = int(duration * progress)
+        except Exception:
+            pass
+        try:
+            # present in exteraGram 13.2 (MediaController:7668, MusicPlayerSheet:1757); guarded for 13.1
+            message.audioProgressMs = int(duration * progress * 1000.0)
+        except Exception:
+            pass
+
+
+def _is_downloading(plugin, controller):
+    try:
+        return bool(controller.isDownloadingCurrentMessage())
+    except Exception:
+        pass
+    try:
+        return bool(plugin.media_fields.get(controller, "downloadingCurrentMessage"))
+    except Exception:
+        return False
+
+
+def _app_in_foreground():
+    """True when LaunchActivity is alive and the UI is not paused (avoids restoring on background push wakeups)."""
+    try:
+        if jclass("org.telegram.ui.LaunchActivity").instance is None:
+            return False
+    except Exception:
+        return False
+    try:
+        if bool(jclass("org.telegram.messenger.ApplicationLoader").mainInterfacePaused):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _pick_surviving_index(old_items, old_current, kept_keys):
+    """Index in kept_keys for old_current; if it vanished, the first surviving item after it, or 0."""
+    if old_current in kept_keys:
+        return kept_keys.index(old_current), True
+    if old_current in old_items:
+        pos = old_items.index(old_current)
+        kept_set = set(kept_keys)
+        for item in old_items[pos + 1:]:
+            if item in kept_set:
+                return kept_keys.index(item), False
+    return 0, False
+
+
+class PlayerResume:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        # True only synchronously while this module restores a queue paused: suppresses VideoPlayer.play(),
+        # audio-focus theft, crossfade, and listen-timer/song_started side effects
+        self.restoring = False
+        self._pause_when_loaded = None  # (dialog_id, msg_id) for an uncached chat song when streamMedia is off
+        self._pause_after_play = None
+        self._attempted = False
+        self._disposed = False
+        self._last_save = 0.0
+        self._last_saved = None  # (identity, rounded_progress)
+        self._seek_token = 0
+
+    def enabled(self):
+        return bool(self.plugin.get_setting(SETTING_KEY, True))
+
+    def dispose(self):
+        self._disposed = True
+        self._seek_token += 1
+        self._pause_when_loaded = None
+        self._pause_after_play = None
+
+    # -- saving ---------------------------------------------------------------------
+
+    def _save_now(self, force=False):
+        if self._disposed or self.restoring:
+            return
+        queues = getattr(self.plugin, "queues", None)
+        if queues is None or queues.active is None:
+            return
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        message = controller.getPlayingMessageObject()
+        if message is None or not message.isMusic():
+            return
+        identity = self.plugin.song_identity(message)
+        try:
+            progress = max(0.0, min(1.0, float(message.audioProgress or 0.0)))
+        except Exception:
+            progress = 0.0
+        if not force and self._last_saved is not None:
+            old_id, old_progress = self._last_saved
+            if old_id == identity and abs(progress - old_progress) < PROGRESS_MIN_DELTA:
+                return
+        queues.snapshot()
+        queues.save()
+        self._last_save = time.monotonic()
+        self._last_saved = (identity, progress)
+
+    def on_pause(self):
+        self._save_now(force=True)
+
+    def on_app_pause(self):
+        self._save_now(force=True)
+
+    def on_tick(self):
+        if time.monotonic() - self._last_save >= SAVE_EVERY:
+            self._save_now(force=False)
+
+    def on_seek(self):
+        if self._disposed or self.restoring:
+            return
+        self._seek_token += 1
+        token = self._seek_token
+        run_on_ui_thread(lambda: token == self._seek_token and self._save_now(force=True), SEEK_DEBOUNCE_MS)
+
+    # -- playMessage / download completion coordination -----------------------------
+
+    def before_play(self, message):
+        """Before MediaController.playMessage: if an uncached restored chat song just finished downloading,
+        keep it paused instead of letting MediaController start audio on its own."""
+        if self.restoring:
+            return
+        if self._pause_when_loaded is None:
+            return
+        try:
+            controller = jclass(MEDIA_CONTROLLER).getInstance()
+            if (message is not None
+                    and (int(message.getDialogId()), int(message.getId())) == self._pause_when_loaded
+                    and _is_downloading(self.plugin, controller)):
+                self._pause_when_loaded = None
+                self._pause_after_play = message
+                self.restoring = True
+                return
+        except Exception as e:
+            _log("resume before_play: %s" % type(e).__name__)
+        # the user started playback manually: stop holding pause
+        self._pause_when_loaded = None
+
+    def after_play(self):
+        """After MediaController.playMessage: returns True when this play was our paused restore."""
+        if self._pause_after_play is not None:
+            message, self._pause_after_play = self._pause_after_play, None
+            try:
+                jclass(MEDIA_CONTROLLER).getInstance().pauseMessage(message, False)
+            except Exception as e:
+                _log("resume pause after load: %s" % type(e).__name__)
+            finally:
+                self.restoring = False
+            return True
+        return self.restoring
+
+    def on_app_resume(self):
+        """If Telegram originally started in the background (push wakeup), restore once the user opens it."""
+        if self._attempted or self._disposed:
+            return
+        run_on_ui_thread(self.try_restore, 350)
+
+    # -- startup restore ------------------------------------------------------------
+
+    def schedule(self):
+        """Runs after on_plugin_load: scans the library as usual and restores the last queue once if enabled."""
+        run_on_ui_thread(self._boot, START_DELAY_MS)
+
+    def _boot(self):
+        if self._disposed:
+            return
+        music = getattr(self.plugin, "music", None)
+        queues = getattr(self.plugin, "queues", None)
+        if not self._can_restore_now():
+            if music is not None:
+                music.scan()
+            return
+        entry = queues.find(queues.active) if queues is not None else None
+        if entry is None:
+            if music is not None:
+                music.scan()
+            return
+        if not _app_in_foreground():
+            # Telegram woke up in the background: still warm the library, wait for on_app_resume to restore
+            if music is not None:
+                music.scan()
+            return
+        self._attempted = True
+        key = entry["key"]
+        if entry["kind"] == "library":
+            if music is not None:
+                # wait for the fresh MediaStore scan so deleted files are already pruned from by_path
+                music.scan(then=lambda: self._restore_library(key))
+        else:
+            if music is not None:
+                music.scan()
+            self._restore_telegram(key)
+
+    def try_restore(self):
+        """Deferred entry point from LaunchActivity.onResume when Telegram started headless in the background."""
+        if self._attempted or self._disposed or not _app_in_foreground():
+            return
+        if not self._can_restore_now():
+            self._attempted = True
+            return
+        queues = self.plugin.queues
+        entry = queues.find(queues.active)
+        if entry is None:
+            self._attempted = True
+            return
+        self._attempted = True
+        key = entry["key"]
+        if entry["kind"] == "library":
+            music = self.plugin.music
+            if music is None:
+                return
+            if music.loaded:
+                self._restore_library(key)
+            else:
+                music.scan(then=lambda: self._restore_library(key))
+        else:
+            self._restore_telegram(key)
+
+    def _nothing_playing(self):
+        try:
+            return jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None
+        except Exception:
+            return False
+
+    def _can_restore_now(self, expected_key=None):
+        if self._disposed or not self.enabled():
+            return False
+        queues = getattr(self.plugin, "queues", None)
+        if queues is None or queues.active is None:
+            return False
+        if expected_key is not None and queues.active != expected_key:
+            return False
+        return self._nothing_playing()
+
+    def _restore_library(self, key):
+        if not self._can_restore_now(key):
+            return
+        queues = self.plugin.queues
+        music = self.plugin.music
+        entry = queues.find(key)
+        if music is None or entry is None or entry.get("kind") != "library":
+            return
+        paths = list(entry.get("paths") or [])
+        if not paths:
+            return
+        current_path = entry.get("current")
+        progress = clean_progress(entry.get("progress"))
+        title = tr(entry["title"])
+        by_path = dict(music.by_path)
+        played_paths = queues.play_order(entry) if queues.shuffle_on() else None
+
+        def filter_files():
+            try:
+                # check real files off the UI thread: MediaStore can briefly lag after a file is deleted
+                kept = [by_path[p] for p in paths if p in by_path and os.path.isfile(p)]
+                if not kept:
+                    _log("resume: skipped library queue (no files left on disk)")
+                    return
+                kept_paths = [t["path"] for t in kept]
+                index, matched = _pick_surviving_index(paths, current_path, kept_paths)
+                restored_progress = progress if matched else 0.0
+                order = None
+                if played_paths is not None:
+                    kept_set = set(kept_paths)
+                    ordered = [by_path[p] for p in played_paths if p in kept_set]
+                    if len(ordered) == len(kept):
+                        order = ordered
+                pruned = len(kept_paths) != len(paths)
+                run_on_ui_thread(lambda: self._start_library(key, kept, index, title, restored_progress, order, pruned))
+            except Exception as e:
+                failure = e
+                run_on_ui_thread(lambda: self.plugin.report("resume", failure))
+
+        run_on_work(filter_files)
+
+    def _start_library(self, key, tracks, index, title, progress, order, pruned):
+        if not self._can_restore_now(key):
+            return
+        entry = self.plugin.queues.find(key)
+        if entry is None:
+            return
+        if pruned:
+            entry["paths"] = [t["path"] for t in tracks]
+            entry["current"] = tracks[index]["path"]
+            entry["progress"] = progress
+            entry.pop("played", None)
+            self.plugin.queues.save()
+        self.plugin.music.play_in_place(tracks, index, title, progress, order=order, paused=True)
+
+    def _restore_telegram(self, key):
+        if not self._can_restore_now(key):
+            return
+        queues = self.plugin.queues
+        entry = queues.find(key)
+        if entry is None or entry.get("kind") != "telegram":
+            return
+        java = entry.get("java")
+        if java is None:
+            if not entry.get("songs") or entry.get("tried"):
+                return
+            queues.ensure_java(entry, lambda: self._finish_telegram(key))
+            return
+        self._finish_telegram(key)
+
+    def _finish_telegram(self, key):
+        if not self._can_restore_now(key):
+            return
+        queues = self.plugin.queues
+        entry = queues.find(key)
+        if entry is None or entry.get("kind") != "telegram":
+            return
+        java = entry.get("java")
+        if java is None or java.isEmpty():
+            _log("resume: skipped chat queue (no messages returned)")
+            return
+        try:
+            songs = jclass("java.util.ArrayList")()
+            kept_ids = []
+            for i in range(java.size()):
+                msg = java.get(i)
+                if msg is not None and msg.isMusic():
+                    songs.add(msg)
+                    kept_ids.append(int(msg.getId()))
+            if songs.isEmpty():
+                _log("resume: skipped chat queue (no music messages left)")
+                return
+            old_ids = [int(r.get("id") or 0) for r in (entry.get("songs") or [])]
+            index, matched = _pick_surviving_index(old_ids, entry.get("current"), kept_ids)
+            message = songs.get(index)
+            progress = clean_progress(entry.get("progress")) if matched else 0.0
+            apply_progress(message, progress)
+            controller = jclass(MEDIA_CONTROLLER).getInstance()
+            self.restoring = True
+            queues.starting = True
+            paused = False
+            try:
+                controller.setPlaylist(songs, message, entry["dialog"])
+                paused = bool(controller.pauseMessage(message, False))
+            finally:
+                queues.starting = False
+                self.restoring = False
+            if not paused and _is_downloading(self.plugin, controller):
+                self._pause_when_loaded = (int(message.getDialogId()), int(message.getId()))
+            self.plugin.last_song = self.plugin.song_identity(message)
+            self.plugin.update_pill()
+            _log("resume: chat queue restored paused (%d songs, %.0f%%)" % (songs.size(), progress * 100.0))
+        except Exception as e:
+            self.plugin.report("resume", e)

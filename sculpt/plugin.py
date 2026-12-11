@@ -38,6 +38,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.music = None
         self.link_share = None  # the module mornye_link's Share while it is loaded (music.py tells it of changes)
         self.queues = None
+        self.resume = None  # resume.PlayerResume: brings back the last queue paused after a restart
         self.playlists = None
         # "stop after this song": the song's identity, and the one that played last
         self.stop_after = None
@@ -105,11 +106,10 @@ class SculptPlayerPlugin(BasePlugin):
             self.sheet_fields = Fields(SHEET)
             self.media_fields = Fields(MEDIA_CONTROLLER)
             self.music = MusicData(self)
-            # the library is read soon after the start, not when its tab is first opened: the player's album line,
-            # the statistics and the queues need it from the first song on
-            run_on_ui_thread(lambda: self.music is not None and self.music.scan(), 1500)
             self.music.covers.on_extracted = self.cover_extracted
             self.queues = QueueStore(self)
+            from .resume import PlayerResume
+            self.resume = PlayerResume(self)
             self.playlists = PlaylistStore(self)
             self.stats = StatsStore(self)
             self.speed = SpeedController(self)
@@ -302,15 +302,38 @@ class SculptPlayerPlugin(BasePlugin):
                              ShareInHook(self, "onNewIntent"))
             except Exception as e:
                 _log("share hook: %s" % e)  # the chat picker then opens under the player, as before
+            self.install_resume_hooks(message, b)
             self.register_entries()
             self.read_canvas_place()
             self.start_modules()
+            # the library is read soon after the start (and the last queue restored paused if enabled)
+            self.resume.schedule()
             from . import music as music_module
             tags = music_module.mutagen
             _log("loaded %s, mutagen %s" % (VERSION, getattr(tags, "version_string", None) if tags else "missing"))
             self.start_updates()
         except Exception as e:
             _show_error(tr("Суккуб плеер: не удалось загрузиться"), e)
+
+    def install_resume_hooks(self, message, b):
+        """Optional hooks for Player Resume: keep audio focus untouched during paused restore, save scrubbed
+        positions and app-pause snapshots, and defer restore after a background push wakeup."""
+        from .hooks import AppLifecycleHook, AudioFocusHook, SeekHook
+        try:
+            self.install(self.media_fields.cls, "checkAudioFocus", (message, b), AudioFocusHook(self, "checkAudioFocus"))
+        except Exception as e:
+            _log("resume audio-focus hook: %s" % type(e).__name__)
+        for method_name in ("seekToProgress", "seekToProgressMs"):
+            try:
+                self.remember(self.hook_all_methods(self.media_fields.cls, method_name, SeekHook(self, method_name)))
+            except Exception as e:
+                _log("resume %s hook: %s" % (method_name, type(e).__name__))
+        try:
+            launch = _java_class("org.telegram.ui.LaunchActivity")
+            self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause", self.resume.on_app_pause, on_before=True))
+            self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume", self.resume.on_app_resume, on_before=False))
+        except Exception as e:
+            _log("resume lifecycle hooks: %s" % type(e).__name__)
 
     def start_updates(self):
         """After an update through the player its notes; then, twice a day at most, a look for a newer release."""
@@ -606,6 +629,12 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception:
                 pass
         self.unregister_file_icons()
+        if self.resume is not None:
+            try:
+                self.resume.on_pause()
+            except Exception:
+                pass
+            self.resume.dispose()
         if self.stats is not None:
             self.stats.save()
         for handle in self.hooks:

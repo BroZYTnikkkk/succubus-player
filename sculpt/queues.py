@@ -143,8 +143,14 @@ class QueueStore:
                 return
             entry["current"] = message.getId()
             # the chat's queue may have grown since it started: Telegram loads more of its music as it plays
-            entry["java"] = jclass("java.util.ArrayList")(controller.getPlaylist())
-        entry["progress"] = float(message.audioProgress)
+            playlist = controller.getPlaylist()
+            if playlist is not None and not playlist.isEmpty():
+                entry["java"] = jclass("java.util.ArrayList")(playlist)
+        try:
+            progress = float(message.audioProgress or 0.0)
+        except Exception:
+            progress = 0.0
+        entry["progress"] = max(0.0, min(1.0, progress)) if progress == progress else 0.0
 
     # -- the order a mixed queue plays in ---------------------------------------------
 

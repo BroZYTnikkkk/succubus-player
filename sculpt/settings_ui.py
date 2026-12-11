@@ -854,6 +854,12 @@ class SoundScreen(LookScreen):
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in SKIP_SECONDS],
                     SKIP_DEFAULT)
         self.note(self.body, tr("Когда ты сам переключаешь песню, прошлая затихает за это время, а новая нарастает."))
+        # DESIGN: decide whether queue settings (resume + endless) stay in SoundScreen or move to a dedicated Queue screen
+        self.section(self.body, tr("Очередь"))
+        from .resume import SETTING_KEY as RESUME_KEY
+        self.toggle(RESUME_KEY, tr("Восстанавливать после перезапуска"),
+                    tr("После перезапуска Telegram возвращает последнюю очередь, песню и место на паузе — музыка сама не включается."),
+                    default=True)
         self.section(self.body, tr("Когда очередь кончилась"))
         self.note(self.body, tr("Бесконечный плейлист включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → "
                                 "повтор песни. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 похожих "

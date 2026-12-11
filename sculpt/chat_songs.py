@@ -61,6 +61,8 @@ def load(refs, done):
     """done({(dialog, id): MessageObject}) on the UI thread, once every part has answered."""
     groups = {}
     for ref in refs:
+        if int(ref.get("id") or 0) <= 0:
+            continue
         groups.setdefault((ref["account"], ref["channel"]), []).append(ref)
     batches = [(account, chunk[i:i + BATCH]) for (account, _), chunk in groups.items() for i in range(0, len(chunk), BATCH)]
     if not batches:
