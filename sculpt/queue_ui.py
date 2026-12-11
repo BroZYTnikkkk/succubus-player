@@ -14,7 +14,7 @@ from java import dynamic_proxy, jarray, jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
-from .common import MARGIN, MEDIA_CONTROLLER, _dp, _log, sculpt_class, tab_scrim
+from .common import MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
 
@@ -164,6 +164,7 @@ class QueueScreen:
                 # made by Java inside the holder; Python keeps only the holder, never a QueueList, which Chaquopy
                 # cannot wrap after a reinstall loads the DEX again
                 self.methods["attach"].invoke(None, context, self.events, holder, tr("Перетащить"), tr("Меню песни"))
+                holder.setTag(QUEUE_LIST_TAG)
                 self.list = holder
                 handle = self.resource("list_reorder") or self.resource("msg_list")
                 self.call("setIcons", JInteger(handle), JInteger(self.resource("ic_ab_other")))

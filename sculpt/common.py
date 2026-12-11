@@ -408,6 +408,7 @@ def sculpt_method(class_name, name):
 
 
 FENCE_TAG = "succubus_fence"  # a FrameLayout holding a sculpt.Fence (a ScrollView Python cannot hold)
+QUEUE_LIST_TAG = "succubus_queue_list"  # a FrameLayout holding a sculpt.QueueList (a RecyclerView Python cannot hold)
 
 
 def fenced(view):

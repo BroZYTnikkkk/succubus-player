@@ -20,7 +20,7 @@ from java import dynamic_proxy, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, fenced, sculpt_class, sculpt_method
+from .common import FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_class, sculpt_method
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -89,6 +89,8 @@ class _Added(dynamic_proxy(jclass("android.view.ViewGroup$OnHierarchyChangeListe
         self.owner = owner
 
     def onChildViewAdded(self, parent, child):
+        if self.owner.disposed:
+            return
         try:
             self.owner.pad_tree(child, self.owner.room_now)
             if self.owner.shown:
@@ -439,8 +441,15 @@ class MiniPlayer:
     def tab_changed(self, index):
         # songs chosen (selection.py): their panel stands here instead
         shown = index != PANEL_ACTIVE and self.enabled() and self.message() is not None and not self.choosing()
+        was_shown = self.shown
         self.show(shown)
         if shown:
+            if was_shown:
+                # switching between tabs may have just built this tab (queue_screen or a new stack)
+                try:
+                    self.pad_screens()
+                except Exception as e:
+                    self.plugin.report("mini player room", e)
             # another tab under the card: once laid out, the card steps off its search field or back home
             run_on_ui_thread(self.step_aside, 80)
 
@@ -516,6 +525,13 @@ class MiniPlayer:
         if queue is not None and queue.list is not None:
             self.pad_tree(queue.list, room)  # the queue tab is not a stack: its list gets the room too
 
+    @staticmethod
+    def tag_of(view):
+        try:
+            return str(view.getTag() or "")
+        except Exception:
+            return ""
+
     def pad_tree(self, view, room, depth=0):
         if view is None or depth > 9:
             return
@@ -536,7 +552,13 @@ class MiniPlayer:
                 view.setClipToPadding(False)
                 view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), base + room)
             return  # a list's own rows are not looked into
-        if fenced(view) is not None:
+        tag = self.tag_of(view)
+        if tag == QUEUE_LIST_TAG:
+            pad = sculpt_method("sculpt.QueueList", "pad")
+            if pad is not None:
+                pad.invoke(None, view, jint(room))
+            return
+        if tag == FENCE_TAG:
             pad = sculpt_method("sculpt.Fence", "pad")
             if pad is not None:
                 pad.invoke(None, view, jint(room))
@@ -545,7 +567,7 @@ class MiniPlayer:
             for i in range(view.getChildCount()):
                 try:
                     child = view.getChildAt(i)
-                except TypeError:
+                except Exception:
                     continue  # a view of the plugin's own Java: Python cannot hold it
                 self.pad_tree(child, room, depth + 1)
 
@@ -672,7 +694,10 @@ class MiniPlayer:
         def walk(view, depth):
             if depth > 14 or view.getVisibility() != 0:
                 return
-            tagged = str(view.getTag()) == FIELD_TAG if view.getTag() is not None else False
+            tag = self.tag_of(view)
+            if tag in (QUEUE_LIST_TAG, FENCE_TAG):
+                return  # holds a view of this plugin's own DEX: Python never walks into it
+            tagged = tag == FIELD_TAG
             if tagged or isinstance(view, EditText):
                 box = view
                 parent = view.getParent()

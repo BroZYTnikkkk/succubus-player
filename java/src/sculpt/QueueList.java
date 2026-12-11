@@ -192,6 +192,15 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** Room under the rows (the mini player's card or the selection bar over the bottom of the screen). */
+    public static void pad(ViewGroup holder, int bottom) {
+        QueueList list = in(holder);
+        if (list != null && list.getPaddingBottom() != bottom) {
+            list.setClipToPadding(false);
+            list.setPadding(list.getPaddingLeft(), list.getPaddingTop(), list.getPaddingRight(), bottom);
+        }
+    }
+
     public QueueList(Context context, Handler.Callback events) {
         super(context);
         this.events = events;
