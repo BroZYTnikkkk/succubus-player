@@ -711,9 +711,12 @@ class BackHook(_Hook):
 
 
 class ShareInHook(_Hook):
-    """LaunchActivity.onNewIntent(Intent): a file or text shared into Telegram from another app (or from the player's
-    own share button) opens the chat picker under the player's window, out of sight. The player just closes (BroNik
-    2026-12-11) and is not opened again. Only ACTION_SEND and ACTION_SEND_MULTIPLE: links and notifications keep it."""
+    """LaunchActivity.onNewIntent(Intent): whatever Telegram opens from outside (a file or text shared into it, a link,
+    a tap on a message notification) shows under the player's window, out of sight. The player just closes (BroNik
+    2026-12-11) and is not opened again. It stays for the launcher icon, the music notification (it opens the player)
+    and a link to one of the player's own settings (SettingLinkHook opens it on that setting)."""
+
+    KEEP = ("android.intent.action.MAIN", "com.tmessages.openplayer")
 
     def before_hooked_method(self, param):
         try:
@@ -721,9 +724,12 @@ class ShareInHook(_Hook):
             player = self.plugin.player
             if intent is None or player is None or player.sheet.isDismissed():
                 return
-            Intent = jclass("android.content.Intent")
-            if str(intent.getAction()) in (Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE):
-                player.sheet.dismiss()
+            if str(intent.getAction()) in self.KEEP:
+                return
+            data = intent.getDataString()
+            if data is not None and "exteraSettings" in str(data) and "succubus_player" in str(data):
+                return
+            player.sheet.dismiss()
         except Exception as e:
             self.fail(e)
 
