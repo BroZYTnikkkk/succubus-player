@@ -11,7 +11,7 @@ import time
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
 
-from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE
+from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, fenced
 from .i18n import tr
 
 TAP_MS = 350
@@ -287,9 +287,10 @@ class TabPager:
         if not group.isInstance(view):
             return None
         unknown = False
+        inner = fenced(view)
         for i in range(view.getChildCount() - 1, -1, -1):
             try:
-                child = view.getChildAt(i)
+                child = inner if inner is not None else view.getChildAt(i)
             except TypeError:
                 # a view of a previous build (the plugin's glass, a module's pane after an update without restarting
                 # the app): its class has this build's name but not its loader, and Python cannot hold it

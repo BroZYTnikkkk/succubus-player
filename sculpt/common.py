@@ -12,7 +12,7 @@ from ui.bulletin import BulletinHelper
 from .i18n import tr
 
 
-VERSION = "0.90.1"
+VERSION = "0.91.0-beta.1"
 
 
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -404,6 +404,20 @@ def sculpt_method(class_name, name):
     except Exception as e:
         _dex["failed"] = True
         _log("sculpt.dex: %s" % e)
+        return None
+
+
+FENCE_TAG = "succubus_fence"  # a FrameLayout holding a sculpt.Fence (a ScrollView Python cannot hold)
+
+
+def fenced(view):
+    """The content of a fence's holder, or None when view is not one."""
+    try:
+        if str(view.getTag() or "") != FENCE_TAG:
+            return None
+        method = sculpt_method("sculpt.Fence", "inner")
+        return method.invoke(None, view) if method is not None else None
+    except Exception:
         return None
 
 

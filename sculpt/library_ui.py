@@ -1539,11 +1539,11 @@ class RootScreen(Screen):
         self.paint_empty()
         self.paint_week()
 
-    WEEK_H = 104  # dp: the week's chart under "Statistics"
+    WEEK_H = 140  # dp: the week's bars under "Statistics" (BroNik 2026-12-11: a third taller)
 
     def week_preview(self):
-        """This week at a glance under "Statistics": the statistics' own chart, a point a day joined by short
-        lines, today's the larger one, with the days under it; a tap opens the statistics."""
+        """This week at a glance under "Statistics": a bar a day in the theme's accent, today's brighter,
+        with the days under it; a tap opens the statistics."""
         owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
@@ -1598,13 +1598,12 @@ class RootScreen(Screen):
         except Exception:
             pass
         width = max(1, width - _dp(48))
-        current = [index == week["today"] for index in range(7)]
         key = (tuple(week["values"]), week["today"], width, owner.color("accent"), owner.color("textSecondary"))
         if week["drawn"] == key:
             return  # the same week in the same colors: the picture stands
         week["drawn"] = key
-        from .stats import draw_points
-        week["picture"].setImageBitmap(draw_points(owner, week["values"], current, width, _dp(self.WEEK_H)))
+        from .stats import draw_week
+        week["picture"].setImageBitmap(draw_week(owner, week["values"], week["today"], width, _dp(self.WEEK_H)))
 
     def chips(self):
         """Authors, albums and genres as a row of filter chips that scrolls sideways."""
@@ -2389,6 +2388,8 @@ class LibraryView:
 
     def back(self):
         top = self.stack[-1] if self.stack else None
+        if top is not None and getattr(top, "back_pressed", None) is not None and top.back_pressed():
+            return  # the screen closed something of its own (the statistics' sources panel)
         if top is not None and getattr(top, "filter_query", ""):
             top.clear_filter()
             return

@@ -169,6 +169,12 @@ python build.py                        # всегда перед установ�
 - `Paint.setShadowLayer` на скруглённом прямоугольнике рисует жёсткую рамку; тень — слоями с затуханием.
   Свечение текста через `setShadowLayer` внутри `clipRect` рисует коробку.
 - Свои `RenderNode` теряют display list — проверять `hasDisplayList`.
+- В Java `long` + `float` даёт `float` (эпоха как float — шаг 128 с): `start + (long) length`, не `(long)(start + length)`.
+- `owner.tint` ставит `setColorFilter` SRC_IN — он красит и картинку, поставленную позже: `clearColorFilter()` перед обложкой.
+- Каждый `requestLayout` внутри вкладки доходит до листа плеера, а у того раскладка на хуках Python (10+ мс): часто
+  меняемый список — в `sculpt.Fence` (ScrollView, где раскладка останавливается). `LayoutTransition` с
+  CHANGE_APPEARING на 60 строках стоит кадр из восьми — сдвиг соседей только в покое (статистика, `slides`).
+- `shutil.copy2` на Android падает (права файла менять нельзя), но файл успевает скопироваться: `copyfile`.
 - Python на Windows в текстовом режиме превращает LF в CRLF. `modules/**` помечен `-text`, концы строк в файлах
   смешаны (есть и LF, и CRLF): перед правкой смотреть `file <путь>` и сохранять те же, проверять `git diff`.
 

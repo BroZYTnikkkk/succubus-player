@@ -16,11 +16,11 @@ plain FrameLayout and driven by static calls. It belongs to the tab bar (Player.
 player leaves it in place. While shown it reads the song and its progress twice a second; hidden, it reads nothing."""
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import dynamic_proxy, jclass
+from java import dynamic_proxy, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, sculpt_class, sculpt_method
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, fenced, sculpt_class, sculpt_method
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -535,9 +535,18 @@ class MiniPlayer:
                 view.setClipToPadding(False)
                 view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), base + room)
             return  # a list's own rows are not looked into
+        if fenced(view) is not None:
+            pad = sculpt_method("sculpt.Fence", "pad")
+            if pad is not None:
+                pad.invoke(None, view, jint(room))
+            return
         if isinstance(view, jclass("android.view.ViewGroup")):
             for i in range(view.getChildCount()):
-                self.pad_tree(view.getChildAt(i), room, depth + 1)
+                try:
+                    child = view.getChildAt(i)
+                except TypeError:
+                    continue  # a view of the plugin's own Java: Python cannot hold it
+                self.pad_tree(child, room, depth + 1)
 
     def raise_up(self):
         """A tab's screen was just added to the layout, over the card: the card goes back on top."""
@@ -677,7 +686,11 @@ class MiniPlayer:
                 return
             if isinstance(view, View):
                 for i in range(view.getChildCount()):
-                    walk(view.getChildAt(i), depth + 1)
+                    try:
+                        child = view.getChildAt(i)
+                    except Exception:
+                        continue  # a view of this plugin's own DEX from before a reinstall: Python cannot hold it
+                    walk(child, depth + 1)
 
         try:
             walk(root, 0)

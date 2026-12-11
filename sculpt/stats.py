@@ -1,36 +1,84 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Listening statistics: how long music played, day by day and song by song, and every stretch of listening with
-its exact time. Kept in the plugin's own data folder (stats.json), which clearing Telegram's cache does not touch.
+its exact time, kept forever. In the plugin's own data folder, which clearing Telegram's cache does not touch:
+stats.json holds the songs and each day's seconds and plays per song, stats/YYYY-MM.json each month's stretches.
 
-The screen: a week, a month or a year as a line of points, the time in total, the songs and authors heard most,
-each song with how many times it was heard to the end; a day's point opens that day's stretches of listening, a
-month's point in the year opens that month.
+The screen is one strip of time (sculpt.StatsChart, drawn in Java): bars of months, weeks or days, by how far it is
+pinched, and a day pinched wide opens into its songs, all in the theme's accent. Under it, everything about what is picked or, with nothing
+picked, about what is in sight: the time, what played when, the songs and authors heard most, the new ones.
 
 A play counts when one run of the song reaches PLAYED of its length: a song skipped halfway is time, not a play."""
 
-import calendar
 import datetime
+import json
+import os
+import threading
 import time
 
-from java import jclass
+from android_utils import run_on_ui_thread
+from java import dynamic_proxy, jarray, jclass, jfloat, jint, jlong
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
-from .common import _dp, _log, run_on_work
+from .common import FENCE_TAG, _dp, _log, on_ui, run_on_work, sculpt_class, sculpt_method
+from .gestures import DRAG_TAG
 from .i18n import language, plural, tr
-from .library_ui import Screen
-from .music import local_path, split_artists
+from .library_ui import Screen, shaped
+from .music import local_path, songs_label, split_artists
 
 SESSION_GAP = 20.0  # seconds of silence that end one stretch of listening and start the next
-SESSIONS_MAX = 20000
 SAVE_EVERY = 60.0
 TOP_SONGS = 10
 TOP_ARTISTS = 5
-WEEK, MONTH, YEAR = 0, 1, 2
+NEW_SONGS = 10
+PLAYED_ROWS = 30  # "what played" rows shown at first; the rest behind a button
 PLAYED = 0.9  # the share of a song one run must reach to count as heard once
+BAR_SHARE, BAR_MIN, BAR_MAX = 0.25, 15.0, 60.0  # a run kept at all: a quarter of the song, 15 s to a minute
+INDEX = "stats.json"
+FOLDER = "stats"
+BLOCKED = "blocked.json"  # in FOLDER: the sources never counted (a channel only peeked at), kept apart from the rest
+BACKUP = "before-cleanup"  # in FOLDER: the files as they were before old skips were cleaned out (0.91.0)
+DAY = 86400
+SELECT, VIEW, NEED = 1, 2, 3  # sculpt.StatsChart's events
+CHART_H = 236  # dp
+
+
+def heard_bar(length):
+    """Seconds a run of a song must play to be kept: a quarter of it, never under 15 s nor over a minute (a song
+    of 1:30 needs 22 s, of 3 min 45 s, an hour-long mix a minute); 30 s when its length is not known."""
+    if length <= 0:
+        return 30.0
+    return max(BAR_MIN, min(BAR_MAX, length * BAR_SHARE))
+
+
+def is_month(name):
+    """A month's file in FOLDER ("2026-12.json"), not the blocked list or a backup."""
+    return len(name) == 12 and name.endswith(".json") and name[4] == "-" and name[:4].isdigit() and name[5:7].isdigit()
+
+
+def source_of(key, path=None):
+    """Where a song came from: "tg:<dialog>" for a chat or channel, "dir:<folder>" for a file on the phone."""
+    key = str(key)
+    if key.startswith("tg:"):
+        return "tg:" + key.split(":")[1]
+    return "dir:" + os.path.dirname(path or key)
 
 
 def day_key(stamp):
     return time.strftime("%Y-%m-%d", time.localtime(stamp))
+
+
+def month_key(stamp):
+    return time.strftime("%Y-%m", time.localtime(stamp))
+
+
+def midnight(date):
+    return int(time.mktime(date.timetuple()))
+
+
+def _signed(color):
+    color = int(color) & 0xFFFFFFFF
+    return color - 0x100000000 if color > 0x7FFFFFFF else color
 
 
 def _paint_color(paint, color):
@@ -55,37 +103,139 @@ def duration_text(seconds):
     return tr("%d сек") % seconds
 
 
+def _write(path, data):
+    try:
+        temp = path + ".tmp"
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(temp, path)
+    except Exception as e:
+        _log("stats: save %s: %s" % (os.path.basename(path), e))
+
+
 class StatsStore:
+    """Songs by number: [key, title, artist, path, first day, cover color (None not known yet, 0 none)]."""
+
     def __init__(self, plugin):
         self.plugin = plugin
-        data = plugin.music._load("stats.json", {})
+        self.folder = os.path.join(plugin.music.dir, FOLDER)
+        os.makedirs(self.folder, exist_ok=True)
+        self.lock = threading.RLock()  # the months are read on the work thread too
+        self.songs = []
+        self.ids = {}
+        self.days = {}  # "YYYY-MM-DD" -> {song: [seconds, plays]}
+        self.months = {}  # "YYYY-MM" -> [[start, seconds, song], ...], read when wanted
+        self.dirty_months = set()
+        self.recount = False
+        self.broken = False  # the kept file could not be read: it is never written over
+        self.version = 0  # grows with every change: a screen that sent older data sends it again
+        self.cleaned = True  # old skips (runs under heard_bar, kept before 0.91.0) taken out; a v3 file says
+        data = plugin.music._load(INDEX, {})
         if not isinstance(data, dict):
             data = {}
-        self.songs = data.get("songs") if isinstance(data.get("songs"), dict) else {}
-        self.days = data.get("days") if isinstance(data.get("days"), dict) else {}
-        self.sessions = data.get("sessions") if isinstance(data.get("sessions"), list) else []
-        self.plays = data.get("plays") if isinstance(data.get("plays"), dict) else {}
-        # stretches kept before plays were counted are counted once, when the library knows the songs' lengths
-        self.recount = not data.get("plays_recounted")
+        try:
+            if data.get("version") == 3:
+                self._read(data)
+            else:
+                self._migrate(data)
+        except Exception:
+            import traceback
+            self.broken = True
+            _log("stats: reading failed, nothing is written over it:\n%s" % traceback.format_exc())
+        self.blocked = set()
+        try:
+            kept = plugin.music._load(BLOCKED, [], self.folder)
+            self.blocked = set(str(s) for s in kept) if isinstance(kept, list) else set()
+        except Exception as e:
+            _log("stats: blocked list: %s" % e)
         self.saved_at = time.monotonic()
         self.dirty = False
-        # the song playing now: its key, how long this run of it has played, whether it has counted already
+        # the song playing now: its number, how long this run of it has played, whether it has counted already
         self.run_key = None
         self.run_seconds = 0.0
         self.run_counted = False
+        self.run_kept = False  # past heard_bar: the run is in the statistics
+        self.run_length = None
 
-    def _plays_from_sessions(self):
-        plays = {}
-        for start, seconds, key in self.sessions:
-            track = self.plugin.music.by_path.get(key) if not str(key).startswith("tg:") else None
-            length = float((track or {}).get("duration") or 0)
-            if length <= 0:
-                continue
-            count = int(seconds / length + (1.0 - PLAYED))
-            if count > 0:
-                day = plays.setdefault(day_key(start), {})
-                day[key] = day.get(key, 0) + count
-        return plays
+    def _read(self, data):
+        self.songs = [list(s) for s in data.get("songs") or [] if isinstance(s, list) and len(s) >= 6]
+        self.ids = {s[0]: i for i, s in enumerate(self.songs)}
+        for day, per in (data.get("days") or {}).items():
+            self.days[day] = {int(k): list(v) for k, v in per.items()}
+        self.recount = not data.get("plays_recounted", True)
+        self.cleaned = bool(data.get("skips_cleaned"))
+
+    def _migrate(self, data):
+        """stats.json of 0.30-0.90 (song keys everywhere, sessions in one list) becomes numbers and month files.
+        The old file is kept beside as stats_v2.json."""
+        if not data:
+            return
+        if not os.path.exists(os.path.join(self.plugin.music.dir, "stats_v2.json")):
+            self.plugin.music._save("stats_v2.json", data)  # first of all: nothing is lost if the move fails
+        started = time.monotonic()
+        old_songs = data.get("songs") if isinstance(data.get("songs"), dict) else {}
+        old_days = data.get("days") if isinstance(data.get("days"), dict) else {}
+        old_plays = data.get("plays") if isinstance(data.get("plays"), dict) else {}
+        sessions = data.get("sessions") if isinstance(data.get("sessions"), list) else []
+        first = {}
+        for day, per in list(old_days.items()) + list(old_plays.items()):
+            for key in per:
+                if key not in first or day < first[key]:
+                    first[key] = day
+        for start, seconds, key in sessions:
+            day = day_key(start)
+            if key not in first or day < first[key]:
+                first[key] = day
+
+        def number(key):
+            if key not in self.ids:
+                title, artist, path = (list(old_songs.get(key) or []) + ["", "", ""])[:3]
+                self.ids[key] = len(self.songs)
+                self.songs.append([key, title or "", artist or "", path or "", first.get(key, ""), None])
+            return self.ids[key]
+
+        for day, per in old_days.items():
+            counts = old_plays.get(day) or {}
+            self.days[day] = {number(key): [round(float(seconds), 1), int(counts.get(key, 0))] for key, seconds in per.items()}
+        for day, counts in old_plays.items():
+            entries = self.days.setdefault(day, {})
+            for key, count in counts.items():
+                entries.setdefault(number(key), [0.0, int(count)])
+        for start, seconds, key in sorted(sessions, key=lambda s: s[0]):
+            self.months.setdefault(month_key(start), []).append([int(start), round(float(seconds), 1), number(key)])
+        self.dirty_months = set(self.months)
+        self.recount = not data.get("plays_recounted")
+        self.cleaned = False
+        self.dirty = True
+        self._save_now()
+        _log("stats: %d songs, %d days, %d stretches moved to the new keeping in %.2f s"
+             % (len(self.songs), len(self.days), len(sessions), time.monotonic() - started))
+
+    def _song(self, key, title, artist, path, day):
+        number = self.ids.get(key)
+        if number is None:
+            number = self.ids[key] = len(self.songs)
+            self.songs.append([key, title, artist, path or "", day, None])
+            return number
+        song = self.songs[number]
+        if title:
+            song[1] = title
+        if artist:
+            song[2] = artist
+        if not song[4]:
+            song[4] = day
+        return number
+
+    def month(self, name):
+        """One month's stretches, read from its file the first time."""
+        with self.lock:
+            kept = self.months.get(name)
+            if kept is None:
+                kept = self.plugin.music._load(name + ".json", [], self.folder)
+                if not isinstance(kept, list):
+                    kept = []
+                self.months[name] = kept
+            return kept
 
     def new_run(self):
         """A song started (MediaController.playMessage): the next seconds belong to a new run of it."""
@@ -106,121 +256,307 @@ class StatsStore:
             title, artist = str(message.getMusicTitle() or ""), str(message.getMusicAuthor() or "")
         if not title:
             title = str(message.getMusicTitle() or "")
-        self.songs[key] = [title, artist, path or ""]
+        if self.blocked and source_of(key, path) in self.blocked:
+            return  # a source the listener chose never to count
         now = time.time()
-        day = self.days.setdefault(day_key(now), {})
-        day[key] = round(day.get(key, 0.0) + seconds, 1)
-        if key != self.run_key:
-            self.run_key, self.run_seconds, self.run_counted = key, 0.0, False
-        self.run_seconds += seconds
-        if not self.run_counted:
-            length = float((self.plugin.music.by_path.get(path) or {}).get("duration") or 0) if path else 0.0
-            if length <= 0:
-                try:
-                    length = float(message.getDuration())
-                except Exception:
-                    length = 0.0
-            if length > 0 and self.run_seconds >= PLAYED * length:
-                self.run_counted = True
-                counts = self.plays.setdefault(day_key(now), {})
-                counts[key] = counts.get(key, 0) + 1
-        last = self.sessions[-1] if self.sessions else None
-        if last is not None and last[2] == key and last[0] + last[1] >= now - seconds - SESSION_GAP:
-            last[1] = round(now - last[0], 1)
-        else:
-            self.sessions.append([int(now - seconds), round(seconds, 1), key])
-            if len(self.sessions) > SESSIONS_MAX:
-                del self.sessions[:len(self.sessions) - SESSIONS_MAX]
-        self.dirty = True
+        today = day_key(now)
+        with self.lock:
+            if key != self.run_key:
+                self.run_key, self.run_seconds, self.run_counted, self.run_kept = key, 0.0, False, False
+                self.run_length = None
+            self.run_seconds += seconds
+            if self.run_length is None:
+                length = float((self.plugin.music.by_path.get(path) or {}).get("duration") or 0) if path else 0.0
+                if length <= 0:
+                    try:
+                        length = float(message.getDuration())
+                    except Exception:
+                        length = 0.0
+                self.run_length = length
+            length = self.run_length
+            if not self.run_kept:
+                # a song skipped early is not kept at all; past the bar, all it played so far is written at once
+                if self.run_seconds < heard_bar(length):
+                    return
+                self.run_kept = True
+                seconds = self.run_seconds
+            number = self._song(key, title, artist, path, today)
+            entry = self.days.setdefault(today, {}).setdefault(number, [0.0, 0])
+            entry[0] = round(entry[0] + seconds, 1)
+            if not self.run_counted:
+                if length > 0 and self.run_seconds >= PLAYED * length:
+                    self.run_counted = True
+                    entry[1] += 1
+            name = month_key(now - seconds)
+            stretches = self.month(name)
+            last = stretches[-1] if stretches else None
+            if last is not None and last[2] == number and last[0] + last[1] >= now - seconds - SESSION_GAP:
+                last[1] = round(now - last[0], 1)
+            else:
+                stretches.append([int(now - seconds), round(seconds, 1), number])
+            self.dirty_months.add(name)
+            self.dirty = True
+            self.version += 1
         if time.monotonic() - self.saved_at > SAVE_EVERY:
             self.save()
 
+    def _snapshot(self):
+        with self.lock:
+            index = {"version": 3, "songs": [list(s) for s in self.songs],
+                     "days": {d: {str(k): list(v) for k, v in per.items()} for d, per in self.days.items()},
+                     "plays_recounted": not self.recount, "skips_cleaned": self.cleaned}
+            months = {name: [list(s) for s in self.months.get(name, [])] for name in self.dirty_months}
+            self.dirty_months = set()
+        return index, months
+
     def save(self):
-        if not self.dirty:
+        if not self.dirty or self.broken:
             return
         self.dirty = False
         self.saved_at = time.monotonic()
-        data = {"version": 2, "songs": dict(self.songs), "days": {k: dict(v) for k, v in self.days.items()},
-                "sessions": [list(s) for s in self.sessions], "plays": {k: dict(v) for k, v in self.plays.items()},
-                "plays_recounted": not self.recount}
-        run_on_work(lambda: self.plugin.music._save("stats.json", data))
+        index, months = self._snapshot()
+        folder, music_dir = self.folder, self.plugin.music.dir
 
-    # -- reading, for the screen
+        def write():
+            for name, stretches in months.items():
+                _write(os.path.join(folder, name + ".json"), stretches)
+            _write(os.path.join(music_dir, INDEX), index)
+        run_on_work(write)
+
+    def _save_now(self):
+        if self.broken:
+            return
+        self.dirty = False
+        index, months = self._snapshot()
+        for name, stretches in months.items():
+            _write(os.path.join(self.folder, name + ".json"), stretches)
+        _write(os.path.join(self.plugin.music.dir, INDEX), index)
+
+    # -- reading
 
     def total(self, days):
-        return sum(sum(self.days.get(d, {}).values()) for d in days)
+        return sum(sum(v[0] for v in self.days.get(d, {}).values()) for d in days)
 
-    def per_song(self, days):
-        out = {}
+    def summary(self, days):
+        """{song: seconds}, {song: plays} over the days."""
+        self._recount()
+        seconds, plays = {}, {}
         for d in days:
-            for key, seconds in self.days.get(d, {}).items():
-                out[key] = out.get(key, 0.0) + seconds
-        return out
+            for number, (s, p) in self.days.get(d, {}).items():
+                seconds[number] = seconds.get(number, 0.0) + s
+                if p:
+                    plays[number] = plays.get(number, 0) + p
+        return seconds, plays
 
-    def plays_of(self, days):
-        if self.recount and self.plugin.music.by_path:
-            self.recount = False
-            for day, counts in self._plays_from_sessions().items():
-                kept = self.plays.setdefault(day, {})
-                for key, count in counts.items():
-                    kept[key] = kept.get(key, 0) + count
-            self.dirty = True
-            self.save()
-        out = {}
-        for d in days:
-            for key, count in self.plays.get(d, {}).items():
-                out[key] = out.get(key, 0) + count
-        return out
+    def top(self, days):
+        seconds = self.summary(days)[0]
+        return max(seconds, key=seconds.get) if seconds else None
 
-    def per_artist(self, songs):
+    def per_artist(self, seconds):
         out = {}
-        for key, seconds in songs.items():
-            artist = (self.songs.get(key) or ["", "", ""])[1]
+        for number, amount in seconds.items():
+            artist = self.songs[number][2]
             for name in split_artists(artist) if artist else []:
-                out[name] = out.get(name, 0.0) + seconds
+                out[name] = out.get(name, 0.0) + amount
         return out
 
-    def sessions_of(self, day):
-        """(start, seconds, key) of one day's stretches of listening, the latest first."""
-        return [s for s in reversed(self.sessions) if day_key(s[0]) == day]
+    def stretches(self, start, end):
+        """[start, seconds, song] that overlap [start, end), in order."""
+        out = []
+        day = datetime.date.fromtimestamp(start - DAY).replace(day=1)
+        last = datetime.date.fromtimestamp(end)
+        while day <= last:
+            for s in self.month(day.strftime("%Y-%m")):
+                if s[0] < end and s[0] + s[1] > start:
+                    out.append(s)
+            day = (day + datetime.timedelta(days=32)).replace(day=1)
+        return sorted(out, key=lambda s: s[0])
+
+    def first_day(self):
+        known = [d for d in self.days if self.days[d]]
+        return datetime.date.fromisoformat(min(known)) if known else datetime.date.today()
+
+    def _recount(self):
+        """Stretches kept before plays were counted are counted once, when the library knows the songs' lengths."""
+        if not self.recount or not self.plugin.music.by_path:
+            return
+        self.recount = False
+        self.all_months()
+        with self.lock:
+            for stretches in self.months.values():
+                for start, seconds, number in stretches:
+                    key = self.songs[number][0]
+                    track = self.plugin.music.by_path.get(key) if not str(key).startswith("tg:") else None
+                    length = float((track or {}).get("duration") or 0)
+                    count = int(seconds / length + (1.0 - PLAYED)) if length > 0 else 0
+                    if count > 0:
+                        entry = self.days.setdefault(day_key(start), {}).setdefault(number, [0.0, 0])
+                        entry[1] += count
+            self.dirty = True
+        self.save()
+
+    def all_months(self):
+        for name in os.listdir(self.folder):
+            if is_month(name):
+                self.month(name[:-5])
+
+    # -- sources: where the songs came from; one can be taken out for good, and kept out
+
+    def sources(self):
+        """{source: [seconds, songs]} over all days, the most heard first."""
+        seconds, songs = {}, {}
+        for per in self.days.values():
+            for number, (amount, plays) in per.items():
+                song = self.songs[number]
+                source = source_of(song[0], song[3])
+                seconds[source] = seconds.get(source, 0.0) + amount
+                songs.setdefault(source, set()).add(number)
+        return {s: [seconds[s], len(songs[s])] for s in sorted(seconds, key=lambda s: -seconds[s])}
+
+    def remove_source(self, source, block):
+        """Every song of the source out of every day and month (on the work thread: all months are read)."""
+        self.all_months()
+        with self.lock:
+            numbers = {i for i, s in enumerate(self.songs) if source_of(s[0], s[3]) == source}
+            for name, stretches in self.months.items():
+                kept = [s for s in stretches if s[2] not in numbers]
+                if len(kept) != len(stretches):
+                    stretches[:] = kept
+                    self.dirty_months.add(name)
+            for day in list(self.days):
+                per = self.days[day]
+                for number in numbers & set(per):
+                    del per[number]
+                if not per:
+                    del self.days[day]
+            if self.run_key is not None and source_of(self.run_key, self.run_key) == source:
+                self.run_key = None
+            if block:
+                self.blocked.add(source)
+            self.dirty = True
+            self.version += 1
+        if block:
+            _write(os.path.join(self.folder, BLOCKED), sorted(self.blocked))
+        self._save_now()
+        _log("stats: %s removed (%d songs)%s" % (source, len(numbers), ", blocked" if block else ""))
+
+    def unblock(self, source):
+        with self.lock:
+            self.blocked.discard(source)
+        _write(os.path.join(self.folder, BLOCKED), sorted(self.blocked))
+
+    def clean_skips(self):
+        """Once: the runs kept before 0.91.0 that played less than heard_bar go, as they would not be kept now.
+        The files as they were are copied to FOLDER/BACKUP first. Needs the library (the songs' lengths)."""
+        if self.cleaned or self.broken or not self.plugin.music.by_path:
+            return
+        import shutil
+        started = time.monotonic()
+        backup = os.path.join(self.folder, BACKUP)
+        self.save()
+        if not os.path.exists(os.path.join(backup, INDEX)):
+            # copyfile: copying the file's mode too is refused on Android
+            os.makedirs(backup, exist_ok=True)
+            for name in os.listdir(self.folder):
+                if is_month(name):
+                    shutil.copyfile(os.path.join(self.folder, name), os.path.join(backup, name))
+            index = os.path.join(self.plugin.music.dir, INDEX)
+            if os.path.exists(index):
+                shutil.copyfile(index, os.path.join(backup, INDEX))  # last: its being there says the copy is whole
+        self.all_months()
+        by_path = self.plugin.music.by_path
+        dropped = 0
+        with self.lock:
+            for name, stretches in self.months.items():
+                kept = []
+                for stretch in stretches:
+                    start, seconds, number = stretch
+                    song = self.songs[number]
+                    track = by_path.get(song[3]) if song[3] else None
+                    if seconds >= heard_bar(float((track or {}).get("duration") or 0)):
+                        kept.append(stretch)
+                        continue
+                    dropped += 1
+                    day = day_key(start)
+                    entry = (self.days.get(day) or {}).get(number)
+                    if entry is not None:
+                        entry[0] = round(max(0.0, entry[0] - seconds), 1)
+                        if entry[0] < 1.0 and not entry[1]:
+                            del self.days[day][number]
+                            if not self.days[day]:
+                                del self.days[day]
+                if len(kept) != len(stretches):
+                    stretches[:] = kept
+                    self.dirty_months.add(name)
+            self.cleaned = True
+            self.dirty = True
+            self.version += 1
+        self._save_now()
+        _log("stats: %d old skips cleaned out in %.2f s" % (dropped, time.monotonic() - started))
+
+    # -- cover colors, a real pixel of each song's cover (mix_art.cover_color), found once and kept
+
+    def color(self, number):
+        if number is None or number < 0 or number >= len(self.songs):
+            return 0
+        return self.songs[number][5] or 0
+
+    def find_colors(self, numbers, done):
+        """Finds the colors not known yet, on the work thread; done() on the UI thread after each few found."""
+        wanted = [n for n in dict.fromkeys(numbers) if 0 <= n < len(self.songs) and self.songs[n][5] is None]
+        if not wanted:
+            return
+        covers = self.plugin.music.covers
+
+        def work():
+            from .mix_art import cover_color
+            found = 0
+            for number in wanted:
+                song = self.songs[number]
+                color = 0
+                path = song[3]
+                if path:
+                    try:
+                        covers.ensure(path)
+                        jpg = covers.cached(path)[1]
+                        color = cover_color(jpg) if jpg else 0
+                    except Exception as e:
+                        _log("stats: cover color: %s" % e)
+                song[5] = _signed(color or 0)
+                found += 1
+                if found % 40 == 0:
+                    run_on_ui_thread(done)
+            self.dirty = True
+            self.version += 1
+            run_on_ui_thread(done)
+        run_on_work(work)
 
 
-class Period:
-    """A week, a month or a year, `back` of them before the current one."""
+class Events(dynamic_proxy(jclass("android.os.Handler$Callback"))):
+    """StatsChart's events, passed on while the screen lives."""
 
-    def __init__(self, kind, back):
-        today = datetime.date.today()
-        self.kind = kind
-        if kind == WEEK:
-            self.start = today - datetime.timedelta(days=today.weekday() + 7 * back)
-            self.parts = [self.start + datetime.timedelta(days=i) for i in range(7)]
-        elif kind == MONTH:
-            year, month = today.year, today.month - back
-            while month < 1:
-                month += 12
-                year -= 1
-            self.start = datetime.date(year, month, 1)
-            count = calendar.monthrange(year, month)[1]
-            self.parts = [self.start + datetime.timedelta(days=i) for i in range(count)]
-        else:
-            self.start = datetime.date(today.year - back, 1, 1)
-            self.parts = [datetime.date(self.start.year, m, 1) for m in range(1, 13)]
+    def __init__(self, screen):
+        super().__init__()
+        self.screen = screen
 
-    def days_of(self, part):
-        if self.kind == YEAR:
-            count = calendar.monthrange(part.year, part.month)[1]
-            return [(part + datetime.timedelta(days=i)).isoformat() for i in range(count)]
-        return [part.isoformat()]
+    def handleMessage(self, message):
+        screen = self.screen
+        if screen is not None:
+            screen.guarded(screen.event, message.what, message.arg1, None if message.obj is None else str(message.obj))
+        return True
 
-    def all_days(self):
-        return [d for part in self.parts for d in self.days_of(part)]
+
+def _locale():
+    try:
+        return jclass("org.telegram.messenger.LocaleController").getInstance().getCurrentLocale()
+    except Exception:
+        return jclass("java.util.Locale").getDefault()
 
 
 def locale_names():
     """Short weekday names (Monday first), short and full month names, in the language of the player."""
     try:
-        locale = jclass("org.telegram.messenger.LocaleController").getInstance().getCurrentLocale()
-        symbols = jclass("java.text.DateFormatSymbols").getInstance(locale)
+        symbols = jclass("java.text.DateFormatSymbols").getInstance(_locale())
         weekdays = [str(w) for w in symbols.getShortWeekdays()]  # index 1 is Sunday
         return ([weekdays[(i + 1) % 7 + 1] for i in range(7)], [str(m) for m in symbols.getShortMonths()][:12],
                 [str(m) for m in symbols.getMonths()][:12])
@@ -230,361 +566,797 @@ def locale_names():
         return [str(n) for n in range(1, 8)], numbers, numbers
 
 
-def draw_points(owner, values, current, width, height):
-    """A point per value, its height by the value, joined by lines that stop short of the points; the current one
-    a larger point with a halo. Drawn once into a bitmap (the statistics' chart and the library's week)."""
-    Bitmap = jclass("android.graphics.Bitmap")
-    Paint = jclass("android.graphics.Paint")
-    ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-    bitmap = Bitmap.createBitmap(int(width), int(height), jclass("android.graphics.Bitmap$Config").ARGB_8888)
-    canvas = jclass("android.graphics.Canvas")(bitmap)
-    accent = owner.color("accent")
-    muted = owner.color("textSecondary")
-    count = max(1, len(values))
-    slot = width / float(count)
-    dense = count > 12
-    radius = _dp(3.5) if dense else _dp(5)
-    gap = radius + (_dp(2) if dense else _dp(4))
-    pad_top, pad_bottom = _dp(10), _dp(10)
-    span = height - pad_top - pad_bottom
-    top = max(values) if values else 0.0
-    grid = Paint(1)
-    _paint_color(grid, ColorUtils.setAlphaComponent(muted, 40))
-    grid.setStrokeWidth(float(max(1, _dp(1))))
-    for share in (0.0, 0.5, 1.0):
-        y = pad_top + span * share
-        canvas.drawLine(0.0, float(y), float(width), float(y), grid)
-    points = []
-    for index, value in enumerate(values):
-        x = slot * (index + 0.5)
-        y = pad_top + span * (1.0 - (value / top if top > 0 else 0.0))
-        points.append((x, y))
-    line = Paint(1)
-    _paint_color(line, ColorUtils.setAlphaComponent(accent, 150))
-    line.setStrokeWidth(float(_dp(2.5)))
-    line.setStrokeCap(jclass("android.graphics.Paint$Cap").ROUND)
-    for (x1, y1), (x2, y2) in zip(points, points[1:]):
-        dx, dy = x2 - x1, y2 - y1
-        length = (dx * dx + dy * dy) ** 0.5
-        if length <= 2 * gap + _dp(1):
-            continue
-        ux, uy = dx / length, dy / length
-        canvas.drawLine(float(x1 + ux * gap), float(y1 + uy * gap), float(x2 - ux * gap), float(y2 - uy * gap), line)
-    dot = Paint(1)
-    for (x, y), value, now in zip(points, values, current):
-        if now:
-            _paint_color(dot, ColorUtils.setAlphaComponent(accent, 70))
-            canvas.drawCircle(float(x), float(y), float(radius * 2.0), dot)
-        _paint_color(dot, accent if value > 0 else ColorUtils.setAlphaComponent(muted, 110))
-        canvas.drawCircle(float(x), float(y), float(radius if value > 0 or now else radius * 0.7), dot)
-    return bitmap
+def _format(pattern, stamp):
+    text = str(jclass("java.text.SimpleDateFormat")(pattern, _locale()).format(jclass("java.util.Date")(jlong(int(stamp) * 1000))))
+    return text[:1].upper() + text[1:]
+
+
+def range_name(start, end):
+    """A year, a month, a week or a day by its name; anything else from its first to its last moment."""
+    first = datetime.date.fromtimestamp(start)
+    last = datetime.date.fromtimestamp(end - 1)
+    whole = midnight(first) == start and midnight(last + datetime.timedelta(days=1)) == end
+    count = (last - first).days + 1
+    if whole and count == 1:
+        return _format("EEEE, d MMMM", start)
+    if whole and count == 7 and first.weekday() == 0:
+        if first.month == last.month:
+            return tr("Неделя · %s") % ("%d–%s" % (first.day, _format("d MMM", end - 1)))
+        return tr("Неделя · %s") % ("%s – %s" % (_format("d MMM", start), _format("d MMM", end - 1)))
+    if whole and first.day == 1 and (last + datetime.timedelta(days=1)).day == 1 and first.month == last.month:
+        return _format("LLLL yyyy", start)
+    if whole and first.timetuple().tm_yday == 1 and last.month == 12 and last.day == 31 and first.year == last.year:
+        return str(first.year)
+    if count <= 1:
+        return "%s, %s–%s" % (_format("d MMM", start), _format("H:mm", start), _format("H:mm", end))
+    if first.year != last.year:
+        return "%s – %s" % (_format("d MMM yyyy", start), _format("d MMM yyyy", end - 1))
+    return "%s – %s" % (_format("d MMM", start), _format("d MMM", end - 1))
 
 
 class StatsScreen(Screen):
-    """A period at a time: its chart, its time, its songs and authors."""
+    """The strip of time and, under it, everything about what is picked or in sight."""
 
     def __init__(self, owner):
         super().__init__(owner, tr("Статистика"))
         self.store = owner.plugin.stats
         self.store.save()
-        self.kind = WEEK
-        self.back_by = 0
-        self.weekdays, self.months, self.long_months = locale_names()
+        self.events = Events(self)
+        self.methods = {}
+        self.chart = None
+        self.sent_version = -1
+        self.picked = None  # ("bar", start, end) or ("song", start, end, number)
+        today = datetime.date.today()
+        monday = today - datetime.timedelta(days=today.weekday())
+        self.view_range = (midnight(monday), midnight(monday + datetime.timedelta(days=7)))
+        self.played_all = False
+        self.generation = 0  # each fill of the rows under the chart; an older one still coming in stops
         LinearLayout = jclass("android.widget.LinearLayout")
+        FrameLayout = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         context = owner.context
         page = LinearLayout(context)
         page.setOrientation(1)
-        page.addView(self.header())
-        scroll = jclass("android.widget.ScrollView")(context)
-        scroll.setVerticalScrollBarEnabled(False)
+        self.drawer = None
+        page.addView(self.header(trailing=self.icon_button(("msg_folders", "msg_channel", "msg_list"), tr("Источники"),
+                                                            self.open_sources)))
         self.body = LinearLayout(context)
         self.body.setOrientation(1)
         self.body.setPadding(_dp(16), 0, _dp(16), _dp(24))
-        scroll.addView(self.body)
+        # rows come and go under the chart while a finger moves it: inside a fence their layout stops at the list
+        # instead of laying out the whole player each time (10 ms and more a row)
+        fence = sculpt_method("sculpt.Fence", "attach")
+        if fence is not None:
+            scroll = FrameLayout(context)
+            scroll.setTag(FENCE_TAG)
+            fence.invoke(None, scroll, self.body)
+        else:
+            scroll = jclass("android.widget.ScrollView")(context)
+            scroll.setVerticalScrollBarEnabled(False)
+            scroll.addView(self.body)
         page.addView(scroll, Params(-1, 0, 1.0))
-        self.view = page
-        self.refresh()
+        root = FrameLayout(context)
+        root.addView(page, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        self.view = root
 
-    # -- building
+        self.range_label = self.label(15, "textSecondary", True)
+        self.range_label.setPadding(0, _dp(2), 0, 0)
+        self.body.addView(self.range_label)
+        holder = FrameLayout(context)
+        holder.setTag(DRAG_TAG)  # its sideways drags move through time: the player does not page the tabs with them
+        cls = sculpt_class("sculpt.StatsChart")
+        if cls is not None:
+            try:
+                for method in cls.getMethods():
+                    self.methods[str(method.getName())] = method
+                self.methods["attach"].invoke(None, context, self.events, holder)
+                self.chart = holder
+            except Exception as e:
+                _log("stats chart: %s" % e)
+        if self.chart is None:
+            note = self.label(14, "textSecondary")
+            note.setText(tr("График не загрузился."))
+            holder.addView(note)
+        self.body.addView(holder, Params(-1, _dp(CHART_H)))
+        self.below = LinearLayout(context)
+        self.below.setOrientation(1)
+        self.views, self.order, self.pending, self.put_at = {}, [], [], None
+        self.moving, self.sliding = False, True
+        self.icon = None
+        self.row_methods = {}
+        rows = sculpt_class("sculpt.StatsRows")
+        for method in rows.getMethods() if rows is not None else ():
+            self.row_methods[str(method.getName())] = method
+        self.below.setLayoutTransition(self.transitions())
+        self.body.addView(self.below, Params(-1, -2))
 
-    def pill(self, row, text, selected, action):
+        weekdays, months, _ = locale_names()
+        self.call("names", jarray(jclass("java.lang.String"))(weekdays),
+                  jarray(jclass("java.lang.String"))([m.rstrip(".") for m in months]),
+                  tr("ч"), tr("мин"), tr("сек"))
+        self.colors_changed()
+        self.send_data()
+        self.call("show", jlong(self.view_range[0]), jlong(self.view_range[1]), False)
+        self.range_label.setText(range_name(*self.view_range))
+        self.kept = len(self.keep)  # the listeners beyond this are the rows' below, which come and go
+        self.fill_below()
+        if not self.store.cleaned:
+            run_on_work(self.clean_skips)
+
+    # -- the chart
+
+    def clean_skips(self):
+        version = self.store.version
+        try:
+            self.store.clean_skips()
+        except Exception as e:
+            _log("stats: cleaning old skips: %s" % e)
+        if self.store.version != version:
+            on_ui(lambda: self.guarded(self.refresh_all))
+
+    def refresh_all(self):
+        """After songs left the statistics: the chart's data and months again, the rows for what is in sight."""
+        if self.events.screen is None:
+            return
+        self.send_data()
+        for name in list(self.store.months):
+            self.call("forget", jint(int(name.replace("-", ""))))
+        self.fill_below(now=True)
+
+    # -- sources: a panel from the right with where the music came from
+
+    def source_name(self, source):
+        """(name, kind) of a source: a chat or channel by its title, a folder by its name."""
+        if source.startswith("tg:"):
+            try:
+                dialog = int(source[3:])
+                account = jclass("org.telegram.messenger.UserConfig").selectedAccount
+                controller = jclass("org.telegram.messenger.MessagesController").getInstance(account)
+                if dialog < 0:
+                    chat = controller.getChat(jclass("java.lang.Long")(-dialog))
+                    if chat is not None:
+                        channel = jclass("org.telegram.messenger.ChatObject").isChannelAndNotMegaGroup(chat)
+                        return str(chat.title), tr("Канал") if channel else tr("Группа")
+                else:
+                    if dialog == jclass("org.telegram.messenger.UserConfig").getInstance(account).getClientUserId():
+                        return tr("Избранное"), tr("Чат")
+                    user = controller.getUser(jclass("java.lang.Long")(dialog))
+                    if user is not None:
+                        return str(jclass("org.telegram.messenger.UserObject").getUserName(user)), tr("Чат")
+            except Exception as e:
+                _log("stats: source name %s: %s" % (source, e))
+            return tr("Чат") + " " + source[3:], tr("Чат")
+        folder = source[4:]
+        return os.path.basename(folder.rstrip("/")) or folder or "/", tr("Папка")
+
+    def open_sources(self):
+        if self.drawer is not None:
+            return
         owner = self.owner
-        view = self.label(14, "onAccent" if selected else "text", selected)
-        view.setText(text)
-        view.setGravity(17)
-        tone = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("text"), 26)
-        view.setBackground(owner.rounded(owner.color("accent") if selected else tone, _dp(18)))
-        self.click(view, action)
-        place = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(36), 1.0)
-        place.setMarginEnd(_dp(8))
-        row.addView(view, place)
-
-    def section(self, text):
-        label = self.label(17, "text", True)
-        label.setText(text)
-        label.setPadding(0, _dp(24), 0, _dp(8))
-        self.body.addView(label)
-
-    def line(self, first, second, value):
-        owner = self.owner
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
-        row = jclass("android.widget.LinearLayout")(owner.context)
-        row.setOrientation(0)
-        row.setGravity(16)
-        texts = jclass("android.widget.LinearLayout")(owner.context)
-        texts.setOrientation(1)
-        top = self.label(15, "text")
-        top.setText(first)
-        top.setSingleLine(True)
-        texts.addView(top)
-        if second:
-            bottom = self.label(13, "textSecondary")
-            bottom.setText(second)
-            bottom.setSingleLine(True)
-            texts.addView(bottom)
-        row.addView(texts, Params(0, -2, 1.0))
-        amount = self.label(14, "textSecondary")
-        amount.setText(value)
-        row.addView(amount)
-        self.body.addView(row, Params(-1, _dp(52)))
-
-    def song_line(self, title, artist, path, count, seconds):
-        """A song: its cover, its names, how many times it was heard to the end on a pill, and its time."""
-        owner = self.owner
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        context = owner.context
+        FrameLayout = jclass("android.widget.FrameLayout")
+        Params = jclass("android.widget.FrameLayout$LayoutParams")
         LinearLayout = jclass("android.widget.LinearLayout")
+        holder = FrameLayout(context)
+        shade = jclass("android.view.View")(context)
+        shade.setBackgroundColor(_signed(0x66000000))
+        shade.setAlpha(0.0)
+        self.click(shade, self.close_sources)
+        holder.addView(shade, Params(-1, -1))
+        width = min(_dp(340), int(self.view.getWidth() * 0.86) or _dp(320))
+        panel = LinearLayout(context)
+        panel.setOrientation(1)
+        panel.setTag(DRAG_TAG)  # its sideways touches are its own: the player does not page the tabs with them
+        panel.setClickable(True)  # a tap on its empty places stays in it
+        plate = jclass("android.graphics.drawable.GradientDrawable")()
+        plate.setColor(owner.color("background"))
+        r = float(shaped(_dp(24)))
+        plate.setCornerRadii(jarray(jfloat)([r, r, 0.0, 0.0, 0.0, 0.0, r, r]))
+        panel.setBackground(plate)
+        panel.setElevation(float(_dp(12)))
+        top = LinearLayout(context)
+        top.setOrientation(0)
+        top.setGravity(16)
+        top.setPadding(_dp(20), _dp(14), _dp(8), _dp(4))
+        title = self.label(20, "text", True)
+        title.setText(tr("Источники"))
+        top.addView(title, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
+        top.addView(self.icon_button(("ic_close_white", "msg_close", "ic_ab_back"), tr("Закрыть"), self.close_sources),
+                    owner.params(40, 40))
+        panel.addView(top)
+        scroll = jclass("android.widget.ScrollView")(context)
+        scroll.setVerticalScrollBarEnabled(False)
+        self.sources_list = LinearLayout(context)
+        self.sources_list.setOrientation(1)
+        self.sources_list.setPadding(_dp(20), 0, _dp(16), _dp(120))
+        scroll.addView(self.sources_list)
+        panel.addView(scroll, jclass("android.widget.LinearLayout$LayoutParams")(-1, 0, 1.0))
+        at = Params(width, -1)
+        at.gravity = 5  # end
+        holder.addView(panel, at)
+        self.view.addView(holder, Params(-1, -1))
+        self.drawer = (holder, shade, panel, width)
+        self.fill_sources()
+        panel.setTranslationX(float(width))
+        shade.animate().alpha(1.0).setDuration(240).start()
+        panel.animate().translationX(0.0).setDuration(300) \
+            .setInterpolator(jclass("android.view.animation.DecelerateInterpolator")(2.0)).withLayer().start()
+
+    def close_sources(self):
+        if self.drawer is None:
+            return
+        holder, shade, panel, width = self.drawer
+        self.drawer = None
+        shade.animate().alpha(0.0).setDuration(200).start()
+        panel.animate().translationX(float(width)).setDuration(220) \
+            .setInterpolator(jclass("android.view.animation.AccelerateInterpolator")(1.5)).withLayer().start()
+        run_on_ui_thread(lambda: self.view.removeView(holder), 240)
+
+    def back_pressed(self):
+        """Back closes the panel first."""
+        if self.drawer is not None:
+            self.close_sources()
+            return True
+        return False
+
+    def fill_sources(self):
+        listing = self.sources_list
+        listing.removeAllViews()
+        hint = self.label(13, "textSecondary")
+        hint.setSingleLine(False)
+        hint.setText(tr("Откуда шла музыка. Нажми на источник, чтобы убрать его песни из статистики."))
+        hint.setPadding(0, 0, 0, _dp(8))
+        listing.addView(hint)
+        sources = self.store.sources()
+        if not sources:
+            empty = self.label(14, "textSecondary")
+            empty.setText(tr("Пока пусто."))
+            listing.addView(empty)
+        for source, (seconds, count) in sources.items():
+            name, kind = self.source_name(source)
+            row = self.source_row(name, "%s · %s" % (kind, songs_label(count)), duration_text(seconds))
+            self.click(row, self.ask_remove, source, name, seconds, count)
+            listing.addView(row)
+        blocked = sorted(self.store.blocked)
+        if blocked:
+            head = self.label(16, "text", True)
+            head.setText(tr("Не считать"))
+            head.setPadding(0, _dp(20), 0, _dp(4))
+            listing.addView(head)
+            for source in blocked:
+                name, kind = self.source_name(source)
+                row = self.source_row(name, "%s · %s" % (kind, tr("больше не считается")), "")
+                self.click(row, self.ask_unblock, source, name)
+                listing.addView(row)
+
+    def source_row(self, name, line, value):
+        owner = self.owner
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
         row = LinearLayout(owner.context)
         row.setOrientation(0)
         row.setGravity(16)
-        cover = jclass("android.widget.ImageView")(owner.context)
-        cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-        cover.setClipToOutline(True)
-        self.back(cover, "tonal", _dp(8))
-        jpg = owner.plugin.music.covers.get(path) if path else None
-        bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
-        if bitmap is not None:
-            cover.setImageBitmap(bitmap)
-        else:
-            owner.set_icon(cover, ("files_music", "filter_note", "msg_played"))
-            cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-            self.tint_icon(cover, "onTonal")
-        at = Params(_dp(44), _dp(44))
-        at.setMarginEnd(_dp(12))
-        row.addView(cover, at)
+        row.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+        row.setBackground(owner.selector(_dp(12)))
         texts = LinearLayout(owner.context)
         texts.setOrientation(1)
         top = self.label(15, "text")
-        top.setText(title)
-        top.setSingleLine(True)
+        top.setText(name)
         texts.addView(top)
-        if artist:
-            bottom = self.label(13, "textSecondary")
-            bottom.setText(artist)
-            bottom.setSingleLine(True)
-            texts.addView(bottom)
+        under = self.label(13, "textSecondary")
+        under.setText(line)
+        texts.addView(under)
         row.addView(texts, Params(0, -2, 1.0))
-        side = LinearLayout(owner.context)
-        side.setOrientation(1)
-        side.setGravity(5)  # end
-        if count > 0:
-            pill = self.label(12, "onTonal", True)
-            pill.setText(times_text(count))
-            pill.setPadding(_dp(10), _dp(2), _dp(10), _dp(2))
-            self.back(pill, "tonal", _dp(10))
-            side.addView(pill)
-        amount = self.label(12, "textSecondary")
-        amount.setText(duration_text(seconds))
-        amount.setPadding(0, _dp(2), _dp(2), 0)
-        side.addView(amount)
-        at = Params(-2, -2)
-        at.setMarginStart(_dp(8))
-        row.addView(side, at)
-        self.body.addView(row, Params(-1, _dp(60)))
-
-    def refresh(self):
-        self.body.removeAllViews()
-        owner = self.owner
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
-        LinearLayout = jclass("android.widget.LinearLayout")
-        period = Period(self.kind, self.back_by)
-
-        kinds = LinearLayout(owner.context)
-        kinds.setOrientation(0)
-        kinds.setPadding(0, _dp(4), 0, _dp(8))
-        for kind, text in ((WEEK, tr("Неделя")), (MONTH, tr("Месяц")), (YEAR, tr("Год"))):
-            self.pill(kinds, text, kind == self.kind, lambda k=kind: self.choose(k, 0))
-        self.body.addView(kinds, Params(-1, -2))
-
-        bar = LinearLayout(owner.context)
-        bar.setOrientation(0)
-        bar.setGravity(16)
-        earlier = self.icon_button(("msg_arrowright",), tr("Раньше"), self.choose, self.kind, self.back_by + 1)
-        earlier.setScaleX(-1.0)  # the same arrow as "later", turned the other way
-        bar.addView(earlier, owner.params(40, 40))
-        name = self.label(15, "text", True)
-        name.setText(self.period_name(period))
-        name.setGravity(17)
-        bar.addView(name, Params(0, -2, 1.0))
-        later = self.icon_button(("msg_arrowright",), tr("Позже"), self.choose, self.kind, max(0, self.back_by - 1))
-        later.setAlpha(1.0 if self.back_by > 0 else 0.3)
-        later.setEnabled(self.back_by > 0)
-        bar.addView(later, owner.params(40, 40))
-        self.body.addView(bar, Params(-1, -2))
-
-        days = period.all_days()
-        big = self.label(34, "text", True)
-        big.setText(duration_text(self.store.total(days)))
-        big.setPadding(0, _dp(8), 0, 0)
-        self.body.addView(big)
-        songs = self.store.per_song(days)
-        plays = self.store.plays_of(days)
-        under = self.label(14, "textSecondary")
-        heard = sum(plays.values())
-        under.setText((tr("Песен: %d") % len(songs) + (" · " + times_text(heard) if heard else "")) if songs
-                      else tr("Пока тишина: статистика копится, пока играет музыка."))
-        under.setSingleLine(False)
-        self.body.addView(under)
-
-        self.chart(period)
-        if not songs:
-            return
-        self.section(tr("Песни"))
-        for key, seconds in sorted(songs.items(), key=lambda kv: (-plays.get(kv[0], 0), -kv[1]))[:TOP_SONGS]:
-            title, artist, path = (self.store.songs.get(key) or ["", "", ""])[:3]
-            self.song_line(title or tr("Без названия"), artist, path, plays.get(key, 0), seconds)
-        artists = sorted(self.store.per_artist(songs).items(), key=lambda kv: -kv[1])[:TOP_ARTISTS]
-        if artists:
-            self.section(tr("Исполнители"))
-            for name_text, seconds in artists:
-                self.line(name_text, "", duration_text(seconds))
-
-    def chart(self, period):
-        """A point per day (per month in a year), its height by the time, joined by lines that stop short of the
-        points; today, or this month, a larger point. Drawn once into a picture; a tap on a point's column opens it."""
-        owner = self.owner
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
-        LinearLayout = jclass("android.widget.LinearLayout")
-        FrameLayout = jclass("android.widget.FrameLayout")
-        values = [self.store.total(period.days_of(part)) for part in period.parts]
-        today = datetime.date.today()
-        current = [((part.month == today.month and part.year == today.year) if period.kind == YEAR else part == today)
-                   for part in period.parts]
-        width = owner.context.getResources().getDisplayMetrics().widthPixels - _dp(32)
-        try:
-            pane = owner.plugin.layout_fields.int(owner.player.layout, "paneWidth")
-            if pane > 0:
-                width = pane - _dp(32)
-        except Exception:
-            pass
-        height = _dp(160)
-        frame = FrameLayout(owner.context)
-        picture = jclass("android.widget.ImageView")(owner.context)
-        picture.setImageBitmap(self.draw_line(values, current, max(1, width), height))
-        frame.addView(picture, jclass("android.widget.FrameLayout$LayoutParams")(-1, height))
-        hits = LinearLayout(owner.context)
-        hits.setOrientation(0)
-        for part, value in zip(period.parts, values):
-            slot = jclass("android.view.View")(owner.context)
-            slot.setContentDescription("%s: %s" % (self.part_name(period, part), duration_text(value)))
-            if value > 0:
-                self.click(slot, self.open_part, period, part)
-            hits.addView(slot, Params(0, -1, 1.0))
-        frame.addView(hits, jclass("android.widget.FrameLayout$LayoutParams")(-1, height))
-        at = Params(width, height)
-        at.topMargin = _dp(16)
-        self.body.addView(frame, at)
-        labels = LinearLayout(owner.context)
-        labels.setOrientation(0)
-        for index, part in enumerate(period.parts):
-            name = self.label(11, "textSecondary")
-            name.setGravity(17)
-            if period.kind == WEEK:
-                name.setText(self.weekdays[index])
-            elif period.kind == YEAR:
-                name.setText(self.months[index][:3])
-            elif part.day in (1, 8, 15, 22, 29):
-                name.setText(str(part.day))
-            labels.addView(name, Params(0, -2, 1.0))
-        self.body.addView(labels, Params(width, -2))
-
-    def draw_line(self, values, current, width, height):
-        return draw_points(self.owner, values, current, width, height)
-
-    # -- names and moves
-
-    def period_name(self, period):
-        if period.kind == WEEK:
-            first, last = period.parts[0], period.parts[-1]
-            if first.month == last.month:
-                return "%d–%d %s" % (first.day, last.day, self.months[last.month - 1])
-            return "%d %s – %d %s" % (first.day, self.months[first.month - 1], last.day, self.months[last.month - 1])
-        if period.kind == MONTH:
-            return "%s %d" % (self.long_months[period.start.month - 1], period.start.year)
-        return str(period.start.year)
-
-    def part_name(self, period, part):
-        if period.kind == YEAR:
-            return self.long_months[part.month - 1]
-        return "%d %s" % (part.day, self.months[part.month - 1])
-
-    def choose(self, kind, back):
-        self.kind, self.back_by = kind, back
-        self.refresh()
-
-    def open_part(self, period, part):
-        if period.kind == YEAR:
-            today = datetime.date.today()
-            self.choose(MONTH, (today.year - part.year) * 12 + today.month - part.month)
-            return
-        self.owner.push(DayScreen(self.owner, self.store, part, self.part_name(period, part)))
-
-
-class DayScreen(Screen):
-    """One day's stretches of listening, each with its exact time."""
-
-    def __init__(self, owner, store, day, title):
-        sessions = store.sessions_of(day.isoformat())
-        super().__init__(owner, title, duration_text(sum(s[1] for s in sessions)))
-        LinearLayout = jclass("android.widget.LinearLayout")
-        Params = jclass("android.widget.LinearLayout$LayoutParams")
-        context = owner.context
-        page = LinearLayout(context)
-        page.setOrientation(1)
-        page.addView(self.header())
-        scroll = jclass("android.widget.ScrollView")(context)
-        body = LinearLayout(context)
-        body.setOrientation(1)
-        body.setPadding(_dp(16), 0, _dp(16), _dp(24))
-        scroll.addView(body)
-        page.addView(scroll, Params(-1, 0, 1.0))
-        self.view = page
-        if not sessions:
-            empty = self.label(15, "textSecondary")
-            empty.setText(tr("В этот день музыка не играла."))
-            body.addView(empty)
-            return
-        for start, seconds, key in sessions:
-            title_text, artist = (store.songs.get(key) or ["", ""])[:2]
-            row = LinearLayout(context)
-            row.setOrientation(0)
-            row.setGravity(16)
-            when = self.label(14, "textSecondary")
-            when.setText("%s–%s" % (time.strftime("%H:%M", time.localtime(start)), time.strftime("%H:%M", time.localtime(start + seconds))))
-            row.addView(when, owner.params(96, 44))
-            texts = LinearLayout(context)
-            texts.setOrientation(1)
-            name = self.label(15, "text")
-            name.setText(title_text or tr("Без названия"))
-            name.setSingleLine(True)
-            texts.addView(name)
-            if artist:
-                who = self.label(13, "textSecondary")
-                who.setText(artist)
-                who.setSingleLine(True)
-                texts.addView(who)
-            row.addView(texts, Params(0, -2, 1.0))
+        if value:
             amount = self.label(13, "textSecondary")
-            amount.setText(duration_text(seconds))
+            amount.setText(value)
             row.addView(amount)
-            body.addView(row, Params(-1, _dp(56)))
+        return row
+
+    def ask_remove(self, source, name, seconds, count):
+        from .sheets import Sheet
+        sheet = Sheet(self.owner.context, self.owner)
+        sheet.icon(("msg_delete",), danger=True)
+        sheet.title(tr("Убрать «%s» из статистики?") % name)
+        sheet.text(tr("%s и %s этого источника пропадут из всех дней. Вернуть их будет нельзя.")
+                   % (songs_label(count), duration_text(seconds)))
+        sheet.button(tr("Убрать"), lambda: self.remove_source(source, False), kind="danger")
+        sheet.button(tr("Убрать и больше не считать"), lambda: self.remove_source(source, True), kind="danger")
+        sheet.button(tr("Отмена"), None, kind="tonal")
+        sheet.show()
+
+    def remove_source(self, source, block):
+        def work():
+            try:
+                self.store.remove_source(source, block)
+            except Exception as e:
+                self.owner.plugin.report("stats", e)
+
+            def done():
+                if self.events.screen is None:
+                    return
+                self.refresh_all()
+                if self.drawer is not None:
+                    self.fill_sources()
+            on_ui(lambda: self.guarded(done))
+        run_on_work(work)
+
+    def ask_unblock(self, source, name):
+        from .sheets import confirm
+
+        def unblock():
+            self.store.unblock(source)
+            if self.drawer is not None:
+                self.fill_sources()
+        confirm(self.owner.context, tr("Снова считать «%s»?") % name, tr("Его новые песни снова попадут в статистику."),
+                tr("Считать"), lambda: self.guarded(unblock), owner=self.owner)
+
+    def call(self, name, *args):
+        if self.chart is not None and name in self.methods:
+            self.methods[name].invoke(None, self.chart, *args)
+
+    def dispose(self):
+        self.generation += 1
+        self.events.screen = None
+        super().dispose()
+
+    def colors_changed(self):
+        owner = self.owner
+        self.call("colors", jint(_signed(owner.color("text"))), jint(_signed(owner.color("textSecondary"))),
+                  jint(_signed(owner.color("background"))), jint(_signed(owner.color("accent"))))
+        if self.row_methods:
+            self.palette()
+            self.row_methods["recolor"].invoke(None, self.below)
+
+    def send_data(self):
+        """Every day from the first heard to today, every week and month, each with its time and its main song's
+        color; the songs' names and colors for the stretches."""
+        store = self.store
+        self.sent_version = store.version
+        first = store.first_day()
+        today = datetime.date.today()
+        first = min(first, today - datetime.timedelta(days=today.weekday()))
+        first = min(first - datetime.timedelta(days=first.weekday()), first.replace(day=1))  # whole weeks and months
+        days = []
+        day = first
+        while day <= today:
+            days.append(day)
+            day += datetime.timedelta(days=1)
+
+        def units(groups):
+            starts, ends, seconds, colors = [], [], [], []
+            for start, end, keys in groups:
+                per, _ = store.summary(keys)
+                starts.append(midnight(start))
+                ends.append(midnight(end))
+                seconds.append(float(sum(per.values())))
+                colors.append(store.color(max(per, key=per.get)) if per else 0)
+            return jarray(jlong)(starts), jarray(jlong)(ends), jarray(jfloat)(seconds), jarray(jint)(colors)
+
+        one = datetime.timedelta(days=1)
+        groups = [(d, d + one, [d.isoformat()]) for d in days]
+        self.call("units", jint(0), *units(groups))
+        weeks = {}
+        for d in days:
+            weeks.setdefault(d - datetime.timedelta(days=d.weekday()), []).append(d.isoformat())
+        groups = [(monday, monday + datetime.timedelta(days=7), keys) for monday, keys in sorted(weeks.items())]
+        self.call("units", jint(1), *units(groups))
+        months = {}
+        for d in days:
+            months.setdefault((d.year, d.month), []).append(d.isoformat())
+        groups = []
+        for (year, month), keys in sorted(months.items()):
+            start = datetime.date(year, month, 1)
+            end = datetime.date(year + month // 12, month % 12 + 1, 1)
+            groups.append((start, end, keys))
+        self.call("units", jint(2), *units(groups))
+        self.call("songs", jarray(jclass("java.lang.String"))([s[1] or tr("Без названия") for s in store.songs]),
+                  jarray(jint)([_signed(s[5] or 0) for s in store.songs]))
+
+    def send_month(self, key):
+        """A month's stretches (key = year * 100 + month), read on the work thread."""
+        name = "%04d-%02d" % (key // 100, key % 100)
+        store = self.store
+
+        def work():
+            with store.lock:
+                stretches = sorted((list(s) for s in store.month(name)), key=lambda s: s[0])
+
+            def give():
+                if self.events.screen is None:
+                    return
+                self.call("stretches", jint(key), jarray(jlong)([int(s[0]) for s in stretches]),
+                          jarray(jfloat)([float(s[1]) for s in stretches]), jarray(jint)([int(s[2]) for s in stretches]))
+            on_ui(give)
+        run_on_work(work)
+
+    def event(self, what, arg, text):
+        if self.store.version != self.sent_version:
+            # music played since the data was sent: send it again, and this month's stretches when seen
+            self.send_data()
+            self.call("forget", jint(int(time.strftime("%Y%m"))))
+        if what == NEED:
+            self.send_month(arg)
+        elif what == VIEW and text:
+            self.moving = bool(arg)
+            start, end = (int(p) for p in text.split())
+            if (start, end) == self.view_range:
+                return  # told while the strip moved, and it came to rest on the same
+            self.view_range = (start, end)
+            self.range_label.setText(range_name(start, end))
+            self.range_label.setContentDescription(range_name(start, end))
+            if self.picked is None:
+                self.played_all = False
+                self.fill_below()
+        elif what == SELECT:
+            self.moving = False
+            if text:
+                parts = text.split()
+                self.picked = (parts[0], int(parts[1]), int(parts[2])) + ((int(parts[3]),) if len(parts) > 3 else ())
+            else:
+                self.picked = None
+            self.played_all = False
+            self.fill_below()
+
+    # -- under the chart: rows by key, so what stays stays. When the strip moves or another piece is picked, rows
+    # gone from it sink a little, tilt and fade; new ones come up into their place the same way, one a frame or two
+    # apart; the rest slide to their new places (a LayoutTransition), only their numbers changing.
+
+    TILT = 2.5  # degrees a row turns as it leaves (and turns back from as it comes in)
+    STREAM_STAGGER = 34  # ms between new rows: building one in Python costs a frame of the strip at most
+
+    def transitions(self):
+        """The rows' coming and going, run by Android on its own, a hardware layer on each row while it moves."""
+        LayoutTransition = jclass("android.animation.LayoutTransition")
+        ObjectAnimator = jclass("android.animation.ObjectAnimator")
+        Holder = jclass("android.animation.PropertyValuesHolder")
+        down, tilt = float(_dp(10)), float(self.TILT)
+        moves = LayoutTransition()
+        moves.setAnimateParentHierarchy(False)  # the list's own rows only: never the player around it
+        coming = ObjectAnimator.ofPropertyValuesHolder(None, jarray(Holder)([
+            Holder.ofFloat("alpha", jarray(jfloat)([0.0, 1.0])),
+            Holder.ofFloat("translationY", jarray(jfloat)([down, 0.0])),
+            Holder.ofFloat("rotation", jarray(jfloat)([tilt, 0.0]))]))
+        going = ObjectAnimator.ofPropertyValuesHolder(None, jarray(Holder)([
+            Holder.ofFloat("alpha", jarray(jfloat)([1.0, 0.0])),
+            Holder.ofFloat("translationY", jarray(jfloat)([0.0, down])),
+            Holder.ofFloat("rotation", jarray(jfloat)([0.0, tilt]))]))
+        moves.setAnimator(LayoutTransition.APPEARING, coming)
+        moves.setAnimator(LayoutTransition.DISAPPEARING, going)
+        moves.setDuration(LayoutTransition.APPEARING, 240)
+        moves.setDuration(LayoutTransition.DISAPPEARING, 160)
+        moves.setInterpolator(LayoutTransition.APPEARING, jclass("android.view.animation.DecelerateInterpolator")(1.5))
+        moves.setInterpolator(LayoutTransition.DISAPPEARING, jclass("android.view.animation.AccelerateInterpolator")(1.3))
+        moves.setStartDelay(LayoutTransition.APPEARING, 0)
+        moves.setStartDelay(LayoutTransition.CHANGE_DISAPPEARING, 60)
+        moves.setDuration(LayoutTransition.CHANGE_APPEARING, 220)
+        moves.setDuration(LayoutTransition.CHANGE_DISAPPEARING, 220)
+        moves.addTransitionListener(Layers())
+        return moves
+
+    def fill_below(self, now=False):
+        """The rows for what is picked or in sight now: told often while the strip moves."""
+        self.generation += 1
+        steps = self.plan_below()
+        old = self.order
+        wanted = [key for key, build, refresh in steps]
+        place = {key: i for i, key in enumerate(wanted)}
+        # what stays where it was among the others: the longest run of old rows still in the same order
+        staying = longest_run([place[key] for key in old if key in place])
+        stay = {wanted[i] for i in staying}
+        gone = [key for key in old if key not in stay]
+        self.slides(not self.moving)
+        for key in gone:
+            view = self.views.pop(key, None)
+            if view is not None:
+                self.below.removeView(view)
+        self.order = [key for key in old if key in stay]
+        for key, build, refresh in steps:
+            if key in stay and refresh is not None:
+                try:
+                    refresh(self.views[key])
+                except Exception as e:
+                    _log("stats: row %r: %s" % (key, e))
+        if gone:
+            self.prune()
+        self.pending = [(key, build, wanted[:i]) for i, (key, build, refresh) in enumerate(steps) if key not in stay]
+        generation = self.generation
+        # all of it new: the old rows leave first, so the new do not come in over them
+        wait = 0 if (stay or not gone or now) else 140
+        run_on_ui_thread(lambda: self.feed(generation), wait)
+
+    def slides(self, on):
+        """The other rows slide to their places at rest; while the strip moves they just stand there: sliding all
+        sixty rows on every new one cost the strip a frame in eight."""
+        if on == self.sliding:
+            return
+        self.sliding = on
+        moves = self.below.getLayoutTransition()
+        for kind in (0, 1):  # CHANGE_APPEARING, CHANGE_DISAPPEARING
+            if on:
+                moves.enableTransitionType(kind)
+            else:
+                moves.disableTransitionType(kind)
+
+    def prune(self):
+        """Rows gone keep no listener here: their entries go."""
+        self.keep[self.kept:] = [k for k in self.keep[self.kept:] if k[0].isAttachedToWindow()]
+
+    def live(self, generation):
+        return generation == self.generation and self.events.screen is not None
+
+    def feed(self, generation):
+        if not self.live(generation) or not self.pending:
+            return
+        key, build, before = self.pending.pop(0)
+        index = 0
+        for previous in reversed(before):
+            if previous in self.views:
+                index = self.order.index(previous) + 1
+                break
+        self.put_at = index
+        self.slides(not self.moving)
+        try:
+            view = build()
+        except Exception as e:
+            self.owner.plugin.report("stats", e)
+            view = None
+        finally:
+            self.put_at = None
+        if view is not None:
+            self.views[key] = view
+            self.order.insert(index, key)
+        if self.pending:
+            run_on_ui_thread(lambda: self.feed(generation), self.STREAM_STAGGER)
+
+    def row(self, kind, *args):
+        """A row built by sculpt.StatsRows (Java: a row built in Python cost a frame), where feed() wants it."""
+        index = -1 if self.put_at is None else self.put_at
+        return self.row_methods[kind].invoke(None, self.below, JInteger(index), *args)
+
+    def plan_below(self):
+        """The rows for what is picked, or with nothing picked for what is in sight: (key, build, refresh) each, the
+        key telling a row that stays from one that comes, refresh (or None) giving a staying row its new numbers."""
+        store = self.store
+        picked = self.picked
+        song = None
+        if picked is None:
+            start, end = self.view_range
+        elif picked[0] == "song":
+            song = picked[3]
+            day = datetime.date.fromtimestamp(picked[1])
+            start, end = midnight(day), midnight(day + datetime.timedelta(days=1))
+        else:
+            start, end = picked[1], picked[2]
+        first = datetime.date.fromtimestamp(start)
+        last = datetime.date.fromtimestamp(end - 1)
+        keys = [(first + datetime.timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+        whole = start == midnight(first) and end == midnight(last + datetime.timedelta(days=1))
+        if end - start < DAY - 60 or (not whole and end - start <= 36 * 3600):
+            # less than a day, or a day or so not on midnights (the strip on its way): what played in it, by stretches
+            seconds, plays = {}, {}
+            for begin, length, number in store.stretches(start, end):
+                overlap = min(end, begin + length) - max(start, begin)
+                if overlap > 0:
+                    seconds[number] = seconds.get(number, 0.0) + overlap
+        else:
+            seconds, plays = store.summary(keys)
+        total = sum(seconds.values())
+        steps = []
+
+        if song is not None:
+            title, artist, path = store.songs[song][1:4]
+            when = "%s–%s" % (_format("H:mm", picked[1]), _format("H:mm", picked[2]))
+            steps.append((("picked", picked[1], song), lambda: self.song_line(
+                title or tr("Без названия"), artist, path, 0, picked[2] - picked[1], when), None))
+        if total:
+            heard = sum(plays.values())
+            parts = [duration_text(total), songs_label(len(seconds))]
+            if heard:
+                parts.append(tr("дослушано: %d") % heard)
+            text = " · ".join(parts)
+        else:
+            text = (tr("Пока тишина: статистика копится, пока играет музыка.") if not store.days
+                    else tr("В это время музыка не играла."))
+        steps.append((("summary",), lambda: self.summary_line(text), lambda view: view.setText(text)))
+        if not total:
+            return steps
+
+        if end - start <= 36 * 3600:
+            steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
+        steps.append((("h", "songs"), lambda: self.section(tr("Песни")), None))
+        for number, amount in sorted(seconds.items(), key=lambda kv: (-plays.get(kv[0], 0), -kv[1]))[:TOP_SONGS]:
+            title, artist, path = store.songs[number][1:4]
+            count = plays.get(number, 0)
+            steps.append((("s", number, count),
+                          lambda t=title, a=artist, p=path, c=count, s=amount: self.song_line(t or tr("Без названия"), a, p, c, s),
+                          lambda view, s=amount: self.set_amount(view, duration_text(s))))
+        artists = sorted(store.per_artist(seconds).items(), key=lambda kv: -kv[1])[:TOP_ARTISTS]
+        if artists:
+            steps.append((("h", "artists"), lambda: self.section(tr("Исполнители")), None))
+            for name, amount in artists:
+                steps.append((("a", name), lambda n=name, s=amount: self.line(n, duration_text(s)),
+                              lambda view, s=amount: self.set_amount(view, duration_text(s))))
+        fresh = [n for n in seconds if store.songs[n][4] and keys[0] <= store.songs[n][4] <= keys[-1]]
+        if fresh and len(fresh) < len(seconds):  # all new: the songs above say it already
+            steps.append((("h", "new"), lambda: self.section(tr("Новое")), None))
+            for number in sorted(fresh, key=lambda n: -seconds[n])[:NEW_SONGS]:
+                title, artist, path = store.songs[number][1:4]
+                since = _format("d MMM", midnight(datetime.date.fromisoformat(store.songs[number][4])))
+                steps.append((("n", number), lambda t=title, a=artist, p=path, s=seconds[number], w=since:
+                              self.song_line(t or tr("Без названия"), a, p, 0, s, w), None))
+        return steps
+
+    def summary_line(self, text):
+        return self.row("note", text, False)
+
+    def played(self, stretches, chosen):
+        """What played when, in order; a tap plays them from that song on."""
+        if not stretches:
+            return []
+        store = self.store
+        tracks = []
+        index_of = []
+        by_path = self.owner.plugin.music.by_path
+        for start, seconds, number in stretches:
+            track = by_path.get(store.songs[number][3]) if store.songs[number][3] else None
+            index_of.append(len(tracks) if track is not None else None)
+            if track is not None:
+                tracks.append(track)
+        steps = [(("h", "played"), lambda: self.section(tr("Что играло")), None)]
+        shown = stretches if self.played_all else stretches[:PLAYED_ROWS]
+
+        def row(position, start, seconds, number):
+            title, artist, path = store.songs[number][1:4]
+            at = index_of[position]
+            view = self.song_line(title or tr("Без названия"), artist, path, 0, seconds, _format("H:mm", start), small=True,
+                                  chosen=chosen is not None and start == chosen, pressable=at is not None)
+            if at is not None:
+                self.click(view, self.play_from, tracks, at)
+            return view
+
+        for position, (start, seconds, number) in enumerate(shown):
+            steps.append((("p", start, number, chosen is not None and start == chosen),
+                          lambda p=position, s=start, l=seconds, n=number: row(p, s, l, n),
+                          lambda view, l=seconds: self.set_amount(view, duration_text(l))))
+        if len(stretches) > len(shown):
+            more_text = tr("Показать все (%d)") % len(stretches)
+
+            def more():
+                view = self.row("note", more_text, True)
+                self.click(view, self.show_all_played)
+                return view
+            steps.append((("more",), more, lambda view: view.setText(more_text)))
+        return steps
+
+    def show_all_played(self):
+        self.played_all = True
+        self.fill_below()
+
+    def play_from(self, tracks, index):
+        self.owner.play(tracks, index, self.range_label.getText().toString())
+
+    def section(self, text):
+        return self.row("section", text)
+
+    def line(self, name, value):
+        return self.row("line", name, value)
+
+    def load_cover(self, view, path):
+        """The cover read and scaled on the work thread; it fades in over the placeholder once there."""
+        covers = self.owner.plugin.music.covers
+
+        def work():
+            try:
+                covers.ensure(path)  # a cover not read since the start is read now, here
+                known, jpg = covers.cached(path)
+                bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
+            except Exception as e:
+                _log("stats: cover: %s" % e)
+                bitmap = None
+            if bitmap is None:
+                return
+
+            def show():
+                if self.events.screen is None or not view.isAttachedToWindow():
+                    return  # its row left before the cover came
+                self.row_methods["cover"].invoke(None, view, bitmap)
+            on_ui(show)
+        run_on_work(work)
+
+    def song_line(self, title, artist, path, count, seconds, note="", small=False, chosen=False, pressable=False):
+        """A song: its cover, its names, how many times it was heard to the end on a pill, and its time (or a note:
+        when it played)."""
+        when = note if (small and note) else None
+        amount = duration_text(seconds) if (small or not note) else note
+        row = self.row("song", when, title, artist or "", times_text(count) if count > 0 else None, amount,
+                       JBoolean(small), JBoolean(chosen), JBoolean(pressable))
+        if path:
+            self.load_cover(row, path)
+        return row
+
+    def set_amount(self, row, text):
+        self.row_methods["amount"].invoke(None, row, text)
+
+    def palette(self):
+        """The rows' colors and shapes, given to StatsRows: at the start and with every new cover."""
+        owner = self.owner
+        if self.icon is None:
+            probe = jclass("android.widget.ImageView")(owner.context)
+            owner.set_icon(probe, ("files_music", "filter_note", "msg_played"))
+            self.icon = probe.getDrawable()
+        self.row_methods["palette"].invoke(
+            None, self.below, *[JInteger(_signed(owner.color(role))) for role in ("text", "textSecondary", "onTonal", "tonal", "accent")],
+            JFloat(float(shaped(_dp(8)))), JFloat(float(shaped(_dp(10)))), JFloat(float(shaped(_dp(10)))), owner.bold, self.icon)
+
+def longest_run(values):
+    """The longest rising run of values (not side by side), as a set: the rows that can stay where they are."""
+    best, before = [], {}
+    tails = []  # tails[k]: index into values of the smallest end of a run of length k + 1
+    for i, value in enumerate(values):
+        lo, hi = 0, len(tails)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if values[tails[mid]] < value:
+                lo = mid + 1
+            else:
+                hi = mid
+        before[i] = tails[lo - 1] if lo else None
+        if lo == len(tails):
+            tails.append(i)
+        else:
+            tails[lo] = i
+    i = tails[-1] if tails else None
+    while i is not None:
+        best.append(values[i])
+        i = before[i]
+    return set(best)
+
+
+class Layers(dynamic_proxy(jclass("android.animation.LayoutTransition$TransitionListener"))):
+    """A row coming or going is drawn from a hardware layer while it fades: no offscreen pass a frame."""
+
+    def startTransition(self, transition, parent, view, kind):
+        if kind in (2, 3):  # APPEARING, DISAPPEARING
+            view.setLayerType(2, None)
+
+    def endTransition(self, transition, parent, view, kind):
+        if kind in (2, 3):
+            view.setLayerType(0, None)
+
+
+def draw_week(owner, values, today, width, height):
+    """The library's look at this week: a bar a day in the theme's accent, today's brighter. Drawn once."""
+    Bitmap = jclass("android.graphics.Bitmap")
+    Paint = jclass("android.graphics.Paint")
+    RectF = jclass("android.graphics.RectF")
+    ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+    bitmap = Bitmap.createBitmap(int(width), int(height), jclass("android.graphics.Bitmap$Config").ARGB_8888)
+    canvas = jclass("android.graphics.Canvas")(bitmap)
+    muted = owner.color("textSecondary")
+    accent = owner.color("accent")
+    top = max(values) if values and max(values) > 0 else 1.0
+    slot = width / 7.0
+    bar = slot * 0.62
+    radius = float(min(_dp(5), bar / 2))
+    stub = _dp(3)
+    lane = height - _dp(2)
+    paint = Paint(1)
+    line = Paint(1)
+    _paint_color(line, ColorUtils.setAlphaComponent(muted, 50))
+    line.setStrokeWidth(float(max(1, _dp(1))))
+    canvas.drawLine(0.0, float(height - 1), float(width), float(height - 1), line)
+    for index, value in enumerate(values):
+        left = slot * index + (slot - bar) / 2
+        h = max(stub * 1.5, value / top * lane) if value > 0 else stub
+        color = accent
+        alpha = 255 if index == today else 140
+        if value <= 0:
+            color, alpha = muted, 60
+        _paint_color(paint, ColorUtils.setAlphaComponent(color, alpha))
+        # rounded at the top only, in one shape: two see-through shapes laid over each other show a seam
+        canvas.save()
+        canvas.clipRect(float(left), float(height - h), float(left + bar), float(height))
+        canvas.drawRoundRect(RectF(float(left), float(height - h), float(left + bar), float(height + radius)), radius, radius, paint)
+        canvas.restore()
+    return bitmap
