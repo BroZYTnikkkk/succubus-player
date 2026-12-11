@@ -68,6 +68,7 @@ def setup(api):
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
     api.provide("lyrics_controls", lyricfy.bar.views)  # the player fades them with its immersive lyrics
+    api.provide("lyrics_closed", lyricfy.lyrics_closed)  # players 0.91 on: the lyrics screen closed
     try:
         from .lyricfy_py import settings
         build = lambda builder: settings.page(api, lyricfy, builder)  # noqa: E731
@@ -120,6 +121,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
+        "saving": ("java.lang.String", "java.lang.Runnable"),
     }
 
     def __init__(self, api):
@@ -175,6 +177,9 @@ class LyricFy:
         own = os.path.join(get_files_dir(), "lyricfy")
         self.liked = cache_module.Cache(folder=os.path.join(own, "liked"), ttl_days=None)
         self.choices = Choices(own)
+        # BroNik 2026-12-11: a liked text is pinned; another one asked for over it shows only until the lyrics close
+        self.temporary = {}  # cache key -> model.Song shown instead of the liked one for now
+        self.found = {}  # cache key -> (time, [(name, song)]): every text the services gave, for the next asks
         self.running = {}  # cache key -> Event of a look-up in progress
         self.lock = threading.Lock()
         self.retry_epoch = 0
@@ -218,7 +223,9 @@ class LyricFy:
             return None
         track = Track(title, artist or "", duration)
         key = track.cache_key
-        song = self.liked.get(key)
+        if self.temporary and key not in self.temporary:
+            self.temporary.clear()  # another song: the next time this one plays, its pinned text is back
+        song = self.temporary.get(key) or self.liked.get(key)
         if song is None and self.setting("beside"):
             song = self.beside(track)
         song = song or self.cache.get(key)
@@ -317,6 +324,15 @@ class LyricFy:
         race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
                            str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
         found = race.run()
+        if found is None and blocked:
+            # every text the services have is turned down: the bans start over, so the song is not left without
+            # one (BroNik 2026-12-11: they do not pile up)
+            race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
+                               str(self.setting("server_url") or ""), bool(self.setting("server")))
+            found = race.run()
+            if found is not None:
+                self.choices.update(track.cache_key, lambda entry: entry.pop("blocked", None))
+                self.api.log("%s: every text was turned down, the bans start over" % track)
         if found is None:
             self.api.log("%s: nothing in %.1f s" % (track, time.time() - started))
             if self.setting("retry"):
@@ -388,40 +404,24 @@ class LyricFy:
 
     # -- the buttons under the lines: another text, keep it, wrong text (lyricfy_py/choices.py)
 
-    def choose(self, action, title, artist, duration):
-        """action: "next", "block", "like" or "unlike". Blocks (a whole search for "next" and "block"): off the UI
-        thread. A line for the listener."""
-        track = Track(title, artist or "", duration)
+    def lyrics_closed(self):
+        """The lyrics screen closed (or the player): a text asked for over a liked one goes, the liked one shows
+        again next time."""
+        if not self.temporary:
+            return
+        keys = list(self.temporary)
+        self.temporary.clear()
+        upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
+        query = _playing_query()
+        if upgrade is not None and query is not None and Track(*query).cache_key in keys:
+            upgrade.refresh(query[0], query[1])  # the loaded lyrics are the liked ones again
+
+    def texts(self, track):
+        """Every text found for the song, (name, song): searched once, kept 15 minutes for the next asks."""
         key = track.cache_key
-        liked = self.liked.get(key)
-        current = liked or self.cache.get(key)
-        mark = fingerprint(current)
-        if action == "like":
-            if current is None:
-                return "Нечего сохранять: этот текст нашёл не LyricFy"
-            self.liked.put(key, current)
-            self.choices.update(key, lambda entry: entry.__setitem__("liked", mark))
-            return "Текст сохранён: его больше ничто не заменит"
-        if action == "unlike":
-            self.liked.delete(key)
-            self.choices.update(key, lambda entry: entry.pop("liked", None))
-            return "Текст больше не закреплён"
-
-        def turn_down(entry):
-            if mark:
-                if action == "block" and mark not in (entry.get("blocked") or []):
-                    entry["blocked"] = (entry.get("blocked") or []) + [mark]
-                entry["seen"] = ([m for m in entry.get("seen") or [] if m != mark] + [mark])[-30:]
-            if entry.get("liked") == mark:
-                entry.pop("liked", None)
-            entry.pop("picked", None)
-
-        self.choices.update(key, turn_down)
-        if liked is not None and fingerprint(liked) == mark:
-            self.liked.delete(key)
-        entry = self.choices.entry(key)
-        blocked = set(entry.get("blocked") or ())
-        seen = list(entry.get("seen") or ())
+        kept = self.found.get(key)
+        if kept is not None and time.time() - kept[0] < 900:
+            return kept[1]
         candidates = []
         if self.setting("saved"):
             try:
@@ -431,37 +431,99 @@ class LyricFy:
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
         race = search.Race(track, self.order(), 0.0, str(self.setting("server_url") or ""),
-                           bool(self.setting("server")), skip=blocked)
+                           bool(self.setting("server")))
         candidates += race.everything()
+        self.found = {k: v for k, v in self.found.items() if time.time() - v[0] < 900}
+        self.found[key] = (time.time(), candidates)
+        return candidates
+
+    def choose(self, action, title, artist, duration):
+        """action: "next", "block", "like" or "unlike". Blocks (a whole search for "next" and "block", the first
+        time): off the UI thread. A line for the listener.
+
+        A liked text is pinned (BroNik 2026-12-11): "next" over it shows another one only until the lyrics close
+        or the song plays again; liking another makes that one the pinned. "block" turns a text down for good; when
+        every text is turned down, the bans start over and all of them show again."""
+        track = Track(title, artist or "", duration)
+        key = track.cache_key
+        liked = self.liked.get(key)
+        current = self.temporary.get(key) or liked or self.cache.get(key)
+        mark = fingerprint(current)
+        if action == "like":
+            if current is None:
+                return "Нечего сохранять: этот текст нашёл не LyricFy"
+            self.liked.put(key, current)
+            self.temporary.pop(key, None)
+            self.choices.update(key, lambda entry: entry.__setitem__("liked", mark))
+            return "Текст закреплён: он будет показываться для этой песни"
+        if action == "unlike":
+            self.liked.delete(key)
+            self.temporary.pop(key, None)
+            self.choices.update(key, lambda entry: entry.pop("liked", None))
+            return "Текст больше не закреплён"
+
+        def turn_down(entry):
+            if mark:
+                if action == "block" and mark not in (entry.get("blocked") or []):
+                    entry["blocked"] = (entry.get("blocked") or []) + [mark]
+                entry["seen"] = ([m for m in entry.get("seen") or [] if m != mark] + [mark])[-30:]
+            if action == "block" and entry.get("liked") == mark:
+                entry.pop("liked", None)
+
+        self.choices.update(key, turn_down)
+        if action == "block" and liked is not None and fingerprint(liked) == mark:
+            self.liked.delete(key)
+            liked = None
+        entry = self.choices.entry(key)
+        blocked = set(entry.get("blocked") or ())
+        seen = list(entry.get("seen") or ())
         unique, marks = [], set()
-        for name, song in candidates:
+        for name, song in self.texts(track):
             found = fingerprint(song)
-            if found in blocked or found in marks:
-                continue
-            marks.add(found)
-            unique.append((found, name, song))
-        choice = next((c for c in unique if c[0] not in seen), None)
+            if found not in marks:
+                marks.add(found)
+                unique.append((found, name, song))
+        allowed = [c for c in unique if c[0] not in blocked]
+        again = False
+        if not allowed and unique and blocked:
+            self.choices.update(key, lambda entry: entry.pop("blocked", None))
+            allowed, again = unique, True
+        choice = next((c for c in allowed if c[0] not in seen and c[0] != mark), None)
         if choice is None:
             # every text was shown once: round again, from the one shown longest ago
-            others = [c for c in unique if c[0] != mark]
+            others = [c for c in allowed if c[0] != mark]
             choice = min(others, key=lambda c: seen.index(c[0]) if c[0] in seen else -1) if others else None
         if choice is None:
             if action == "block" and mark:
+                self.temporary.pop(key, None)
                 self.cache.delete(key)
                 return "Другого текста не нашлось, этот убран"
             return "Другого текста не нашлось"
         found, name, song = choice
+        label = song.source or search.NAMES.get(name, name)
+        self.api.log("%s: the listener asked for another text (%s): %s" % (track, action, label))
+        prefix = "Все тексты были запрещены, показываю снова. " if again else ""
+        if liked is not None:
+            if found == fingerprint(liked):
+                self.temporary.pop(key, None)
+                return prefix + "Снова закреплённый текст: %s" % label
+            self.temporary[key] = song
+            return prefix + "Текст: %s. Закреплённый вернётся, когда закроешь текст" % label
+        self.temporary.pop(key, None)
         self.choices.update(key, lambda entry: entry.__setitem__("picked", found))
         self.keep(track, song)
-        self.api.log("%s: the listener asked for another text (%s): %s" % (track, action, song.source))
-        return "Текст: %s" % (song.source or search.NAMES.get(name, name))
+        return prefix + "Текст: %s" % label
 
     def has_choice(self, title, artist, duration=0):
         entry = self.choices.entry(Track(title, artist or "", duration).cache_key)
         return any(entry.get(name) for name in ("picked", "liked", "blocked"))
 
     def is_liked(self, title, artist, duration):
-        return bool(self.choices.liked(Track(title, artist or "", duration).cache_key))
+        """Whether the text shown now is the pinned one (a text asked for over it is not)."""
+        key = Track(title, artist or "", duration).cache_key
+        liked = self.choices.liked(key)
+        temporary = self.temporary.get(key)
+        return bool(liked) and (temporary is None or fingerprint(temporary) == liked)
 
     # -- the pane's settings
 
@@ -495,6 +557,8 @@ class PaneLink:
         self.api = api
         self.lyricfy = lyricfy
         self.fields = {}
+        self.saving = None  # the save line's text the pane has now
+        self.save_action = None
 
     def settings_changed(self):
         """The player's settings changed (sculpt/plugin.py): its lyrics alignment is the pane's too."""
@@ -530,10 +594,64 @@ class PaneLink:
         color = int(self.field("textColor").getInt(view))
         if synced:
             self.send_extras(lyrics)
+        self.offer_save()
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6)
         follow_viewer(self.api, self.lyricfy, lyrics)
+
+    def offer_save(self):
+        """"Save the lyrics into the song" under the last line (BroNik 2026-12-11): for a song on the phone, with a
+        player that can write them (0.82 on)."""
+        try:
+            text = ""
+            saver = self.saver()
+            query = _playing_query()
+            if saver is not None and query is not None and _playing_file(Track(*query)):
+                text = "Сохранить текст в песню"
+            if self.saving == text:
+                return
+            self.saving = text
+            if self.save_action is None:
+                from java import dynamic_proxy
+                from java.lang import Runnable
+                link = self
+
+                class Save(dynamic_proxy(Runnable)):
+                    def run(self):
+                        link.save()
+
+                self.save_action = Save()
+            self.pane().saving(text, self.save_action if text else None)
+        except Exception as e:
+            self.api.log("save line: %s" % e)
+
+    def saver(self):
+        try:
+            import importlib
+            root = type(self.api.plugin).__module__.rpartition(".")[0]
+            module = importlib.import_module(root + ".lyrics_save")
+            return module if module.exporter(self.api.plugin) is not None else None
+        except Exception:
+            return None
+
+    def save(self):
+        """The tap on the line: the player's own "Save the lyrics into the song" sheet."""
+        try:
+            saver = self.saver()
+            player = self.api.player()
+            query = _playing_query()
+            if saver is None or player is None or query is None:
+                return
+            path = _playing_file(Track(*query))
+            from java import jclass
+            message = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+            viewer = _state.get("viewer")
+            if viewer is not None:
+                viewer["dialog"].dismiss()  # the sheet opens over the player, under the full-screen viewer
+            saver.open_save(player, message, path)
+        except Exception as e:
+            self.api.log("save lyrics: %s" % e)
 
     def send_extras(self, lyrics):
         """exteraGram 13.1 (AyuGram) keeps only a line's text and start: the words' timings, the second voice and the
@@ -608,6 +726,7 @@ class PaneLink:
         return bool(self.pane().showing(view))
 
 
+BAN_WAIT = 4.0  # seconds the second press on ⊖ is waited for
 GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK, GLYPH_SHIFT = "\u21bb", "\u2661", "\u2665", "\u2296", "\u00b1"  # ↻ ♡ ♥ ⊖ ±
 # The client's own outlined icons, one stroke weight (the heart is the player's like button): the glyphs above came
 # from three different fonts and are only the fallback when an icon is missing.
@@ -750,6 +869,7 @@ class ChoiceBar:
         self.lyricfy = lyricfy
         self.bars = {}  # host's hashCode -> (host, bar, (heart, is icon), plate, [(button, is icon)])
         self.busy = False
+        self.armed = None  # (query, time) of a first press on ⊖: the second one within BAN_WAIT turns the text down
 
     def put(self, host, color, bottom_dp):
         try:
@@ -785,7 +905,7 @@ class ChoiceBar:
         heart = None
         buttons = []
         for glyph, name, action, description in ((GLYPH_NEXT, ICON_NEXT, "next", "Другой текст"),
-                                                 (GLYPH_LIKE, ICON_LIKE, "like", "Сохранить текст"),
+                                                 (GLYPH_LIKE, ICON_LIKE, "like", "Закрепить текст"),
                                                  (GLYPH_BLOCK, ICON_BLOCK, "block", "Не тот текст"),
                                                  (GLYPH_SHIFT, ICON_SHIFT, "shift", "Сдвиг текста")):
             icon = _icon(context, name)
@@ -826,7 +946,7 @@ class ChoiceBar:
                 heart.setImageResource((_icon(context, ICON_LIKED) if liked else 0) or _icon(context, ICON_LIKE))
             else:
                 heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
-            heart.setContentDescription("Текст сохранён" if liked else "Сохранить текст")
+            heart.setContentDescription("Текст закреплён" if liked else "Закрепить текст")
 
     def act(self, action, view=None):
         query = _playing_query()
@@ -837,6 +957,13 @@ class ChoiceBar:
             return
         if action == "like" and self.lyricfy.is_liked(*query):
             action = "unlike"
+        if action == "block":
+            # a small warning first (BroNik 2026-12-11): turned down, the text never shows for this song again
+            if self.armed is None or self.armed[0] != query or time.time() - self.armed[1] > BAN_WAIT:
+                self.armed = (query, time.time())
+                self.toast("Нажми \u2296 ещё раз: этот текст больше не будет показываться для песни")
+                return
+            self.armed = None
         searching = action in ("next", "block")
         if searching:
             if self.busy:

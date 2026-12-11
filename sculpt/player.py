@@ -750,12 +750,25 @@ class Player:
                     self.effects.state(view)
             except Exception as e:
                 self.plugin.report("lyrics button", e)
+        if mode != MODE_LYRICS:
+            self.lyrics_closed()
         if self.immersive is not None:
             self.immersive.restart()  # the buttons over the lyrics show, then fade after a while
         if self.indicator is None or mode != MODE_QUEUE:
             return
         self.set_mode(MODE_PLAYER)
         self.show_tab(PANEL_QUEUE)
+
+    def lyrics_closed(self):
+        """A lyrics module learns the lyrics are no longer on screen (LyricFy: a text asked for over the pinned one
+        goes, BroNik 2026-12-11)."""
+        modules = getattr(self.plugin, "modules", None)
+        closed = modules.get("lyrics_closed") if modules is not None else None
+        if closed is not None:
+            try:
+                closed()
+            except Exception as e:
+                self.plugin.report("lyrics closed", e)
 
     def tab_pill(self, color):
         """The M3 navigation bar's active indicator: a pill behind the icon."""
@@ -959,6 +972,7 @@ class Player:
         layout.invalidate()
 
     def dispose(self):
+        self.lyrics_closed()
         self.unwatch_downloads()
         self.badge_listener = None
         from . import notices

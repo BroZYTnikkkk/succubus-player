@@ -38,7 +38,14 @@ Java objects through JNI. Inside a Telegram client nothing per-frame may be Pyth
   instrumental, the offer to search online).
 - Search order inside exteraGram's LyricsRepository.request stays as in Succubus 0.60.1 (lyrics_more.py): LyricFy
   first, the client's providers after, the better of the two is kept.
-- "Свой экран": the same pane, full screen, over the blurred cover.
+- "Свой экран": the same pane, full screen, over the blurred cover. Its corner button shows only over a ready text.
+- The buttons under the lines (LyricFy 1.7.0, BroNik 2026-12-11): ↻ goes round every text the services gave (searched
+  once, kept 15 minutes); ♡ pins a text: ↻ over a pinned one shows the other only until the lyrics close (the player
+  calls "lyrics_closed" when its screen leaves the lyrics, 0.91 on) or the song plays again, the last liked text is
+  the pinned one; ⊖ asks for a second press within 4 s, then turns the text down for good. When every text is turned
+  down, the bans start over and all of them show again.
+- "Сохранить текст в песню" is a line under the last line of the pane (for a song on the phone, players 0.82 on),
+  `Pane.saving(text, Runnable)`; the song menu no longer has it.
 
 ## Host changes this needs
 

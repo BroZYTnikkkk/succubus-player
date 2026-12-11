@@ -132,6 +132,8 @@ class LyricsEffects:
         from .lyrics_more import mode, MODE_PLAYER
         modules = self.plugin.modules
         wanted = modules is not None and modules.get("lyrics_viewer") is not None and mode(self.plugin) == MODE_PLAYER
+        # only over a text (BroNik 2026-12-11): not while it loads, not over "not found"
+        wanted = wanted and self.fields.int(view, "state") == STATE_READY and self.fields.get(view, "lyrics") is not None
         if self.full is not None and self.full.getParent() is None:
             self.full = None
         if not wanted:

@@ -480,9 +480,7 @@ class PlayerSongMenu(SongMenu):
         menu.add(self.icon("msg_info", "menu_info"), tr("Информация о песне"), later(self.info))
         if on_phone:
             menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
-            from .lyrics_save import exporter
-            if exporter(self.plugin) is not None:
-                menu.add(self.icon("msg_photo_text2", "msg_message"), tr("Сохранить текст в песню"), later(self.save_lyrics))
+            # saving LyricFy's lyrics into the song: a line under the text itself (BroNik 2026-12-11)
         menu.addGap()
         if on_phone:
             menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))

@@ -466,7 +466,7 @@ class LyricsStateHook(_Hook):
         try:
             player = self.plugin.player
             if player is not None and player.effects is not None:
-                player.effects.full_button(param.thisObject)  # also over "not found": LyricFy may have it
+                player.effects.full_button(param.thisObject)  # shown with a text, hidden without
                 player.effects.state(param.thisObject)
         except Exception as e:
             self.fail(e)

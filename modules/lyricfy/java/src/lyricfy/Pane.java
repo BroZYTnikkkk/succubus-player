@@ -233,6 +233,15 @@ public final class Pane extends View {
 
     /** New settings for every pane; null or short arrays keep the defaults for what they leave out. */
     /** LyricFy's own cuts of one line (start, end, word; three ints a sound), used by Predict for that text. */
+    /** The line under the lyrics that saves them into the song; an empty text hides it. */
+    public static void saving(String text, Runnable action) {
+        saveText = text == null || text.isEmpty() ? null : text;
+        saveAction = action;
+        for (Pane pane : new ArrayList<>(LIVE)) {
+            pane.rebuild();
+        }
+    }
+
     public static void syllables(String text, int[] spans) {
         Predict.give(text, spans);
     }
@@ -302,6 +311,12 @@ public final class Pane extends View {
     private Lyrics lyrics;
     private String credit;
     private StaticLayout creditLayout;
+    // "Save the lyrics into the song" under the last line (BroNik 2026-12-11): the label and what a tap on it runs
+    private static String saveText;
+    private static Runnable saveAction;
+    private StaticLayout saveLayout;
+    private float saveTop = -1f;  // in the content, unscrolled; -1 while it is not drawn
+    private final Paint saveFrame = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Typeface face;
     private float textPx;
     private int color = 0xFFFFFFFF;
@@ -952,6 +967,16 @@ public final class Pane extends View {
         } else {
             creditLayout = null;
         }
+        if (saveText != null) {
+            final TextPaint p = new TextPaint(smallPaint);
+            p.setTextSize(14 * density);
+            final int wanted = (int) Math.ceil(Layout.getDesiredWidth(saveText, p));
+            saveLayout = StaticLayout.Builder.obtain(saveText, 0, saveText.length(), p, Math.max(1, Math.min(wanted, inner)))
+                    .setIncludePad(false).build();
+        } else {
+            saveLayout = null;
+        }
+        saveTop = -1f;
     }
 
     private void record(Row row) {
@@ -1317,15 +1342,36 @@ public final class Pane extends View {
                 drawLit(canvas, row, top, p);
             }
         }
-        if (creditLayout != null && !rows.isEmpty()) {
+        if ((creditLayout != null || saveLayout != null) && !rows.isEmpty()) {
             final Row last = rows.get(rows.size() - 1);
-            final float top = last.y + last.height * last.scale + 28 * density - scrollPx;
-            if (top < height) {
-                canvas.save();
-                canvas.translate(24 * density, top);
-                creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
-                creditLayout.draw(canvas);
-                canvas.restore();
+            float top = last.y + last.height * last.scale + 28 * density - scrollPx;
+            if (creditLayout != null) {
+                if (top < height) {
+                    canvas.save();
+                    canvas.translate(24 * density, top);
+                    creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
+                    creditLayout.draw(canvas);
+                    canvas.restore();
+                }
+                top += creditLayout.getHeight() + 18 * density;
+            }
+            if (saveLayout != null) {
+                saveTop = top + scrollPx;
+                if (top < height) {
+                    final float padX = 14 * density;
+                    final float padY = 8 * density;
+                    final float w = saveLayout.getWidth() + padX * 2;
+                    final float h = saveLayout.getHeight() + padY * 2;
+                    final float left = s(P_ALIGN) == 1 ? (getWidth() - w) / 2f : 24 * density - padX / 2f;
+                    saveFrame.setStyle(Paint.Style.FILL);
+                    saveFrame.setColor(withAlpha(color, 0.10f));
+                    canvas.drawRoundRect(left, top, left + w, top + h, h / 2f, h / 2f, saveFrame);
+                    canvas.save();
+                    canvas.translate(left + padX, top + padY);
+                    saveLayout.getPaint().setColor(withAlpha(color, 0.80f));
+                    saveLayout.draw(canvas);
+                    canvas.restore();
+                }
             }
         }
         canvas.restore();
@@ -1406,7 +1452,13 @@ public final class Pane extends View {
         final float kineticTarget = clamp(anchorRow.y + anchorRow.height * anchorRow.scale / 2f - focusY, 0, maxScroll);
         if (!flinger.isFinished()) {
             flinger.computeScrollOffset();
-            scrollPx = clamp(flinger.getCurrY(), 0, maxScroll);
+            final int flung = flinger.getCurrY();
+            scrollPx = clamp(flung, 0, maxScroll);
+            // past an end the lines stand still: the fling is over, or the next tap (the save line) would only stop it
+            if (flung >= maxScroll || flung <= 0) {
+                flinger.forceFinished(true);
+            }
+            userUntil = Math.max(userUntil, now + USER_SCROLL_MS);  // the lines go back to the sung one after it stops
         }
         if (dragging || now < userUntil) {
             active = current;
@@ -1460,7 +1512,13 @@ public final class Pane extends View {
         final float target = clamp(fraction * content - height * 0.5f + height * 0.15f, -height * 0.4f, Math.max(0, content - height * 0.5f));
         if (!flinger.isFinished()) {
             flinger.computeScrollOffset();
-            scrollPx = flinger.getCurrY();
+            final float end = Math.max(0, content - height * 0.5f);
+            final int flung = flinger.getCurrY();
+            scrollPx = clamp(flung, 0, end);
+            if (flung >= end || flung <= 0) {
+                flinger.forceFinished(true);  // as in frameSynced: a tap after it must not only stop it
+            }
+            userUntil = Math.max(userUntil, SystemClock.elapsedRealtime() + USER_SCROLL_MS);
         }
         boolean moving = false;
         if (!dragging && SystemClock.elapsedRealtime() >= userUntil) {
@@ -2098,7 +2156,9 @@ public final class Pane extends View {
                     userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
                     invalidate();
                 } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * density) {
-                    tap(y);
+                    if (!tapSave(y)) {
+                        tap(y);
+                    }
                 }
                 dragging = false;
                 horizontal = false;
@@ -2121,6 +2181,24 @@ public final class Pane extends View {
             default:
                 return true;
         }
+    }
+
+    /** A tap on the "save into the song" line: runs it, true. */
+    private boolean tapSave(float y) {
+        if (saveLayout == null || saveTop < 0 || saveAction == null) {
+            return false;
+        }
+        final float top = saveTop - scrollPx - 6 * density;
+        final float bottom = saveTop - scrollPx + saveLayout.getHeight() + 22 * density;
+        if (y < top || y > bottom) {
+            return false;
+        }
+        try {
+            saveAction.run();
+        } catch (Throwable ignored) {
+            // the module's own handler logs; a failure there must not break the lyrics
+        }
+        return true;
     }
 
     private void tap(float y) {
