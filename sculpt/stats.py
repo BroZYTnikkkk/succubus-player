@@ -157,6 +157,44 @@ class StatsStore:
         self.run_kept = False  # past heard_bar: the run is in the statistics
         self.run_length = None
 
+    def reload(self):
+        """Reloads stats.json and blocked.json from disk (e.g. after restoring a backup). Call off the UI thread."""
+        with self.lock:
+            self.songs = []
+            self.ids = {}
+            self.days = {}
+            self.months = {}
+            self.dirty_months = set()
+            self.recount = False
+            self.broken = False
+            self.cleaned = True
+            data = self.plugin.music._load(INDEX, {})
+            if not isinstance(data, dict):
+                data = {}
+            try:
+                if data.get("version") == 3:
+                    self._read(data)
+                else:
+                    self._migrate(data)
+            except Exception:
+                import traceback
+                self.broken = True
+                _log("stats: reload failed, nothing is written over it:\n%s" % traceback.format_exc())
+            self.blocked = set()
+            try:
+                kept = self.plugin.music._load(BLOCKED, [], self.folder)
+                self.blocked = set(str(s) for s in kept) if isinstance(kept, list) else set()
+            except Exception as e:
+                _log("stats: blocked list: %s" % e)
+            self.saved_at = time.monotonic()
+            self.dirty = False
+            self.run_key = None
+            self.run_seconds = 0.0
+            self.run_counted = False
+            self.run_kept = False
+            self.run_length = None
+            self.version += 1
+
     def _read(self, data):
         self.songs = [list(s) for s in data.get("songs") or [] if isinstance(s, list) and len(s) >= 6]
         self.ids = {s[0]: i for i, s in enumerate(self.songs)}

@@ -497,6 +497,14 @@ class SculptPlayerPlugin(BasePlugin):
                       about + "\n\n" + tr("Модуль получит те же права, что и плеер: ставь модули только от тех, кому доверяешь."),
                       install)
 
+    def ask_restore_backup(self, path, name, activity):
+        """A succubus-backup-*.zip tapped in a chat: inspects it and opens the backup restore sheet."""
+        try:
+            from .backup_ui import open_chat_backup
+            open_chat_backup(self, path, name, activity)
+        except Exception as e:
+            self.report("backup open", e)
+
     def _confirm(self, activity, title, text, action):
         try:
             from ui.alert import AlertDialogBuilder

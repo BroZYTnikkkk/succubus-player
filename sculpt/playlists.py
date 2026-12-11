@@ -19,9 +19,19 @@ KIND_FILE = "file"
 class PlaylistStore:
     def __init__(self, plugin):
         self.plugin = plugin
-        saved = plugin.music._load(FILE, {})
+        self._apply(plugin.music._load(FILE, {}))
+
+    def _apply(self, saved):
         self.items = [item for item in (saved.get("items") or []) if isinstance(item, dict) and item.get("id")] if isinstance(saved, dict) else []
         self.telegram = [s for s in (saved.get("telegram") or []) if isinstance(s, dict) and s.get("id")] if isinstance(saved, dict) else []
+
+    def reload(self, saved=None):
+        """Replaces in-memory playlists (e.g. after restoring a backup) and refreshes the playlists tab."""
+        self._apply(self.plugin.music._load(FILE, {}) if saved is None else saved)
+        player = self.plugin.player
+        view = getattr(player, "playlists", None) if player is not None else None
+        if view is not None:
+            view.data_changed()
 
     def find(self, playlist_id):
         return next((item for item in self.items if item["id"] == playlist_id), None)

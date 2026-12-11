@@ -147,6 +147,8 @@ class SettingsRoot(Screen):
         self.nav_row(column, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
         self.nav_row(column, ("su_paste", "msg_customize", "msg_download"), tr("Вставить пресет из буфера"),
                      lambda *_: self.guarded(self.paste_preset))
+        # DESIGN: keep under "Пресет" (or rename section to "Пресет и бэкап") and pick final icon
+        self.nav_row(column, ("msg_archive", "msg_download"), tr("Резервная копия"), owner.open_backup)
         self.section_title(column, tr("О плеере"))
         self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates)
         self.nav_row(column, ("msg_info", "msg_help"), tr("О плеере и авторах"),
@@ -1186,6 +1188,10 @@ class SettingsView(MornyeView):
         from .about_ui import AboutScreen
         self.push(AboutScreen(self))
 
+    def open_backup(self):
+        from .backup_ui import BackupScreen
+        self.push(BackupScreen(self))
+
     def open_link(self, screen, key):
         """A link to a setting (look.canvas_pause) or a module (module.lyricfy): its screen, the row lit."""
         self.to_root()
@@ -1205,7 +1211,8 @@ class SettingsView(MornyeView):
             return
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
-                  "power": self.open_power, "about": self.open_about_player, "updates": self.open_updates}.get(screen)
+                  "power": self.open_power, "about": self.open_about_player, "updates": self.open_updates,
+                  "backup": self.open_backup}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return

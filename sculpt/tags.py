@@ -70,6 +70,7 @@ if mutagen is not None:
 WRITE_REQUEST = 7301
 PICK_REQUEST = 7302
 FOLDER_REQUEST = 7303  # the system's folder picker (folder_ui.py)
+FILE_REQUEST = 7304  # the system's file picker (backup_ui.py)
 COVER_SIDE = 1200  # a picked picture is scaled down to about this many pixels on its long side
 _pending = {}  # request code -> action(result_code, intent), run when LaunchActivity gets that result
 
@@ -364,6 +365,28 @@ def pick_image(plugin, action):
     except Exception as e:
         _pending.pop(PICK_REQUEST, None)
         _log("tags: image picker: %s: %s" % (type(e).__name__, e))
+        return False
+
+
+def pick_file(plugin, action, mime="*/*", kinds=()):
+    """The system's document picker for a file; action(result_code, intent) gets the answer on the UI thread.
+    kinds: the MIME types that can be picked, the rest is greyed out."""
+    try:
+        activity = jclass("org.telegram.ui.LaunchActivity").instance
+        if activity is None or not listen(plugin):
+            return False
+        intent = jclass("android.content.Intent")("android.intent.action.OPEN_DOCUMENT")
+        intent.addCategory("android.intent.category.OPENABLE")
+        intent.setType(mime)
+        if kinds:
+            intent.putExtra("android.intent.extra.MIME_TYPES", jarray(jclass("java.lang.String"))(list(kinds)))
+        _pending[FILE_REQUEST] = action
+        activity.startActivityForResult(intent, FILE_REQUEST)
+        _log("tags: file picker opened")
+        return True
+    except Exception as e:
+        _pending.pop(FILE_REQUEST, None)
+        _log("tags: file picker: %s: %s" % (type(e).__name__, e))
         return False
 
 

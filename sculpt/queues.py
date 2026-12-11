@@ -29,12 +29,23 @@ class QueueStore:
         self.on_change = None
         # set while this plugin itself hands a queue to MediaController, so the hook does not count it twice
         self.starting = False
-        saved = plugin.music._load("queues.json", {})
+        self._apply(plugin.music._load("queues.json", {}))
+
+    def _apply(self, saved):
+        self.entries = []
+        self.active = None
         for entry in saved.get("entries", []) if isinstance(saved, dict) else []:
             if (entry.get("kind") == "library" and entry.get("paths")) or (entry.get("kind") == "telegram" and entry.get("songs")):
                 self.entries.append(entry)
         if self.find(saved.get("active") if isinstance(saved, dict) else None) is not None:
             self.active = saved["active"]
+
+    def reload(self, saved=None):
+        """Replaces in-memory queues (e.g. after restoring a backup) and refreshes the queue screen."""
+        self._apply(self.plugin.music._load("queues.json", {}) if saved is None else saved)
+        callback = self.on_change
+        if callback is not None:
+            callback()
 
     # -- state ----------------------------------------------------------------------
 

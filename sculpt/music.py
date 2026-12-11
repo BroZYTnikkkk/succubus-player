@@ -700,7 +700,16 @@ class MusicData:
             return default
 
     def _load_hidden(self):
-        raw = self._load("hidden.json", {})
+        return self._clean_hidden(self._load("hidden.json", {}))
+
+    def set_hidden(self, raw):
+        """The hidden songs from a restored backup; its file is written already."""
+        self.hidden = self._clean_hidden(raw)
+        self._rebuild_visible()
+        self._notify(include_queue=False)
+
+    @staticmethod
+    def _clean_hidden(raw):
         if isinstance(raw, list):
             return {str(p): {"at": 0, "title": "", "artist": ""} for p in raw if p}
         if not isinstance(raw, dict):

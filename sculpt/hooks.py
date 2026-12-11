@@ -1445,18 +1445,21 @@ class NewPlayerHook(_Hook):
 
 class OpenFileHook(_Hook):
     """AndroidUtilities.openForView(File, name, mime, Activity, ResourcesProvider, boolean): a .sbm or .sflx opens the
-    player's install dialog instead of the system's app chooser."""
+    player's install dialog, and succubus-backup-*.zip opens the backup restore sheet instead of the app chooser."""
 
     def before_hooked_method(self, param):
         try:
             args = param.args
-            if len(args) != 6 or args[1] is None:
+            if len(args) != 6 or args[1] is None or args[0] is None or not args[0].exists():
                 return
             name = str(args[1])
-            if not name.lower().endswith((".sbm", ".sflx")) or args[0] is None or not args[0].exists():
-                return
-            self.plugin.ask_install(str(args[0].getAbsolutePath()), name, args[3])
-            param.setResult(JBoolean.TRUE)
+            low = name.lower()
+            if low.endswith((".sbm", ".sflx")):
+                self.plugin.ask_install(str(args[0].getAbsolutePath()), name, args[3])
+                param.setResult(JBoolean.TRUE)
+            elif low.startswith("succubus-backup-") and low.endswith(".zip"):
+                self.plugin.ask_restore_backup(str(args[0].getAbsolutePath()), name, args[3])
+                param.setResult(JBoolean.TRUE)
         except Exception as e:
             self.fail(e)
 
