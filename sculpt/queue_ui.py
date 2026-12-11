@@ -236,7 +236,7 @@ class QueueScreen:
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
               "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
-              "setChosen": "chosen", "setCheck": "check", "setEndless": "endless"}
+              "setChosen": "chosen", "setCheck": "check"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -520,7 +520,6 @@ class QueueScreen:
                   jarray(String)(cover_paths), JInteger(shown_current),
                   jarray(jclass("java.lang.Object"))([r.message if r.path is None else None for r in rows]))
         self.call("setDragEnabled", JBoolean(not self.query))
-        self.show_endless()
         # the rows around the one on the screen first, ahead of the whole library a scan asks for
         middle = max(shown_current, 0)
         missing = [rows[i].path for i in sorted(range(len(rows)), key=lambda i: abs(i - middle))
@@ -534,19 +533,6 @@ class QueueScreen:
         self.empty.setVisibility(0 if not rows else 8)
         if scroll and shown_current >= 0:
             self.call("scrollTo", JInteger(shown_current), JInteger(_dp(120)))
-
-    def show_endless(self):
-        """The endless playlist at the end of the playing queue (BroNik 2026-12-11): its last rows fade a little and
-        a faint infinity sign follows them, until the songs it added begin to play."""
-        endless = self.plugin.endless
-        fade = bool(endless is not None and endless.on() and self.rows and not self.query and self.is_active()
-                    and self.config().repeatMode == 0)
-        sign = fade
-        if fade:
-            current = self.current_index()
-            if 0 <= current < len(self.rows) and self.rows[current].path in endless.added:
-                sign = False  # its songs play now: the end it promised is here
-        self.call("setEndless", JBoolean(fade), JBoolean(sign))
 
     def cover_ready(self, path):
         """A cover read from its file: the row showing it gets it."""
@@ -568,7 +554,6 @@ class QueueScreen:
             self.refresh()  # another list began: MediaController's queue changed under it
             return
         self.call("setCurrent", JInteger(self.order.index(current) if current in self.order else -1))
-        self.show_endless()
         self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
 
     def searched(self, text):

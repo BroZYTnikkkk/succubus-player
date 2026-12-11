@@ -7,8 +7,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
@@ -86,14 +84,7 @@ public class QueueList extends RecyclerView {
     private int onAccentColor = 0xff000000;
     private int ringColor = 0xff000000;
     private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    // the endless playlist (BroNik 2026-12-11): its tail fades a little, and after the queue's last song a faint
-    // brush stroke of the infinity sign, gone once the songs it added play
-    private boolean endlessFade = false;
-    private boolean endlessSign = false;
-    private Bitmap signBitmap;
-    private final Paint signPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     static final String ENDLESS_MARK = "\u221e ";  // Python puts it before the author of a song the playlist added
-    private static final float[] TAIL_ALPHA = {0.55f, 0.7f, 0.85f};  // the last row, the one before it, ...
     private boolean dragEnabled = true;
     private int dragFrom = -1;
     private int dragTo = -1;
@@ -223,13 +214,6 @@ public class QueueList extends RecyclerView {
     }
 
     /** Room under the rows (the mini player's card or the selection bar over the bottom of the screen). */
-    public static void endless(ViewGroup holder, boolean fade, boolean sign) {
-        QueueList list = in(holder);
-        if (list != null) {
-            list.setEndless(fade, sign);
-        }
-    }
-
     public static void pad(ViewGroup holder, int bottom) {
         QueueList list = in(holder);
         if (list != null && list.getPaddingBottom() != bottom) {
@@ -251,17 +235,6 @@ public class QueueList extends RecyclerView {
         dragger.attachToRecyclerView(this);
         addItemDecoration(new Lines());
         addItemDecoration(new Checks());
-        addItemDecoration(new Sign());
-    }
-
-    public void setEndless(boolean fade, boolean sign) {
-        if (fade == endlessFade && sign == endlessSign) {
-            return;
-        }
-        endlessFade = fade;
-        endlessSign = sign;
-        adapter.notifyDataSetChanged();
-        invalidateItemDecorations();
     }
 
     public void setLook(int cover, int coverRadius, int plateRadius, int inset, int divider, int plate, int plateEnd,
@@ -337,181 +310,6 @@ public class QueueList extends RecyclerView {
                 }
             }
         }
-    }
-
-    /** The endless playlist's sign (BroNik 2026-12-11): a dry brush stroke of the infinity sign across the whole list,
-     *  its upper half over the last songs, faint. Each queue, and each batch of songs the playlist adds, gets a sign of
-     *  its own (a seed from the rows), alike but never the same. Drawn into a bitmap off the UI thread; a frame copies it. */
-    private class Sign extends RecyclerView.ItemDecoration {
-        @Override
-        public void getItemOffsets(Rect outRect, View view, RecyclerView parent, RecyclerView.State state) {
-            int position = parent.getChildAdapterPosition(view);
-            boolean last = endlessSign && position >= 0 && position == titles.length - 1;
-            outRect.set(0, 0, 0, last ? (int) (signHeight(parent.getWidth()) * SIGN_BELOW) : 0);
-        }
-
-        @Override
-        public void onDraw(Canvas canvas, RecyclerView parent, RecyclerView.State state) {
-            if (!endlessSign || titles.length == 0 || parent.getWidth() <= 0) {
-                return;
-            }
-            for (int i = 0; i < parent.getChildCount(); i++) {
-                View child = parent.getChildAt(i);
-                if (parent.getChildAdapterPosition(child) != titles.length - 1) {
-                    continue;
-                }
-                Bitmap sign = signBitmap(parent.getWidth());
-                if (sign == null) {
-                    return;  // being drawn: it comes in a moment
-                }
-                float left = (parent.getWidth() - sign.getWidth()) / 2f;
-                float top = child.getBottom() + child.getTranslationY() - sign.getHeight() * (1f - SIGN_BELOW);
-                signPaint.setAlpha(SIGN_ALPHA);
-                canvas.drawBitmap(sign, left, top, signPaint);
-            }
-        }
-    }
-
-    private static final float SIGN_BELOW = 0.55f;  // the part of the sign under the last row; the rest lies over the songs
-    private static final int SIGN_ALPHA = 0x34;  // faint: seen, not read
-    private static final float SIGN_THICK = 0.13f;  // the brush's width against the sign's (the widest variant)
-    private static final float SIGN_TALL = 1.42f;  // the lemniscate stretched up and down (the tallest variant)
-    private long signKey;  // what the shown bitmap was drawn for: width, accent and seed
-    private long signWanted;  // what is being drawn now, off the UI thread
-
-    private int signHeight(int listWidth) {
-        int width = listWidth - dp(24);
-        float widest = width * SIGN_THICK;
-        float a = width / 2f - widest * 0.6f;
-        // the lemniscate reaches 0.354 a up and down, the brush (and its loose bristles) past that
-        return (int) (2 * (0.354f * a * SIGN_TALL + widest * 0.75f));
-    }
-
-    /** The sign for these rows, or null while it is being drawn (the last one shows meanwhile, if its width fits). */
-    private Bitmap signBitmap(int listWidth) {
-        int width = listWidth - dp(24);
-        int seed = (titles.length > 0 && titles[0] != null ? titles[0].hashCode() : 0) * 31 + titles.length;
-        long key = ((long) width << 48) ^ ((long) (accentColor & 0xffffff) << 24) ^ (seed & 0xffffffL);
-        if (signBitmap != null && key == signKey) {
-            return signBitmap;
-        }
-        if (key != signWanted) {
-            signWanted = key;
-            int height = signHeight(listWidth);
-            int color = accentColor;
-            float density = getResources().getDisplayMetrics().density;
-            DECODER.execute(() -> {
-                Bitmap drawn = drawSign(width, height, color, seed, density);
-                main.post(() -> {
-                    if (signWanted != key) {
-                        drawn.recycle();
-                        return;
-                    }
-                    Bitmap old = signBitmap;
-                    signBitmap = drawn;
-                    signKey = key;
-                    if (old != null) {
-                        old.recycle();
-                    }
-                    invalidate();
-                });
-            });
-        }
-        return signBitmap != null && signBitmap.getWidth() == width ? signBitmap : null;
-    }
-
-    /** Bernoulli's lemniscate in one move of a dry brush, as BroNik's picture has it: the brush lands just past the
-     *  crossing, goes down and right round the right loop, up through the middle (the crossing gets paint twice, so it
-     *  is fuller), round the left loop and back, running out of paint until its bristles break and scatter before
-     *  the crossing. Only bristles, each a line of its own: dense in the middle of the brush, broken at its edges. */
-    private static Bitmap drawSign(int width, int height, int color, int seed, float density) {
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        java.util.Random random = new java.util.Random(seed);
-        float thick = SIGN_THICK * (0.85f + 0.15f * random.nextFloat());
-        float tall = SIGN_TALL * (0.86f + 0.14f * random.nextFloat());
-        float widest = width * thick;
-        float a = width / 2f - width * SIGN_THICK * 0.6f;
-        float cx = width / 2f;
-        float cy = height / 2f;
-        float startU = 0.01f + 0.03f * random.nextFloat();
-        float endU = 0.90f + 0.06f * random.nextFloat();
-        float dryFrom = 0.5f + 0.15f * random.nextFloat();  // where the paint begins to run out
-        float sway = 0.04f + 0.04f * random.nextFloat();
-        float swayPhase = random.nextFloat() * 6.28f;
-        int steps = 520;
-        float[] xs = new float[steps + 1];
-        float[] ys = new float[steps + 1];
-        float[] ws = new float[steps + 1];
-        float[] load = new float[steps + 1];
-        for (int s = 0; s <= steps; s++) {
-            float u = startU + (endU - startU) * s / steps;
-            double t = Math.PI / 2 - 2 * Math.PI * u;
-            double sin = Math.sin(t);
-            double denominator = 1 + sin * sin;
-            xs[s] = cx + (float) (a * Math.cos(t) / denominator);
-            ys[s] = cy + (float) (a * sin * Math.cos(t) / denominator) * tall;
-            float k = (float) s / steps;
-            float land = Math.min(1f, k / 0.05f);
-            load[s] = k < dryFrom ? 1f : (float) Math.pow(Math.max(0f, 1f - (k - dryFrom) / (1f - dryFrom)), 1.3);
-            ws[s] = widest * (0.6f + 0.4f * land) * (0.8f + 0.2f * load[s])
-                    * (1f + sway * (float) Math.sin(swayPhase + k * 19) + 0.03f * (float) Math.sin(k * 57));
-        }
-        float[] nx = new float[steps + 1];
-        float[] ny = new float[steps + 1];
-        for (int s = 0; s <= steps; s++) {
-            int from = Math.max(0, s - 1);
-            int to = Math.min(steps, s + 1);
-            float dx = xs[to] - xs[from];
-            float dy = ys[to] - ys[from];
-            float length = (float) Math.max(1e-3, Math.hypot(dx, dy));
-            nx[s] = -dy / length;
-            ny[s] = dx / length;
-        }
-        int rgb = color & 0x00ffffff;
-        Paint bristle = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bristle.setStyle(Paint.Style.STROKE);
-        bristle.setStrokeCap(Paint.Cap.ROUND);
-        bristle.setStrokeJoin(Paint.Join.ROUND);
-        int count = 170;
-        for (int b = 0; b < count; b++) {
-            // half spread evenly, half gathered in the middle: the brush holds most paint there
-            float base = b % 2 == 0 ? random.nextFloat() - 0.5f
-                    : (random.nextFloat() + random.nextFloat() + random.nextFloat()) / 3f - 0.5f;
-            float edge = Math.min(1f, Math.abs(base) * 2f);
-            float strength = (0.3f + 0.7f * random.nextFloat()) * (1f - 0.45f * edge);
-            float phase = random.nextFloat() * 6.28f;
-            float drift = 0.01f + 0.02f * random.nextFloat();
-            Path line = new Path();
-            boolean drawing = false;
-            int gap = 0;
-            for (int s = 0; s <= steps; s++) {
-                float dry = edge * edge * 0.3f + (1f - load[s]) * (0.55f + 0.45f * edge);
-                if (gap > 0) {
-                    gap--;
-                } else if (random.nextFloat() < 0.002f + dry * 0.025f) {
-                    gap = 6 + random.nextInt(10 + (int) (dry * 40));  // a skip of the dry brush
-                }
-                boolean ink = gap == 0;
-                // running out, the bristles part and scatter
-                float across = (base + drift * (float) Math.sin(phase + s * 0.03f)) * (1f + (1f - load[s]) * 0.45f);
-                float x = xs[s] + nx[s] * ws[s] * across;
-                float y = ys[s] + ny[s] * ws[s] * across;
-                if (ink) {
-                    if (drawing) {
-                        line.lineTo(x, y);
-                    } else {
-                        line.moveTo(x, y);
-                    }
-                }
-                drawing = ink;
-            }
-            float fine = random.nextFloat();
-            bristle.setStrokeWidth(density * (0.35f + 1.3f * fine * fine) * (widest / (density * 40f)));
-            bristle.setColor(rgb | ((int) (0x20 + 0xc0 * strength * strength) << 24));
-            canvas.drawPath(line, bristle);
-        }
-        return bitmap;
     }
 
     /** The endless playlist's mark before an author: an infinity sign in a small square of the accent. */
@@ -999,8 +797,7 @@ public class QueueList extends RecyclerView {
             } else {
                 artist.setText(author);
             }
-            int fromEnd = titles.length - 1 - position;
-            itemView.setAlpha(endlessFade && !playing && fromEnd < TAIL_ALPHA.length ? TAIL_ALPHA[fromEnd] : 1f);
+
             album.setText(albums[position]);
             album.setVisibility(TextUtils.isEmpty(albums[position]) ? View.GONE : View.VISIBLE);
             time.setText(times[position]);
