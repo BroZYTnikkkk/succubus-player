@@ -66,7 +66,7 @@ SUCCUBUS = {
     "su_visualizer": "waveform", "su_paste": "clipboard", "su_lyrics": "quote", "su_add": "circle-plus",
     "su_player": "player-play", "su_player_circle": "player-circle", "su_disc": "disc", "su_headphones": "headphones",
     "su_volume": "volume", "su_sound": "adjustments", "su_more": "dots-vertical",
-    "su_all_songs": "music", "su_albums": "vinyl", "su_playlists": "playlist-add",
+    "su_all_songs": "music", "su_albums": "vinyl", "su_playlists": "playlist-add", "su_genres": "tag",
 }
 PLAYER_TAB = "player_tab_icon"  # setting: the Player tab's icon in the Succubus design, an index of PLAYER_ICONS
 PLAYER_ICONS = ("player-play", "player-circle")

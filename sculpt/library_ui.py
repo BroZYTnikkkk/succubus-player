@@ -1517,8 +1517,9 @@ class RootScreen(Screen):
         self.colors_changed()
         self.refresh()
 
-    GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("su_albums", "msg_media")),
-              ("genres", tr("Жанры"), ("su_disc", "msg_voice_headphones")))
+    # BroNik 2026-12-11: genres a tag, albums the plain record
+    GROUPS = (("artists", tr("Авторы"), ("msg_contacts",)), ("albums", tr("Альбомы"), ("su_disc", "msg_media")),
+              ("genres", tr("Жанры"), ("su_genres", "menu_tag_edit", "msg_voice_headphones")))
 
     def colors_changed(self):
         owner = self.owner

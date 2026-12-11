@@ -83,6 +83,34 @@ class Gestures(dynamic_proxy(jclass("android.view.GestureDetector$OnGestureListe
         return False
 
 
+class TextTouch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+    """Where a press on a name went down: on its letters or beside them (the label is as wide as the sheet)."""
+
+    def __init__(self):
+        super().__init__()
+        self.inside = True
+
+    def onTouch(self, view, event):
+        if event.getActionMasked() == 0:  # down
+            try:
+                self.inside = on_letters(view, float(event.getX()))
+            except Exception:
+                self.inside = True
+        return False  # the press goes on as it would
+
+
+def on_letters(view, x):
+    """Whether x (in the view) is on its text, give or take 12 dp."""
+    layout = view.getLayout()
+    if layout is None or layout.getLineCount() == 0:
+        return True
+    left = min(float(layout.getLineLeft(i)) for i in range(layout.getLineCount()))
+    right = max(float(layout.getLineRight(i)) for i in range(layout.getLineCount()))
+    offset = view.getTotalPaddingLeft() - view.getScrollX()
+    slack = _dp(12)
+    return left + offset - slack <= x <= right + offset + slack
+
+
 class Taps:
     def __init__(self, plugin, player):
         self.plugin = plugin
@@ -109,13 +137,17 @@ class Taps:
         self.detector = jclass("android.view.GestureDetector")(player.context, self.gestures)
 
     def listen(self, view, action):
-        view.setOnClickListener(OnClickListener(lambda _: self.guarded(action)))
+        """A tap on the name's letters opens it; beside them is empty space (BroNik 2026-12-11)."""
+        touch = TextTouch()
+        view.setOnTouchListener(touch)
+        view.setOnClickListener(OnClickListener(lambda _: self.guarded(action) if touch.inside else None))
         self.views.append(view)
 
     def detach(self):
         for view in self.views:
             try:
                 view.setOnClickListener(None)
+                view.setOnTouchListener(None)
             except Exception:
                 pass
         self.views = []
