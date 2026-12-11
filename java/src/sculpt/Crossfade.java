@@ -4,8 +4,9 @@
 package sculpt;
 
 import android.animation.ValueAnimator;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
-import android.view.Choreographer;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -16,7 +17,8 @@ import java.util.ArrayList;
  *
  * MediaController keeps one player (audioPlayer) and releases it in playMessage(). detach() takes the playing one
  * out of that field just before the next song starts, so the client leaves it alone; attach() then fades it out
- * while the client's new player fades in. Every volume step runs here on the frame clock: Python only decides
+ * while the client's new player fades in. Every volume step runs here on a main-thread timer (not the frame clock:
+ * it stops while Telegram is in the background or the screen is off, and the music goes on then): Python only decides
  * when a song changes. The client's own delegate of the old player stops reacting once a new one exists (its tag
  * no longer matches playerNum), so the old song ending inside a fade does not skip a song.
  */
@@ -59,9 +61,11 @@ public final class Crossfade {
     private static Field[] optional; // reporter, audioVolumeAnimator, playingMessageObject, isPaused, audioVolume, audioFocus, isSilent
     private static Method setPlayerVolume;
 
-    private static final Choreographer.FrameCallback TICK = new Choreographer.FrameCallback() {
+    private static final long STEP_MS = 16;
+    private static Handler handler;
+    private static final Runnable TICK = new Runnable() {
         @Override
-        public void doFrame(long frameTimeNanos) {
+        public void run() {
             ticking = false;
             step();
         }
@@ -474,7 +478,10 @@ public final class Crossfade {
     private static void schedule() {
         if (!ticking && !fades.isEmpty()) {
             ticking = true;
-            Choreographer.getInstance().postFrameCallback(TICK);
+            if (handler == null) {
+                handler = new Handler(Looper.getMainLooper());
+            }
+            handler.postDelayed(TICK, STEP_MS);
         }
     }
 
