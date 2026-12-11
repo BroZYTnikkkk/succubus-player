@@ -31,7 +31,6 @@ TICK_MS = 500
 FADE_MS = 160
 TOP_LIMIT = 72.0  # dp from the top of the player that the card may be dragged up to
 STICK = 26.0  # dp around a resting place where the card holds back while dragged
-SNAP = 72.0  # dp around a resting place where a released card goes to it
 THROW_S = 0.18  # how far a throw carries the card: its speed times this
 FIELD_TAG = "succubus_field"  # on the tabs' search pills and titles: kept free like the input fields
 AVOID_GAP = 8.0  # dp the card keeps from a search field it was let go over
@@ -712,15 +711,11 @@ class MiniPlayer:
 
     def settle(self, shown, speed=0.0):
         """shown: where the card is (px up); speed: the finger's, px/s up. A throw carries the card on a little
-        (where it would come to rest), and a card coming to rest near its place over the tab bar or the top goes
-        there."""
+        (where it would come to rest), and it always goes to the resting place nearest to that: over the tab bar,
+        the top, beside a search field; never left halfway (BroNik 2026-12-11)."""
         target = max(0.0, min(shown, self.max_offset))
         landing = max(0.0, min(target + speed * THROW_S, self.max_offset))
-        nearest = min(self.stops(), key=lambda stop: abs(stop - landing))
-        if abs(nearest - landing) < _dp(SNAP):
-            target = nearest
-        elif abs(speed) > FLING_PX_S:
-            target = landing
+        target = min(self.stops(), key=lambda stop: abs(stop - landing))
         target = self.avoid(target)  # let go over a search field: it goes beside it
         self.offset = self.home = target
         self.plugin.set_setting("mini_offset_dp", round(target / max(1.0, float(_dp(1))), 1))
@@ -883,6 +878,11 @@ class MiniPlayer:
 
     def bind_cover(self, message, path):
         size = "%d_%d" % (int(COVER), int(COVER))
+        if path is None:
+            # a Telegram song already downloaded: the cover from its file, as sharp as a library song's (the
+            # message's thumbnail is often 90 px and looked soft, BroNik 2026-12-11)
+            from .hooks import audio_file
+            path = audio_file(message)
         if path is not None:
             covers = self.plugin.music.covers
             known, jpg = covers.cached(path)
@@ -902,7 +902,7 @@ class MiniPlayer:
             thumbs = document.thumbs if document is not None else None
             if thumbs is None or thumbs.isEmpty():
                 return
-            thumb = jclass("org.telegram.messenger.FileLoader").getClosestPhotoSizeWithSize(thumbs, 90)
+            thumb = jclass("org.telegram.messenger.FileLoader").getClosestPhotoSizeWithSize(thumbs, 320)
             location = jclass("org.telegram.messenger.ImageLocation").getForDocument(thumb, document)
             self.cover.setImage(location, size, None, 0, message)  # the (location, filter, Drawable, int, parent) one
         except Exception as e:
