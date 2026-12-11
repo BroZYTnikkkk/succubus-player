@@ -22,7 +22,7 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -258,6 +258,11 @@ class SculptPlayerPlugin(BasePlugin):
                     _log("lyrics tags hook: %s" % e)  # the file's own text then stays over LyricFy's pick
             except Exception as e:
                 _log("lyrics request hook: %s" % e)  # older clients: the LyricFy lookup is simply not there
+            try:
+                self.install(_java_class("org.telegram.ui.LaunchActivity"), "onNewIntent", (_java_class("android.content.Intent"),),
+                             ShareInHook(self, "onNewIntent"))
+            except Exception as e:
+                _log("share hook: %s" % e)  # the chat picker then opens under the player, as before
             self.register_entries()
             self.read_canvas_place()
             self.start_modules()

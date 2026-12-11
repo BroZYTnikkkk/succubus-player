@@ -710,6 +710,24 @@ class BackHook(_Hook):
             self.fail(e)
 
 
+class ShareInHook(_Hook):
+    """LaunchActivity.onNewIntent(Intent): a file or text shared into Telegram from another app (or from the player's
+    own share button) opens the chat picker under the player's window, out of sight. The player just closes (BroNik
+    2026-12-11) and is not opened again. Only ACTION_SEND and ACTION_SEND_MULTIPLE: links and notifications keep it."""
+
+    def before_hooked_method(self, param):
+        try:
+            intent = param.args[0]
+            player = self.plugin.player
+            if intent is None or player is None or player.sheet.isDismissed():
+                return
+            Intent = jclass("android.content.Intent")
+            if str(intent.getAction()) in (Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE):
+                player.sheet.dismiss()
+        except Exception as e:
+            self.fail(e)
+
+
 class PredictiveBackHook(_Hook):
     """BottomSheet's OnBackAnimationCallback. With predictive back on (Android 13+), the back gesture and key
     reach this callback, whose onBackInvoked dismisses the sheet without asking onBackPressed: the player's own
