@@ -22,7 +22,11 @@ a real pixel of the first cover (BroNik: colors only from the cover's own pixels
 import colorsys
 import collections
 import datetime
+import hashlib
+import math
+import os
 import threading
+import time
 
 from android_utils import run_on_ui_thread
 from java import jarray, jclass, jint
@@ -39,6 +43,12 @@ _lock = threading.Lock()
 _pictures = collections.OrderedDict()  # a mix's picture key -> (Bitmap, color or None), the latest few
 PICTURES_KEPT = 32
 HEROES_KEPT = 2
+SPARE = 0.1  # share of a grid's cells that may show a cover again (BroNik 2026-12-11: covers must not repeat)
+TURN = -14.0  # degrees the grids are turned
+ART_VERSION = 2  # raised when the pictures are drawn another way: the ones kept on disk are not taken
+SAVED_DAYS = 2  # a picture kept on disk is for its day (the key has the date); older files are deleted
+_saved = {}  # key's hash -> (file, color or None): the pictures on disk, so a restarted Telegram shows them at once
+_saved_folder = [None]
 _queue = []  # pictures waiting for the drawing thread: (key, job)
 _queue_lock = threading.Lock()
 _worker = [None]
@@ -158,8 +168,9 @@ class MixArt:
 
     def grid(self, paths, width=None, height=None, cell=54):  # cells grown a step (BroNik 2026-12-09)
         """The covers in rows, turned a little and wider than the place, so it is cut at the edges. Each row is
-        pushed sideways by its own amount and starts at another place of the list, so no two rows look the same
-        (BroNik: the top and bottom rows were one row twice). The card has 5 x 4; a hero as many as cover it."""
+        pushed sideways by its own amount (BroNik: a small shift). The cells grow until the ones in sight are
+        no more than the different covers (SPARE aside), down to one cover over the whole place (BroNik
+        2026-12-11: a cover must not show twice)."""
         self.ops.append((self.xform, "grid", list(paths), width or self.size, height or self.size, cell,
                          width is None and height is None))
 
@@ -288,14 +299,14 @@ class MixArt:
             cell = int(height / 2.0) - 6
             step = cell + 6
             left = width * 0.44
-            self.ops.append((self.xform, "block", pick_covers(tracks, 12), 3, 4, cell,
-                             left + (3 * step - 6) / 2.0, height / 2.0))
+            self.ops.append((self.xform, "block", pick_covers(tracks, 20), 3, 4, cell,
+                             left + (3 * step - 6) / 2.0, height / 2.0, True))
             self.ops.append((self.xform, "side", width * 0.34, width * 0.6))
             self.text(mix["title"], 16, 12, y=12, width=int(width * 0.58) - 12, lines=3)
             self.text(mix["subtitle"], 11, 12, bottom=10, width=int(width * 0.5), lines=2, bold=False, tone="soft")
             return
         if kind in ("genre", "year"):
-            self.grid(pick_covers(tracks, 12))  # the covers bare (BroNik: no color over them)
+            self.grid(pick_covers(tracks, 20))  # the covers bare (BroNik: no color over them)
             big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
             big = big.upper() if kind == "genre" else big
             long_ = len(big) > 7
@@ -371,7 +382,7 @@ class MixArt:
         theme = (owner.color("surfaceContainer"), owner.color("text"), owner.color("textSecondary"),
                  owner.color("accent"))
         first = pick_covers(mix["tracks"], 1, by_artist=mix.get("kind") == "radio")
-        key = (datetime.date.today().toordinal(), mix.get("kind"), mix.get("key"), mix["title"], len(mix["tracks"]),
+        key = (datetime.date.today().toordinal() * 100 + ART_VERSION, mix.get("kind"), mix.get("key"), mix["title"], len(mix["tracks"]),
                tuple(t["path"] for t in mix["tracks"][:3]), width, height, theme[0], len(self.ops), self.hero is not None)
         with _lock:
             kept = _pictures.get(key)
@@ -458,7 +469,10 @@ def _work():
                 return
             key, job = _queue.pop(0)
         try:
-            result = render(job)
+            result = _from_disk(key)
+            drawn = result is None
+            if drawn:
+                result = render(job)
         except Exception as e:
             job["report"](e)
             continue
@@ -470,6 +484,64 @@ def _work():
             while len(_pictures) > PICTURES_KEPT:
                 _pictures.popitem(last=False)
         job["done"](result)
+        if drawn:
+            try:
+                _to_disk(key, result)
+            except Exception as e:
+                job["report"](e)
+
+
+def _folder():
+    """The folder of kept pictures, its list read once; files of past days are deleted then."""
+    if _saved_folder[0] is not None:
+        return _saved_folder[0]
+    from .storage import cache_dir
+    folder = os.path.join(cache_dir(), "mix_art")
+    os.makedirs(folder, exist_ok=True)
+    old = time.time() - SAVED_DAYS * 86400
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        try:
+            if os.path.getmtime(path) < old or not name.endswith(".jpg"):
+                os.remove(path)
+                continue
+        except OSError:
+            continue
+        digest, _, color = name[:-4].partition("_")
+        _saved[digest] = (path, None if color in ("", "n") else int(color))
+    _saved_folder[0] = folder
+    return folder
+
+
+def _digest(key):
+    return hashlib.sha1(repr(key).encode("utf-8")).hexdigest()
+
+
+def _from_disk(key):
+    """(Bitmap, color) kept on disk for this key, or None."""
+    _folder()
+    found = _saved.get(_digest(key))
+    if found is None:
+        return None
+    bitmap = jclass("android.graphics.BitmapFactory").decodeFile(found[0])
+    return None if bitmap is None else (bitmap, found[1])
+
+
+def _to_disk(key, result):
+    """Keeps a drawn picture: a JPEG (the picture has no see-through parts), its color in the name."""
+    bitmap, color = result
+    if bitmap is None:
+        return
+    folder = _folder()
+    digest = _digest(key)
+    path = os.path.join(folder, "%s_%s.jpg" % (digest, "n" if color is None else int(color)))
+    stream = jclass("java.io.FileOutputStream")(path + ".tmp")
+    try:
+        bitmap.compress(jclass("android.graphics.Bitmap$CompressFormat").JPEG, 92, stream)
+    finally:
+        stream.close()
+    os.replace(path + ".tmp", path)
+    _saved[digest] = (path, color)
 
 
 def _load(covers, path, px, cache):
@@ -499,6 +571,47 @@ def _load(covers, path, px, cache):
         return None
     cache[path] = (bitmap, min(bitmap.getWidth(), bitmap.getHeight()))
     return bitmap
+
+
+def _turned(x, y, dx, dy):
+    """(x, y) moved by (dx, dy) of the turned grid."""
+    turn = math.radians(TURN)
+    return x + dx * math.cos(turn) - dy * math.sin(turn), y + dx * math.sin(turn) + dy * math.cos(turn)
+
+
+def _cells(width, height, cell, gap, ox, oy, shifts, first_column):
+    """Centers of a turned grid's cells over a width x height place, a cell's center at (ox, oy), row by row:
+    (cells in sight, cells showing only a sliver). first_column 0 leaves out the cells left of that one."""
+    step = cell + gap
+    reach = int(math.hypot(width, height) / step) + 2
+    outer = cell / 2.0 * (abs(math.cos(math.radians(TURN))) + abs(math.sin(math.radians(TURN))))
+    inner = cell * 0.25  # a cell whose center is this far outside still shows a good part of it
+    seen, slivers = [], []
+    for row in range(-reach, reach + 1):
+        shift = shifts[row % len(shifts)] * step / 60.0
+        for column in range(-reach if first_column is None else first_column, reach + 1):
+            x, y = _turned(ox, oy, column * step + shift, row * step)
+            if -outer < x < width + outer and -outer < y < height + outer:
+                if -inner < x < width + inner and -inner < y < height + inner:
+                    seen.append((x, y))
+                else:
+                    slivers.append((x, y))
+    return seen, slivers
+
+
+def _with_covers(covers, paths):
+    """The paths whose songs have a cover (read now if they were not yet); the grid shows no empty cells."""
+    found = []
+    for path in paths:
+        if path is None:
+            continue
+        known, jpg = covers.cached(path)
+        if not known:
+            covers.ensure(path)
+            known, jpg = covers.cached(path)
+        if jpg is not None:
+            found.append(path)
+    return found
 
 
 def render(job):
@@ -556,6 +669,32 @@ def render(job):
             canvas.drawBitmap(bitmap_, None, box, picture)
         canvas.restore()
 
+    def mosaic(place, paths, cell, cx, cy, side):
+        """Covers on the cells place(cell) gives, cells grown until each cover in sight shows once; with too few
+        covers for that, one cover of side dp centered at (cx, cy), not turned."""
+        count = len(paths)
+        found = None
+        while count > 1 and cell <= side * 1.4:
+            seen, slivers = place(cell)
+            spare = int(count * SPARE)
+            if len(seen) <= count + spare and len(seen) + len(slivers) <= count + spare + 1:  # one sliver may repeat
+                found = seen + slivers
+                break
+            cell *= 1.12
+        if found is None:
+            canvas.save()
+            canvas.translate(cx * d, cy * d)
+            tile(paths[0] if paths else None, side, 0, False)
+            canvas.restore()
+            return
+        corner = min(14.0, max(7.0, cell * 0.14))
+        for index, (x, y) in enumerate(found):  # rows in order: a cover comes again only after all the others
+            canvas.save()
+            canvas.translate(x * d, y * d)
+            canvas.rotate(TURN)
+            tile(paths[index % count], cell, corner, False)
+            canvas.restore()
+
     for op in job["ops"]:
         xform, kind, args = op[0], op[1], op[2:]
         canvas.save()
@@ -581,46 +720,25 @@ def render(job):
                     canvas.drawRoundRect(RectF(-outer, -outer, outer, outer), rim, rim, fill)
             tile(path, side, corner, round_)
         elif kind == "grid":
-            paths, gw, gh, cell, card = args
+            paths, gw, gh, cell = args[:4]
             gap = 6 if cell < 56 else 8
-            step = cell + gap
-            if card:
-                columns, rows = 5, 4
-            else:  # turned by 14 degrees, the box must still cover the corners
-                columns = int((gw * 1.06 + gh * 0.3) / step) + 2
-                rows = int((gh * 1.06 + gw * 0.3) / step) + 1
             shifts = (0, -14, -6, -19)  # dp each row is moved left (BroNik: a small shift)
-            room = -min(shifts)
-            box_w, box_h = columns * step - gap + room, rows * step - gap
-            canvas.translate(gw * d / 2.0, gh * d / 2.0)
-            canvas.rotate(-14.0)
-            canvas.translate(-box_w * d / 2.0, -box_h * d / 2.0)
-            count = len(paths)
-            corner = 8 if cell < 56 else 10
-            for row in range(rows):
-                start = (row * 7 + (row // 4) * 3) % count if count else 0
-                for column in range(columns):
-                    canvas.save()
-                    canvas.translate((column * step + shifts[row % 4] + room + cell / 2.0) * d,
-                                     (row * step + cell / 2.0) * d)
-                    tile(paths[(start + column) % count] if count else None, cell, corner, False)
-                    canvas.restore()
+            mosaic(lambda c: _cells(area_w, area_h, c, gap, gw / 2.0, gh / 2.0, shifts, None),
+                   _with_covers(covers, paths), cell, area_w / 2.0, area_h / 2.0, max(area_w, area_h))
         elif kind == "block":
-            paths, columns, rows, cell, cx, cy = args
+            paths, columns, rows, cell, cx, cy = args[:6]
+            edge = len(args) > 6 and args[6]  # a playlist card's: the block starts at its left edge, cells grow right
             gap = 6
             step = cell + gap
             box_w, box_h = columns * step - gap, rows * step - gap  # even rows, no shift (BroNik)
-            canvas.translate(cx * d, cy * d)
-            canvas.rotate(-14.0)
-            canvas.translate(-box_w * d / 2.0, -box_h * d / 2.0)
-            count = len(paths)
-            for row in range(rows):
-                start = (row * columns + row // 2) % count if count else 0  # each row its own covers
-                for column in range(columns):
-                    canvas.save()
-                    canvas.translate((column * step + cell / 2.0) * d, (row * step + cell / 2.0) * d)
-                    tile(paths[(start + column) % count] if count else None, cell, 7 if cell < 60 else 12, False)
-                    canvas.restore()
+            corner = _turned(cx, cy, -box_w / 2.0, -box_h / 2.0)  # the box's top left
+
+            def place(c):
+                ox, oy = _turned(corner[0], corner[1], c / 2.0, c / 2.0)
+                return _cells(area_w, area_h, c, gap, ox, oy, (0,), 0 if edge else None)
+            left = cx - box_w / 2.0 if edge else 0.0
+            side = max(area_h, area_w - left)
+            mosaic(place, _with_covers(covers, paths), cell, area_w - side / 2.0, area_h / 2.0, side)
         elif kind == "side":
             x0, x1 = args
             fill.setShader(jclass("android.graphics.LinearGradient")(x0 * d, 0.0, x1 * d, 0.0, jint(base),
