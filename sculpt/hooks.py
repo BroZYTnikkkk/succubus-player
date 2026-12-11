@@ -1171,6 +1171,31 @@ class SongFadeHook(_Hook):
             self.fail(e)
 
 
+class SongSilenceHook(_Hook):
+    """VideoPlayer.play(): the song that fades in starts at silence, before the client lets it be heard."""
+
+    def before_hooked_method(self, param):
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                transitions.silence(param.thisObject)
+        except Exception as e:
+            self.fail(e)
+
+
+class VolumeHoldHook(_Hook):
+    """MediaController.setPlayerVolume: while a song fades in, its volume is the fade's; the client's write
+    (full volume) is skipped."""
+
+    def before_hooked_method(self, param):
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None and transitions.holds_volume():
+                param.setResult(None)
+        except Exception as e:
+            self.fail(e)
+
+
 class SettingLinkHook(_Hook):
     """PluginsController.openPluginSettings(pluginId, alias): exteraGram opens a t.me/exteraSettings?p=..&s=.. link
     here. A link to this plugin (ext_ui.setting_link) opens the player on that setting instead of the SDK page."""

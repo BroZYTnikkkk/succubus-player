@@ -22,7 +22,7 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -197,6 +197,12 @@ class SculptPlayerPlugin(BasePlugin):
                 self.endless = Endless(self)
                 self.transitions = Transitions(self)
                 self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", SongFadeHook(self, "songFade")))
+                try:
+                    # the song that fades in is silent from its first sound: the new player starts at full volume
+                    self.install(_java_class("org.telegram.ui.Components.VideoPlayer"), "play", (), SongSilenceHook(self, "songSilence"))
+                    self.install(self.media_fields.cls, "setPlayerVolume", (), VolumeHoldHook(self, "volumeHold"))
+                except Exception as e:
+                    _log("fade-in volume hooks: %s" % type(e).__name__)  # a song may then be heard at full volume for a moment
                 # a song already playing (the plugin was updated mid-song) gets its crossfade too
                 run_on_ui_thread(self.transitions.song_started, 1500)
             except Exception as e:

@@ -53,6 +53,7 @@ public final class Crossfade {
 
     private static final ArrayList<Fade> fades = new ArrayList<>();
     private static Object pending;
+    private static long pendingAt; // when detach() ran: a playMessage() that never ends in attach() does not hold the volume for good
     private static float pendingFrom;
     private static Object controller;
     private static boolean ticking;
@@ -202,6 +203,7 @@ public final class Crossfade {
             pendingFrom = target();
             audioPlayer.set(mc, null);
             pending = player;
+            pendingAt = SystemClock.uptimeMillis();
             return "ok";
         } catch (Throwable e) {
             return "failed: " + e;
@@ -256,6 +258,54 @@ public final class Crossfade {
     /** Fades running now. */
     public static int running() {
         return fades.size();
+    }
+
+    private static boolean detached() {
+        return pending != null && SystemClock.uptimeMillis() - pendingAt < 3000;
+    }
+
+    /**
+     * True while the incoming player's volume belongs to the fade: from detach() until its fade-in ends. The client's
+     * own setPlayerVolume() (playMessage, its 300 ms volume animator, audio focus) gives that player full volume, so
+     * the hook skips those calls; the steps below set the volume.
+     */
+    public static boolean holds() {
+        try {
+            if (controller == null) {
+                return false;
+            }
+            if (detached()) {
+                return true;
+            }
+            Object current = audioPlayer.get(controller);
+            for (Fade fade : fades) {
+                if (!fade.inDone && !fade.volumeDone && (fade.in == null || fade.in == current)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Before the client starts the player (VideoPlayer.play): a song that is about to fade in begins at silence. A
+     * new player has full volume until someone lowers it, and attach() only runs after playMessage() has returned.
+     */
+    public static void silence(Object player) {
+        try {
+            if (player == null || controller == null || audioPlayer.get(controller) != player) {
+                return;
+            }
+            boolean waiting = detached();
+            for (Fade fade : fades) {
+                waiting |= fade.in == null && !fade.inDone; // its song is still loading: the player is new
+            }
+            if (waiting) {
+                volume(player, 0f);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Every fade ends at once: old players released, the new one at its normal volume (plugin unload). */

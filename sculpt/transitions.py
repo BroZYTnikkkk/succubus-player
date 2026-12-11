@@ -259,6 +259,17 @@ class Transitions:
         if not result.startswith("ok"):
             _log("crossfade: attach: %s" % result)
 
+    def silence(self, player):
+        """Before VideoPlayer.play(): the song that fades in starts at silence, not at the player's full volume."""
+        method = sculpt_method("sculpt.Crossfade", "silence")
+        if method is not None:
+            method.invoke(None, player)
+
+    def holds_volume(self):
+        """MediaController.setPlayerVolume must not run now: the fade-in sets the new song's volume."""
+        method = sculpt_method("sculpt.Crossfade", "holds")
+        return method is not None and bool(method.invoke(None))
+
     # -- the planned crossfade
 
     def song_started(self):
