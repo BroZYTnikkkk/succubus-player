@@ -271,8 +271,20 @@ def save(path, values, cover=None):
 def rescan(path, then=None):
     """Tells Android's media scanner the file changed, so MediaStore (the lists are built from it) learns the new
     tags; then() runs on the UI thread when it answered, or after three seconds if it never does."""
+    rescan_many([path], then)
+
+
+def rescan_many(paths, then=None):
+    """Tells Android's media scanner about several changed files at once; then() runs on the UI thread once all are
+    scanned, or after three seconds if it never answers."""
     from android_utils import run_on_ui_thread
+    paths = [p for p in (paths or ()) if p]
+    if not paths:
+        if then is not None:
+            run_on_ui_thread(then)
+        return
     fired = []
+    remaining = [len(paths)]
 
     def finish():
         if not fired:
@@ -280,17 +292,23 @@ def rescan(path, then=None):
             if then is not None:
                 then()
 
+    def one():
+        remaining[0] -= 1
+        if remaining[0] <= 0:
+            finish()
+
     try:
         from java import dynamic_proxy
 
         class Scanned(dynamic_proxy(jclass("android.media.MediaScannerConnection$OnScanCompletedListener"))):
             def onScanCompleted(self, scanned, uri):
-                run_on_ui_thread(finish)
+                run_on_ui_thread(one)
 
         jclass("android.media.MediaScannerConnection").scanFile(
-            _ctx(), jarray(jclass("java.lang.String"))([path]), None, Scanned())
+            _ctx(), jarray(jclass("java.lang.String"))(paths), None, Scanned())
         run_on_ui_thread(finish, 3000)
-        _log("tags: media scanner asked about %s" % os.path.basename(path))
+        label = os.path.basename(paths[0]) if len(paths) == 1 else "%d files" % len(paths)
+        _log("tags: media scanner asked about %s" % label)
     except Exception as e:
         _log("tags: media scan: %s" % e)
         run_on_ui_thread(finish)
@@ -432,6 +450,45 @@ def read_image(uri):
         bitmap.recycle()
     _log("tags: picked picture %dx%d, %d bytes of JPEG" % (width, height, len(data)))
     return data
+
+
+def media_uris(paths):
+    """MediaStore URIs for paths that have a row there. Call off the UI thread."""
+    found = []
+    for path in paths or ():
+        try:
+            uri = _media_uri(path)
+        except Exception as e:
+            _log("tags: media uri %s: %s" % (os.path.basename(path), e))
+            uri = None
+        if uri is not None:
+            found.append(uri)
+    return found
+
+
+def request_access_uris(uri_list, action=None, plugin=None):
+    """Android 11+ asks once for write access to all MediaStore URIs in uri_list. True when it asked."""
+    if not uri_list:
+        return False
+    try:
+        activity = jclass("org.telegram.ui.LaunchActivity").instance
+        sdk = int(jclass("android.os.Build$VERSION").SDK_INT)
+        if activity is None or sdk < 30:
+            _log("tags: no batch write request: activity %s, SDK %d" % (activity is not None, sdk))
+            return False
+        uris = jclass("java.util.ArrayList")()
+        for uri in uri_list:
+            uris.add(uri)
+        pending = jclass("android.provider.MediaStore").createWriteRequest(_ctx().getContentResolver(), uris)
+        if action is not None and plugin is not None and listen(plugin):
+            _pending[WRITE_REQUEST] = action
+        activity.startIntentSenderForResult(pending.getIntentSender(), WRITE_REQUEST, None, 0, 0, 0)
+        _log("tags: asked Android for write access to %d files" % len(uri_list))
+        return True
+    except Exception as e:
+        _pending.pop(WRITE_REQUEST, None)
+        _log("tags: batch write request: %s: %s" % (type(e).__name__, e))
+        return False
 
 
 def request_access(path, action=None, plugin=None):

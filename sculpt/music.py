@@ -867,7 +867,7 @@ class MusicData:
             if queue is not None:
                 # a saved queue is made of the library's songs: opened right after a start, it waits for them
                 queue.guarded(queue.refresh)
-        for name in ("library", "search_tab", "settings"):
+        for name in ("library", "search_tab", "settings", "downloads_tab", "mornye"):
             changed = getattr(getattr(player, name, None), "data_changed", None)
             if changed is not None:
                 changed()

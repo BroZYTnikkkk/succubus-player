@@ -7,6 +7,7 @@
 import os
 import re
 import threading
+import time
 
 from android_utils import run_on_ui_thread
 from java import jarray, jbyte, jclass
@@ -19,6 +20,7 @@ from .library_ui import TextChanged
 
 SEARCH_PROVIDERS = 2  # metadata providers asked, in priority order, until this many answered
 CANDIDATES = 8
+SLOW_SECONDS = 10  # an extension that failed after this long is left out of the rest of a batch
 PILL_KEYS = ("title", "artist", "album", "albumartist", "date", "genre", "tracknumber", "discnumber", "isrc", "cover")
 PILL_NAMES = {"title": tr("Название"), "artist": tr("Исполнитель"), "album": tr("Альбом"), "albumartist": tr("Исполнитель альбома"),
               "date": tr("Год"), "genre": tr("Жанр"), "tracknumber": tr("Дорожка"), "discnumber": tr("Диск"), "isrc": "ISRC", "cover": tr("Обложка")}
@@ -60,17 +62,122 @@ def background(task, done, failed):
     threading.Thread(target=run, name="sculpt-tags", daemon=True).start()
 
 
+UNKNOWN_VALUES = frozenset({"unknown", "<unknown>", "unknown artist", "unknown title", "unknown album", "untitled"})
+
+
 def broken(text):
     """Letters a wrong encoding turned into question marks: "??" in a row, or more question marks than a title has."""
     text = text or ""
     return "??" in text or text.count("?") >= 3
 
 
-def needs_look(track):
+def is_unknown(text):
+    """Placeholder words players and rippers write when a tag is missing."""
+    return (text or "").strip().casefold() in UNKNOWN_VALUES
+
+
+def is_file_name(title, artist, path):
+    """Whether a title is only the file's name. A file named just like its song is fine, so with a real author the
+    title has to look like a file name: underscores, an extension, or the author in it."""
+    name = os.path.basename(path or "")
+    stem = os.path.splitext(name)[0]
+    title, artist = (title or "").strip(), (artist or "").strip()
+    if not stem or title not in (stem, name):
+        return False
+    if not artist or artist == UNKNOWN_ARTIST or is_unknown(artist):
+        return True
+    return title == name or "_" in title or (" - " in title and artist.casefold() in title.casefold())
+
+
+def cover_missing(covers, path, check_disk=False):
+    """True when covers already knows the file has no picture. check_disk=False stays in memory (UI-thread safe)."""
+    if covers is None or not path:
+        return False
+    if check_disk:
+        known, jpg = covers.cached(path)
+        return bool(known) and jpg is None
+    return path in covers.known and covers.known[path] is None
+
+
+def tag_issues(track, covers=None, check_disk=False):
+    """Short labels of what is empty or broken in track's tags; empty list when nothing needs a look."""
+    issues = []
+    path = track.get("path") or ""
+    title = (track.get("title") or "").strip()
+    artist = (track.get("artist") or "").strip()
+    album = (track.get("album") or "").strip()
+    if not title:
+        issues.append(tr("нет названия"))
+    elif is_unknown(title):
+        issues.append(tr("«%s» в названии") % title)
+    elif is_file_name(title, artist, path):
+        issues.append(tr("имя файла вместо названия"))
+    if not artist or artist == UNKNOWN_ARTIST:
+        issues.append(tr("нет исполнителя"))
+    elif is_unknown(artist):
+        issues.append(tr("«%s» в исполнителе") % artist)
+    if not album:
+        issues.append(tr("нет альбома"))
+    elif is_unknown(album):
+        issues.append(tr("«%s» в альбоме") % album)
+    if broken(title) or broken(artist) or broken(album):
+        issues.append(tr("битая кодировка"))
+    if cover_missing(covers, path, check_disk=check_disk):
+        issues.append(tr("нет обложки"))
+    return issues
+
+
+def needs_look(track, covers=None, check_disk=False):
     """A song whose tags are likely wrong or missing: no album, no real author, a "?" left by a broken encoding."""
-    title, artist = track.get("title") or "", track.get("artist") or ""
-    return (not track.get("album") or not artist or artist == UNKNOWN_ARTIST or broken(title) or broken(artist)
-            or title == os.path.splitext(os.path.basename(track["path"]))[0])
+    return bool(tag_issues(track, covers, check_disk=check_disk))
+
+
+def search_query(track, before=None, path=None):
+    """Default metadata search query for a song, skipping placeholder and broken values."""
+    track = track or {}
+    before = before or {}
+    path = path or track.get("path") or ""
+    stem = os.path.splitext(os.path.basename(path))[0] if path else ""
+    artist = (before.get("artist") or track.get("artist") or "").strip()
+    if artist == UNKNOWN_ARTIST or is_unknown(artist) or broken(artist):
+        artist = ""
+    title = (before.get("title") or track.get("title") or "").strip()
+    if not title or is_unknown(title) or broken(title):
+        title = stem
+    return ("%s %s" % (artist, title)).strip() or stem
+
+
+def search_metadata(manager, query, duration=0, providers=SEARCH_PROVIDERS, limit=CANDIDATES, stop=None, tries=0, slow=None):
+    """Asks metadata extensions in priority order for tracks matching query, sorted by duration closeness.
+    For many songs in a row: tries caps how many are asked for one song, slow is a set kept between the calls with
+    the extensions that hung. Call off the UI thread."""
+    found, asked = [], 0
+    names = [ext for ext in manager.priorities("metadata") if not slow or ext not in slow]
+    for ext in names[:tries] if tries else names:
+        if stop is not None and stop.is_set():
+            break
+        started = time.time()
+        try:
+            value = manager.provider_call(ext, "searchTracks", [query, 6], 30000)
+        except Exception as e:
+            spent = time.time() - started
+            _log("tags: search in %s failed after %.1f s: %s" % (ext, spent, e))
+            if slow is not None and spent > SLOW_SECONDS:
+                slow.add(ext)
+            continue
+        items = [i for i in ((value or {}).get("tracks") or []) if isinstance(i, dict)]
+        manifest = manager.manifest(ext)
+        service = manifest.display_name if manifest is not None else ext
+        for item in items:
+            item["service_name"] = service
+        found += items
+        asked += 1 if items else 0
+        if asked >= providers:
+            break
+    if duration:
+        # the same recording runs the same length: within ten seconds goes first
+        found.sort(key=lambda i: abs(int(i.get("duration_ms") or 0) // 1000 - int(duration)) > 10)
+    return found[:limit]
 
 
 class TagScreen(RemoteRows):
@@ -144,9 +251,7 @@ class TagScreen(RemoteRows):
         pill.setPadding(_dp(16), 0, _dp(4), 0)
         pill.setBackground(owner.rounded(owner.color("surfaceContainer"), _dp(24)))
         self.query_field = jclass("android.widget.EditText")(owner.context)
-        artist = self.before.get("artist") or self.track.get("artist") or ""
-        name = self.before.get("title") or self.track.get("title") or os.path.splitext(os.path.basename(self.path))[0]
-        self.query_field.setText(("%s %s" % (artist, name)).strip() if artist != UNKNOWN_ARTIST else name)
+        self.query_field.setText(search_query(self.track, self.before, self.path))
         self.query_field.setTextSize(2, 15.0)
         self.query_field.setSingleLine(True)
         self.query_field.setBackground(None)
@@ -250,27 +355,8 @@ class TagScreen(RemoteRows):
         self.note(self.hints, tr("Ищу «%s» в сервисах…") % query)
         length = int(self.track.get("duration") or 0)
 
-        def task(manager):
-            found, asked = [], 0
-            for ext in manager.priorities("metadata"):
-                try:
-                    value = manager.provider_call(ext, "searchTracks", [query, 6], 30000)
-                except Exception:
-                    continue
-                items = [i for i in (value.get("tracks") or []) if isinstance(i, dict)]
-                service = manager.manifest(ext).display_name
-                for item in items:
-                    item["service_name"] = service
-                found += items
-                asked += 1 if items else 0
-                if asked >= SEARCH_PROVIDERS:
-                    break
-            if length:
-                # the same recording runs the same length: within ten seconds goes first
-                found.sort(key=lambda i: abs(int(i.get("duration_ms") or 0) // 1000 - length) > 10)
-            return found[:CANDIDATES]
-
-        self.run(task, self.show_hints, lambda text: (self.hints.removeAllViews(), self.note(self.hints, tr("Не получилось найти. %s") % text)))
+        self.run(lambda manager: search_metadata(manager, query, length), self.show_hints,
+                 lambda text: (self.hints.removeAllViews(), self.note(self.hints, tr("Не получилось найти. %s") % text)))
 
     def show_hints(self, items):
         self.hints.removeAllViews()

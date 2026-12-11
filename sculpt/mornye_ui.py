@@ -164,6 +164,10 @@ class MornyeView(LibraryView):
         from .tag_ui import TagScreen
         self.push(TagScreen(self, path))
 
+    def open_batch_tags(self):
+        from .batch_tags import BatchTagScreen
+        self.push(BatchTagScreen(self))
+
     def open_about(self):
         self.push(AboutScreen(self))
 
@@ -202,6 +206,10 @@ class DownloadsView(MornyeView):
             from .modules_ui import ModulesTab
             return ModulesTab(self)
         return opener(self)
+
+    def shown(self):
+        self.data.scan()
+        self.data_changed()
 
     def open_downloads(self):
         self.to_root()

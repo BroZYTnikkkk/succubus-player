@@ -876,21 +876,40 @@ class DownloadsScreen(ExtScreen):
         if self.ROOT:
             self.nav_row(self.content, ("outline_search_1_24", "msg_search"), tr("Поиск в сервисах"), owner.open_download_search)
             self.nav_row(self.content, ("msg_plugins", "filter_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
+        # DESIGN: placement and counter style for "Проверить теги" in Downloads (hidden when N == 0)
+        self.tags_box = jclass("android.widget.LinearLayout")(owner.context)
+        self.tags_box.setOrientation(1)
+        self.tags_box.setVisibility(8)
+        self.tags_count = self.nav_row(self.tags_box, ("menu_tag_edit", "msg_edit"), tr("Проверить теги"), self.open_tag_check)
+        self.content.addView(self.tags_box, jclass("android.widget.LinearLayout$LayoutParams")(-1, -2))
+        self.tags_need = 0
         self.rows = {}
         self.names = {}
         self.signature = None
         self.start_body()
         self.note(self.body, tr("Загружаю…"))
         self.watched = owner.plugin.extensions  # kept: the module may be gone by dispose()
-        self.watched.listeners.append(self.refresh)
+        self.watched.listeners.append(self.on_download_change)
+        if not owner.data.loaded:
+            owner.data.scan()
         self.refresh()
 
-    def refresh(self):
+    def on_download_change(self):
+        self.refresh(check_tags=False)
+
+    def refresh(self, check_tags=True):
         extensions = self.owner.plugin.extensions
+        data = self.owner.data
+        tracks = list(data.tracks) if check_tags else None
 
         def task(manager):
             self.names = {ext: man.display_name for ext, man in manager.manifests.items()}
-            return extensions.downloads().snapshot()
+            need = self.tags_need
+            if tracks is not None:
+                tag_ui = part("tag_ui")
+                issues = getattr(tag_ui, "tag_issues", None)
+                need = sum(1 for t in tracks if issues(t, data.covers, check_disk=True)) if issues is not None else 0
+            return extensions.downloads().snapshot(), need
 
         self.run(task, self.show)
 
@@ -915,7 +934,12 @@ class DownloadsScreen(ExtScreen):
 
         verify(self.owner.plugin, ext, name, self.say, again)
 
-    def show(self, items):
+    def show(self, data):
+        items, need = data
+        self.tags_need = need
+        self.tags_box.setVisibility(0 if need > 0 else 8)
+        self.tags_count.setText(str(need) if need > 0 else "")
+        self.tags_box.setContentDescription(tr("Проверить теги (%d)") % need if need > 0 else "")
         signature = tuple((i["id"], i["status"]) for i in items)
         if signature == self.signature:
             for item in items:
@@ -1007,6 +1031,11 @@ class DownloadsScreen(ExtScreen):
         extensions = self.owner.plugin.extensions
         self.run(lambda m: extensions.downloads().clear_finished(), lambda _: self.refresh())
 
+    def open_tag_check(self):
+        opener = getattr(self.owner, "open_batch_tags", None)
+        if opener is not None:
+            opener()
+
     def open_search(self):
         PANEL_SEARCH = part("common").PANEL_SEARCH
         self.owner.player.show_tab(PANEL_SEARCH)
@@ -1037,8 +1066,8 @@ class DownloadsScreen(ExtScreen):
 
     def dispose(self):
         listeners = self.watched.listeners
-        if self.refresh in listeners:
-            listeners.remove(self.refresh)
+        if self.on_download_change in listeners:
+            listeners.remove(self.on_download_change)
         super().dispose()
 
 
