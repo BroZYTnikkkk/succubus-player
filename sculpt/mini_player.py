@@ -115,6 +115,7 @@ class MiniPlayer:
         self.row = None  # the card's contents: the lane, then the buttons
         self.slider = None  # cover and texts: what slides on a swipe, inside its lane
         self.plate = None
+        self.cover_plate = None
         self.cover = None
         self.title = None
         self.artist = None
@@ -226,6 +227,8 @@ class MiniPlayer:
         lane.addView(self.slider, Params(-1, -1))
 
         self.cover = jclass("org.telegram.ui.Components.BackupImageView")(context)
+        self.cover_plate = jclass("android.graphics.drawable.GradientDrawable")()
+        self.cover.setBackground(self.cover_plate)
         self.slider.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
 
         texts = LinearLayout(context)
@@ -296,7 +299,7 @@ class MiniPlayer:
                 view.setImageResource(resource)
                 return
 
-    def colors(self, colors):
+    def colors(self, colors, moving=False):
         if self.root is None or colors is None:
             return
         self.colors_now = colors
@@ -323,11 +326,11 @@ class MiniPlayer:
         self.accent = int(colors.accent)
         radius = shaped(_dp(10))
         self.cover.setRoundRadius(int(radius))
-        plate = jclass("android.graphics.drawable.GradientDrawable")()
-        plate.setColor(ColorUtils.setAlphaComponent(colors.text, 24))
-        plate.setCornerRadius(float(radius))
-        self.cover.setBackground(plate)
-        self.apply_viz()
+        if self.cover_plate is not None:
+            self.cover_plate.setColor(ColorUtils.setAlphaComponent(colors.text, 24))
+            self.cover_plate.setCornerRadius(float(radius))
+        if not moving:
+            self.apply_viz()
 
     # -- the visualizer (sculpt.MiniViz)
 
@@ -601,12 +604,13 @@ class MiniPlayer:
         if self.disposed or not self.shown:
             self.ticking = False
             return
-        try:
-            self.update()
-        except Exception as e:
-            self.ticking = False
-            self.plugin.report("mini player", e)
-            return
+        if not self.sliding:
+            try:
+                self.update()
+            except Exception as e:
+                self.ticking = False
+                self.plugin.report("mini player", e)
+                return
         run_on_ui_thread(self.tick, TICK_MS)
 
     # -- touches on the card
@@ -774,13 +778,26 @@ class MiniPlayer:
 
     # -- swiping: the contents slide out with a motion blur, the song changes, the new one slides in
 
+    def cancel_slide(self):
+        cancel = sculpt_method("sculpt.Slide", "cancel")
+        if cancel is not None and self.slider is not None:
+            try:
+                cancel.invoke(None, self.slider)
+            except Exception:
+                pass
+        for animator in list(self.animators):
+            try:
+                animator.cancel()
+            except Exception:
+                pass
+        self.animators = []
+
     def rest_slider(self):
         """The song's cover and words fully seen again, unless a swipe is moving them: a swipe cut short (the touch
         taken away, the card hidden mid-slide) must not leave them faded."""
         if self.sliding or self.slider is None:
             return
-        for animator in list(self.animators):  # still on its way back from a short swipe: a new touch takes over
-            animator.cancel()
+        self.cancel_slide()  # still on its way back from a short swipe: a new touch takes over
         self.slider.animate().cancel()
         self.slider.setAlpha(1.0)
         self.slider.setTranslationX(0.0)
@@ -789,21 +806,25 @@ class MiniPlayer:
         width = float(max(1, self.card.getWidth()))
         flung = abs(speed) > FLING_PX_S and (speed > 0) == (dx > 0)
         if abs(dx) > width * SWIPE_PART or flung:
-            self.switch(1 if dx > 0 else -1)
+            self.switch(1 if dx > 0 else -1, swipe=True)
         else:
-            self.slide(self.slider.getTranslationX(), 0.0, 180, 0.0, None)
-            self.slider.animate().alpha(1.0).setDuration(180).start()
+            self.slide(self.slider.getTranslationX(), 0.0, 180, 0.0, None,
+                       alpha=(float(self.slider.getAlpha()), 1.0))
 
-    def switch(self, direction):
-        """direction -1: the next song (the contents leave to the left), 1: the previous one (to the right)."""
+    def switch(self, direction, swipe=False):
+        """direction -1: the next song (the contents leave to the left), 1: the previous one (to the right).
+        swipe: True from a sideways swipe (always goes to the previous song, like MusicPlayerSheet.onSwipe);
+        False from the previous/next buttons (the previous button restarts the current song after 10 s)."""
         if self.sliding:
             return
         width = float(max(1, self.slider.getWidth()))
         self.sliding = True
+        self.player.hold_behind()  # keep the chat window behind the sheet from drawing during the transition
 
         def arrived():
             self.sliding = False
             self.slider.setAlpha(1.0)
+            self.read_palette()
 
         def gone():
             if self.disposed:
@@ -812,36 +833,40 @@ class MiniPlayer:
             if direction < 0:
                 controller.playNextMessage()
             else:
+                if swipe:
+                    playing = controller.getPlayingMessageObject()
+                    if playing is not None:
+                        playing.audioProgressSec = 0
                 controller.playPreviousMessage()
-            # the new song's title and cover are bound now, while the row is out of sight: done 60 ms later, it
-            # ran in the middle of the slide back in and cost it frames
-            self.update(force=True)
-            self.slider.setAlpha(0.4)
-            self.slider.animate().alpha(1.0).setDuration(240).start()
-            self.slide(-direction * width * 0.55, 0.0, 240, 1.0, arrived)
+            # bind the new song while the row is hidden; palette sampling waits until arrived()
+            self.update(force=True, palette=False)
+            # start the slide-in 2 frames later so its clock begins after the playMessage/bindMessage block and layout;
+            # no blur on the way in so RenderThread is free for the new cover and colors
+            self.slide(-direction * width * 0.55, 0.0, 240, 0.0, arrived, alpha=(0.0, 1.0), delay_frames=2)
 
         try:
-            self.slider.animate().alpha(0.5).setDuration(130).start()
-            self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
+            self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone,
+                       alpha=(float(self.slider.getAlpha()), 0.0))
         except Exception as e:
             self.sliding = False  # or no later swipe or button would do anything
             self.rest_slider()
             self.plugin.report("mini player switch", e)
 
-    def slide(self, start, end, duration, blur, done):
+    def slide(self, start, end, duration, blur, done, alpha=None, delay_frames=0):
         """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
         if self.plugin.power.cut_blur:
             blur = 0.0
+        start_alpha, end_alpha = alpha if alpha is not None else (float(self.slider.getAlpha()), 1.0)
         # the method, not the class: what sculpt_class gives is a java.lang.Class, and its run() was an error on every
         # swipe that left the song's cover and words half way out (BroNik 2026-12-12)
         slide = sculpt_method("sculpt.Slide", "run")
         if slide is not None:
             # every frame in Java (sculpt.Slide); the Python below is only for a DEX that did not load
-            holder = []
+            finish = None
 
             def ended():
-                if holder and holder[0] in self.animators:
-                    self.animators.remove(holder[0])
+                if finish in self.runs:
+                    self.runs.remove(finish)
                 if done is not None and not self.disposed:
                     try:
                         done()
@@ -852,12 +877,15 @@ class MiniPlayer:
             finish = _Done(ended)
             self.runs.append(finish)
             try:
-                holder.append(slide.invoke(None, self.slider, JFloat(float(start)), JFloat(float(end)),
-                                           JLong(int(duration)), JFloat(float(_dp(BLUR_DP)) * blur), finish))
-                self.animators.append(holder[0])
+                slide.invoke(None, self.slider, JFloat(float(start)), JFloat(float(end)),
+                             JFloat(float(start_alpha)), JFloat(float(end_alpha)),
+                             JLong(int(duration)), JFloat(float(_dp(BLUR_DP)) * blur),
+                             JInteger(int(delay_frames)), finish)
                 return
             except Exception as e:
                 finish.action = None
+                if finish in self.runs:
+                    self.runs.remove(finish)
                 self.plugin.report("mini player slide", e)  # the Python way below still changes the song
         from .gestures import Ends, Updates
         Animator = jclass("android.animation.ValueAnimator")
@@ -870,9 +898,12 @@ class MiniPlayer:
         tile = jclass("android.graphics.Shader$TileMode").DECAL if sdk >= 31 else None
         row = self.slider
         strongest = float(_dp(BLUR_DP)) * blur
+        row.setTranslationX(float(start))
+        row.setAlpha(float(start_alpha))
 
         def step(t):
             row.setTranslationX(start + (end - start) * t)
+            row.setAlpha(start_alpha + (end_alpha - start_alpha) * t)
             if Effect is not None and strongest > 0.0:
                 # the blur follows the speed: strongest where the move is fastest (the start, as it decelerates)
                 radius = strongest * (1.0 - t) * (1.0 - t)
@@ -896,7 +927,10 @@ class MiniPlayer:
         animator.addListener(ends)
         self.animators.append(animator)
         self.runs.extend([updates, ends])
-        animator.start()
+        if delay_frames > 0:
+            run_on_ui_thread(animator.start, int(delay_frames) * 16)
+        else:
+            animator.start()
 
     # -- the song
 
@@ -910,7 +944,7 @@ class MiniPlayer:
         except Exception:
             return None
 
-    def update(self, force=False):
+    def update(self, force=False, palette=True):
         if self.disposed or self.root is None:
             return
         message = self.message()
@@ -932,7 +966,8 @@ class MiniPlayer:
             if not self.glyph(self.pause, GLYPH_PLAY if paused else GLYPH_PAUSE, 24.0):
                 self.icon(self.pause, ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
             self.pause.setContentDescription(tr("Играть") if paused else tr("Пауза"))
-        self.read_palette()
+        if palette:
+            self.read_palette()
         progress = max(0.0, min(1.0, float(message.audioProgress)))
         if force or abs(progress - self.progress) > 0.001:
             self.progress = progress
@@ -1009,12 +1044,7 @@ class MiniPlayer:
         except Exception:
             pass
         self.watched = set()
-        for animator in list(self.animators):
-            try:
-                animator.cancel()
-            except Exception:
-                pass
-        self.animators = []
+        self.cancel_slide()
         for view in self.listeners:
             try:
                 view.setOnClickListener(None)

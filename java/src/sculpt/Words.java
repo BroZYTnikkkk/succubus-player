@@ -6,11 +6,14 @@ import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.os.Build;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
 import android.widget.TextView;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /**
  * Gentle song-change transition for the big player's words (title, artist, album, quality pill, header subtitle).
@@ -125,6 +128,14 @@ public final class Words {
         if (!(view instanceof TextView)) {
             return;
         }
+        String oldStr = oldText != null ? oldText : "";
+        String newStr = newText != null ? newText : "";
+        if ((wave != null && wave.retarget(view, newStr)) || (solo != null && solo.retarget(view, newStr))) {
+            return; // the old words are still on their way out: these come in after them
+        }
+        if (oldStr.equals(newStr)) {
+            return; // there already, or coming in
+        }
         if (solo != null) {
             solo.snap();
             solo = null;
@@ -132,13 +143,14 @@ public final class Words {
         if (wave != null) {
             wave.detach(view);
         }
-        String oldStr = oldText != null ? oldText : "";
-        String newStr = newText != null ? newText : "";
+        if (!oldStr.isEmpty() || !newStr.isEmpty()) {
+            view.setVisibility(View.VISIBLE); // after the snaps above, which hide a view left without words
+        }
         boolean anim = ValueAnimator.areAnimatorsEnabled();
         float blur = (anim && blurPx > 0f && Build.VERSION.SDK_INT >= 31) ? blurPx : 0f;
         Runner r = new Runner(direction, anim ? shiftPx : 0f, blur, anim, true);
         r.items.add(new Item((TextView) view, null, oldStr, newStr, 0, flags));
-        if (!anim || TextUtils.equals(oldStr, newStr)) {
+        if (!anim) {
             r.snap();
             return;
         }
@@ -150,7 +162,7 @@ public final class Words {
         final TextView inView;
         final TextView outView; // non-null for ClippingTextViewSwitcher
         final String oldText;
-        final String newText;
+        String newText;
         final float delayMs;
         final int flags;
         final float baseAlpha;  // used on API < 29 where setTransitionAlpha is unavailable
@@ -227,6 +239,7 @@ public final class Words {
             float shift = it.noShift() ? 0f : direction * shiftPx;
             if (it.isSwitcher()) {
                 // inView already holds newText from bindMessage; outView holds oldText during fade-out
+                showWhole(it.outView);
                 if (!it.oldText.isEmpty()) {
                     it.outView.setText(it.oldText);
                     it.outView.setVisibility(View.VISIBLE);
@@ -235,7 +248,7 @@ public final class Words {
                     clearBlur(it.outView);
                     it.outBlurStep = 0;
                 } else {
-                    it.outView.setVisibility(View.GONE);
+                    it.outView.setVisibility(View.INVISIBLE);
                 }
                 it.inView.setAlpha(0f);
                 it.inView.setTranslationX(shift);
@@ -315,11 +328,11 @@ public final class Words {
                         it.outView.setAlpha(fade);
                         it.outView.setTranslationX(-shift * slide);
                         it.outBlurStep = applyBlur(it.outView, blurPx * u, it.outBlurStep);
-                    } else if (it.outView.getVisibility() != View.GONE) {
+                    } else if (it.outView.getVisibility() == View.VISIBLE) {
                         it.outView.setAlpha(0f);
                         it.outView.setTranslationX(0f);
                         it.outBlurStep = applyBlur(it.outView, 0f, it.outBlurStep);
-                        it.outView.setVisibility(View.GONE);
+                        it.outView.setVisibility(View.INVISIBLE); // not GONE: that lays the sheet out mid-move
                     }
                 }
                 // incoming new text
@@ -385,6 +398,18 @@ public final class Words {
             }
         }
 
+        /** Other words for a view whose old ones are not gone yet (the pill's file was read meanwhile). */
+        boolean retarget(View view, String text) {
+            for (int i = 0; i < items.size(); i++) {
+                Item it = items.get(i);
+                if (it.inView == view && !it.isSwitcher() && !it.swapped) {
+                    it.newText = text;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void detach(View view) {
             for (int i = items.size() - 1; i >= 0; i--) {
                 Item it = items.get(i);
@@ -417,7 +442,7 @@ public final class Words {
                 it.outView.setAlpha(0f);
                 it.outView.setTranslationX(0f);
                 clearBlur(it.outView);
-                it.outView.setVisibility(View.GONE);
+                it.outView.setVisibility(View.INVISIBLE);
             } else {
                 if (!it.swapped) {
                     it.swapped = true;
@@ -448,6 +473,31 @@ public final class Words {
                 }
             }
         }
+    }
+
+    /**
+     * ClippingTextViewSwitcher cuts three quarters off its inactive view (clipProgress) and draws the words' common
+     * beginning apart while the active one is see-through (stableOffest): both are for its own animation, off here.
+     */
+    private static void showWhole(View inner) {
+        final Object switcher = inner.getParent();
+        for (Class<?> c = switcher == null ? null : switcher.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                final Field clip = c.getDeclaredField("clipProgress");
+                clip.setAccessible(true);
+                Arrays.fill((float[]) clip.get(switcher), 0f);
+                final Field stable = c.getDeclaredField("stableOffest");
+                stable.setAccessible(true);
+                stable.setInt(switcher, -1);
+                return;
+            } catch (NoSuchFieldException e) {
+                // declared in a parent class
+            } catch (Exception e) {
+                Log.w("SculptPlayer", "words: " + e);
+                return;
+            }
+        }
+        Log.w("SculptPlayer", "words: the switcher has no clipProgress");
     }
 
     private static float smoothstep(float t) {

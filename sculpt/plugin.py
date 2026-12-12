@@ -22,11 +22,10 @@ from .speed import SpeedController
 from .power import PowerSaver
 from .stats import StatsStore
 from . import profiler
-from .hooks import SwitcherTextHook
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -59,6 +58,8 @@ class SculptPlayerPlugin(BasePlugin):
         self._media = None  # MediaController.getInstance(), read on every frame of the Canvas
         self.canvas_alpha_live = None  # the cover's alpha over a Canvas video while a finger sets it (CoverSwipes)
         self.cover_from_cache = False  # inside PlayerCovers.setCover for a song whose square cover is kept
+        self._words_pending = None  # the words before a song change, while bindMessage runs (sculpt/words.py)
+        self._suppress_switcher = False  # the client's own change of the title and artist is off meanwhile
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
@@ -1025,6 +1026,8 @@ class SculptPlayerPlugin(BasePlugin):
             if self.queues is not None:
                 self.queues.snapshot()  # the queue comes back at this song after a restart
                 self.queues.save()
+            if self.player is not None:
+                self.player.flush_bind()
             self.update_pill()
             self.warm_neighbors()
         except Exception as e:

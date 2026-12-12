@@ -8,7 +8,7 @@ from java import jclass, jint, jlong
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
-from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
+from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PANEL_ACTIVE, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
 from . import profiler
 from .music import local_path
 
@@ -839,30 +839,32 @@ class BindHook(_Hook):
             player = self.plugin.player
             if player is not None:
                 from . import words
-                in_wave = getattr(self.plugin, "_words_pending", None) is not None
-                if in_wave:
-                    new_album = player.album_text()
+                if player.active_tab != PANEL_ACTIVE:
+                    # a tab covers the big player: defer its hidden views until song_settled or show_tab(PANEL_ACTIVE)
+                    player.bind_dirty = True
                 else:
-                    player.update_album(animate=False)
-                    new_album = None
-                player.update_like()
-                self.empty_cover(player)
-                want_neighbor_covers(self.plugin, player)
+                    player.bind_dirty = False
+                    in_wave = self.plugin._words_pending is not None
+                    if in_wave:
+                        new_album = player.album_text()
+                    else:
+                        player.update_album(animate=words.moving(player))
+                    player.update_like()
+                    self.empty_cover(player)
+                    want_neighbor_covers(self.plugin, player)
+                    if getattr(player, "quality", None) is not None:
+                        player.quality.update()
+                    if in_wave:
+                        words.after_bind(self.plugin, param.thisObject, new_album)
+                        player.recenter()
                 recheck_colors(self.plugin)
-                if getattr(player, "quality", None) is not None:
-                    player.quality.update()
-                if in_wave:
-                    words.after_bind(self.plugin, param.thisObject, new_album)
-                    player.recenter()
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
-            else:
-                self.plugin._suppress_switcher = False
-                self.plugin._words_pending = None
         except Exception as e:
+            self.fail(e)
+        finally:
             self.plugin._suppress_switcher = False
             self.plugin._words_pending = None
-            self.fail(e)
 
 
 def _empty_cover(plugin, player):

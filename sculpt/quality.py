@@ -226,7 +226,7 @@ class QualityPill:
                 self.show(info)
                 return
             from . import words
-            if not words.capture_pill(self.plugin, ""):
+            if not words.capture_pill(self.plugin, "") and not words.moving(self.player):
                 self.view.setVisibility(8)
 
             def read():

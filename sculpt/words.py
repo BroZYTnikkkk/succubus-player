@@ -11,7 +11,7 @@ import time
 from java import jclass
 from java.lang import Float as JFloat, Integer as JInteger
 
-from .common import MEDIA_CONTROLLER, _dp, _log, sculpt_method
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, _log, sculpt_method
 
 # DESIGN: visual tuning constants (BroNik / Claude can adjust on the phone)
 SHIFT_DP = 12.0   # horizontal slip distance in the direction of the song change
@@ -111,6 +111,8 @@ def before_bind(plugin, sheet, animated):
 
     # Snap any in-flight animation first so old_* reflects the real previous song cleanly.
     finish()
+    if player.active_tab != PANEL_ACTIVE:
+        return  # a tab covers these words: nobody would see them move
 
     direction = _direction(plugin, player, sheet)
     album_view = player.album
@@ -135,6 +137,12 @@ def before_bind(plugin, sheet, animated):
         "pill_new": "",
     }
     plugin._suppress_switcher = True
+
+
+def moving(player):
+    """The words may still be on their way: the client binds the same song again right after the change."""
+    last = getattr(player, "_words_last", None)
+    return last is not None and time.monotonic() - last[1] <= RECENT_S
 
 
 def capture_pill(plugin, new_text):
@@ -232,8 +240,8 @@ def after_bind(plugin, sheet, new_album):
 
 def animate_pill(plugin, player, view, old_text, new_text, faded):
     """Gentle transition when the quality pill updates asynchronously (after file probe)."""
-    if view is None or faded or old_text == new_text or not animators_enabled():
-        return False
+    if view is None or faded or not animators_enabled():
+        return False  # the same words go to Java too: the old ones may be leaving for a pill with nothing to say
     pill = _method("pill")
     if pill is None:
         return False
@@ -242,8 +250,6 @@ def animate_pill(plugin, player, view, old_text, new_text, faded):
         last = getattr(player, "_words_last", None)
         if last is not None and time.monotonic() - last[1] <= RECENT_S:
             direction = last[0]
-    if new_text or old_text:
-        view.setVisibility(0)
     pill.invoke(None, view, old_text, new_text, JInteger(direction),
                 JFloat(_shift_px() if direction else 0.0), JFloat(_blur_px(plugin)),
                 JInteger(FLAG_REQUEST_LAYOUT | FLAG_HIDE_IF_EMPTY))
