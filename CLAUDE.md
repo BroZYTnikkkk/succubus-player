@@ -159,6 +159,10 @@ python build.py                        # всегда перед установ�
 - `param.args[i]` = Python `int` упаковывается в `Long` и роняет приложение. Только `JInteger/JFloat/JBoolean`.
 - Поле и метод с одним именем: Python берёт метод. Поле читать через `Fields(...)` (`common.py`) или
   `Class.getField` (так с `Lyrics.synced`).
+- Горизонтальный экран: размеры считает `sculpt/landscape.py`, ширину вкладок брать у `player.content_span()` /
+  `owner.screen_width()`, не у `paneWidth` (лёжа это правая половина) и не у `displayMetrics`. Лежит ли телефон —
+  `landscape.lying(metrics)` или `player.landscape`, не ширина в dp: у BroNik мелкий масштаб, 540 dp и стоя.
+  В `measure()` размеры листа — `getMeasuredHeight()`: `getHeight()` там ещё от прошлого поворота.
 - Объекты из своего или модульного DEX Python не держит («cannot create proxy»), даже вернуть из метода нельзя:
   только статические вызовы (`sculpt_method("sculpt.X", "name")`), результат — строкой. Прокси — только для
   интерфейсов; интерфейс с default-методами Python не реализует (поэтому `sculpt.Md3` на Java).

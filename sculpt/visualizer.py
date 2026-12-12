@@ -442,7 +442,7 @@ class Visualizer:
             if getattr(player, "landscape", False):
                 full_left = left = float(f.int(lay, "stageLeft") + _dp(MARGIN))
                 full_size = size = float(max(0, f.int(lay, "stageWidth") - 2 * _dp(MARGIN)))
-                top = float(f.int(lay, "stageBottom") - _dp(4))
+                top = float(player.panel_top - _dp(8))
             else:
                 full_left = left = float(f.int(lay, "paneLeft") + _dp(MARGIN))
                 full_size = size = float(f.int(lay, "paneWidth") - 2 * _dp(MARGIN))

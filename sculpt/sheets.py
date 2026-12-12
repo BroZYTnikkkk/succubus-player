@@ -204,11 +204,18 @@ class Backdrop:
         self.spot = None
         self.host = None
         self.frame = None
+        self.size = None  # (width, height) of what the bitmap shows, when it is the whole window
         if _Bitmap is None or not blur_allowed():
             return
         try:
             done = _Bitmap()
-            jclass("org.telegram.messenger.AndroidUtilities").makeGlobalBlurBitmap(done, 8.0)  # 1/8 of the screen
+            screen = jclass("org.telegram.messenger.AndroidUtilities")
+            window = self.wide_window(context)
+            if window is not None:
+                screen.makeGlobalBlurBitmap(done, 8.0, 8, window, None)
+                self.size = (window.getWidth(), window.getHeight())
+            else:
+                screen.makeGlobalBlurBitmap(done, 8.0)  # 1/8 of the screen
             bitmap, done.bitmap = done.bitmap, None
             if bitmap is None:
                 return
@@ -223,6 +230,18 @@ class Backdrop:
         except Exception as e:
             _log("sheet blur: %s" % e)
 
+    @staticmethod
+    def wide_window(context):
+        """The activity's window while the phone lies: the client's own size of the screen leaves out the strip by the
+        camera's cutout, and the blur ended that much before the edge. None in portrait."""
+        try:
+            activity = jclass("org.telegram.messenger.AndroidUtilities").findActivity(context)
+            view = activity.getWindow().getDecorView() if activity is not None else None
+            return view if view is not None and view.getWidth() > view.getHeight() > 0 else None
+        except Exception as e:
+            _log("sheet blur window: %s" % e)
+            return None
+
     def place(self):
         """The blurred screen is 1/8 of it: scale it back and shift it by where the view sits on screen."""
         view = self.view
@@ -235,10 +254,13 @@ class Backdrop:
             return
         self.spot = spot
         try:
-            screen = jclass("org.telegram.messenger.AndroidUtilities")
-            across = float(screen.displaySize.x) / self.bitmap.getWidth()
-            down = float(screen.displaySize.y + screen.statusBarHeight + screen.navigationBarHeight) \
-                / self.bitmap.getHeight()
+            if self.size is not None:
+                wide, high = self.size
+            else:
+                screen = jclass("org.telegram.messenger.AndroidUtilities")
+                wide = screen.displaySize.x
+                high = screen.displaySize.y + screen.statusBarHeight + screen.navigationBarHeight
+            across, down = float(wide) / self.bitmap.getWidth(), float(high) / self.bitmap.getHeight()
         except Exception:
             across = down = 8.0
         matrix = jclass("android.graphics.Matrix")()
@@ -574,11 +596,10 @@ class Sheet:
         from . import landscape
         sheet = jclass("org.telegram.ui.ActionBar.BottomSheet")(self.context, self.focus)
         page, scroll = self.build()
-        avail_w = int(self.context.getResources().getDisplayMetrics().widthPixels)
-        narrowed = avail_w > _dp(landscape.FLOAT_MAX)
-        if narrowed:
-            # Wide screen (landscape / tablet): center the panel at <= 480 dp instead of stretching across the screen.
-            width = landscape.sheet_width(avail_w, margin_dp=16.0, dp=_dp)
+        metrics = self.context.getResources().getDisplayMetrics()
+        if landscape.lying(metrics):
+            # a panel of at most 480 dp in the middle instead of one stretched across the lying screen
+            width = landscape.sheet_width(int(metrics.widthPixels), margin_dp=16.0, dp=_dp)
             page.setBackground(rounded(self.colors.background, _dp(24), _dp(1), self.colors.edge))
             page.setClickable(True)
             wrap = jclass("android.widget.FrameLayout")(self.context)
@@ -630,7 +651,8 @@ class Sheet:
         width = landscape.sheet_width(int(context.getResources().getDisplayMetrics().widthPixels),
                                       margin_dp=20.0, cap_dp=400.0, dp=_dp)
         card_at = Params(width, -2, 17)
-        card_at.topMargin = card_at.bottomMargin = _dp(12)
+        if landscape.lying(context.getResources().getDisplayMetrics()):
+            card_at.topMargin = card_at.bottomMargin = _dp(12)  # a tall card there reaches both edges
         frame.addView(page, card_at)
         self.click(frame, self.close)  # a tap around the card closes it
         root.setOnApplyWindowInsetsListener(_Insets(frame))

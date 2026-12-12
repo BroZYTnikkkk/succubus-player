@@ -302,7 +302,9 @@ class ClassicStyle:
         f.set_int(lay, "timesTop", g["times_top"])
         f.set_int(lay, "transportTop", g["transport_top"])
         if not f.bool(lay, "keyboardLayout"):
-            f.set_int(lay, "stageBottom", g["stage_bottom"])
+            # the visualizer's bars stand under the lyrics here, not over their last line and LyricFy's buttons
+            strip = _dp(landscape.STRIP_H) if p.bars_under_lyrics() else 0
+            f.set_int(lay, "stageBottom", g["stage_bottom"] - strip)
 
     def put_numbers(self, title_top, toolbar_top, line_center, times_top, transport_top, cover_gap):
         """The cover takes what is left between the header and the text."""

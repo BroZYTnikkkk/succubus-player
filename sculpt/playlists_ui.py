@@ -70,7 +70,8 @@ class PlaylistsRoot(ExtScreen):
             cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))
         metrics = self.owner.context.getResources().getDisplayMetrics()
         avail = self.owner.screen_width() / float(metrics.density)
-        cols = 4 if avail >= 680 else (3 if avail >= 500 else 2)
+        from .landscape import lying
+        cols = 2 if not lying(metrics) else 4 if avail >= 680 else 3
         width = int((avail - 2 * CARD_EDGE - (cols - 1) * CARD_GAP) / cols)
         height = int(width * 0.68)  # well lower than square (BroNik)
         Linear = jclass("android.widget.LinearLayout")

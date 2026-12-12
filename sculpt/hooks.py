@@ -294,7 +294,7 @@ class CanvasBackgroundHook(_Hook):
     behind itself; CoverDrawHook draws the same frames in the cover's square."""
 
     def before_hooked_method(self, param):
-        if self.plugin.power.cut_canvas:
+        if self.plugin.video_cut():
             self.plugin.canvas_pause_check(param.thisObject)
             param.setResult(JBoolean.FALSE)
             return
@@ -340,7 +340,7 @@ class CoverDrawHook(_Hook):
             self.fail(e)
 
     def after_hooked_method(self, param):
-        if not self.plugin.canvas_in_cover or self.plugin.power.cut_canvas:
+        if not self.plugin.canvas_in_cover or self.plugin.video_cut():
             return
         player = self.plugin.player
         if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
@@ -383,14 +383,14 @@ class DrawHook(_Hook):
                 if mark:
                     mark("draw.lyrics_backdrop")
                 player.apply_cover_alpha()
-                if self.plugin.canvas_in_cover and not self.plugin.power.cut_canvas and player.canvas_amount() > 0.01:
+                if self.plugin.canvas_in_cover and not self.plugin.video_cut() and player.canvas_amount() > 0.01:
                     # the video's frames wake the player's layout, not the cover view, which draws them now
                     player.coverView.invalidate()
                 blur = player.tab_amount()
                 blur_mode = getattr(self.plugin, "canvas_blur_mode", 0)
                 if blur_mode == 2:
                     blur = 1.0  # "Размытие видео Canvas: везде": the video behind the player stays blurred
-                video = not self.plugin.power.cut_canvas and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
+                video = not self.plugin.video_cut() and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
                 if video and blur < 1.0 and self.plugin.canvas_grain:
                     # under the blur passes: where they draw, the grain is covered with the sharp video
                     player.grain_canvas(canvas, player.canvas_amount())

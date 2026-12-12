@@ -123,6 +123,7 @@ class QueueScreen:
         head.addView(self.picker, place)
         self.close = self.icon(("ic_close_white", "msg_close", "ic_ab_close"), tr("Убрать очередь"), self.remove_queue)
         head.addView(self.close, LinearLayout.LayoutParams(_dp(48), _dp(48)))
+        self.head = head
         column.addView(head, LinearLayout.LayoutParams(-1, -2))
 
         # ≡   position / count, length   ⋯ (to a playlist is in it)
@@ -145,6 +146,7 @@ class QueueScreen:
         self.more_button = self.icon(("ic_ab_other", "msg_more"), tr("Меню очереди"), self.queue_menu)
         bar.addView(self.more_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         bar.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over these buttons
+        self.bar = bar
         column.addView(bar, LinearLayout.LayoutParams(-1, _dp(60)))
         self.divider = jclass("android.view.View")(context)
         column.addView(self.divider, LinearLayout.LayoutParams(-1, max(1, _dp(1) // 2)))
@@ -273,6 +275,13 @@ class QueueScreen:
         self.root.animate().cancel()
         self.root.setVisibility(8)
         self.hide_keyboard()
+
+    def make_room(self, cramped):
+        """Searching with the phone lying down: the keyboard leaves room for the field and a song or two, no more."""
+        shown = 8 if cramped else 0
+        for view in (self.head, self.bar):
+            if view.getVisibility() != shown:
+                view.setVisibility(shown)
 
     def hide_keyboard(self):
         try:

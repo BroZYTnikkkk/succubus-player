@@ -10,6 +10,7 @@ HEADER_H = 44.0  # compact top header height in landscape (dp); fits 40 dp butto
 FLOAT_MAX = 480.0  # max width (dp) for mini player, selection bar, bottom sheets, cards and song info
 COVER_SIDE = 20.0  # min horizontal gutter around the cover in the left stage pane (dp)
 COVER_PAD = 8.0  # min top/bottom margin around the cover block in the left stage pane (dp)
+STRIP_H = 24.0  # room for the visualizer's bars between the lyrics and the dock (dp)
 PILL_H = 24.0  # quality pill height (dp)
 PILL_GAP = 6.0  # gap between the cover and an "under the cover" quality pill (dp)
 PANE_MIN_INNER = 288.0  # inner width kept for 6-8 buttons in a narrow right pane (dp, e.g. 640x360)
@@ -26,6 +27,12 @@ def side_margin(pane_width, wanted_dp, dp=None):
     wanted = d(wanted_dp)
     room = max(d(PANE_MIN_MARGIN), (int(pane_width) - d(PANE_MIN_INNER)) // 2)
     return max(d(PANE_MIN_MARGIN), min(wanted, room))
+
+
+def lying(metrics):
+    """The screen lies on its side, by its DisplayMetrics. Widths in dp do not tell: with a small display size (Android
+    settings) a phone held upright is wider than 480 dp too, and the upright layouts must stay as they are."""
+    return int(metrics.widthPixels) > int(metrics.heightPixels)
 
 
 def dock_geometry(layout_width, content_left, content_width, usable_height, sheet_pad=0, dp=None):

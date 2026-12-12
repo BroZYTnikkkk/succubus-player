@@ -880,6 +880,11 @@ class SculptPlayerPlugin(BasePlugin):
         f = self.sheet_fields
         return f.get(sheet, f.pick(CANVAS_FIELDS))
 
+    def video_cut(self):
+        """No Canvas video now: power saving, or the phone lies down. There exteraGram 13.2 hides the video itself; 13.1
+        stretched the tall one behind both panes, and the song's name was lost on its bright parts."""
+        return self.power.cut_canvas or (self.player is not None and self.player.landscape)
+
     def canvas_pause_check(self, background, force=False):
         """The Canvas video plays only while the song does (setting canvas_pause): CanvasFx.play once per change.
         Runs on every frame of the Canvas, so it asks one Java call when nothing changed."""
@@ -887,7 +892,7 @@ class SculptPlayerPlugin(BasePlugin):
             media = self._media
             if media is None:
                 media = self._media = jclass(MEDIA_CONTROLLER).getInstance()
-            playing = not self.power.cut_canvas and not (self.canvas_pause and bool(media.isMessagePaused()))
+            playing = not self.video_cut() and not (self.canvas_pause and bool(media.isMessagePaused()))
             if not force and self._canvas_video is not None and self._canvas_video[1] == playing:
                 if self._canvas_video[0] == background.hashCode():
                     return
@@ -908,7 +913,7 @@ class SculptPlayerPlugin(BasePlugin):
         if self.player is None:
             return
 
-        if not self.canvas_pause and not self.power.cut_canvas and (self._canvas_video is None or self._canvas_video[1]):
+        if not self.canvas_pause and not self.video_cut() and (self._canvas_video is None or self._canvas_video[1]):
             return  # the setting is off and nothing was stopped
 
         def apply():

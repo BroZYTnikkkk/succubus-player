@@ -130,8 +130,8 @@ class TabPager:
         # a page is as wide as the tabs' screens (the pane), not the whole sheet: paged a sheet's width apart, two
         # screens left the sheet's side paddings between them, a strip of the bare player
         layout = self.player.layout
-        _, content_width = self.player.content_span()
-        self.width = float(max(1, content_width if content_width > 0 else layout.getWidth()))
+        page = self.player.tab_frame()[1]
+        self.width = float(max(1, page if page > 0 else layout.getWidth()))
         self.last = (x, time.monotonic())
         self.speed = 0.0
         cancel = jclass("android.view.MotionEvent").obtain(event)

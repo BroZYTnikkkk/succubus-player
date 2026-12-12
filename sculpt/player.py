@@ -79,6 +79,8 @@ class Player:
         self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
         self.landscape = False
         self.land = None  # landscape.player_geometry() numbers while horizontal, None in portrait
+        self.ime_method = None
+        self.cramped = False  # lying down with the keyboard open: the dock and the floating cards step out of the screen
         self.panel_h = _dp(PANEL_H)
         self.panel_top = 0
         self.divider = None
@@ -558,6 +560,31 @@ class Player:
             return f.int(lay, "contentLeft"), width
         return f.int(lay, "paneLeft"), f.int(lay, "paneWidth")
 
+    def keyboard_open(self):
+        """The keyboard is up, as the player's layout sees it (its own isImeVisible)."""
+        try:
+            if self.ime_method is None:
+                self.ime_method = self.plugin.layout_fields.cls.getDeclaredMethod("isImeVisible")
+                self.ime_method.setAccessible(True)
+            return bool(self.ime_method.invoke(self.layout))
+        except Exception as e:
+            self.plugin.report("isImeVisible", e)
+            return False
+
+    def tab_frame(self):
+        """(left, width, left inset, right inset) of the tabs' screens. Lying down they cover the strip by the camera's
+        cutout too, with their content kept clear of it: their shade would otherwise end in a hard edge beside it."""
+        left, width = self.content_span()
+        if not self.landscape:
+            return left, width, 0, 0
+        full = self.layout.getMeasuredWidth()
+        return 0, full, left, max(0, full - left - width)
+
+    def fit_tab(self, root, inset_left, top, inset_right):
+        """Keep a tab screen's paddings on the insets: the cutout goes from the top to a side as the phone turns."""
+        if (root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight()) != (inset_left, top, inset_right):
+            root.setPadding(inset_left, top, inset_right, root.getPaddingBottom())
+
     def dock_labels_shown(self):
         """Labels under tab icons: hidden in the compact 48 dp landscape dock."""
         return bool(self.style.tab_labels) and not self.landscape
@@ -571,7 +598,11 @@ class Player:
             if self.style.tab_marker == "floor":
                 pos = self.dock_pos(self.active_tab)
                 if pos >= 0:
-                    self.floor_light("go", JFloat(float((pos + 0.5 + fraction) * slot)), JBoolean(False))
+                    self.floor_light("go", JFloat(float(self.light_shift() + (pos + 0.5 + fraction) * slot)), JBoolean(False))
+
+    def light_shift(self):
+        """From the light's own left edge to the first tab: lying down it runs on under the cutout, like the dock."""
+        return self.content_span()[0] - self.tab_frame()[0]
 
     def floor_light(self, name, *args):
         """A call to sculpt.TabLight, the light under the open tab of the Succubus design."""
@@ -738,7 +769,7 @@ class Player:
     def canvas_amount(self):
         """How far a Spotify Canvas video has come in behind the player, 0..1 (the sheet's own canvasProgress; the
         cover view itself never goes into its Canvas mode, NoCanvasHook)."""
-        if self.plugin.power.cut_canvas:
+        if self.plugin.video_cut():
             return 0.0
         try:
             return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.sheet, "canvasProgress")))
@@ -916,7 +947,7 @@ class Player:
             elif self.active_tab < len(self.tabs):  # compact landscape dock (icons only): light from the icon
                 tab = self.tabs[self.active_tab]
                 self.floor_light("source", JFloat(float(tab.getTop() + tab.getHeight() / 2.0 - self.panel_top)))
-            self.floor_light("go", JFloat(float(pos * slot + slot / 2.0)), JBoolean(False))
+            self.floor_light("go", JFloat(float(self.light_shift() + pos * slot + slot / 2.0)), JBoolean(False))
             return
         backdrop = getattr(self, "backdrop", None)
         if backdrop is not None and backdrop.floating():
@@ -1522,6 +1553,7 @@ class Player:
         if self.mini is not None and self.mini.shown:
             run_on_ui_thread(self.mini.step_aside, 80)
         run_on_ui_thread(self._notify_width_changed)
+        self.plugin.canvas_pause_sync()  # no video behind the lying player (video_cut); back upright it goes on
 
     def _notify_width_changed(self):
         """Reflow width-dependent subviews on already-open tab screens once after an orientation flip."""
@@ -1539,8 +1571,12 @@ class Player:
     def geometry(self, height):
         """All the numbers PlayerLayout.onLayout and applyTransitions read: the tab bar here, the rest by the style."""
         changed = self.sync_landscape()
+        self.cramped = False
         if self.landscape:
             self.style.landscape_geometry(height)
+            self.cramped = self.keyboard_open()
+            if self.cramped:
+                self.panel_top = height + _dp(MAIN_LIFT)  # under the keyboard, with the raised main tab
         else:
             self.land = None
             self.panel_h = _dp(PANEL_H)
@@ -1573,7 +1609,7 @@ class Player:
         measure(self.divider, bar_width, max(1, _dp(1) // 2))
         if getattr(self, "light_holder", None) is not None:
             # down to the screen's bottom: the light rises from under the navigation bar, as the glass reaches there
-            measure(self.light_holder, content_width, max(self.panel_h, self.layout.getHeight() - self.panel_top))
+            measure(self.light_holder, self.tab_frame()[1], max(self.panel_h, lay.getMeasuredHeight() - self.panel_top))
         measure(self.indicator, slot, _dp(2))
         if getattr(self, "swipes", None) is not None:
             self.swipes.measure(measure)
@@ -1584,21 +1620,21 @@ class Player:
             self.mini.measure(measure, content_width)
         self.selection.measure(measure, content_width)
         content_top = self.plugin.layout_fields.int(lay, "contentTop")
+        _, tab_width, inset_left, inset_right = self.tab_frame()
         for _, stack in self.stacks():
             if stack is not None:
                 root = stack.root
-                # Keep top inset synced with contentTop across portrait <-> landscape rotations (cutout moves side <-> top).
-                if root.getPaddingTop() != content_top:
-                    root.setPadding(root.getPaddingLeft(), content_top, root.getPaddingRight(), root.getPaddingBottom())
+                self.fit_tab(root, inset_left, content_top, inset_right)
                 # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
                 # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player);
                 # otherwise it stops at the tab bar. The mini player floats over either: it can be dragged away.
-                measure(root, content_width, max(self.panel_top + self.panel_h, lay.getMeasuredHeight()) if under else self.panel_top)
+                measure(root, tab_width, max(self.panel_top + self.panel_h, lay.getMeasuredHeight()) if under and not self.cramped
+                        else min(self.panel_top, lay.getMeasuredHeight()))
         if self.queue_screen is not None:
+            self.queue_screen.make_room(self.cramped)
             root = self.queue_screen.root
-            if root.getPaddingTop() != content_top:
-                root.setPadding(root.getPaddingLeft(), content_top, root.getPaddingRight(), root.getPaddingBottom())
-            measure(root, content_width, self.panel_top)
+            self.fit_tab(root, inset_left, content_top, inset_right)
+            measure(root, tab_width, min(self.panel_top, lay.getMeasuredHeight()))
 
     def open_song_menu(self):
         """True when the song's menu opened in place of the player's own."""
@@ -1690,14 +1726,15 @@ class Player:
     def step(self):
         return self.style.step()
 
+    def bars_under_lyrics(self):
+        """The visualizer's bars stand at the bottom of the lyrics screen (Settings -> Lyrics), not at its top."""
+        return getattr(self, "visualizer", None) is not None and int(self.plugin.get_setting("lyrics_vis", 0)) != 1
+
     def lyrics_floor(self):
         """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
         Визуализатор при тексте: Над названием), in the layout's coordinates: their base line, as Visualizer.frame
         puts the strip. None with the bars at the top or without a visualizer."""
-        if self.landscape:
-            return None
-        vis = getattr(self, "visualizer", None)
-        if vis is None or int(self.plugin.get_setting("lyrics_vis", 0)) == 1:
+        if self.landscape or not self.bars_under_lyrics():
             return None
         title_top = self.plugin.layout_fields.int(self.layout, "titleTop")
         if title_top <= 0:
@@ -1735,7 +1772,7 @@ class Player:
         slot = content_width // max(1, len(self.dock))
         put(self.divider, 0 if self.landscape else content_left, self.panel_top)
         if getattr(self, "light_holder", None) is not None:
-            put(self.light_holder, content_left, self.panel_top)
+            put(self.light_holder, self.tab_frame()[0], self.panel_top)
         # on glass the tab bar has an edge of its own
         self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
         self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
@@ -1775,18 +1812,20 @@ class Player:
             pill = self.quality.view
             if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
                 put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too
+        tab_left = self.tab_frame()[0]
         for _, stack in self.stacks():
             if stack is not None:
-                put(stack.root, content_left, 0)
+                put(stack.root, tab_left, 0)
+        floor = self.panel_top + (_dp(1000) if self.cramped else 0)  # out of reach, dragged up or not
         if self.mini is not None:
-            self.mini.place(put, content_left, self.panel_top)
-        self.selection.place(put, content_left, self.panel_top)
+            self.mini.place(put, content_left, floor)
+        self.selection.place(put, content_left, floor)
         if self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
                                       [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator] + list(getattr(self, "badges", {}).values()) + [
                                        getattr(self.mini, "root", None), self.selection.root()])
         if self.queue_screen is not None:
-            put(self.queue_screen.root, content_left, 0)
+            put(self.queue_screen.root, tab_left, 0)
         # A layout pass with the lyrics open (a new title, the keyboard, a tab) puts the lyrics button back on its slot
         # in the icon row, near the middle, and kept the old offset: it stayed there until the next mode change.
         # The offset to the corner is counted again from the slot just set.

@@ -248,9 +248,11 @@ class SongInfo:
         metrics = context.getResources().getDisplayMetrics()
         window = dialog.getWindow()
         window.setBackgroundDrawable(jclass("android.graphics.drawable.ColorDrawable")(0))
-        width = landscape.sheet_width(int(metrics.widthPixels), margin_dp=24.0, dp=_dp)
-        height_ratio = 0.86 if int(metrics.widthPixels) > int(metrics.heightPixels) else 0.76
-        window.setLayout(width, int(int(metrics.heightPixels) * height_ratio))
+        if landscape.lying(metrics):
+            window.setLayout(landscape.sheet_width(int(metrics.widthPixels), margin_dp=24.0, dp=_dp),
+                             int(int(metrics.heightPixels) * 0.86))
+        else:
+            window.setLayout(int(metrics.widthPixels) - 2 * _dp(24), int(int(metrics.heightPixels) * 0.76))
         window.setDimAmount(0.6)
 
     def close(self):
