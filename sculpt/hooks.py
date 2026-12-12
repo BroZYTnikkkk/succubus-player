@@ -553,6 +553,15 @@ class SwipeHook(_Hook):
             self.waiting = None
             player.landing = 0
             self.fail(e)
+            return
+        try:
+            from java import cast
+            from . import words
+            # the sheet's delegate is an anonymous class: called through its public interface
+            delegate = cast(jclass("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), param.thisObject)
+            words.leave(self.plugin, player, direction, delegate.getNeighbor(direction))
+        except Exception as e:
+            self.fail(e)  # the words then change after the landing, as with the buttons
 
     def hurry(self, cover, times):
         """The spring that brings the covers to their places, this many times as stiff as the client made it."""

@@ -480,6 +480,8 @@ class Player:
             for root in self.tab_views(index) if index != PANEL_ACTIVE else ():
                 root.animate().cancel()
                 root.setAlpha(1.0)
+        from . import words
+        words.finish()  # its last step would show the words again, over the tab
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
         if index == PANEL_ACTIVE:
             self.flush_bind()

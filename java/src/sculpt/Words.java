@@ -37,6 +37,12 @@ public final class Words {
     private static final int WARMUP_FRAMES = 2;       // wait 2 frames after bindMessage before ticking
     private static final float MAX_STEP_MS = 24f;     // cap dt per frame so a stall never teleports
 
+    private static final float LEAVE_MS = 140f;       // swipe: the old words go while the covers still fly
+    private static final float LEAVE_HOLD_MS = 900f;  // swipe: no other song came by then, the words return
+    private static final float RETURN_MS = 150f;
+
+    private static Leaver leaving;
+    private static final ArrayList<View> gone = new ArrayList<>(4); // left with the swipe, for the wave being made
     private static Runner wave;
     private static Runner solo;
     private static Runner pending;
@@ -46,6 +52,14 @@ public final class Words {
 
     /** Immediately finishes all running animations and leaves every view in its clean final state. */
     public static void finish() {
+        gone.clear();
+        if (leaving != null) {
+            for (int i = 0; i < leaving.views.size(); i++) {
+                gone.add(leaving.views.get(i));
+            }
+            leaving.snap();
+            leaving = null;
+        }
         if (pending != null) {
             pending.snap();
             pending = null;
@@ -57,6 +71,87 @@ public final class Words {
         if (solo != null) {
             solo.snap();
             solo = null;
+        }
+    }
+
+    /**
+     * A swipe of the cover: the view's words leave at once, with the covers, and stay away until the song changes;
+     * the wave of that change (begin ... go) then only brings the new ones in.
+     */
+    public static void leave(View view, int direction, float shiftPx, float blurPx, int delayMs) {
+        if (view == null) {
+            return;
+        }
+        if (leaving == null) {
+            leaving = new Leaver(direction * shiftPx, Build.VERSION.SDK_INT >= 31 ? blurPx : 0f);
+            Choreographer.getInstance().postFrameCallback(leaving);
+        }
+        leaving.views.add(view);
+        leaving.delays.add((float) delayMs);
+        leaving.alphas.add(view.getAlpha());
+    }
+
+    private static final class Leaver implements Choreographer.FrameCallback {
+        final ArrayList<View> views = new ArrayList<>(4);
+        final ArrayList<Float> delays = new ArrayList<>(4);
+        final ArrayList<Float> alphas = new ArrayList<>(4);
+        final float shift;
+        final float blur;
+        long since;
+        int[] steps;
+
+        Leaver(float shift, float blur) {
+            this.shift = shift;
+            this.blur = blur;
+        }
+
+        @Override
+        public void doFrame(long now) {
+            if (leaving != this) {
+                return;
+            }
+            if (since == 0L) {
+                since = now;
+                steps = new int[views.size()];
+            }
+            final float ms = (now - since) / 1_000_000f;
+            if (ms >= LEAVE_HOLD_MS + RETURN_MS) {
+                snap();
+                leaving = null;
+                return;
+            }
+            for (int i = 0; i < views.size(); i++) {
+                final View view = views.get(i);
+                if (ms >= LEAVE_HOLD_MS) {
+                    view.setTranslationX(0f);
+                    steps[i] = applyBlur(view, 0f, steps[i]);
+                    alpha(i, (ms - LEAVE_HOLD_MS) / RETURN_MS);
+                    continue;
+                }
+                final float u = Math.max(0f, Math.min(1f, (ms - delays.get(i)) / LEAVE_MS));
+                alpha(i, 1f - smoothstep(u));
+                view.setTranslationX(-shift * u * u);
+                // in steps of 2 px, and none once out of sight: the covers fly in these very frames
+                steps[i] = applyBlur(view, u < 1f ? Math.round(blur * u / 2f) * 2f : 0f, steps[i]);
+            }
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+
+        private void alpha(int i, float a) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                views.get(i).setTransitionAlpha(a);
+            } else {
+                views.get(i).setAlpha(alphas.get(i) * a);
+            }
+        }
+
+        void snap() {
+            Choreographer.getInstance().removeFrameCallback(this);
+            for (int i = 0; i < views.size(); i++) {
+                alpha(i, 1f);
+                views.get(i).setTranslationX(0f);
+                clearBlur(views.get(i));
+            }
         }
     }
 
@@ -80,7 +175,7 @@ public final class Words {
         if (pending == null || !(inView instanceof TextView) || !(outView instanceof TextView)) {
             return;
         }
-        String oldStr = oldText != null ? oldText : "";
+        String oldStr = oldText != null && !gone.contains(inView) ? oldText : "";
         CharSequence cur = ((TextView) inView).getText();
         String newStr = cur != null ? cur.toString() : "";
         if (TextUtils.equals(oldStr, newStr)) {
@@ -95,9 +190,15 @@ public final class Words {
         if (pending == null || !(view instanceof TextView)) {
             return;
         }
-        String oldStr = oldText != null ? oldText : "";
+        String oldStr = oldText != null && !gone.contains(view) ? oldText : "";
         String newStr = newText != null ? newText : "";
         if (TextUtils.equals(oldStr, newStr)) {
+            if (newStr.isEmpty()) { // its words left with the swipe, and there are no others
+                ((TextView) view).setText("");
+                if ((flags & FLAG_HIDE_IF_EMPTY) != 0) {
+                    view.setVisibility(View.GONE);
+                }
+            }
             return;
         }
         Item item = new Item((TextView) view, null, oldStr, newStr, Math.max(0, delayMs), flags);
@@ -108,6 +209,7 @@ public final class Words {
     public static void go() {
         Runner r = pending;
         pending = null;
+        gone.clear();
         if (r == null || r.items.isEmpty()) {
             return;
         }

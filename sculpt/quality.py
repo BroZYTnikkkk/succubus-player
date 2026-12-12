@@ -255,6 +255,15 @@ class QualityPill:
         if identity == self.message_id and self.view is not None:
             self.show(info)
 
+    def leaves_for(self, message):
+        """Whether the pill is in sight and will not say the same for this song, as far as is known."""
+        if self.view is None or self.faded or self.view.getVisibility() != 0:
+            return False
+        from .music import local_path
+        path = local_path(message)
+        info = _file_infos.get(path) if path is not None else None
+        return info is None or short_text(info) != str(self.view.getText() or "")
+
     def show(self, info):
         self.info = info
         text = short_text(info)

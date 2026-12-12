@@ -16,6 +16,7 @@ from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, _log, sculpt_method
 # DESIGN: visual tuning constants (BroNik / Claude can adjust on the phone)
 SHIFT_DP = 12.0   # horizontal slip distance in the direction of the song change
 BLUR_DP = 3.5     # peak defocus blur radius on Android 12+ (0 when power.cut_blur)
+LEAVE_STAGGER_MS = 15  # the same on the way out with a swiped cover
 STAGGER_MS = 35   # delay between title, artist, album, and quality pill
 RECENT_S = 0.6    # window in which a late-probed quality pill inherits the swipe direction
 
@@ -88,6 +89,32 @@ def _direction(plugin, player, sheet):
     if getattr(plugin, "song_ended", False):
         return 1
     return 0
+
+
+def leave(plugin, player, direction, coming):
+    """A swipe of the cover was let go: the old words go with the covers, not after them. The song changes only once
+    the cover has landed, and after_bind then brings the new words in. coming: the song that will play, or None."""
+    if player.active_tab != PANEL_ACTIVE or not animators_enabled():
+        return
+    method = _method("leave")
+    if method is None:
+        return
+    finish()
+    title, artist = player.titleView.getTextView(), player.artistView.getTextView()
+    views = []
+    if coming is None or str(coming.getMusicTitle() or "") != _text_of(title):
+        views.append(title)
+    # what stays the same does not move; without the coming song only the title is sure to change
+    if coming is not None and str(coming.getMusicAuthor() or "") != _text_of(artist):
+        views.append(artist)
+        if player.album is not None and player.album.getVisibility() == 0 and _text_of(player.album):
+            views.append(player.album)
+    quality = getattr(player, "quality", None)
+    if coming is not None and quality is not None and quality.leaves_for(coming):
+        views.append(quality.view)
+    shift, blur = JFloat(_shift_px()), JFloat(_blur_px(plugin))
+    for slot, view in enumerate(views):
+        method.invoke(None, view, JInteger(direction), shift, blur, JInteger(slot * LEAVE_STAGGER_MS))
 
 
 def before_bind(plugin, sheet, animated):
@@ -240,7 +267,7 @@ def after_bind(plugin, sheet, new_album):
 
 def animate_pill(plugin, player, view, old_text, new_text, faded):
     """Gentle transition when the quality pill updates asynchronously (after file probe)."""
-    if view is None or faded or not animators_enabled():
+    if view is None or faded or player.active_tab != PANEL_ACTIVE or not animators_enabled():
         return False  # the same words go to Java too: the old ones may be leaving for a pill with nothing to say
     pill = _method("pill")
     if pill is None:
@@ -258,7 +285,7 @@ def animate_pill(plugin, player, view, old_text, new_text, faded):
 
 def animate_album_late(plugin, player, old_text, new_text):
     """Gentle fade when a song's album tag arrives after bindMessage (via DrawHook)."""
-    if (player.album is None or not player.style.shows_album or player.album.getVisibility() != 0
+    if (player.album is None or player.active_tab != PANEL_ACTIVE or not player.style.shows_album or player.album.getVisibility() != 0
             or float(player.album.getAlpha()) < 0.05 or old_text == new_text or not animators_enabled()):
         return False
     pill = _method("pill")
