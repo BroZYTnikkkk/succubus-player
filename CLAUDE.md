@@ -69,7 +69,8 @@
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
 - Строки: русский текст в коде — ключ, `tr("…")` из `sculpt/i18n.py`; перевод в `sculpt/texts.py` в оба словаря
-  `UK` и `EN` (с теми же `%s`/`%d`). Числа — `plural(n, one, few, many)`. Строки модулей пока только русские.
+  `UK` и `EN` (с теми же `%s`/`%d`). Числа — `plural(n, one, few, many)`. Модули Mornye
+  берут `tr` плеера, у LyricFy свой словарь (`lyricfy_py/words.py`), имя и описание модуля — `translations` в `module.json`.
 - Данные пользователя — `filesDir/sculpt_data` (не стирается «Очисткой кеша»), кэши — в cache dir (`storage.py`).
 - `reference/` — старый LyricFy 0.27 и прочее для сверки; в сборку не идёт.
 

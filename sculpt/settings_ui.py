@@ -142,7 +142,7 @@ class SettingsRoot(Screen):
         else:  # search through the services and downloads are the module mornye_search: its row in the catalog
             self.nav_row(column, ("msg_download",), tr("Поиск и загрузки"),
                          lambda *_: self.plugin.open_setting_link("module.mornye_search"))
-        self.nav_row(column, ("msg2_devices", "menu_devices", "msg_link"), "Mornye Link", owner.open_mornye_link)
+        self.nav_row(column, ("msg2_devices", "menu_devices", "msg_link"), tr("Mornye Link (бета)"), owner.open_mornye_link)
         self.section_title(column, tr("Пресет"))
         self.nav_row(column, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
         self.nav_row(column, ("su_paste", "msg_customize", "msg_download"), tr("Вставить пресет из буфера"),

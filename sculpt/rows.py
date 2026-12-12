@@ -344,7 +344,7 @@ class RemoteRows(ExtScreen):
     def track_pressed(self, item):
         if item.get("local_path"):
             self.play_local(item)
-        elif getattr(getattr(self.owner.plugin, "extensions", None), "listen", None) is not None:
+        elif self.listen_allowed():
             self.listen(item)
         elif self.owner.plugin.get_setting("download_direct", False):
             self.download([item], False)
@@ -408,7 +408,7 @@ class RemoteRows(ExtScreen):
             # DESIGN: icon and menu placement for "Отправить в чат…" on an already-downloaded search result
             menu.add(icon("msg_forward") or icon("msg_share"), tr("Отправить в чат…"),
                      later(lambda: (menu.dismiss(), self.send_local(item))))
-        if not item.get("local_path") and getattr(getattr(owner.plugin, "extensions", None), "listen", None) is not None:
+        if not item.get("local_path") and self.listen_allowed():
             menu.add(icon("msg_played"), tr("Слушать без сохранения"), later(lambda: (menu.dismiss(), self.listen(item))))
         # BroNik 2026-12-11: one "Download" sheet (where to, service, quality) instead of four ways in the menu;
         # the chat has its own row, as it is used for showing a song to someone
@@ -423,6 +423,13 @@ class RemoteRows(ExtScreen):
             menu.add(icon("msg_contacts"), tr("Открыть исполнителя"), later(lambda: (menu.dismiss(), owner.open_remote(
                 "artist", item.get("provider_id"), item["artist_id"], {"name": item.get("artists")}))))
         owner.player.show_menu(menu)
+
+    def listen_allowed(self):
+        """Listening without saving is an experimental feature of developer mode for now (BroNik 2026-12-12)."""
+        from .devmode import feature
+        plugin = self.owner.plugin
+        return feature(plugin, "listen_unsaved") \
+            and getattr(getattr(plugin, "extensions", None), "listen", None) is not None
 
     def chat_allowed(self):
         """Download to chat is an experimental feature of developer mode for now (BroNik 2026-12-11)."""

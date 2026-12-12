@@ -8,6 +8,7 @@ its sha256, the list of them signed by an author: trust.py) or from a .sbm file 
 
 module.json:
     id, name, version, description, authors, min_player (optional),
+    translations: {"uk": {"name", "description"}, "en": {...}}  (optional): shown in the player's language
     plugins: [.plugin files run through compat.py, in order]  (optional)
     debug: [those of plugins that only help the module's authors debug it]  (optional): skipped unless
         Settings -> Modules -> "Отладочные аддоны" is on. They can watch every frame of the app.
@@ -49,6 +50,19 @@ def _version_tuple(text):
 
 def newer(a, b):
     return _version_tuple(a) > _version_tuple(b)
+
+
+def in_language(manifest):
+    """The manifest (or the catalog's entry) with its name and description in the player's language, when it has them."""
+    from ..i18n import SOURCE, language
+    code = language()
+    table = manifest.get("translations")
+    if code == SOURCE or not isinstance(table, dict):
+        return manifest
+    words = table.get(code) or table.get("en")
+    if isinstance(words, dict):
+        manifest.update({key: str(words[key]) for key in ("name", "description") if words.get(key)})
+    return manifest
 
 
 def _fetch(url, limit=MAX_FILE):
@@ -193,7 +207,7 @@ class ModuleHost:
     def manifest(self, module_id):
         try:
             with open(os.path.join(self.folder(module_id), "module.json"), encoding="utf-8") as f:
-                return json.load(f)
+                return in_language(json.load(f))
         except Exception:
             return None
 
@@ -365,11 +379,12 @@ class ModuleHost:
             files = {n[len(prefix):]: archive.read(n) for n in names if n.startswith(prefix)}
         self._put(module_id, files)
         self.after_install(module_id)
-        return manifest
+        return in_language(manifest)
 
     def read_catalog(self):
         catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
         for entry in catalog.get("modules") or []:
+            in_language(entry)
             entry["signed_by"] = module_signer(entry)  # for the screens; install_from_catalog checks again by itself
             if entry["signed_by"] is None:
                 self.log("%s %s in the catalog is not signed by the authors" % (entry.get("id"), entry.get("version")))
@@ -399,7 +414,7 @@ class ModuleHost:
             raise ValueError("manifest: id differs from the catalog")
         self._put(entry["id"], files)
         self.after_install(entry["id"])
-        return manifest
+        return in_language(manifest)
 
     def after_install(self, module_id):
         from android_utils import run_on_ui_thread

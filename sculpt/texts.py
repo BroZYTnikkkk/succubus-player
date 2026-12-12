@@ -3,6 +3,8 @@
 """The plugin's words in Ukrainian and English, by the Russian text in the code."""
 
 UK = {
+    'Mornye Link (бета)': 'Mornye Link (бета)',
+    'Нажатие на песню в поиске сразу играет её и не кладёт в медиатеку. Песня сначала качается целиком, это бывает долго.': 'Натискання на пісню в пошуку одразу грає її й не кладе в медіатеку. Пісня спершу завантажується цілком, це буває довго.',
     'Высокий': 'Високий',
     'Квадратные': 'Квадратні',
     'Медиатека': 'Медіатека',
@@ -1563,6 +1565,8 @@ UK = {
 }
 
 EN = {
+    'Mornye Link (бета)': 'Mornye Link (beta)',
+    'Нажатие на песню в поиске сразу играет её и не кладёт в медиатеку. Песня сначала качается целиком, это бывает долго.': 'A tap on a song in the search plays it without adding it to the library. The whole song is fetched first, which can take long.',
     'Высокий': 'High',
     'Квадратные': 'Square',
     'Медиатека': 'Library',

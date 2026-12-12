@@ -25,6 +25,10 @@
   "version": "1.0.0",
   "description": "Что делает",
   "authors": ["@me"],
+  "translations": {                  // необязательно, с 0.93.0: имя и описание на языке плеера
+    "uk": {"name": "Мій модуль", "description": "Що робить"},
+    "en": {"name": "My module", "description": "What it does"}
+  },
   "min_player": "0.58.0",            // необязательно
   "plugins": ["main.plugin"],        // необязательно: обычные плагины exteraGram, по порядку
   "entry": "succubus.py"             // необязательно: setup(api) / teardown()

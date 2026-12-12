@@ -59,6 +59,10 @@ register("chat_pill", "Пилл у поиска чатов",
 # BroNik 2026-12-11: only in dev builds for now, not in betas and releases (services are slow to hand a song over)
 register("chat_download", "Скачать в чат",
          "В меню песни из поиска и в окне скачивания: песня качается во временную папку и сама уходит в выбранный чат.")
+# BroNik 2026-12-12: hidden until a song plays while it is fetched (ROADMAP P-59): now it is fetched whole first
+register("listen_unsaved", "Слушать без сохранения",
+         "Нажатие на песню в поиске сразу играет её и не кладёт в медиатеку. Песня сначала качается целиком, "
+         "это бывает долго.")
 
 
 def is_on(plugin):
