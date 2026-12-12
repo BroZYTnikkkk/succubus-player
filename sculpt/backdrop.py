@@ -9,6 +9,7 @@ from .common import PANEL_H, _dp, _log, sculpt_method
 from .styles import BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_STYLE
 
 PLATES = (BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS)  # kinds with a glass plate under the tab bar
+PANEL_SHADE = 0.78  # how much of the player's own color lies under the tab bar over a blurred Canvas video
 TAB_GLASS = "tabbar"  # the live glass under the tab bar (sculpt.Glass); more surfaces take other keys
 
 
@@ -31,6 +32,8 @@ class Backdrop:
         self.shade_paints = None
         self.shade_key = None
         self.base_color = None
+        self.panel_paint = None
+        self.panel_color = None
         self.painted = False
 
     def settings_changed(self):
@@ -164,6 +167,27 @@ class Backdrop:
         for paint in self.shade_paints:
             paint.setAlpha(alpha)
             canvas.drawRect(0.0, 0.0, float(width), float(height), paint)
+
+    def shade_panel(self, canvas, amount):
+        """Over a blurred Canvas video the tab bar gets the player's own color under it: the tabs' screens end above
+        the bar, so a bright video came through there as it is and the names of the tabs drowned in it."""
+        if amount <= 0.01 or self.player.panel_hidden or (self.glass and self.plate_shown()):
+            return
+        f = self.plugin.sheet_fields
+        colors = f.get(self.player.sheet, "colors")
+        if colors is None:
+            return
+        mode = min(1.0, max(0.0, f.float(self.player.sheet, "modeProgress")))
+        paint = self.panel_paint
+        if paint is None:
+            paint = self.panel_paint = jclass("android.graphics.Paint")()
+        background = int(colors.background)
+        if background != self.panel_color:
+            self.panel_color = background
+            paint.setColor(jint(background))  # a bare int goes to setColor(long), which is another thing
+        paint.setAlpha(int(255 * PANEL_SHADE * min(1.0, amount) * (1.0 - mode)))
+        lay = self.player.layout
+        canvas.drawRect(0.0, float(self.player.panel_top), float(lay.getWidth()), float(lay.getHeight()), paint)
 
     # -- the live glass
 

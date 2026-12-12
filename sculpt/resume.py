@@ -1,10 +1,12 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Player Resume (ROADMAP P-15): brings back the last active queue, song and position paused after a full Telegram
-restart, without ever starting audio on its own.
+restart, and when the player is opened after Telegram's own bar was closed with its cross, without ever starting audio
+on its own.
 
 State is already stored in queues.json by QueueStore; this module keeps progress fresh (on pause, seek, app pause,
-and periodically while playing) and restores the active queue once at startup when nothing else is playing."""
+and periodically while playing) and restores the active queue once at startup when nothing else is playing. After the cross the song comes back only
+while the player is open: closed without pressing play, it leaves Telegram's bar hidden, as the cross left it."""
 
 import os
 import time
@@ -17,6 +19,7 @@ from .i18n import tr
 
 SETTING_KEY = "queue_resume"
 START_DELAY_MS = 1500
+CLOSE_DELAY_MS = 400  # after the sheet is gone: a song brought back only to be looked at is let go again
 SAVE_EVERY = 10.0  # seconds between periodic progress saves while playing
 SEEK_DEBOUNCE_MS = 450
 PROGRESS_MIN_DELTA = 0.002
@@ -102,6 +105,7 @@ class PlayerResume:
         self.restoring = False
         self._pause_when_loaded = None  # (dialog_id, msg_id) for an uncached chat song when streamMedia is off
         self._pause_after_play = None
+        self._looking = False  # the song came back with the opened player and has not been played since
         self._attempted = False
         self._disposed = False
         self._last_save = 0.0
@@ -149,6 +153,11 @@ class PlayerResume:
     def on_app_pause(self):
         self._save_now(force=True)
 
+    def on_cleanup(self):
+        """Before MediaController.cleanupPlayer stops for good (the cross on Telegram's bar or in its notification)."""
+        self._looking = False
+        self._save_now()
+
     def on_tick(self):
         if time.monotonic() - self._last_save >= SAVE_EVERY:
             self._save_now(force=False)
@@ -194,6 +203,8 @@ class PlayerResume:
             finally:
                 self.restoring = False
             return True
+        if not self.restoring:
+            self._looking = False  # the person pressed play: the song stays after the player closes
         return self.restoring
 
     def on_app_resume(self):
@@ -201,6 +212,29 @@ class PlayerResume:
         if self._attempted or self._disposed:
             return
         run_on_ui_thread(self.try_restore, 350)
+
+    # -- the player opened with nothing playing --------------------------------------
+
+    def on_open(self):
+        """The player opens from the menu with no song: the last one comes back, paused where it was."""
+        if not self._can_restore_now():
+            return
+        self._attempted = True
+        self._looking = True
+        self._restore_active()
+
+    def on_close(self):
+        """The player closed: a song nobody played goes again, so the bar the cross took away stays away."""
+        if self._looking:
+            run_on_ui_thread(self._let_go, CLOSE_DELAY_MS)
+
+    def _let_go(self):
+        if not self._looking or self._disposed or self.plugin.player is not None:
+            return
+        self._looking = False
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        if controller.getPlayingMessageObject() is not None and controller.isMessagePaused():
+            controller.cleanupPlayer(True, True)
 
     # -- startup restore ------------------------------------------------------------
 
@@ -245,12 +279,14 @@ class PlayerResume:
         if not self._can_restore_now():
             self._attempted = True
             return
+        self._attempted = True
+        self._restore_active()
+
+    def _restore_active(self):
         queues = self.plugin.queues
         entry = queues.find(queues.active)
         if entry is None:
-            self._attempted = True
             return
-        self._attempted = True
         key = entry["key"]
         if entry["kind"] == "library":
             music = self.plugin.music

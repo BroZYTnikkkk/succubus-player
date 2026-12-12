@@ -396,6 +396,8 @@ class DrawHook(_Hook):
                 if not self.plugin.power.cut_blur:
                     if blur > 0.0 and video:
                         player.blur_canvas(canvas, blur)
+                        if player.backdrop is not None:
+                            player.backdrop.shade_panel(canvas, blur * player.canvas_amount())
                     if blur_mode == 1 and video and blur < 1.0:
                         # blurred only behind the see-through cover, over the video and under the cover view
                         player.blur_canvas_in_cover(canvas)
@@ -1327,6 +1329,19 @@ class PauseHook(_Hook):
             resume = self.plugin.resume
             if resume is not None:
                 resume.on_pause()
+        except Exception as e:
+            self.fail(e)
+
+
+class CleanupHook(_Hook):
+    """MediaController.cleanupPlayer(notify, stopService, ...): the cross on Telegram's bar. The place in the song is
+    saved, so the player can bring it back (PlayerResume). Songs changing over pass stopService=False."""
+
+    def before_hooked_method(self, param):
+        try:
+            resume = self.plugin.resume
+            if resume is not None and len(param.args) >= 2 and bool(param.args[1]):
+                resume.on_cleanup()
         except Exception as e:
             self.fail(e)
 

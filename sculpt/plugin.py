@@ -326,7 +326,11 @@ class SculptPlayerPlugin(BasePlugin):
     def install_resume_hooks(self, message, b):
         """Optional hooks for Player Resume: keep audio focus untouched during paused restore, save scrubbed
         positions and app-pause snapshots, and defer restore after a background push wakeup."""
-        from .hooks import AppLifecycleHook, AudioFocusHook, SeekHook
+        from .hooks import AppLifecycleHook, AudioFocusHook, CleanupHook, SeekHook
+        try:
+            self.remember(self.hook_all_methods(self.media_fields.cls, "cleanupPlayer", CleanupHook(self, "cleanupPlayer")))
+        except Exception as e:
+            _log("resume cleanup hook: %s" % type(e).__name__)
         try:
             self.install(self.media_fields.cls, "checkAudioFocus", (message, b), AudioFocusHook(self, "checkAudioFocus"))
         except Exception as e:
@@ -704,6 +708,8 @@ class SculptPlayerPlugin(BasePlugin):
             activity = jclass("org.telegram.ui.LaunchActivity").instance
             if activity is None:
                 return
+            if self.resume is not None:
+                self.resume.on_open()
             launcher.create(activity, None).show()
             if home or jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
                 run_on_ui_thread(self.open_home, 150)
@@ -841,6 +847,8 @@ class SculptPlayerPlugin(BasePlugin):
             return
         player.dispose()
         self.player = None
+        if self.resume is not None:
+            self.resume.on_close()
 
     def cover_extracted(self, path):
         """On the covers' thread: a cover read late is the playing song's one, so the open player redraws it.
