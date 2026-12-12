@@ -164,6 +164,10 @@ def next_song(plugin, controller, message):
     if following < 0 or following >= songs.size():
         if config.repeatMode != 1:
             return None
+        new_round = getattr(plugin, "new_round", None)
+        coming = new_round.first(controller, message) if new_round is not None else None
+        if coming is not None:
+            return coming  # a mixed queue goes round in a new order
         following = 0 if following >= songs.size() else songs.size() - 1
     return songs.get(following)
 

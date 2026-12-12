@@ -15,9 +15,10 @@ SIDE_SCALE = 0.86  # PlayerCoverView.drawSide
 TITLE_SP = 14.0
 
 
-def shuffled_neighbor(media_fields, direction):
+def shuffled_neighbor(media_fields, direction, new_round=None):
     """The song a swipe brings in when the queue plays mixed: MediaController walks shuffledPlaylist towards index 0
-    for the next song (getNextTrackDirection is -1 then), so the next one is a step down and the previous a step up."""
+    for the next song (getNextTrackDirection is -1 then), so the next one is a step down and the previous a step up.
+    After the last song comes the first one of the next round (NewRound), mixed anew."""
     controller = jclass("org.telegram.messenger.MediaController").getInstance()
     mixed = media_fields.get(controller, "shuffledPlaylist")
     if mixed is None:
@@ -28,6 +29,9 @@ def shuffled_neighbor(media_fields, direction):
         return None
     index = number - 1 if direction > 0 else number + 1
     if index < 0:
+        coming = new_round.first(controller, mixed.get(number)) if new_round is not None else None
+        if coming is not None:
+            return coming
         index = count - 1
     elif index >= count:
         index = 0

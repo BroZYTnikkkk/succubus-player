@@ -869,6 +869,10 @@ class SoundScreen(LookScreen):
                     tr("После крестика или перезапуска Telegram плеер открывается с последней песней, на паузе и на том же месте. Музыка сама не включается."),
                     default=True)
         self.section(self.body, tr("Когда очередь кончилась"))
+        from .new_round import SETTING_KEY as RESHUFFLE_KEY
+        self.toggle(RESHUFFLE_KEY, tr("Перемешать заново"),
+                    tr("Если включено перемешивание, следующий круг очереди идёт в новом порядке. Без повтора музыка "
+                       "остановится, а новый порядок начнётся, когда нажмёшь «играть»."), default=True)
         self.note(self.body, tr("Бесконечный плейлист включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → "
                                 "повтор песни. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 похожих "
                                 "песен с телефона: тот же автор, жанр, любимые; недавно слышанные не берутся. В очереди они помечены ∞."))
@@ -1002,8 +1006,8 @@ class DockScreen(LookScreen):
         self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
                       action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",))
         # values: landscape.AS_UPRIGHT, DOCK_RIGHT, DOCK_LEFT, DOCK_BOTTOM
-        self.choice("land_dock", tr("Панель, когда телефон лежит"),
-                    (tr("Там же, где стоя"), tr("Справа"), tr("Слева"), tr("Внизу")), 0,
+        self.choice("land_dock", tr("Панель в горизонтальном положении"),
+                    (tr("Как в вертикальном положении"), tr("Справа"), tr("Слева"), tr("Внизу")), 0,
                     icons=("menu_sidebar_bottom", "msg_photo_rotate"))
         self.section(self.body, tr("В панели"))
         for index in order:

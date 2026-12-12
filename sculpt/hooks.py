@@ -617,7 +617,7 @@ class NeighborHook(_Hook):
         try:
             if jclass("org.telegram.messenger.SharedConfig").shuffleMusic:
                 from .peeks import shuffled_neighbor
-                param.setResult(shuffled_neighbor(self.plugin.media_fields, int(param.args[0])))
+                param.setResult(shuffled_neighbor(self.plugin.media_fields, int(param.args[0]), self.plugin.new_round))
         except Exception as e:
             self.fail(e)
 
@@ -1362,16 +1362,24 @@ class SheetTouchHook(_Hook):
 
 
 class NextSongHook(_Hook):
-    """MediaController.playNextMessageWithoutOrder: tells a song that ended by itself from a press of "next"."""
+    """MediaController.playNextMessageWithoutOrder: tells a song that ended by itself from a press of "next", and
+    mixes a shuffled queue again when it goes round (new_round.py)."""
 
     def before_hooked_method(self, param):
         try:
             self.plugin.song_ended = bool(param.args[0])
+            if self.plugin.new_round is not None:
+                self.plugin.new_round.before(bool(param.args[0]))
         except Exception as e:
             self.fail(e)
 
     def after_hooked_method(self, param):
         self.plugin.song_ended = False
+        try:
+            if self.plugin.new_round is not None:
+                self.plugin.new_round.after()
+        except Exception as e:
+            self.fail(e)
 
 
 class DetachHook(_Hook):

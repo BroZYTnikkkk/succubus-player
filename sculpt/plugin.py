@@ -57,6 +57,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
         self.endless = None  # endless.Endless: similar songs join the end of the queue
+        self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
         self.sleep_timer = SleepTimer(self)
         self.speed = None
         self.speed_click_hooked = False
@@ -206,6 +207,8 @@ class SculptPlayerPlugin(BasePlugin):
                 from .transitions import Transitions
                 from .endless import Endless
                 self.endless = Endless(self)
+                from .new_round import NewRound
+                self.new_round = NewRound(self)
                 self.transitions = Transitions(self)
                 self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", SongFadeHook(self, "songFade")))
                 try:
@@ -845,8 +848,6 @@ class SculptPlayerPlugin(BasePlugin):
             return
         player.dispose()
         self.player = None
-        if self.resume is not None:
-            self.resume.on_close()
 
     def cover_extracted(self, path):
         """On the covers' thread: a cover read late is the playing song's one, so the open player redraws it.

@@ -5,9 +5,11 @@ restart, and when the player is opened after Telegram's own bar was closed with 
 on its own.
 
 State is already stored in queues.json by QueueStore; this module keeps progress fresh (on pause, seek, app pause,
-and periodically while playing) and restores the active queue once at startup when nothing else is playing. After the
-cross the song comes back only while the player is open: closed without pressing play, it leaves Telegram's bar hidden,
-as the cross left it. Only the cross hides the bar: with no cross before, the song stays after the player closes."""
+and periodically while playing) and restores the active queue once at startup when nothing else is playing.
+
+Only the cross hides Telegram's bar (BroNik 2026-12-12): opening the player brings the song back, and it stays there,
+with the bar, after the player closes, until the cross is pressed again. The cross leaves MediaController's queue as it
+was, so the song is back at once (_resume_held); the queue is built anew only after a restart."""
 
 import os
 import time
@@ -17,10 +19,10 @@ from java import jclass
 
 from .common import MEDIA_CONTROLLER, _log, run_on_work
 from .i18n import tr
+from .music import local_path
 
 SETTING_KEY = "queue_resume"
 START_DELAY_MS = 1500
-CLOSE_DELAY_MS = 400  # after the sheet is gone: a song brought back only to be looked at is let go again
 SAVE_EVERY = 10.0  # seconds between periodic progress saves while playing
 SEEK_DEBOUNCE_MS = 450
 PROGRESS_MIN_DELTA = 0.002
@@ -98,20 +100,6 @@ def _pick_surviving_index(old_items, old_current, kept_keys):
     return 0, False
 
 
-CROSS_PLACES = ("FragmentContextView", "MiniPlayer", "MusicPlayerService", "MusicPlayerReceiver")
-
-
-def _by_cross():
-    """Whether cleanupPlayer, running now, was called by the cross: on Telegram's bar or in its notification."""
-    try:
-        for frame in jclass("java.lang.Thread").currentThread().getStackTrace():
-            if any(place in str(frame.getClassName()) for place in CROSS_PLACES):
-                return True
-    except Exception as e:
-        _log("resume cross: %s" % type(e).__name__)
-    return False
-
-
 class PlayerResume:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -120,8 +108,7 @@ class PlayerResume:
         self.restoring = False
         self._pause_when_loaded = None  # (dialog_id, msg_id) for an uncached chat song when streamMedia is off
         self._pause_after_play = None
-        self._looking = False  # the song came back with the opened player and has not been played since
-        self._crossed = False  # the person closed the music with the cross, and nothing has played since
+        self._held = None  # (queue key, message, progress) of the song the cross stopped
         self._attempted = False
         self._disposed = False
         self._last_save = 0.0
@@ -171,9 +158,12 @@ class PlayerResume:
 
     def on_cleanup(self):
         """Before MediaController.cleanupPlayer stops for good (the cross on Telegram's bar or in its notification)."""
-        self._looking = False
-        self._crossed = self._crossed or _by_cross()
         self._save_now()
+        queues = self.plugin.queues
+        message = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        if message is not None:
+            held = message.isMusic() and queues is not None and queues.active is not None
+            self._held = (queues.active, message, clean_progress(message.audioProgress)) if held else None
 
     def on_tick(self):
         if time.monotonic() - self._last_save >= SAVE_EVERY:
@@ -221,7 +211,7 @@ class PlayerResume:
                 self.restoring = False
             return True
         if not self.restoring:
-            self._looking = self._crossed = False  # the person pressed play: the song stays after the player closes
+            self._held = None
         return self.restoring
 
     def on_app_resume(self):
@@ -237,21 +227,38 @@ class PlayerResume:
         if not self._can_restore_now():
             return
         self._attempted = True
-        self._looking = self._crossed
-        self._restore_active()
+        if not self._resume_held():
+            self._restore_active()
 
-    def on_close(self):
-        """The player closed: a song nobody played goes again if the cross had taken the bar away (only then)."""
-        if self._looking:
-            run_on_ui_thread(self._let_go, CLOSE_DELAY_MS)
-
-    def _let_go(self):
-        if not self._looking or self._disposed or self.plugin.player is not None:
-            return
-        self._looking = False
+    def _resume_held(self):
+        """The song the cross stopped, in the queue MediaController still has: before the player's first frame."""
+        held, self._held = self._held, None
+        if held is None:
+            return False
+        key, message, progress = held
         controller = jclass(MEDIA_CONTROLLER).getInstance()
-        if controller.getPlayingMessageObject() is not None and controller.isMessagePaused():
-            controller.cleanupPlayer(True, True)
+        path = local_path(message)
+        if key != self.plugin.queues.active or controller.getPlaylist().indexOf(message) < 0 \
+                or (path is not None and not os.path.isfile(path)):
+            return False
+        self.restoring = True
+        paused = False
+        try:
+            apply_progress(message, progress)
+            controller.playMessage(message)
+            paused = bool(controller.pauseMessage(message, False))
+        except Exception as e:
+            self.plugin.report("resume", e)
+        finally:
+            self.restoring = False
+        if controller.getPlayingMessageObject() is None:
+            return False
+        if not paused and _is_downloading(self.plugin, controller):
+            self._pause_when_loaded = (int(message.getDialogId()), int(message.getId()))
+        self.plugin.last_song = self.plugin.song_identity(message)
+        self.plugin.update_pill()
+        _log("resume: the same song again, paused (%.0f%%)" % (progress * 100.0))
+        return True
 
     # -- startup restore ------------------------------------------------------------
 
