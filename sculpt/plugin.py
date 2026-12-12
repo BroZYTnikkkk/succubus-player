@@ -24,7 +24,10 @@ from .stats import StatsStore
 from . import profiler
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
+
+
+SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
 
 
 class SculptPlayerPlugin(BasePlugin):
@@ -45,6 +48,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.stop_after = None
         self.last_song = None
         self.canvas_delegate_hooked = False
+        self.swipe_hook = None
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
         self.canvas_grain = True  # grain over the sharp Canvas video (setting canvas_grain)
         self.canvas_pause = True  # the Canvas video stands still while the song is paused (setting canvas_pause)
@@ -968,9 +972,6 @@ class SculptPlayerPlugin(BasePlugin):
 
     def song_started(self):
         """After MediaController.playMessage: when the song marked "stop after" is over, the next one waits."""
-        if self.queues is not None:
-            self.queues.snapshot()  # the queue comes back at this song after a restart
-            self.queues.save()
         if self.speed is not None:
             self.speed.on_song_started()  # before transitions: AutoMix reads the new player's PlaybackParameters
         if self.endless is not None:
@@ -979,7 +980,6 @@ class SculptPlayerPlugin(BasePlugin):
             self.transitions.song_started()
         if self.stats is not None:
             self.stats.new_run()  # the next seconds of playing are a new run, toward one more play
-        self.update_pill()
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         playing = controller.getPlayingMessageObject()
         now = self.song_identity(playing)
@@ -992,7 +992,24 @@ class SculptPlayerPlugin(BasePlugin):
                     run_on_ui_thread(lambda: controller.pauseMessage(controller.getPlayingMessageObject(), False), 400)
             # a press of "next" or of another song is the listener's own choice: the mark goes, the music stays
         self.last_song = now
-        self.warm_neighbors()
+        # the covers of a swipe are still moving now: what can wait is done once they stand
+        if self.player is not None:
+            self.player.hold_behind()
+        self._settled = token = object()
+        run_on_ui_thread(lambda: self.song_settled(token), SETTLE_MS)
+
+    def song_settled(self, token):
+        """The rest of song_started, a moment later; of several songs skipped through, only for the last one."""
+        if token is not getattr(self, "_settled", None):
+            return
+        try:
+            if self.queues is not None:
+                self.queues.snapshot()  # the queue comes back at this song after a restart
+                self.queues.save()
+            self.update_pill()
+            self.warm_neighbors()
+        except Exception as e:
+            self.report("song_settled", e)
 
     def warm_neighbors(self):
         """The covers a swipe would show, read from the files now: the next and the previous song, mixed or not."""
@@ -1173,6 +1190,14 @@ class SculptPlayerPlugin(BasePlugin):
                 self.canvas_delegate_hooked = True
             except Exception as e:
                 _log("canvas delegate: %s" % e)
+            try:
+                swipe = delegate.getClass().getDeclaredMethod("onSwipe", JInteger.TYPE)
+                swipe.setAccessible(True)
+                hook = SwipeHook(self, "onSwipe", swipe)
+                self.install(delegate.getClass(), "onSwipe", (JInteger.TYPE,), hook)
+                self.swipe_hook = hook
+            except Exception as e:
+                _log("swipe delegate: %s" % e)
         player.layout.requestLayout()
         if self.split_wanted:
             run_on_ui_thread(self.ask_split_modules, 900)  # once the sheet stands

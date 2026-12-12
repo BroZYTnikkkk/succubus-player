@@ -321,13 +321,11 @@ class Taps:
 
 def full_cover(path, shown, viewer):
     """The picture in the song's file at its own size, read while the viewer already shows the client's copy (the
-    client cuts every cover to 1280 px): it takes the viewer's place when it is bigger. The player's own full copy
-    of the playing song is taken as it is, without reading the file again."""
+    client cuts every cover to 1280 px, the player to the screen): it takes the viewer's place when it is bigger."""
     try:
         from .common import FULL_COVER_MAX
-        from .hooks import full_cover_of
         from .music import decode_picture
-        bitmap = full_cover_of(path) or decode_picture(path, FULL_COVER_MAX)
+        bitmap = decode_picture(path, FULL_COVER_MAX)
         if bitmap is not None and bitmap.getWidth() > shown:
             run_on_ui_thread(lambda: viewer.sharpen(bitmap))
     except Exception as e:

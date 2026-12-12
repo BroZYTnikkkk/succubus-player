@@ -67,6 +67,8 @@ class ClassicStyle:
     title_bold = False  # True: the heavier weight of a display title
     shows_album = True
     containers = False  # True: the player's own tonal containers stay under the transport and the toggles
+    add_ringed = True  # the add button's thin ring
+    _ringed = None  # the ring already put on
     wave = None  # None: the "Ровная линия" switch decides; True / False: the style does
     seek = None  # the progress line when "seek_style" is by design: a SEEK_STYLES value, None for the wave above
     backdrop = BACKDROP_GLOW
@@ -239,7 +241,11 @@ class ClassicStyle:
         """After the player's colors: containers or none on the buttons this plugin added."""
         p = self.p
         if p.add is not None and p.add_ring is not None:
-            p.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(p.add_ring, _dp((BUTTON - 28.0) / 2.0)))
+            if not self.add_ringed:
+                p.add.setBackground(None)
+            elif self._ringed is not p.add_ring:  # put on once: a background put on anew asks for a whole layout
+                self._ringed = p.add_ring
+                p.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(p.add_ring, _dp((BUTTON - 28.0) / 2.0)))
         for view in (p.like, p.volume, p.equalizer):
             if view is not None:
                 view.setBackground(None)
@@ -831,6 +837,8 @@ class SuccubusStyle(MornyeStyle):
     text block where it is. With the lyrics open the lyrics button rises from the bottom row into the heart's
     place, lit, and the rest goes down: the tools fade, the text block and the transport take the tools' place,
     and the lyrics fade out softly at both ends."""
+
+    add_ringed = False  # the icon is a circle already, like the tools beside it
     look = SuccubusLook  # Mornye's screens with Sculpt's tiles for authors, albums and genres (P-34)
 
     key = DESIGN_SUCCUBUS
@@ -969,8 +977,6 @@ class SuccubusStyle(MornyeStyle):
 
     def decorate(self, colors):
         MornyeStyle.decorate(self, colors)
-        if self.p.add is not None:
-            self.p.add.setBackground(None)  # the design's own icon is a circle already, like the tools beside it
         self.color_tool_names(colors)
         self.names = (jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153), int(colors.text))
         p = self.p

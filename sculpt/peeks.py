@@ -108,7 +108,10 @@ class Peeks:
         # and follows the cover's middle once that is in view
         half = self.text.measureText(self.shown) / 2.0
         center = max(pane_left + margin + half, min(pane_left + pane_width - margin - half, center))
-        alpha = (1.0 - mode) * min(1.0, abs(offset) / (page * 0.25))
+        away = abs(offset)
+        if self.player.landing:
+            away = min(away, max(0.0, page - away))  # it becomes the playing song's cover: no title over it there
+        alpha = (1.0 - mode) * min(1.0, away / (page * 0.25))
         color = int(colors.text)
         # setARGB: a Python int would pick Paint.setColor(long), which reads it as a packed color with a color space
         self.text.setARGB(int(230 * alpha), (color >> 16) & 255, (color >> 8) & 255, color & 255)

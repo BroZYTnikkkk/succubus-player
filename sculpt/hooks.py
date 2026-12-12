@@ -77,13 +77,42 @@ class ModeSegmentColorsHook(_Hook):
 
 
 class ColorsHook(_Hook):
-    """MusicPlayerSheet.applyColors: what this plugin added follows the cover colors too."""
+    """MusicPlayerSheet.applyColors: what this plugin added follows the cover colors too.
+
+    The client calls it on every frame of a 450 ms change of colors, which is just when the covers of a swipe are
+    still moving: a step that comes sooner than STEP after the last one is left out (the last one never is)."""
+
+    STEP = 0.032
+
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self.last = 0.0
+        self.moving = False
+        self.skipped = False
+
+    def before_hooked_method(self, param):
+        self.skipped = self.moving = False
+        try:
+            player = self.plugin.player
+            if player is None or player.sheet != param.thisObject:
+                return
+            self.moving = player.colors_moving()
+            now = time.monotonic()
+            if self.moving and now - self.last < self.STEP:
+                self.skipped = True
+                param.setResult(None)
+                return
+            self.last = now
+        except Exception as e:
+            self.fail(e)
 
     def after_hooked_method(self, param):
+        if self.skipped:
+            return
         try:
             player = self.plugin.player
             if player is not None:
-                player.apply_colors(param.args[0])
+                player.apply_colors(param.args[0], self.moving)
         except Exception as e:
             self.fail(e)
 
@@ -491,6 +520,80 @@ class CoverSwapHook(_Hook):
             self.fail(e)
 
 
+class SwipeHook(_Hook):
+    """onSwipe(direction) of the cover view's delegate: the song of a swipe is changed once its cover has landed. The
+    change takes the UI thread 100 ms and more, and the client made it right as the finger let go: the covers stopped
+    in mid-air. The cover view waits for an answer as it is (awaitingDirection): it brings the neighbor to the middle
+    and keeps it there. A finger on the cover before that changes the song at once (CoverTouchHook)."""
+
+    STEP_MS = 24
+    LONGEST = 0.45  # seconds: the cover never got there (the player closed, its size changed)
+
+    def __init__(self, plugin, name, method):
+        super().__init__(plugin, name)
+        self.method = method
+        self.waiting = None  # (delegate, player, direction, song, since)
+        self.through = False
+
+    def before_hooked_method(self, param):
+        player = self.plugin.player
+        if self.through or player is None or self.waiting is not None:
+            return
+        try:
+            direction = int(param.args[0])
+            self.waiting = (param.thisObject, player, direction, self.song(), time.monotonic())
+            player.landing = direction
+            player.hold_behind()
+            param.setResult(None)
+            self.later()
+        except Exception as e:
+            self.waiting = None
+            player.landing = 0
+            self.fail(e)
+
+    @staticmethod
+    def song():
+        playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+        return None if playing is None else (playing.getDialogId(), playing.getId())
+
+    def later(self):
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(self.look, self.STEP_MS)
+
+    def look(self):
+        if self.waiting is None:
+            return
+        _, player, direction, _, since = self.waiting
+        try:
+            cover = player.coverView
+            page = float(cover.getPageWidth())
+            left = abs(float(cover.getPageOffset()) + direction * page)
+            if left > page * 0.02 and time.monotonic() - since < self.LONGEST:
+                self.later()
+                return
+        except Exception as e:
+            _log("swipe landing: %s" % type(e).__name__)
+        self.land()
+
+    def land(self):
+        """Changes the song of the swipe now, if that is still to be done."""
+        if self.waiting is None:
+            return
+        delegate, player, direction, song, _ = self.waiting
+        self.waiting = None
+        player.landing = 0
+        self.through = True
+        try:
+            if self.song() == song:
+                self.method.invoke(delegate, JInteger(direction))
+            else:
+                player.coverView.cancelPendingSwipe()  # the song ended or a button changed it meanwhile
+        except Exception as e:
+            self.fail(e)
+        finally:
+            self.through = False
+
+
 class ShowMenuHook(_Hook):
     """MusicPlayerSheet.showMenu: the ⋯ opens the song's own menu; if that fails, the player's own one still opens."""
 
@@ -625,6 +728,10 @@ class CoverTouchHook(_Hook):
                 if quality is not None and quality.touch(param.thisObject, param.args[0]):
                     param.setResult(JBoolean.TRUE)  # a tap on the quality pill, which lies under the cover view
                     return
+                if param.args[0].getActionMasked() == 0:
+                    if player.landing and self.plugin.swipe_hook is not None:
+                        self.plugin.swipe_hook.land()  # the next swipe already: the last one's song starts now
+                    player.hold_behind()  # it may become a swipe to another song
                 swipes = getattr(player, "swipes", None)
                 if swipes is not None and swipes.touch(param.thisObject, param.args[0]):
                     param.setResult(JBoolean.TRUE)  # up or down: the volume, the brightness, the cover's alpha
@@ -981,7 +1088,7 @@ class CoverSourceHook(_Hook):
         if path is None:
             return False
         if _is_playing(message):
-            # the playing song in full, the file's own size (4K too): sharper than any copy, and only one is kept
+            # the playing song from the file's own picture, as sharp as the screen shows it; only one is kept
             full = full_cover_of(path)
             if full is not None:
                 receiver.setImageBitmap(full)
@@ -1006,7 +1113,9 @@ class CoverSourceHook(_Hook):
         return True
 
 
-# the playing song's cover at the file's own size (up to FULL_COVER_MAX): one at a time, the last song's is let go
+# the playing song's cover from the file's own picture, the width of the screen: one at a time, the last song's is let
+# go. Not its full size: a 4000 x 4000 cover stopped the render thread for 90 ms and more right in the swipe to it, twice
+# (a texture of 64 MB), for pixels this screen has no place for. The full-screen cover does show all of it (player_taps)
 _full = {"path": None, "bitmap": None, "loading": None}
 
 
@@ -1021,19 +1130,21 @@ def _is_playing(message):
 
 
 def load_full_cover(plugin, path):
-    """Reads the playing song's picture in full on its own thread, then puts it in the cover view's middle slot
-    if that still shows this song. The 1080 px copy is shown meanwhile."""
+    """Reads the playing song's picture on its own thread, then puts it in the cover view's middle slot if that still
+    shows this song. The copy kept on the disk is shown meanwhile."""
     if full_cover_of(path) is not None or _full["loading"] == path:
         return
     _full["loading"] = path
     import threading
     from android_utils import run_on_ui_thread
-    from .common import FULL_COVER_MAX
+    from .common import BIG_COVER_SIZE, FULL_COVER_MAX
     from .music import decode_picture
+    screen = jclass("org.telegram.messenger.AndroidUtilities").displaySize
+    side = max(BIG_COVER_SIZE, min(int(screen.x), int(screen.y)))
 
     def work():
         try:
-            bitmap = decode_picture(path, FULL_COVER_MAX)
+            bitmap = decode_picture(path, FULL_COVER_MAX, side)
         except Exception as e:
             bitmap = None
             _log("full player cover: %s" % e)
@@ -1186,9 +1297,15 @@ class NeedsArtworkHook(_Hook):
 
 
 class PlayHook(_Hook):
-    """MediaController.playMessage: something started, so the time spent listening is counted from here."""
+    """MediaController.playMessage: something started, so the time spent listening is counted from here.
+    One overload calls the other, so both run for one start: the work is done once, after the inner one."""
+
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self.done = False
 
     def before_hooked_method(self, param):
+        self.done = False
         try:
             resume = self.plugin.resume
             if resume is not None:
@@ -1201,6 +1318,10 @@ class PlayHook(_Hook):
             resume = self.plugin.resume
             if resume is not None and resume.after_play():
                 return
+            if self.done:
+                self.done = False
+                return
+            self.done = True
             self.plugin.listen.kick()
             self.plugin.song_started()
             self.plugin.canvas_pause_sync()  # a resume comes through here too

@@ -136,6 +136,8 @@ class MiniPlayer:
         self.paused = None
         self.progress = -1.0
         self.accent = 0xffffffff
+        self.colors_now = None
+        self.colors_dirty = False  # new colors came while it was hidden
         # where the card rests: px above its place over the tab bar, and how far up it may go
         self.offset = float(_dp(float(self.plugin.get_setting("mini_offset_dp", 0.0) or 0.0)))
         self.home = self.offset  # where the user left it; offset is where it shows, stepped off a tab's search field
@@ -297,6 +299,10 @@ class MiniPlayer:
     def colors(self, colors):
         if self.root is None or colors is None:
             return
+        self.colors_now = colors
+        self.colors_dirty = not self.shown and self.root.getVisibility() != 0
+        if self.colors_dirty:
+            return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         from .library_ui import shaped
         try:
@@ -490,6 +496,8 @@ class MiniPlayer:
         root.animate().cancel()
         if shown:
             root.setVisibility(0)
+            if self.colors_dirty:
+                self.colors(self.colors_now)
             root.bringToFront()
             self.rest_slider()
             self.update(force=True)

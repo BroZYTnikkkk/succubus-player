@@ -197,6 +197,7 @@ class Panel:
         self.holders = {}
         self.listed = []  # the chosen songs as the unfolded list shows them
         self.colors_now = None
+        self.colors_dirty = False  # new colors came while it was hidden
         self.shown = False
         self.unfolded = False
         self.runs = []
@@ -313,6 +314,9 @@ class Panel:
         if self.root is None or colors is None:
             return
         self.colors_now = colors
+        self.colors_dirty = not self.shown
+        if self.colors_dirty:
+            return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
         from .library_ui import shaped
         from .sheets import pressable, with_alpha
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
@@ -395,6 +399,8 @@ class Panel:
         root.animate().cancel()
         mini = self.player.mini
         if shown:
+            if self.colors_dirty:
+                self.colors(self.colors_now)
             if mini is not None:
                 mini.show(False)
             root.setVisibility(0)

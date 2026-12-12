@@ -382,6 +382,8 @@ class Visualizer:
         # bars go with it, so they never hang in place over the next cover.
         cover = player.coverView
         offset = float(cover.getPageOffset())
+        if player.landing:
+            offset += player.landing * float(cover.getPageWidth())  # the bars come in with the cover that lands
         fade = 1.0
         if player.canvas_amount() > 0.01:
             # over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it;

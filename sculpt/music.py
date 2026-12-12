@@ -42,9 +42,10 @@ def local_path(message):
         return None
 
 
-def decode_picture(path, limit):
+def decode_picture(path, limit, side=None):
     """The picture in a song's file at its own size, halved until its long side is at most limit; None when the
-    file has none. On a background thread: a 4K picture takes a moment."""
+    file has none. On a background thread: a 4K picture takes a moment. side: brought down to this many pixels on its
+    short side, for a screen that shows no more."""
     retriever = jclass("android.media.MediaMetadataRetriever")()
     try:
         retriever.setDataSource(path)
@@ -62,9 +63,19 @@ def decode_picture(path, limit):
     sample = 1
     while max(options.outWidth, options.outHeight) // sample > limit:
         sample *= 2
+    short = min(options.outWidth, options.outHeight)
+    while side and short // (sample * 2) >= side:
+        sample *= 2
     options = jclass("android.graphics.BitmapFactory$Options")()
     options.inSampleSize = sample
-    return Factory.decodeByteArray(data, 0, len(data), options)
+    bitmap = Factory.decodeByteArray(data, 0, len(data), options)
+    if side and bitmap is not None and min(bitmap.getWidth(), bitmap.getHeight()) > side:
+        scale = float(side) / min(bitmap.getWidth(), bitmap.getHeight())
+        small = jclass("android.graphics.Bitmap").createScaledBitmap(
+            bitmap, max(1, int(round(bitmap.getWidth() * scale))), max(1, int(round(bitmap.getHeight() * scale))), True)
+        bitmap.recycle()
+        bitmap = small
+    return bitmap
 
 
 def split_artists(text):

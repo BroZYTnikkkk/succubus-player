@@ -71,12 +71,14 @@ class Player:
         self.visualizer = None
         self.peeks = None
         self.taps = None
+        self.landing = 0  # 1, -1: the covers of a swipe forward or back still fly, the song changes after that (SwipeHook)
         self.effects = None
         self.gestures = None
         self.immersive = None
         self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
         self.canvas_swipe = None  # (how far a Canvas video shows, its focus) while a swipe between songs draws it
         self.canvas_swipe_broken = False
+        self._no_animator = False  # a client without the sheet's colorAnimator: every step is taken for the last
         self._canvas_swipe = None  # CanvasFx.swipe, found when first needed
         self._canvas_grain = None  # CanvasFx.grain, False when missing or broken
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
@@ -1005,7 +1007,7 @@ class Player:
         pill.setLayerGravity(0, 17)
         return pill
 
-    def paint_tabs(self, colors):
+    def paint_tabs(self, colors, moving=False):
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         marker = self.style.tab_marker
@@ -1016,7 +1018,7 @@ class Player:
             grow = MAIN_GROW if floor and main and active else 1.0
             lift = (MAIN_LIFT - (MAIN_SETTLE if grow != 1.0 else 0.0)) if main else ACTIVE_LIFT if active else 0.0
             label = self.labels[index] if index < len(self.labels) else None
-            for view in (tab, label):
+            for view in () if moving else (tab, label):
                 # the main tab's pill stands out, its name stays in line with the others'; open, it does not step up
                 # (the pill settles then, and a name going the other way looked like a jump)
                 up = ACTIVE_LIFT if active and not main else 0.0
@@ -1044,10 +1046,14 @@ class Player:
                 color = colors.accent if active else colors.icon
             tab.setColorFilter(PorterDuffColorFilter(color, mode))
             tab.setBackground(self.tab_pill(colors.tonal) if marker == "pill" and active else None)
-        if self.indicator is not None:
+        if self.indicator is not None and not moving:
             self.indicator.setVisibility(0 if marker == "line" else 4)
         holder = getattr(self, "light_holder", None)
-        if holder is not None:
+        if holder is not None and moving:
+            if floor:
+                self.light_color = int(colors.accent)
+                self.floor_light("style", JInteger(self.light_color), JFloat(float(getattr(self, "light_slot", None) or self.slot_size())))
+        elif holder is not None:
             holder.setVisibility(0 if floor else 8)
             if floor:
                 self.floor_light("attach", holder)
@@ -1057,7 +1063,7 @@ class Player:
                 self.floor_light("style", JInteger(self.light_color), JFloat(float(slot)))
                 self.floor_light("shown", JBoolean(True))  # around the main tab too: it shows it is open
         pill = getattr(self, "search_pill", None)
-        if pill is not None:  # under the floor light the main tab is a size larger
+        if pill is not None and not moving:  # under the floor light the main tab is a size larger
             pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
             self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
         if self.search_shape is not None:
@@ -1594,7 +1600,31 @@ class Player:
             except Exception as e:
                 self.plugin.report("even_icons", e)
 
-    def apply_colors(self, colors):
+    def hold_behind(self, ms=1500):
+        """The chats' window, whole behind the player, does not draw while covers move and a song starts (sculpt.Behind)."""
+        method = sculpt_method("sculpt.Behind", "hold")
+        if method is None:
+            return
+        try:
+            activity = jclass("org.telegram.ui.LaunchActivity").instance
+            if activity is not None:
+                method.invoke(None, activity.getWindow().getDecorView(), self.layout, JInteger(ms))
+        except Exception as e:
+            _log("behind: %s" % type(e).__name__)
+
+    def colors_moving(self):
+        """Whether the client is on its way from one song's colors to another's; its last step says False."""
+        if self._no_animator:
+            return False
+        try:
+            return self.plugin.sheet_fields.get(self.sheet, "colorAnimator") is not None
+        except Exception as e:
+            self._no_animator = True
+            _log("color animator: %s" % type(e).__name__)
+            return False
+
+    def apply_colors(self, colors, moving=False):
+        """moving: a step on the way to the new colors, with more to come: only what shows, and cheaply."""
         if self.album is None or colors is None:
             return
         if getattr(self, "quality", None) is not None:
@@ -1606,7 +1636,7 @@ class Player:
         self.equalizer.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
             self.remote_button.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
-        self.paint_tabs(colors)
+        self.paint_tabs(colors, moving)
         if self.mini is not None:
             self.mini.colors(colors)
         self.selection.colors(colors)
@@ -1620,7 +1650,7 @@ class Player:
         for _, stack in self.stacks():
             if stack is not None:
                 stack.set_colors(colors)
-        if self.divider is not None:
+        if self.divider is not None and not moving:
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             self.divider.setBackgroundColor(ColorUtils.setAlphaComponent(colors.text, 30))
             self.indicator.setBackgroundColor(colors.accent)
@@ -1637,7 +1667,8 @@ class Player:
             except Exception as e:
                 self.plugin.report("play halo", e)
         try:
-            self.style.lyrics_background(colors)
+            if not moving or self.mode() != MODE_PLAYER:  # the button's halo shows with the lyrics open only
+                self.style.lyrics_background(colors)
         except Exception as e:
             self.plugin.report("lyrics_background", e)
 
