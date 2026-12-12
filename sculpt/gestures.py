@@ -79,6 +79,7 @@ class TabPager:
         self.animator = None
         self.skip = None  # hashCode of a view the finger's lookup passes over: the tab bar's glass
         self._hit_scan = None
+        self._bulletin_cls = None
         self._handle_desc = tr("Перетащить")
         self._dp16 = JFloat(float(_dp(16)))
         self._dp24 = JFloat(float(_dp(24)))
@@ -260,6 +261,8 @@ class TabPager:
         layout = player.layout
         if layout is None or not self.shown(layout):
             return OWN
+        if self.on_notice(x, y):
+            return DRAG
         over_player = not (player.library_visible() or player.queue_visible())
         cover = player.coverView if over_player and player.mode() != MODE_LYRICS else None
         hit_scan = self._hit_scan
@@ -283,6 +286,23 @@ class TabPager:
         holder = getattr(getattr(player, "backdrop", None), "holder", None)
         self.skip = holder.hashCode() if holder is not None else None
         return self.scan(layout, x, y, self._group_cls, catchers, cover, self._handle_desc)
+
+    def on_notice(self, x, y):
+        """Whether the finger is on the client's notice ("added to favorites" and the like): it lies over the player
+        in the sheet, outside the layout the lookup scans, and is swiped away sideways by itself (BroNik 2026-12-13:
+        such a swipe paged the tabs instead)."""
+        try:
+            cls = self._bulletin_cls
+            if cls is None:
+                cls = self._bulletin_cls = jclass("org.telegram.ui.Components.Bulletin")
+            notice = cls.getVisibleBulletin()
+            view = notice.getLayout() if notice is not None else None
+            if view is None or not view.isAttachedToWindow() or not self.shown(view):
+                return False
+            left, top, right, bottom = self.bounds(view)
+            return left <= x < right and top <= y < bottom
+        except Exception:
+            return False
 
     def on_cover(self, view, x, y):
         """Whether the finger is on the cover's picture itself: the cover view spans the bars around it too, but
