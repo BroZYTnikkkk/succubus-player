@@ -526,13 +526,15 @@ class SwipeHook(_Hook):
     in mid-air. The cover view waits for an answer as it is (awaitingDirection): it brings the neighbor to the middle
     and keeps it there. A finger on the cover before that changes the song at once (CoverTouchHook)."""
 
-    STEP_MS = 24
+    STEP_MS = 8
     LONGEST = 0.45  # seconds: the cover never got there (the player closed, its size changed)
+    QUICKER = 2.5  # the cover's spring while it lands, against the client's: the song is heard that much sooner
 
     def __init__(self, plugin, name, method):
         super().__init__(plugin, name)
         self.method = method
         self.waiting = None  # (delegate, player, direction, song, since)
+        self.stiffness = None  # the client's own
         self.through = False
 
     def before_hooked_method(self, param):
@@ -546,10 +548,21 @@ class SwipeHook(_Hook):
             player.hold_behind()
             param.setResult(None)
             self.later()
+            self.hurry(player.coverView, self.QUICKER)
         except Exception as e:
             self.waiting = None
             player.landing = 0
             self.fail(e)
+
+    def hurry(self, cover, times):
+        """The spring that brings the covers to their places, this many times as stiff as the client made it."""
+        try:
+            spring = self.plugin.cover_fields.get(cover, "offsetSpring").getSpring()
+            if self.stiffness is None:
+                self.stiffness = float(spring.getStiffness())
+            spring.setStiffness(self.stiffness * times)  # a plain float: Chaquopy has no way from Float to float here
+        except Exception as e:
+            _log("swipe spring: %s" % type(e).__name__)
 
     @staticmethod
     def song():
@@ -582,6 +595,7 @@ class SwipeHook(_Hook):
         delegate, player, direction, song, _ = self.waiting
         self.waiting = None
         player.landing = 0
+        self.hurry(player.coverView, 1.0)
         self.through = True
         try:
             if self.song() == song:
@@ -1113,9 +1127,11 @@ class CoverSourceHook(_Hook):
         return True
 
 
-# the playing song's cover from the file's own picture, the width of the screen: one at a time, the last song's is let
-# go. Not its full size: a 4000 x 4000 cover stopped the render thread for 90 ms and more right in the swipe to it, twice
-# (a texture of 64 MB), for pixels this screen has no place for. The full-screen cover does show all of it (player_taps)
+# the playing song's cover from the file's own picture, about twice as many pixels as it takes on the screen: one at a
+# time, the last song's is let go. Not its full size: a 4000 x 4000 cover stopped the render thread for 90 ms and more
+# right in the swipe to it, twice (a texture of 64 MB). Not the screen's width either: scaled twice, it lost a third of
+# its finest detail, while from twice the pixels the screen's own scaling comes closest to the ideal one (measured on
+# two covers, 2026-12-12). The full-screen cover shows the whole file (player_taps)
 _full = {"path": None, "bitmap": None, "loading": None}
 
 
@@ -1140,7 +1156,8 @@ def load_full_cover(plugin, path):
     from .common import BIG_COVER_SIZE, FULL_COVER_MAX
     from .music import decode_picture
     screen = jclass("org.telegram.messenger.AndroidUtilities").displaySize
-    side = max(BIG_COVER_SIZE, min(int(screen.x), int(screen.y)))
+    # the cover is about nine tenths of the screen's width in every design
+    side = max(BIG_COVER_SIZE, int(min(int(screen.x), int(screen.y)) * 1.8))
 
     def work():
         try:
