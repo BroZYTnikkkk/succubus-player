@@ -6,6 +6,9 @@ leave dp=None to work directly in dp.
 """
 
 DOCK_H = 48.0  # compact bottom dock height in landscape (dp); icons only, no labels
+AS_UPRIGHT, DOCK_RIGHT, DOCK_LEFT, DOCK_BOTTOM = range(4)  # setting land_dock: where the tab bar stands
+SIDE_W = 56.0  # the tab bar at a side: as wide as the upright one is high (dp)
+SIDE_PAD_MAX = 24.0  # the most it keeps from the screen's edge for the system's gestures (dp)
 HEADER_H = 44.0  # compact top header height in landscape (dp); fits 40 dp buttons and 2-line title
 FLOAT_MAX = 480.0  # max width (dp) for mini player, selection bar, bottom sheets, cards and song info
 COVER_SIDE = 20.0  # min horizontal gutter around the cover in the left stage pane (dp)
@@ -14,7 +17,7 @@ STRIP_H = (24.0, 44.0)  # the least and the most room for the visualizer's bars 
 PILL_H = 24.0  # quality pill height (dp)
 PILL_GAP = 4.0  # gap between the quality pill and the title under it (dp)
 BARS_EDGE = 4.0  # what the visualizer's bars keep from the top of the player and from the dock (dp)
-BARS_SHARE = 0.15  # of the height between them: the most that each row of bars takes from the cover
+BARS_SHARE = 0.1  # of the height between them: the most that each row of bars takes from the cover
 PANE_MIN_INNER = 288.0  # inner width kept for 6-8 buttons in a narrow right pane (dp, e.g. 640x360)
 PANE_MIN_MARGIN = 12.0  # smallest side gutter in a narrow right pane (dp)
 
@@ -37,20 +40,46 @@ def lying(metrics):
     return int(metrics.widthPixels) > int(metrics.heightPixels)
 
 
-def dock_geometry(layout_width, content_left, content_width, usable_height, sheet_pad=0, dp=None):
-    """Where the compact landscape dock sits: tabs between safe insets, divider and frost glass edge to edge."""
+def dock_side(setting, rotation):
+    """Where the tab bar of a lying player stands: (side, upward). side: "right", "left" or "bottom"; upward: the first
+    tab is the lowest one.
+
+    setting (land_dock): AS_UPRIGHT keeps the bar on the phone's own bottom edge, which is on the right when the phone
+    was turned to the left (rotation 1, Surface.ROTATION_90) and on the left when it was turned to the right (3), each
+    tab where the thumb knows it: turned to the left, the bar's left end points down."""
+    if setting == DOCK_RIGHT:
+        return "right", False
+    if setting == DOCK_LEFT:
+        return "left", False
+    if setting == DOCK_BOTTOM:
+        return "bottom", False
+    return ("left", False) if rotation == 3 else ("right", True)
+
+
+def side_dock(side, content_left, content_width, pane_width, layout_width, nav_bottom, dp=None):
+    """A bar at the side and the content beside it, px.
+
+    strip: (left, width) of the tabs' own column, as wide as the upright bar is high. The bar reaches from its inner
+    edge to the screen's edge. Where the system keeps nothing on that side (its gestures' strip is at the bottom,
+    nav_bottom high), the tabs keep as much from the edge as they do upright."""
     d = _scale(dp)
-    panel_h = d(DOCK_H)
-    panel_top = int(usable_height) - panel_h
-    bar_left = int(sheet_pad)
-    bar_width = max(0, int(layout_width) - 2 * bar_left)
+    width = d(SIDE_W)
+    right = int(content_left) + int(content_width)
+    reserved = int(layout_width) - right if side == "right" else int(content_left)
+    pad = 0 if reserved > 0 else min(max(0, int(nav_bottom)), d(SIDE_PAD_MAX))
+    new_width = max(0, int(content_width) - width - pad)
+    share = (int(content_width) - int(pane_width)) / float(max(1, int(content_width)))
+    stage = int(round(new_width * share))
+    new_left = int(content_left) + (width + pad if side == "left" else 0)
+    strip = right - pad - width if side == "right" else int(content_left) + pad
     return {
-        "panel_top": panel_top,
-        "panel_h": panel_h,
-        "dock_left": int(content_left),
-        "dock_width": max(0, int(content_width)),
-        "bar_left": bar_left,
-        "bar_width": bar_width,
+        "strip": (strip, width),
+        "bar": (strip, int(layout_width)) if side == "right" else (0, strip + width),
+        "content_left": new_left,
+        "content_width": new_width,
+        "stage_width": stage,
+        "pane_left": new_left + stage,
+        "pane_width": new_width - stage,
     }
 
 
@@ -74,7 +103,7 @@ def sheet_width(avail_width, margin_dp=0.0, cap_dp=FLOAT_MAX, dp=None):
 
 def player_geometry(content_top, usable_height, stage_left, stage_width, pane_left, pane_width, *,
                     shows_album=True, tools_above_seek=False, inline_times=False,
-                    has_tool_labels=False, pill=False, bars=(0, 0), dp=None):
+                    has_tool_labels=False, pill=False, bars=(0, 0), dock_h=None, bars_floor=None, dp=None):
     """Two-pane landscape layout for all 8 player designs.
 
     Left pane (stage): square cover between header and dock, with room over and under it for the visualizer's bars
@@ -83,17 +112,19 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     times, transport row and action row in the design's portrait order, vertically centered. When height is tight
     (360 dp), gaps shrink first, then the album line and the tools' names hide; a pill that does not fit even then
     goes to the cover's corner ("pill": False). The controls always stay.
+    dock_h: the height of the tab bar at the bottom, px (None: the compact one; 0: the bar stands at a side).
+    bars_floor: how far down the visualizer may go, px (None: the tab bar's top).
     """
     d = _scale(dp)
     header_h = d(HEADER_H)
     header_bottom = int(content_top) + header_h
-    panel_h = d(DOCK_H)
+    panel_h = d(DOCK_H) if dock_h is None else int(dock_h)
     panel_top = int(usable_height) - panel_h
     free = max(0, panel_top - header_bottom)
 
     # Left stage: square cover and the bars' room, centered in the stage pane.
     bars_top = int(content_top) + d(BARS_EDGE)
-    bars_bottom = panel_top - d(BARS_EDGE)
+    bars_bottom = (panel_top if bars_floor is None else int(bars_floor)) - d(BARS_EDGE)
     most = int(max(0, bars_bottom - bars_top) * BARS_SHARE)
     ceiling = max(header_bottom + d(COVER_PAD), bars_top + min(most, int(bars[0])))
     floor = min(panel_top - d(COVER_PAD), bars_bottom - min(most, int(bars[1])))

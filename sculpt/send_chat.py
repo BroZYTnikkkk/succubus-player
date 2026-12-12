@@ -483,14 +483,17 @@ def about_item(item):
             "duration": int(item.get("duration_ms") or 0) // 1000, "cover_url": item.get("cover_url") or ""}
 
 
-def send_files(plugin, choice, files, about=None):
+def send_files(plugin, choice, files, about=None, messages=()):
     """Sends local audio files as music to the chats of a Choice: the document is built off the UI thread.
-    about: {path: what a service said of the song}, see _build_audio_document."""
+    about: {path: what a service said of the song}, see _build_audio_document. messages: songs from chats, sent as the
+    documents Telegram has already, downloaded here or not."""
 
     def prepare():
         try:
-            prepared = [(path, _build_audio_document(plugin, path, (about or {}).get(path)))
+            prepared = [(path, _build_audio_document(plugin, path, (about or {}).get(path)), None)
                         for path in files if os.path.isfile(path)]
+            # a document belongs to the account its message came to
+            prepared += [(None, m.getDocument(), m) for m in messages if int(m.currentAccount) == int(choice.account)]
         except Exception as e:
             run_on_ui_thread(lambda exc=e: plugin.report("send_chat", exc))
             return
@@ -514,10 +517,12 @@ def send_files(plugin, choice, files, about=None):
                         note = dict(base)
                         note["message"] = text
                         _dispatch_send(choice.account, note)
-                    for path, doc in prepared:
+                    for path, doc, message in prepared:
                         payload = dict(base)
                         payload["document"] = doc
                         payload["path"] = path
+                        if message is not None:
+                            payload["parentObject"] = message
                         if text and len(prepared) == 1:
                             payload["caption"] = text
                         _dispatch_send(choice.account, payload)
@@ -530,10 +535,20 @@ def send_files(plugin, choice, files, about=None):
     run_on_work(prepare)
 
 
-def send_files_to_chat(plugin, paths, say=None, on_sent=None):
-    """Opens the client's chat picker for one or several local audio files and sends them after the user confirms."""
+def can_forward(message):
+    """False for a song of a chat that forbids forwarding."""
+    try:
+        return not jclass("com.exteragram.messenger.player.PlayerActions").isNoForwards(int(message.currentAccount), message)
+    except Exception as e:
+        _log("send_chat noforwards: %s" % e)
+        return not message.messageOwner.noforwards
+
+
+def send_files_to_chat(plugin, paths, say=None, on_sent=None, messages=()):
+    """Opens the client's chat picker for one or several local audio files (and songs from chats) and sends them after
+    the user confirms."""
     files = [p for p in paths if p and os.path.isfile(p)]
-    if not files:
+    if not files and not messages:
         _say(say, tr("Этих песен нет на телефоне.") if len(paths) > 1 else tr("Этого файла нет на телефоне."))
         return False
 
@@ -543,7 +558,7 @@ def send_files_to_chat(plugin, paths, say=None, on_sent=None):
                 on_sent()
             except Exception as e:
                 _log("send_chat on_sent: %s" % e)
-        send_files(plugin, choice, files)
+        send_files(plugin, choice, files, messages=messages)
 
     return pick_chats(plugin, chosen, say)
 

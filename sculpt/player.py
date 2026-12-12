@@ -30,6 +30,7 @@ ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
 MAIN_POWER = 1.8
+SIDE_OVER = 4.0  # dp: how much wider than a bar at a side its tabs are, each way
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
 ICON_OPTICAL_MAIN = 17.0  # dp: the main button's icon, which sits on its pill
 ICON_SCALE = (0.85, 1.25)  # how far an icon may be scaled for it
@@ -82,6 +83,11 @@ class Player:
         self.ime_method = None
         self.cramped = False  # lying down with the keyboard open: the dock and the floating cards step out of the screen
         self.panel_h = _dp(PANEL_H)
+        self.dock_side = "bottom"  # or "left", "right": a lying player's bar (landscape.dock_side)
+        self.dock_up = False  # at a side: the first tab is the lowest one
+        self.dock_strip = (0, 0)  # at a side: (left, width) of the tabs' column, px
+        self.dock_bar = (0, 0)  # at a side: (left, right) of the whole bar, out to the screen's edge
+        self.dock_top = 0  # at a side: where the slots begin, under the status bar
         self.panel_top = 0
         self.divider = None
         self.indicator = None
@@ -571,19 +577,109 @@ class Player:
             self.plugin.report("isImeVisible", e)
             return False
 
+    def nav_bottom(self):
+        """px the system keeps at the screen's bottom for its navigation (the gestures' strip)."""
+        try:
+            insets = self.layout.getRootWindowInsets()
+            if insets is not None and jclass("android.os.Build$VERSION").SDK_INT < 30:
+                return int(insets.getStableInsetBottom())
+            if insets is not None:
+                return int(insets.getInsetsIgnoringVisibility(jclass("android.view.WindowInsets$Type").navigationBars()).bottom)
+        except Exception as e:
+            if not getattr(self, "nav_failed", False):
+                self.nav_failed = True
+                self.plugin.report("nav_bottom", e)
+        return 0
+
+    def place_dock(self, height):
+        """Which side the tab bar of a lying player stands at; at the left or the right, the player's layout gets the
+        rest of the width (its own fields, counted anew on every measure). True when the side changed."""
+        from . import landscape
+        old = (self.dock_side, self.dock_up)
+        if not self.landscape:
+            self.dock_side, self.dock_up = "bottom", False
+            return old != (self.dock_side, self.dock_up)
+        display = self.layout.getDisplay()
+        rotation = int(display.getRotation()) if display is not None else 1
+        self.dock_side, self.dock_up = landscape.dock_side(int(self.plugin.get_setting("land_dock", landscape.AS_UPRIGHT)), rotation)
+        if self.dock_side != "bottom":
+            f = self.plugin.layout_fields
+            lay = self.layout
+            left, width = f.int(lay, "contentLeft"), f.int(lay, "contentWidth")
+            box = landscape.side_dock(
+                self.dock_side, left, width, f.int(lay, "paneWidth"),
+                left + width + int(self.sheet.getRightInset()), self.nav_bottom(), dp=_dp)
+            for name, value in (("contentLeft", box["content_left"]), ("contentWidth", box["content_width"]),
+                                ("stageLeft", box["content_left"]), ("paneLeft", box["pane_left"]), ("paneWidth", box["pane_width"]),
+                                ("stageWidth", box["content_width"] if f.bool(lay, "keyboardLayout") else box["stage_width"])):
+                f.set_int(lay, name, value)
+            self.dock_strip, self.dock_bar = box["strip"], box["bar"]
+            self.dock_top = f.int(lay, "contentTop")
+        return old != (self.dock_side, self.dock_up)
+
+    def aside(self):
+        """px the side bar steps off the screen while the keyboard is up."""
+        if not self.cramped:
+            return 0
+        away = self.dock_bar[1] - self.dock_bar[0] + _dp(MAIN_LIFT + 8)
+        return away if self.dock_side == "right" else -away
+
+    def strip(self):
+        """(left, width) of the tabs' column of a bar at a side."""
+        return self.dock_strip[0] + self.aside(), self.dock_strip[1]
+
+    def dock_box(self):
+        """(left, top, right, bottom) of the tab bar out to the screen's edge."""
+        lay = self.layout
+        if self.dock_side == "bottom":
+            return 0, self.panel_top, lay.getWidth(), lay.getHeight()
+        away = self.aside()
+        return self.dock_bar[0] + away, 0, self.dock_bar[1] + away, lay.getHeight()
+
+    def slot_size(self):
+        """px along the bar for one tab."""
+        count = max(1, len(self.dock))
+        if self.dock_side == "bottom":
+            return self.content_span()[1] // count
+        return max(1, self.layout.getMeasuredHeight() - self.dock_top) // count
+
+    def slot_top(self, pos):
+        """Where the tab's slot begins down a bar at a side."""
+        return self.dock_top + (len(self.dock) - 1 - pos if self.dock_up else pos) * self.slot_size()
+
+    def light_at(self, pos):
+        """A tab's center along the light's holder: from its left, or from the end its left is turned to at a side."""
+        slot = self.slot_size()
+        if self.dock_side == "bottom":
+            return self.light_shift() + (pos + 0.5) * slot
+        # between two tabs too (pos is a fraction while a finger pages them)
+        along = (len(self.dock) - 1 - pos if self.dock_up else pos) * slot + self.dock_top + slot / 2.0
+        return self.layout.getMeasuredHeight() - along if self.dock_side == "right" else along
+
     def tab_frame(self):
         """(left, width, left inset, right inset) of the tabs' screens. Lying down they cover the strip by the camera's
-        cutout too, with their content kept clear of it: their shade would otherwise end in a hard edge beside it."""
+        cutout too, with their content kept clear of it: their shade would otherwise end in a hard edge beside it. A
+        tab bar at a side covers a part of them when it is glass, else they end at it."""
         left, width = self.content_span()
         if not self.landscape:
             return left, width, 0, 0
         full = self.layout.getMeasuredWidth()
-        return 0, full, left, max(0, full - left - width)
+        if self.dock_side == "bottom" or self.under_bar():
+            return 0, full, left, max(0, full - left - width)
+        if self.dock_side == "right":
+            return 0, self.dock_bar[0], left, max(0, self.dock_bar[0] - left - width)
+        start = self.dock_bar[1]
+        return start, full - start, left - start, max(0, full - left - width)
 
-    def fit_tab(self, root, inset_left, top, inset_right):
+    def under_bar(self):
+        """The tab bar is glass: the tabs' screens run on under it."""
+        return getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
+
+    def fit_tab(self, root, inset_left, top, inset_right, bottom=0):
         """Keep a tab screen's paddings on the insets: the cutout goes from the top to a side as the phone turns."""
-        if (root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight()) != (inset_left, top, inset_right):
-            root.setPadding(inset_left, top, inset_right, root.getPaddingBottom())
+        wanted = (inset_left, top, inset_right, bottom)
+        if (root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), root.getPaddingBottom()) != wanted:
+            root.setPadding(*wanted)
 
     def dock_labels_shown(self):
         """Labels under tab icons: hidden in the compact 48 dp landscape dock."""
@@ -592,13 +688,14 @@ class Player:
     def move_indicator(self, fraction):
         """The line under the open tab slides along with the finger; 1.0 is one tab to the right."""
         if self.indicator is not None:
-            _, width = self.content_span()
-            slot = width / float(max(1, len(self.dock)))
-            self.indicator.setTranslationX(float(fraction * slot))
+            moved = float(fraction * self.slot_size())
+            side = self.dock_side != "bottom"
+            self.indicator.setTranslationX(0.0 if side else moved)
+            self.indicator.setTranslationY((-moved if self.dock_up else moved) if side else 0.0)
             if self.style.tab_marker == "floor":
                 pos = self.dock_pos(self.active_tab)
                 if pos >= 0:
-                    self.floor_light("go", JFloat(float(self.light_shift() + (pos + 0.5 + fraction) * slot)), JBoolean(False))
+                    self.floor_light("go", JFloat(float(self.light_at(pos + fraction))), JBoolean(False))
 
     def light_shift(self):
         """From the light's own left edge to the first tab: lying down it runs on under the cutout, like the dock."""
@@ -877,8 +974,12 @@ class Player:
                 # (the pill settles then, and a name going the other way looked like a jump)
                 up = ACTIVE_LIFT if active and not main else 0.0
                 rise = float(-_dp(lift if view is tab or not main else up)) if floor else 0.0
-                if view is not None and (view.getTranslationY() != rise or (view is tab and tab.getScaleX() != grow)):
-                    motion = view.animate().translationY(rise).setDuration(240).setInterpolator(
+                # a bar at a side: out of it, toward the player, as they step up out of the upright one
+                across = 0.0 if self.dock_side == "bottom" else rise if self.dock_side == "right" else -rise
+                rise = rise if self.dock_side == "bottom" else 0.0
+                if view is not None and (view.getTranslationY() != rise or view.getTranslationX() != across
+                                         or (view is tab and tab.getScaleX() != grow)):
+                    motion = view.animate().translationY(rise).translationX(across).setDuration(240).setInterpolator(
                         jclass("android.view.animation.OvershootInterpolator")(1.6))
                     if view is tab:
                         motion.scaleX(grow).scaleY(grow)
@@ -903,8 +1004,7 @@ class Player:
             holder.setVisibility(0 if floor else 8)
             if floor:
                 self.floor_light("attach", holder)
-                _, width = self.content_span()
-                slot = width / float(max(1, len(self.dock)))
+                slot = self.slot_size()
                 self.light_color = int(colors.accent)
                 self.light_slot = slot
                 self.floor_light("style", JInteger(self.light_color), JFloat(float(slot)))
@@ -921,13 +1021,13 @@ class Player:
             self.tabs[self.main_tab].setColorFilter(PorterDuffColorFilter(on_accent, mode))
 
     def place_indicator(self):
-        content_left, content_width = self.content_span()
-        slot = content_width // max(1, len(self.dock))
+        slot = self.slot_size()
+        side = self.dock_side != "bottom"
         pos = self.dock_pos(self.active_tab)
         if pos < 0:
             self.indicator.layout(0, 0, 0, 0)  # a tab opened another way (the queue button) has no place to mark
             return
-        left = content_left + pos * slot
+        left = self.content_span()[0] + pos * slot
         if self.style.tab_marker == "floor":
             self.indicator.layout(0, 0, 0, 0)
             # the tab's width is known only after a layout: the light gets it again here
@@ -938,7 +1038,12 @@ class Player:
             label = self.labels[self.active_tab] if self.active_tab < len(self.labels) else None
             main = self.active_tab == self.main_tab
             self.floor_light("power", JFloat(MAIN_POWER if main else 1.0))
-            if main:  # the main tab's light shines around its pill
+            if side:  # from the icon's middle, counted from the bar's inner edge (the holder's top, turned)
+                middle = self.dock_strip[1] / 2.0
+                gap = self.dock_strip[0] - self.dock_bar[0] if self.dock_side == "right" else (
+                    self.dock_bar[1] - self.dock_strip[0] - self.dock_strip[1])
+                self.floor_light("source", JFloat(float(gap + middle - (_dp(MAIN_LIFT - MAIN_SETTLE) if main else 0))))
+            elif main:  # the main tab's light shines around its pill
                 tab = self.tabs[self.main_tab]
                 lift = _dp(MAIN_LIFT - MAIN_SETTLE)
                 self.floor_light("source", JFloat(float(tab.getTop() + tab.getHeight() / 2.0 - lift - self.panel_top)))
@@ -947,7 +1052,18 @@ class Player:
             elif self.active_tab < len(self.tabs):  # compact landscape dock (icons only): light from the icon
                 tab = self.tabs[self.active_tab]
                 self.floor_light("source", JFloat(float(tab.getTop() + tab.getHeight() / 2.0 - self.panel_top)))
-            self.floor_light("go", JFloat(float(self.light_shift() + pos * slot + slot / 2.0)), JBoolean(False))
+            self.floor_light("go", JFloat(float(self.light_at(pos))), JBoolean(False))
+            return
+        if side:
+            # along the bar's inner edge; inside a floating capsule a short line near its outer one
+            thin = self.indicator.getMeasuredWidth()
+            floating = getattr(self, "backdrop", None) is not None and self.backdrop.floating()
+            start, width = self.strip()
+            far = _dp(6) + _dp(7) if floating else width
+            x = start + width - far if self.dock_side == "right" else start + far - thin
+            length = slot // 3 if floating else slot
+            y = self.slot_top(pos) + (slot - length) // 2
+            self.indicator.layout(x, y, x + thin, y + length)
             return
         backdrop = getattr(self, "backdrop", None)
         if backdrop is not None and backdrop.floating():
@@ -1572,6 +1688,7 @@ class Player:
         """All the numbers PlayerLayout.onLayout and applyTransitions read: the tab bar here, the rest by the style."""
         changed = self.sync_landscape()
         self.cramped = False
+        turned = self.place_dock(height)
         if self.landscape:
             self.style.landscape_geometry(height)
             self.cramped = self.keyboard_open()
@@ -1584,6 +1701,18 @@ class Player:
             self.style.geometry(height)
         if changed:
             self.on_orientation_changed()
+        elif turned:  # the phone turned over to its other side, or the setting did
+            self.light_slot = None
+            run_on_ui_thread(self._notify_width_changed)
+        if changed or turned:
+            run_on_ui_thread(self.settle_dock)
+
+    def settle_dock(self):
+        """The bar went to another side: the raised tabs step out of it the right way."""
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        if colors is not None and self.tabs:
+            self.paint_tabs(colors)
+            self.place_indicator()
 
     def measure(self):
         lay = self.layout
@@ -1599,42 +1728,53 @@ class Player:
         if floor is not None and floor - self.lyricsView.getTop() > self.lyricsView.getMeasuredHeight():
             # the lyrics (and their soft bottom edge) reach down to the visualizer's base over the title
             measure(self.lyricsView, self.lyricsView.getMeasuredWidth(), floor - self.lyricsView.getTop())
-        slot = content_width // max(1, len(self.dock))
+        slot = self.slot_size()
+        side = self.dock_side != "bottom"
         show_labels = self.dock_labels_shown()
         for index, tab in enumerate(self.tabs):
-            measure(tab, slot if index in self.dock else 0, self.panel_h)
+            if side:  # a little wider than the bar: the main tab's pill is not cut
+                measure(tab, self.dock_strip[1] + 2 * _dp(SIDE_OVER) if index in self.dock else 0, slot)
+            else:
+                measure(tab, slot if index in self.dock else 0, self.panel_h)
         for index, label in enumerate(self.labels):
             measure(label, slot - _dp(2) if (index in self.dock and show_labels) else 0, _dp(14))
-        bar_width = lay.getMeasuredWidth() if self.landscape else content_width
-        measure(self.divider, bar_width, max(1, _dp(1) // 2))
-        if getattr(self, "light_holder", None) is not None:
+        thin = max(1, _dp(1) // 2)
+        if side:
+            measure(self.divider, thin, lay.getMeasuredHeight())
+        else:
+            measure(self.divider, lay.getMeasuredWidth() if self.landscape else content_width, thin)
+        if getattr(self, "light_holder", None) is not None and side:
+            measure(self.light_holder, lay.getMeasuredHeight(), self.dock_bar[1] - self.dock_bar[0])  # turned in place()
+        elif getattr(self, "light_holder", None) is not None:
             # down to the screen's bottom: the light rises from under the navigation bar, as the glass reaches there
             measure(self.light_holder, self.tab_frame()[1], max(self.panel_h, lay.getMeasuredHeight() - self.panel_top))
-        measure(self.indicator, slot, _dp(2))
+        measure(self.indicator, _dp(2) if side else slot, slot if side else _dp(2))
         if getattr(self, "swipes", None) is not None:
             self.swipes.measure(measure)
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
-        under = getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
+        under = self.under_bar()
         if self.mini is not None:
             self.mini.measure(measure, content_width)
         self.selection.measure(measure, content_width)
         content_top = self.plugin.layout_fields.int(lay, "contentTop")
         _, tab_width, inset_left, inset_right = self.tab_frame()
+        # beside a bar at a side the screens run down to the screen's edge, what is in them stops at the gestures' strip
+        strip = max(0, lay.getMeasuredHeight() - self.panel_top) if side and not self.cramped else 0
         for _, stack in self.stacks():
             if stack is not None:
                 root = stack.root
-                self.fit_tab(root, inset_left, content_top, inset_right)
+                self.fit_tab(root, inset_left, content_top, inset_right, 0 if under else strip)
                 # over glass the tab's screen runs on under the tab bar, so its list scrolls behind the glass
                 # (down to the very bottom: the navigation bar's strip shows the screen too, not the bare player);
                 # otherwise it stops at the tab bar. The mini player floats over either: it can be dragged away.
                 measure(root, tab_width, max(self.panel_top + self.panel_h, lay.getMeasuredHeight()) if under and not self.cramped
-                        else min(self.panel_top, lay.getMeasuredHeight()))
+                        else min(self.panel_top + strip, lay.getMeasuredHeight()))
         if self.queue_screen is not None:
             self.queue_screen.make_room(self.cramped)
             root = self.queue_screen.root
-            self.fit_tab(root, inset_left, content_top, inset_right)
-            measure(root, tab_width, min(self.panel_top, lay.getMeasuredHeight()))
+            self.fit_tab(root, inset_left, content_top, inset_right, strip)
+            measure(root, tab_width, min(self.panel_top + strip, lay.getMeasuredHeight()))
 
     def open_song_menu(self):
         """True when the song's menu opened in place of the player's own."""
@@ -1769,10 +1909,22 @@ class Player:
 
         self.style.place_page(put)
         content_left, content_width = self.content_span()
-        slot = content_width // max(1, len(self.dock))
-        put(self.divider, 0 if self.landscape else content_left, self.panel_top)
-        if getattr(self, "light_holder", None) is not None:
-            put(self.light_holder, self.tab_frame()[0], self.panel_top)
+        slot = self.slot_size()
+        side = self.dock_side != "bottom"
+        bar = self.dock_box()
+        strip_left, strip_width = self.strip()
+        holder = getattr(self, "light_holder", None)
+        if side:
+            put(self.divider, bar[0] if self.dock_side == "right" else bar[2] - self.divider.getMeasuredWidth(), 0)
+            if holder is not None:
+                # the light rises from the holder's bottom: turned, from the screen's edge
+                put(holder, (bar[0] + bar[2] - holder.getMeasuredWidth()) // 2, (bar[1] + bar[3] - holder.getMeasuredHeight()) // 2)
+        else:
+            put(self.divider, 0 if self.landscape else content_left, self.panel_top)
+            if holder is not None:
+                put(holder, self.tab_frame()[0], self.panel_top)
+        if holder is not None:
+            holder.setRotation(0.0 if not side else -90.0 if self.dock_side == "right" else 90.0)
         # on glass the tab bar has an edge of its own
         self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
         self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
@@ -1781,10 +1933,15 @@ class Player:
         lift = _dp(8) if show_labels else 0  # the icons make room for their names under them
         for index, tab in enumerate(self.tabs):
             pos = self.dock_pos(index)
+            # a view of no size still draws its icon, unclipped: a corner of it stood at the screen's top left
+            tab.setVisibility(0 if pos >= 0 else 4)
             if pos < 0:
                 tab.layout(0, 0, 0, 0)  # off the panel (Settings → the bottom panel)
                 continue
-            put(tab, content_left + pos * slot, self.panel_top - lift)
+            if side:
+                put(tab, strip_left - _dp(SIDE_OVER), self.slot_top(pos))
+            else:
+                put(tab, content_left + pos * slot, self.panel_top - lift)
         for index, label in enumerate(self.labels):
             label.setVisibility(0 if show_labels else 8)
             pos = self.dock_pos(index)
@@ -1801,8 +1958,11 @@ class Player:
                 badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
                 width = max(_dp(16), badge.getMeasuredWidth())
                 badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
-                center = content_left + badge_pos * slot + slot // 2
-                put(badge, center + _dp(4), self.panel_top + self.panel_h // 2 - _dp(18) - lift)
+                if side:
+                    put(badge, strip_left + strip_width // 2 + _dp(4), self.slot_top(badge_pos) + slot // 2 - _dp(18))
+                else:
+                    center = content_left + badge_pos * slot + slot // 2
+                    put(badge, center + _dp(4), self.panel_top + self.panel_h // 2 - _dp(18) - lift)
         self.place_indicator()
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))

@@ -7,6 +7,7 @@ saved with the plugin's files. A queue from a chat is known by the chat; its son
 references and asked of Telegram again after a restart.
 """
 
+import os
 import random
 
 from java import jclass
@@ -62,13 +63,42 @@ class QueueStore:
                 # made only when the chat's queue changed in size: every song is several calls into Java
                 if entry["kind"] == "telegram" and java is not None and len(entry.get("songs") or []) != java.size():
                     try:
-                        entry["songs"] = [chat_songs.ref_of(java.get(i)) for i in range(java.size())]
+                        entry["songs"] = [self.ref_of(java.get(i)) for i in range(java.size())]
                     except Exception as e:
                         _log("queue refs: %s" % type(e).__name__)  # the other queues are still saved
             data = {"active": self.active, "entries": [{k: v for k, v in e.items() if k not in ("java", "loading", "tried")} for e in self.entries]}
             self.plugin.music._save("queues.json", data)
 
         run_on_work(work)
+
+    @staticmethod
+    def ref_of(message):
+        """A chat's song as kept; a phone's song among them (a mixed queue) with its file."""
+        ref = chat_songs.ref_of(message)
+        path = local_path(message)
+        if path is not None:
+            ref["path"] = path
+        return ref
+
+    def find_files(self, refs):
+        """Before 0.92 a phone's song in a chat's queue was kept without its file: found by its name in the library."""
+        lost = [ref for ref in refs if int(ref.get("id") or 0) < 0 and not ref.get("path")]
+        if lost:
+            named = {(t["title"], t["artist"]): path for path, t in list(self.plugin.music.by_path.items())}
+            for ref in lost:
+                path = named.get((ref.get("title"), ref.get("artist")))
+                if path is not None:
+                    ref["path"] = path
+
+    def file_message(self, entry, ref):
+        """A phone's song of a mixed queue, made again after a restart under a new id."""
+        if not os.path.isfile(ref["path"]):
+            return None
+        message = self.plugin.music.message_for(ref)
+        if entry.get("current") == ref["id"]:
+            entry["current"] = message.getId()
+        ref["id"] = message.getId()
+        return message
 
     def ensure_java(self, entry, done):
         """A chat's queue saved before a restart: its messages are asked of Telegram once; done() when they answered."""
@@ -78,8 +108,13 @@ class QueueStore:
 
         def loaded(found):
             entry["loading"] = False
+            self.find_files(entry["songs"])
             entry["tried"] = True  # all of them deleted: not asked again and again
-            kept = [found[chat_songs.key_of(ref)] for ref in entry["songs"] if chat_songs.key_of(ref) in found]
+            kept = []
+            for ref in entry["songs"]:
+                message = found.get(chat_songs.key_of(ref)) if not ref.get("path") else self.file_message(entry, ref)
+                if message is not None:
+                    kept.append(message)
             if kept:
                 java = jclass("java.util.ArrayList")()
                 for message in kept:
@@ -150,7 +185,10 @@ class QueueStore:
             entry["current"] = path
             self.keep_order(entry, controller)
         else:
-            if path is not None or message.getDialogId() != entry["dialog"]:
+            if entry.get("mixed"):
+                if controller.getPlaylist().indexOf(message) < 0:
+                    return
+            elif path is not None or message.getDialogId() != entry["dialog"]:
                 return
             entry["current"] = message.getId()
             # the chat's queue may have grown since it started: Telegram loads more of its music as it plays
@@ -216,6 +254,58 @@ class QueueStore:
         if played is not None:
             entry["played"] = list(played)
         self.put(entry)
+
+    def play_tracks(self, tracks, title):
+        """Songs from the phone and from chats (chat_songs.track_of, their messages at hand) as one queue, in their
+        order. It has a place of its own: the chats' queues stay as they are."""
+        music = self.plugin.music
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        playing = controller.getPlayingMessageObject()
+        files = [t for t in tracks if "chat" not in t]
+        built = music._messages(files)[0] if files else None
+        songs, at = [], 0
+        for track in tracks:
+            if "chat" not in track:
+                songs.append(built.get(at))
+                at += 1
+                continue
+            message = track["message"]
+            if playing is not None and playing == message:
+                # MediaController keeps its old list when it is given the very message it plays
+                message = jclass("org.telegram.messenger.MessageObject")(message.currentAccount, message.messageOwner, False, True)
+            songs.append(message)
+        self.snapshot()
+        java = jclass("java.util.ArrayList")()
+        for message in songs if jclass("org.telegram.messenger.SharedConfig").playOrderReversed else reversed(songs):
+            java.add(message)  # the player walks its list towards the start
+        music.queue_settling = False
+        music.queue_generation += 1  # the parts of a library queue still being built are dropped
+        music.covers.warm([t["path"] for t in files[:8]], first=True)
+        # before the music: the player's header names the queue as the song starts
+        self.put({"key": "mix:" + source(title), "kind": "telegram", "mixed": True, "title": source(title), "dialog": 0,
+                  "current": songs[0].getId(), "progress": 0.0, "java": java})
+        self.starting = True
+        try:
+            controller.setPlaylist(java, songs[0], 0, False, None)
+        finally:
+            self.starting = False
+        self.plugin.media_fields.field("forceLoopCurrentPlaylist").setBoolean(controller, False)
+        self.arrange(controller, java, songs[0])
+        self.changed()
+
+    def arrange(self, controller, java, message):
+        """setPlaylist sorts by message id; a mixed queue goes back into its own order."""
+        playlist = controller.getPlaylist()
+        playlist.clear()
+        playlist.addAll(java)
+        active = playlist
+        if self.shuffle_on():
+            mixed = self.plugin.media_fields.get(controller, "shuffledPlaylist")
+            if mixed is not None and not mixed.isEmpty():
+                active = mixed
+        index = active.indexOf(message)
+        if index >= 0:
+            self.plugin.media_fields.set_int(controller, "currentPlaylistNum", index)
 
     def before_playlist(self):
         """Before MediaController.setPlaylist from anywhere: the queue it replaces keeps its place."""
@@ -303,7 +393,14 @@ class QueueStore:
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         self.starting = True
         try:
-            controller.setPlaylist(java, message, entry["dialog"])
+            if entry.get("mixed"):
+                java = jclass("java.util.ArrayList")(java)
+                self.active = key
+                controller.setPlaylist(java, message, 0, False, None)
+                self.plugin.media_fields.field("forceLoopCurrentPlaylist").setBoolean(controller, False)
+                self.arrange(controller, java, message)
+            else:
+                controller.setPlaylist(java, message, entry["dialog"])
         finally:
             self.starting = False
         self.active = key

@@ -166,6 +166,14 @@ python build.py                        # всегда перед установ�
   `owner.screen_width()`, не у `paneWidth` (лёжа это правая половина) и не у `displayMetrics`. Лежит ли телефон —
   `landscape.lying(metrics)` или `player.landscape`, не ширина в dp: у BroNik мелкий масштаб, 540 dp и стоя.
   В `measure()` размеры листа — `getMeasuredHeight()`: `getHeight()` там ещё от прошлого поворота.
+- Панель вкладок лёжа стоит сбоку (`player.dock_side`: right, left, bottom; настройка `land_dock`, по умолчанию — у
+  того же края телефона, что и стоя). Место панели брать у `player.dock_box()` и `strip()`, вкладки — у `slot_top(pos)`,
+  не у `panel_top`: сбоку это низ экрана.
+- Песня из чата в выборе и очередях — трек с `path` вида `tg:<чат>:<id>` и ключом `chat` (`chat_songs.track_of`), файла
+  у неё может не быть. Очередь из песен телефона и чатов вместе — `QueueStore.play_tracks`, запись с `mixed: True`:
+  `setPlaylist` сортирует по id, порядок возвращает `arrange`.
+- View нулевого размера всё равно рисует свой значок (родитель не обрезает): убранное — `setVisibility(4)`.
+- `GradientDrawable.setColor` после `setColors` оставляет в краске старый градиент: менять цвет тоже через `setColors`.
 - Объекты из своего или модульного DEX Python не держит («cannot create proxy»), даже вернуть из метода нельзя:
   только статические вызовы (`sculpt_method("sculpt.X", "name")`), результат — строкой. Прокси — только для
   интерфейсов; интерфейс с default-методами Python не реализует (поэтому `sculpt.Md3` на Java).

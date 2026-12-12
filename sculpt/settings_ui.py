@@ -568,12 +568,12 @@ class LookScreen(ExtScreen):
         row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
         self.linked(row, key)
 
-    def choice(self, key, title, labels, default, values=None, current=None):
+    def choice(self, key, title, labels, default, values=None, current=None, icons=None):
         """A setting picked from a menu. values: what each label saves, when it is not the label's place in the list."""
         values = list(values) if values is not None else list(range(len(labels)))
         value = int(self.plugin.get_setting(key, default)) if current is None else int(current)
         index = values.index(value) if value in values else values.index(default) if default in values else 0
-        row, _, _ = self.item_row(self.body, title, labels[index], None)
+        row, _, _ = self.item_row(self.body, title, labels[index], None, icons=icons)
         row.setBackground(self.owner.selector(0))
         self.click(row, self.menu, row, key, labels, index, values)
         self.linked(row, key)
@@ -1001,6 +1001,10 @@ class DockScreen(LookScreen):
         style = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
         self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
                       action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",))
+        # values: landscape.AS_UPRIGHT, DOCK_RIGHT, DOCK_LEFT, DOCK_BOTTOM
+        self.choice("land_dock", tr("Панель, когда телефон лежит"),
+                    (tr("Там же, где стоя"), tr("Справа"), tr("Слева"), tr("Внизу")), 0,
+                    icons=("menu_sidebar_bottom", "msg_photo_rotate"))
         self.section(self.body, tr("В панели"))
         for index in order:
             title, icons = PANEL_TABS[index]
@@ -1036,6 +1040,12 @@ class DockScreen(LookScreen):
 
     def action_row(self, title, action):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"))
+
+    def save(self, key, value):
+        LookScreen.save(self, key, value)
+        player = getattr(self.owner, "player", None)
+        if player is not None:
+            player.layout.requestLayout()  # the bar goes to its side at once
 
     def store(self, order):
         from .common import DOCK_DOWNLOADS

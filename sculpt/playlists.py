@@ -98,6 +98,15 @@ class PlaylistStore:
         self.changed()
         return True
 
+    def add_refs(self, refs):
+        """Several songs from chats at once, as kept (chat_songs.ref_of); how many were new."""
+        known = {chat_songs.key_of(song) for song in self.telegram}
+        fresh = [dict(ref) for ref in refs if chat_songs.key_of(ref) not in known]
+        if fresh:
+            self.telegram[0:0] = fresh
+            self.changed()
+        return len(fresh)
+
     def remove_telegram(self, key):
         self.telegram = [song for song in self.telegram if chat_songs.key_of(song) != key]
         self.changed()

@@ -43,6 +43,21 @@ def key_of(ref):
     return ref["dialog"], ref["id"]
 
 
+def track_of(ref, message=None):
+    """The song as the lists of songs to choose from keep it (selection.py): a key in place of a file's path."""
+    return {"path": "tg:%d:%d" % key_of(ref), "title": ref["title"], "artist": ref["artist"], "album": "",
+            "duration": ref["duration"], "chat": ref, "message": message}
+
+
+def file_of(message):
+    """The song's file when Telegram has it on the phone already, else None."""
+    try:
+        path = jclass("org.telegram.messenger.FileLoader").getInstance(message.currentAccount).getPathToMessage(message.messageOwner)
+        return str(path.getAbsolutePath()) if path is not None and path.exists() else None
+    except Exception:
+        return None
+
+
 def _request(batch):
     if batch[0]["channel"]:
         request = jclass(TLRPC + "TL_channels_getMessages")()

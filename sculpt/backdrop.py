@@ -187,7 +187,8 @@ class Backdrop:
             paint.setColor(jint(background))  # a bare int goes to setColor(long), which is another thing
         paint.setAlpha(int(255 * PANEL_SHADE * min(1.0, amount) * (1.0 - mode)))
         lay = self.player.layout
-        canvas.drawRect(0.0, float(self.player.panel_top), float(lay.getWidth()), float(lay.getHeight()), paint)
+        left, top, right, bottom = self.player.dock_box()
+        canvas.drawRect(float(left), float(top), float(right), float(bottom), paint)
 
     # -- the live glass
 
@@ -236,8 +237,15 @@ class Backdrop:
     def glass_box(self, width):
         """The glass under the tabs: frosted glass edge to edge and down over the navigation bar, a capsule over the
         bar's bottom for the rest (the navigation bar under it then shows what scrolls under it)."""
-        f = self.plugin.layout_fields
         lay = self.player.layout
+        if self.player.dock_side != "bottom":
+            if self.kind() == BACKDROP_FROST:
+                return self.player.dock_box() + (0.0,)
+            start, width = self.player.strip()
+            inset = _dp(8)
+            outer = (start + _dp(2), start + width - _dp(6)) if self.player.dock_side == "right" else (start + _dp(6), start + width - _dp(2))
+            box = (outer[0], self.player.dock_top + inset, outer[1], lay.getHeight() - inset)
+            return box + (float(min((box[2] - box[0]) / 2.0, _dp(28))),)
         left, content_width = self.player.content_span()
         right = left + content_width
         top = self.player.panel_top
@@ -259,7 +267,9 @@ class Backdrop:
         View = jclass("android.view.View")
         sculpt_method("sculpt.Glass", "front").invoke(None, TAB_GLASS, jarray(View)([v for v in panel if v is not None]))
         underlay = sculpt_method("sculpt.Glass", "underlay")
-        room = max(self.player.panel_h, self.player.layout.getHeight() - self.player.panel_top)  # the bar and the navigation bar
+        # the bar and the navigation bar; with the bar at a side still the upright one's: a list gets its room once
+        room = (max(self.player.panel_h, self.player.layout.getHeight() - self.player.panel_top) if self.player.dock_side == "bottom"
+                else _dp(PANEL_H) + self.player.nav_bottom())
         for root in roots:
             underlay.invoke(None, root, JInteger(room))
         return True
@@ -290,10 +300,12 @@ class Backdrop:
         if self.bitmap is None:
             return  # the picture-only plate is made of the cover
         try:
-            top = self.player.panel_top
+            left, top, right, bottom = self.player.dock_box()
+            if self.player.dock_side == "bottom":
+                left, right, bottom = 0, width, top + self.player.panel_h
             sculpt_method("sculpt.Backdrop", "plate").invoke(
-                None, canvas, self.bitmap, JInteger(width), JInteger(height), JFloat(0.0), JFloat(float(top)),
-                JFloat(float(width)), JFloat(float(top + self.player.panel_h)), JInteger(self.kind()),
+                None, canvas, self.bitmap, JInteger(width), JInteger(height), JFloat(float(left)), JFloat(float(top)),
+                JFloat(float(right)), JFloat(float(bottom)), JInteger(self.kind()),
                 JInteger(int(colors.background)), JInteger(int(colors.text)), JBoolean(self.is_dark(colors)),
                 JFloat(float(_dp(100)) / 100.0), JFloat(float(shown)))
         except Exception as e:

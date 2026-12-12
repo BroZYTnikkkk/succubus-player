@@ -746,6 +746,13 @@ public class QueueList extends RecyclerView {
             });
         }
 
+        /** The row's plate. Always as a gradient: GradientDrawable.setColor leaves the shader of an older gradient in
+         * its paint, so a row that had played showed its choice as a trace of that gradient. */
+        private void plate(int start, int end) {
+            frame.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
+            frame.setColors(new int[] {start, end});
+        }
+
         /** The row in the design's look: cover size and corners, the playing row's plate and words. */
         private void styleRow(boolean playing) {
             LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
@@ -768,12 +775,7 @@ public class QueueList extends RecyclerView {
             album.setTextColor(playing ? currentSecond : secondaryColor);
             time.setTextColor(playing ? currentSecond : secondaryColor);
             frame.setCornerRadius(plateRadius);
-            if (playing && plateEnd != plateColor) {
-                frame.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-                frame.setColors(new int[] {plateColor, plateEnd});
-            } else {
-                frame.setColor(playing ? plateColor : 0);
-            }
+            plate(playing ? plateColor : 0, playing ? plateEnd : 0);
         }
 
         private TextView line(Context context, int size) {
@@ -817,11 +819,13 @@ public class QueueList extends RecyclerView {
                 album.setTextColor(playing ? accentColor : secondaryColor);
                 time.setTextColor(playing ? accentColor : secondaryColor);
                 // a faint plate of the accent behind the row instead of a frame around it
-                frame.setColor(playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0);
+                int color = playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0;
+                plate(color, color);
             }
             frame.setStroke(0, 0);
             if (position < chosen.length && chosen[position]) {
-                frame.setColor((accentColor & 0x00ffffff) | 0x28000000);
+                int color = (accentColor & 0x00ffffff) | 0x28000000;
+                plate(color, color);
             }
             coverBack.setColor(coverColor);
             PorterDuffColorFilter tint = new PorterDuffColorFilter(playing ? accentColor : iconColor, PorterDuff.Mode.SRC_IN);

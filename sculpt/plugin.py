@@ -1013,18 +1013,21 @@ class SculptPlayerPlugin(BasePlugin):
             self.report("refreshCover", e)
 
     def library_header(self, sheet):
-        """The list the queue came from and "Track N of M" counted in that list, for a song from the library."""
+        """The list the queue came from and "Track N of M" counted in that list, for a song from the library or of a
+        queue mixed of songs from the phone and from chats (QueueStore.play_tracks)."""
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         message = controller.getPlayingMessageObject()
-        if local_path(message) is None:
+        entry = self.queues.find(self.queues.active) if self.queues is not None else None
+        mixed = entry is not None and bool(entry.get("mixed"))
+        if message is None or (local_path(message) is None and not mixed):
             return
-        self.sheet_fields.get(sheet, "headerTitle").setText(self.music.queue_title or tr("Медиатека"))
+        self.sheet_fields.get(sheet, "headerTitle").setText(tr(entry["title"]) if mixed else self.music.queue_title or tr("Медиатека"))
         subtitle = self.sheet_fields.get(sheet, "headerSubtitle")
         playlist = controller.getPlaylist()
         index = playlist.indexOf(message)
         size = playlist.size()
         # the rest of a long queue is still being added: count the whole list from the start
-        total = max(size, self.music.queue_total)
+        total = size if mixed else max(size, self.music.queue_total)
         if index < 0 or total <= 1:
             subtitle.setVisibility(8)
             return

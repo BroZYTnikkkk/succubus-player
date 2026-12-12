@@ -1489,8 +1489,25 @@ class MusicData:
         if controller.getPlayingMessageObject() is None:
             controller.playMessage(message)
             return True
+        playing = controller.getPlayingMessageObject()
+        if playing.getId() == message.getId() and playing.getDialogId() == message.getDialogId():
+            return False
+        self._take_out(controller, message)
         self._insert(controller, message, next_song)
         return False
+
+    def _take_out(self, controller, message):
+        """A chat's song that is in the queue already moves: twice the same message would confuse the player."""
+        _, playlist, active = self._active_list(controller)
+        key = (message.getDialogId(), message.getId())
+        for items in (playlist, self.plugin.media_fields.get(controller, "shuffledPlaylist")):
+            for i in range(items.size() - 1 if items is not None else -1, -1, -1):
+                other = items.get(i)
+                if other.getId() == key[1] and other.getDialogId() == key[0]:
+                    items.remove(other)
+        index = active.indexOf(controller.getPlayingMessageObject()) if active is not None else -1
+        if index >= 0:
+            self.plugin.media_fields.set_int(controller, "currentPlaylistNum", index)
 
     def _insert(self, controller, message, next_song):
         """As play_next and play_last do for a library song: the normal order plays toward index 0."""

@@ -287,6 +287,9 @@ class ClassicStyle:
             has_tool_labels=self.land_tool_labels,
             pill=quality is not None and quality.where() == 1,
             bars=visualizer.wanted_rows() if visualizer is not None else (0, 0),
+            dock_h=None if p.dock_side == "bottom" else 0,
+            # beside a bar at a side the visualizer may use the strip of the system's gestures too
+            bars_floor=None if p.dock_side == "bottom" else height + p.nav_bottom(),
             dp=_dp,
         )
         p.land = g

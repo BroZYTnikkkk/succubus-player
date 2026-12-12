@@ -13,6 +13,7 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
+from . import chat_songs
 from .i18n import tr
 from .common import MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, tab_scrim
 from .music import local_path
@@ -63,10 +64,21 @@ def clock(seconds):
 class Row:
     """One song as the screen shows it, and what is needed to play it."""
 
-    __slots__ = ("title", "artist", "album", "seconds", "path", "message")
+    __slots__ = ("title", "artist", "album", "seconds", "path", "message", "ref", "chosen_as")
 
-    def __init__(self, title, artist, album, seconds, path=None, message=None):
+    def __init__(self, title, artist, album, seconds, path=None, message=None, ref=None):
         self.title, self.artist, self.album, self.seconds, self.path, self.message = title, artist, album, seconds, path, message
+        self.ref = ref  # a chat's song whose message has not come yet
+        self.chosen_as = path
+
+    def key(self):
+        """What the selection knows the song by: its file, else its chat and message."""
+        if self.chosen_as is None:
+            if self.message is not None:
+                self.chosen_as = "tg:%d:%d" % (self.message.getDialogId(), self.message.getId())
+            elif self.ref is not None:
+                self.chosen_as = "tg:%d:%d" % chat_songs.key_of(self.ref)
+        return self.chosen_as
 
 
 class QueueScreen:
@@ -454,7 +466,7 @@ class QueueScreen:
         if java is None:
             # saved before a restart: shown from what was kept, and the messages are on their way
             self.store.ensure_java(entry, lambda: self.guarded(self.refresh))
-            return [Row(s["title"], s["artist"], "", s["duration"]) for s in self.in_kept_order(entry)]
+            return [Row(s["title"], s["artist"], "", s["duration"], s.get("path"), ref=s) for s in self.in_kept_order(entry)]
         return [self.message_row(m) for m in self.in_play_order(java, not self.config().playOrderReversed)]
 
     def current_index(self):
@@ -589,9 +601,11 @@ class QueueScreen:
     # -- choosing several (selection.py; BroNik 2026-12-11: in every list)
 
     def track_of(self, row):
-        """The song as the selection keeps it: the library's, else made from the row; None without a file."""
+        """The song as the selection keeps it: the library's, else made from the row; a chat's song, downloaded or
+        not, by its message."""
         if not row.path:
-            return None
+            ref = chat_songs.ref_of(row.message) if row.message is not None else row.ref
+            return chat_songs.track_of(ref, row.message) if ref is not None else None
         found = self.music.by_path.get(row.path)
         if found is not None:
             return found
@@ -600,16 +614,15 @@ class QueueScreen:
 
     def choose(self, index):
         track = self.track_of(self.rows[index])
-        if track is None:
-            self.say(tr("Песню из чата можно выбрать, когда она скачана."))
-            return
-        self.player.selection.toggle(track)
+        if track is not None:
+            self.player.selection.toggle(track)
 
     def selection_changed(self):
         if self.list is None or not self.visible:
             return
         selection = self.player.selection
-        marks = [bool(r.path) and selection.has(r.path) for r in (self.rows[i] for i in self.order)]
+        some = selection.active()
+        marks = [some and selection.has(self.rows[i].key()) for i in self.order]
         from java import jboolean
         self.call("setChosen", jarray(jboolean)(marks))
 
@@ -618,10 +631,10 @@ class QueueScreen:
         the rows again, so the next song is looked for anew."""
         from .song_menu import SongMenu
         selection = self.player.selection
-        paths = [r.path for r in self.rows if r.path and selection.has(r.path)]
+        keys = [r.key() for r in self.rows if selection.has(r.key())]
         gone = 0
-        for path in paths:
-            row = next((r for r in self.rows if r.path == path), None)
+        for key in keys:
+            row = next((r for r in self.rows if r.key() == key), None)
             if row is None:
                 continue
             before = len(self.rows)

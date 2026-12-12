@@ -488,9 +488,12 @@ class Panel:
             holder["artist"].setTextColor(colors.textSecondary)
             holder["minus"].setTextColor(colors.textSecondary)
             holder["minus"].setBackground(self.player.library.selector(_dp(22)) if getattr(self.player, "library", None) is not None else None)
-        owner = self.selection.owner
+        owner = self.selection.owner or getattr(self.player, "library", None)
         if owner is not None:
-            owner.bind_cover(holder["image"], track["path"], 48)
+            owner.bind_cover(holder["image"], None if "chat" in track else track["path"], 48)
+            if track.get("message") is not None:
+                jclass("com.exteragram.messenger.player.PlayerCovers").setCover(
+                    holder["image"].getImageReceiver(), track["message"], 48, True)
         return convert
 
     def unchoose(self, holder):
@@ -584,6 +587,8 @@ class Options:
         self.data = self.plugin.music
         self.sheet = None
         self.tracks = selection.tracks()
+        self.files = [t for t in self.tracks if "chat" not in t]  # the phone's songs
+        self.chats = [t for t in self.tracks if "chat" in t]  # songs from chats, downloaded or not
 
     def setting(self, key, default):
         return bool(self.plugin.get_setting(key, default))
@@ -597,6 +602,9 @@ class Options:
         self.sheet = sheet
         sheet.title(tr("Выбрано: %s") % songs_label(len(tracks)))
         sheet.text(format_time(self.selection.seconds()))
+        if self.chats and self.files:
+            sheet.text(tr("Песни из чатов: %s. Любимые, теги, история, скрытие и удаление — только для песен с телефона.")
+                       % len(self.chats))
         LinearLayout = jclass("android.widget.LinearLayout")
         column = LinearLayout(self.player.context)
         column.setOrientation(1)
@@ -608,31 +616,34 @@ class Options:
         self.check(tr("Перемешать, а потом:"), SHUFFLE_THEN, False)
         self.row(("player_new_next", "msg_forward"), tr("Играть после текущей"), self.play_next)
         self.row(("player_new_queue", "msg_list"), tr("Добавить в текущую очередь"), self.play_last)
-        self.row(("msg_list", "msg_add"), tr("Добавить в другую очередь"), self.other_queue, arrow=True)
+        files = self.files
+        if files:
+            self.row(("msg_list", "msg_add"), tr("Добавить в другую очередь"), self.other_queue, arrow=True)
         self.row(("msg_addfolder",), tr("Добавить в плейлисты"), self.playlists, arrow=True)
         if self.player.queue_visible() and self.player.queue_screen is not None:
             self.row(("msg_remove", "msg_delete"), tr("Убрать из очереди"), self.out_of_queue)
         self.gap()
-        all_liked = all(self.data.is_favorite(t["path"]) for t in tracks)
-        if all_liked:
+        if not files:
+            pass  # favorites are the phone's songs
+        elif all(self.data.is_favorite(t["path"]) for t in files):
             self.row(("media_like_active",), tr("Убрать из любимых"), lambda: self.favorite(False))
         else:
             self.row(("media_like",), tr("В любимые"), lambda: self.favorite(True))
-        if len(tracks) == 1:
+        if files and len(tracks) == 1:
             self.row(("menu_tag_edit", "msg_edit"), tr("Изменить теги"), self.edit_tags)
         self.row(("msg_share",), tr("Поделиться"), self.share)
         # DESIGN: icon and row placement for "Отправить в чат…" in selection options
         self.row(("msg_forward", "msg_share"), tr("Отправить в чат…"), self.send_to_chat, arrow=True)
-        self.row(("msg_clear_recent", "msg_delete"), tr("Очистить историю воспроизведения"), self.clear_history, arrow=True)
-        # DESIGN: icon, placement and wording of the hide action in the selection Options sheet
-        all_hidden = all(self.data.is_hidden(t["path"]) for t in tracks)
-        if all_hidden:
-            self.row(("msg_archive", "msg_retry"), tr("Показать в медиатеке"), lambda: self.set_hidden(False))
-        else:
-            self.row(("msg_archive_hide", "msg_archive", "msg_block"),
-                     tr("Скрыть песни") if len(tracks) > 1 else tr("Скрыть песню"),
-                     lambda: self.set_hidden(True))
-        self.row(("msg_delete",), tr("Удалить навсегда"), self.delete, danger=True, arrow=True)
+        if files:
+            self.row(("msg_clear_recent", "msg_delete"), tr("Очистить историю воспроизведения"), self.clear_history, arrow=True)
+            # DESIGN: icon, placement and wording of the hide action in the selection Options sheet
+            if all(self.data.is_hidden(t["path"]) for t in files):
+                self.row(("msg_archive", "msg_retry"), tr("Показать в медиатеке"), lambda: self.set_hidden(False))
+            else:
+                self.row(("msg_archive_hide", "msg_archive", "msg_block"),
+                         tr("Скрыть песни") if len(files) > 1 else tr("Скрыть песню"),
+                         lambda: self.set_hidden(True))
+            self.row(("msg_delete",), tr("Удалить навсегда"), self.delete, danger=True, arrow=True)
         self.gap()
         self.check(tr("Закрыть режим выбора после выбора опции"), CLOSE_AFTER, True)
         sheet.view(column, top=16)
@@ -750,38 +761,86 @@ class Options:
 
     # -- options
 
+    def with_messages(self, action):
+        """The action once every chosen song from a chat has its message: a queue kept since before a restart has
+        only their names until Telegram answers. Songs deleted there are left out, and that is said."""
+        missing = [t for t in self.chats if t.get("message") is None]
+        if not missing:
+            action()
+            return
+        from . import chat_songs
+
+        def loaded(found):
+            for track in missing:
+                track["message"] = found.get(chat_songs.key_of(track["chat"]))
+            gone = sum(t["message"] is None for t in missing)
+            self.chats = [t for t in self.chats if t["message"] is not None]
+            self.tracks = [t for t in self.tracks if "chat" not in t or t["message"] is not None]
+            if not self.tracks:
+                self.say(tr("Эти песни больше недоступны в Telegram."))
+                return
+            self.guarded(action)
+            if gone:
+                self.say(tr("Недоступно в Telegram: %s.") % songs_label(gone))
+
+        chat_songs.load([t["chat"] for t in missing], loaded)
+
+    def start(self, tracks):
+        if any("chat" in t for t in tracks):
+            self.plugin.queues.play_tracks(tracks, tr("Выбранные песни"))
+        else:
+            self.data.play(tracks, 0, tr("Выбранные песни"))
+
     def play(self):
-        self.player.show_tab(PANEL_ACTIVE)
-        self.data.play(list(self.tracks), 0, tr("Выбранные песни"))
+        def go():
+            self.player.show_tab(PANEL_ACTIVE)
+            self.start(list(self.tracks))
+
+        self.with_messages(go)
 
     def shuffle_play(self):
-        tracks = list(self.tracks)
-        random.shuffle(tracks)
-        self.player.show_tab(PANEL_ACTIVE)
-        self.data.play(tracks, 0, tr("Выбранные песни"))
+        def go():
+            tracks = list(self.tracks)
+            random.shuffle(tracks)
+            self.player.show_tab(PANEL_ACTIVE)
+            self.start(tracks)
+
+        self.with_messages(go)
 
     def nothing_plays(self):
         controller = jclass("org.telegram.messenger.MediaController").getInstance()
         return controller.getPlayingMessageObject() is None
 
     def play_next(self):
+        self.with_messages(self.put_next)
+
+    def play_last(self):
+        self.with_messages(self.put_last)
+
+    def put_next(self):
         tracks = self.ordered()
         if self.nothing_plays():
-            self.data.play(tracks, 0, tr("Выбранные песни"))
+            self.start(tracks)
         else:
             for track in reversed(tracks):  # each goes right after the current one: the last first
-                self.data.play_next(track)
+                if "chat" in track:
+                    self.data.insert_message(track["message"], True)
+                else:
+                    self.data.play_next(track)
         self.refresh_queue()
         self.say(tr("%s заиграют после текущей.") % songs_label(len(tracks)) if len(tracks) > 1
                  else tr("Песня заиграет следующей"), "saved_messages")
 
-    def play_last(self):
+    def put_last(self):
         tracks = self.ordered()
         if self.nothing_plays():
-            self.data.play(tracks, 0, tr("Выбранные песни"))
+            self.start(tracks)
         else:
             for track in tracks:
-                self.data.play_last(track)
+                if "chat" in track:
+                    self.data.insert_message(track["message"], False)
+                else:
+                    self.data.play_last(track)
         self.refresh_queue()
         self.say(tr("Добавлено в конец очереди: %s.") % songs_label(len(tracks)), "saved_messages")
 
@@ -807,7 +866,7 @@ class Options:
         def chosen(index):
             entry = others[index]
             known = set(entry.get("paths") or [])
-            paths = [t["path"] for t in self.ordered() if t["path"] not in known]
+            paths = [t["path"] for t in self.ordered() if "chat" not in t and t["path"] not in known]
             entry["paths"] = list(entry.get("paths") or []) + paths
             store.save()
             self.say(tr("Добавлено в очередь «%s».") % tr(entry["title"]), "saved_messages")
@@ -819,12 +878,22 @@ class Options:
         from .sheets import Sheet, drawable, pressable, with_alpha
         from .playlists_ui import ask_name
         store = self.plugin.playlists
-        paths = [t["path"] for t in self.ordered()]
+        ordered = self.ordered()
+        paths = [t["path"] for t in ordered if "chat" not in t]
+        refs = [t["chat"] for t in ordered if "chat" in t]
+        if not paths:
+            # songs from chats have a list of their own, so that the two kinds do not mix
+            added = store.add_refs(refs)
+            self.say(tr("Добавлено в «Песни из Telegram»: %s.") % songs_label(added) if added
+                     else tr("Эти песни уже есть в «Песни из Telegram»."), "saved_messages" if added else "info")
+            self.finish()
+            return
         sheet = Sheet(self.player.context, self.player)
         colors = sheet.colors
         context = self.player.context
         sheet.title(tr("Добавить в плейлисты"))
-        sheet.text(tr("Отметь плейлисты, куда добавить: %s.") % songs_label(len(paths)))
+        sheet.text((tr("Отметь плейлисты, куда добавить: %s. Песни из чатов попадут в «Песни из Telegram».") if refs
+                    else tr("Отметь плейлисты, куда добавить: %s.")) % songs_label(len(paths)))
         LinearLayout = jclass("android.widget.LinearLayout")
         column = LinearLayout(context)
         column.setOrientation(1)
@@ -832,6 +901,7 @@ class Options:
 
         def created(name):
             item = store.create(name, paths)
+            store.add_refs(refs)
             self.say(tr("Добавлено в «%s».") % item["name"], "saved_messages")
             self.finish()
 
@@ -880,6 +950,7 @@ class Options:
                 self.say(tr("Не отмечено ни одного плейлиста."))
                 return
             names = []
+            store.add_refs(refs)
             for playlist_id in picked:
                 store.add(playlist_id, paths)
                 found = store.find(playlist_id)
@@ -894,26 +965,26 @@ class Options:
         sheet.show()
 
     def favorite(self, liked):
-        for track in self.tracks:
+        for track in self.files:
             if self.data.is_favorite(track["path"]) != liked:
                 self.data.toggle_favorite(track["path"])
         owner = self.owner()
         if owner is not None:
             owner.data_changed()
         self.player.update_like()
-        count = songs_label(len(self.tracks))
+        count = songs_label(len(self.files))
         self.say(tr("Добавлено в любимые: %s.") % count if liked else tr("Убрано из любимых: %s.") % count,
                  "saved_messages" if liked else "ic_delete")
 
     def set_hidden(self, hidden):
         if hidden:
-            count = self.data.hide(self.tracks)
+            count = self.data.hide(self.files)
             if count:
                 self.say(tr("Скрыто: %s. Вернуть можно в Настройках.") % songs_label(count), "info")
             else:
                 self.say(tr("Эти песни уже скрыты."), "info")
         else:
-            count = self.data.unhide([t["path"] for t in self.tracks])
+            count = self.data.unhide([t["path"] for t in self.files])
             if count:
                 self.say(tr("Возвращено в медиатеку: %s.") % songs_label(count), "saved_messages")
 
@@ -923,17 +994,30 @@ class Options:
             owner.edit_tags(self.tracks[0]["path"])
 
     def send_to_chat(self):
-        from .send_chat import send_files_to_chat
-        files = [t["path"] for t in self.tracks if os.path.isfile(t["path"])]
-        if not files:
-            self.say(tr("Этих песен нет на телефоне."))
+        self.with_messages(self.pick_chat)
+
+    def pick_chat(self):
+        from .send_chat import can_forward, send_files_to_chat
+        files = [t["path"] for t in self.files if os.path.isfile(t["path"])]
+        messages = [t["message"] for t in self.chats if can_forward(t["message"])]
+        if not files and not messages:
+            self.say(tr("Чаты этих песен запрещают пересылку.") if self.chats else tr("Этих песен нет на телефоне."))
             return
-        send_files_to_chat(self.plugin, files, say=self.say, on_sent=self.finish)
+        send_files_to_chat(self.plugin, files, say=self.say, on_sent=self.finish, messages=messages)
 
     def share(self):
-        files = [t["path"] for t in self.tracks if os.path.isfile(t["path"])]
+        self.with_messages(self.share_files)
+
+    def share_files(self):
+        from .chat_songs import file_of
+        from .send_chat import can_forward
+        files = [t["path"] for t in self.files if os.path.isfile(t["path"])]
+        allowed = [t["message"] for t in self.chats if can_forward(t["message"])]
+        files += [path for path in map(file_of, allowed) if path]
         if not files:
-            self.say(tr("Этих песен нет на телефоне."))
+            self.say(tr("Этих песен нет на телефоне.") if not self.chats else
+                     tr("Песни ещё не скачаны. Отправь их в чат: для этого скачивать не нужно.") if allowed else
+                     tr("Чаты этих песен запрещают пересылку."))
             return
         context = self.player.context
         Intent = jclass("android.content.Intent")
@@ -956,7 +1040,7 @@ class Options:
 
     def clear_history(self):
         from .sheets import confirm
-        tracks = list(self.tracks)
+        tracks = list(self.files)
 
         def clear():
             for track in tracks:
@@ -971,7 +1055,7 @@ class Options:
     def delete(self):
         """Android asks the person itself before files another app owns are deleted; this only starts the ask."""
         from .sheets import confirm
-        tracks = list(self.tracks)
+        tracks = list(self.files)
 
         def delete():
             MediaStore = jclass("android.provider.MediaStore")

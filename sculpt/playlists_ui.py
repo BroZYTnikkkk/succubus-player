@@ -239,8 +239,8 @@ class TelegramSongsScreen(SongsScreen):
         chat_songs.load(self.store.telegram, self.loaded)
 
     def rows(self):
-        return [{"path": "tg:%d:%d" % chat_songs.key_of(s), "title": s["title"], "artist": s["artist"], "album": "", "duration": s["duration"],
-                 "key": chat_songs.key_of(s)} for s in self.store.telegram]
+        return [dict(chat_songs.track_of(s, self.found.get(chat_songs.key_of(s))), key=chat_songs.key_of(s))
+                for s in self.store.telegram]
 
     def loaded(self, found):
         if self.list is not None:
@@ -265,6 +265,7 @@ class TelegramSongsScreen(SongsScreen):
         holder["time"].setText(format_time(track["duration"]))
         for name, role in (("title", "text"), ("subtitle", "textSecondary"), ("time", "textSecondary")):
             holder[name].setTextColor(owner.color(role))
+        self.paint_flash(convert, holder, track["path"])
         return convert
 
     def start(self, index):
@@ -288,12 +289,9 @@ class TelegramSongsScreen(SongsScreen):
         if self.tracks:
             self.start(random.randrange(len(self.tracks)))
 
-    def row_long_clicked(self, index, view):
-        # songs from chats are not files: they are not chosen with the others, a long press opens their menu
-        self.row_more(index, view)
-
     def row_clicked(self, index, view):
-        self.start(index)
+        if not self.choosing(index):
+            self.start(index)
 
     def row_more(self, index, view):
         owner = self.owner

@@ -66,7 +66,7 @@ LOOK_KEYS = frozenset({
     "canvas_pause", "canvas_grain", "canvas_cover_alpha",
     "lyrics_align", "immersive_delay", "lyrics_vis", "lyricfy_mode",
     "mini_player", "mini_viz", "mini_viz_height", "mini_viz_color", "mini_offset_dp",
-    "dock_tabs", "dock_main", "dock_downloads", "player_tab", "row_more",
+    "dock_tabs", "land_dock", "dock_main", "dock_downloads", "player_tab", "row_more",
 })
 
 # Internal bookkeeping & one-time migration flags: never exported, never cleared on restore

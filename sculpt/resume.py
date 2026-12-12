@@ -5,8 +5,9 @@ restart, and when the player is opened after Telegram's own bar was closed with 
 on its own.
 
 State is already stored in queues.json by QueueStore; this module keeps progress fresh (on pause, seek, app pause,
-and periodically while playing) and restores the active queue once at startup when nothing else is playing. After the cross the song comes back only
-while the player is open: closed without pressing play, it leaves Telegram's bar hidden, as the cross left it."""
+and periodically while playing) and restores the active queue once at startup when nothing else is playing. After the
+cross the song comes back only while the player is open: closed without pressing play, it leaves Telegram's bar hidden,
+as the cross left it. Only the cross hides the bar: with no cross before, the song stays after the player closes."""
 
 import os
 import time
@@ -97,6 +98,20 @@ def _pick_surviving_index(old_items, old_current, kept_keys):
     return 0, False
 
 
+CROSS_PLACES = ("FragmentContextView", "MiniPlayer", "MusicPlayerService", "MusicPlayerReceiver")
+
+
+def _by_cross():
+    """Whether cleanupPlayer, running now, was called by the cross: on Telegram's bar or in its notification."""
+    try:
+        for frame in jclass("java.lang.Thread").currentThread().getStackTrace():
+            if any(place in str(frame.getClassName()) for place in CROSS_PLACES):
+                return True
+    except Exception as e:
+        _log("resume cross: %s" % type(e).__name__)
+    return False
+
+
 class PlayerResume:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -106,6 +121,7 @@ class PlayerResume:
         self._pause_when_loaded = None  # (dialog_id, msg_id) for an uncached chat song when streamMedia is off
         self._pause_after_play = None
         self._looking = False  # the song came back with the opened player and has not been played since
+        self._crossed = False  # the person closed the music with the cross, and nothing has played since
         self._attempted = False
         self._disposed = False
         self._last_save = 0.0
@@ -156,6 +172,7 @@ class PlayerResume:
     def on_cleanup(self):
         """Before MediaController.cleanupPlayer stops for good (the cross on Telegram's bar or in its notification)."""
         self._looking = False
+        self._crossed = self._crossed or _by_cross()
         self._save_now()
 
     def on_tick(self):
@@ -204,7 +221,7 @@ class PlayerResume:
                 self.restoring = False
             return True
         if not self.restoring:
-            self._looking = False  # the person pressed play: the song stays after the player closes
+            self._looking = self._crossed = False  # the person pressed play: the song stays after the player closes
         return self.restoring
 
     def on_app_resume(self):
@@ -220,11 +237,11 @@ class PlayerResume:
         if not self._can_restore_now():
             return
         self._attempted = True
-        self._looking = True
+        self._looking = self._crossed
         self._restore_active()
 
     def on_close(self):
-        """The player closed: a song nobody played goes again, so the bar the cross took away stays away."""
+        """The player closed: a song nobody played goes again if the cross had taken the bar away (only then)."""
         if self._looking:
             run_on_ui_thread(self._let_go, CLOSE_DELAY_MS)
 
@@ -417,7 +434,12 @@ class PlayerResume:
             queues.starting = True
             paused = False
             try:
-                controller.setPlaylist(songs, message, entry["dialog"])
+                if entry.get("mixed"):
+                    controller.setPlaylist(songs, message, 0, False, None)
+                    self.plugin.media_fields.field("forceLoopCurrentPlaylist").setBoolean(controller, False)
+                    queues.arrange(controller, songs, message)
+                else:
+                    controller.setPlaylist(songs, message, entry["dialog"])
                 paused = bool(controller.pauseMessage(message, False))
             finally:
                 queues.starting = False
