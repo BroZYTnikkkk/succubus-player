@@ -429,7 +429,7 @@ class SculptPlayerPlugin(BasePlugin):
         try:
             import threading
             from .sheets import Sheet
-            sheet = Sheet(self.player.context)
+            sheet = Sheet(self.player.context, self.player)
             sheet.icon(("msg_download", "menu_download_round"))
             sheet.title(tr("Скачать модули?"))
             sheet.text(tr("Этим ты пользовался, а теперь оно ставится отдельно:"))
@@ -447,6 +447,7 @@ class SculptPlayerPlugin(BasePlugin):
     def adopt_split_modules(self, wanted):
         """On a thread, after the yes. Taken out later, a module stays out (adopted_<id>); a failed one is asked about
         again at the next start."""
+        from .updater import say  # over the open player, not behind it
         host = self.modules
         try:
             entries = {entry["id"]: entry for entry in host.read_catalog()}
@@ -454,7 +455,7 @@ class SculptPlayerPlugin(BasePlugin):
             from .modules_ui import describe_error
             _log("split modules: %s" % e)
             text = describe_error(e)
-            run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Модуль не установлен: %s") % text))
+            run_on_ui_thread(lambda: say(self, tr("Модуль не установлен: %s") % text))
             return
         for module_id in wanted:
             entry = entries.get(module_id)
@@ -466,12 +467,12 @@ class SculptPlayerPlugin(BasePlugin):
                 from .modules_ui import describe_error
                 _log("split module %s: %s" % (module_id, e))
                 text = describe_error(e)
-                run_on_ui_thread(lambda text=text: BulletinHelper.show_error(tr("Модуль не установлен: %s") % text))
+                run_on_ui_thread(lambda text=text: say(self, tr("Модуль не установлен: %s") % text))
                 continue
             self.set_setting("adopted_" + module_id, True)
             name = manifest.get("name") or module_id
-            run_on_ui_thread(lambda name=name: BulletinHelper.show_info(
-                tr("Модуль «%s» установлен. Он в настройках плеера, в «Модулях».") % name))
+            run_on_ui_thread(lambda name=name: say(
+                self, tr("Модуль «%s» установлен. Он в настройках плеера, в «Модулях».") % name))
 
     FILE_ICONS = ("sbm", "sflx")
 

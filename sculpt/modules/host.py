@@ -402,11 +402,11 @@ class ModuleHost:
         return manifest
 
     def after_install(self, module_id):
+        from android_utils import run_on_ui_thread
         if self.enabled(module_id):
-            from android_utils import run_on_ui_thread
             run_on_ui_thread(lambda: (self.load(module_id), self.changed()))
         else:
-            self.changed()
+            run_on_ui_thread(self.changed)  # the screens redraw: never from the installing thread
 
     def remove(self, module_id):
         self.unload(module_id)
