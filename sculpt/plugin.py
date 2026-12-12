@@ -22,6 +22,8 @@ from .speed import SpeedController
 from .power import PowerSaver
 from .stats import StatsStore
 from . import profiler
+from .hooks import SwitcherTextHook
+from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
 from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook
@@ -144,6 +146,22 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(sheet, "applyTransitions", (), TransitionsHook(self, "applyTransitions"))
             self.install(sheet, "showMenu", (), ShowMenuHook(self, "showMenu"))
             self.install(sheet, "bindMessage", (b, b), BindHook(self, "bindMessage"))
+            try:
+                sw_cls = _java_class("org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher")
+                cs = _java_class("java.lang.CharSequence")
+                sw_method = None
+                cur = sw_cls
+                while cur is not None:
+                    try:
+                        sw_method = cur.getDeclaredMethod("setText", cs, b)
+                        break
+                    except Exception:
+                        cur = cur.getSuperclass()
+                if sw_method is not None:
+                    sw_method.setAccessible(True)
+                    self.remember(self.hook_method(sw_method, SwitcherTextHook(self, "switcherSetText")))
+            except Exception as e:
+                _log("switcher hook: %s" % type(e).__name__)  # title/artist then keep the client's own switcher animation
             try:
                 self.install(sheet, "setImmersive", (b, b), ImmersiveHook(self, "setImmersive"))
             except Exception as e:
@@ -662,6 +680,7 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
 
         def take_out():
+            song_words.finish()
             # an update reloads the plugin: the open player closes with the old code, so the new one does not
             # start over views the old one left in its sheet
             if player is not None:

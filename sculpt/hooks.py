@@ -806,21 +806,62 @@ class RhythmHook(_Hook):
             self.fail(e)
 
 
+class SwitcherTextHook(_Hook):
+    """ClippingTextViewSwitcher.setText(CharSequence, boolean): suppresses the client's own clip animation during
+    bindMessage so sculpt.Words owns the transition without two animations fighting on the same views."""
+
+    def before_hooked_method(self, param):
+        if not getattr(self.plugin, "_suppress_switcher", False):
+            return
+        player = self.plugin.player
+        if player is None:
+            return
+        try:
+            target = param.thisObject
+            if target == player.titleView or target == player.artistView:
+                param.args[1] = JBoolean(False)
+        except Exception as e:
+            self.fail(e)
+
+
 class BindHook(_Hook):
+    def before_hooked_method(self, param):
+        try:
+            from . import words
+            words.before_bind(self.plugin, param.thisObject, bool(param.args[1]))
+        except Exception as e:
+            self.plugin._suppress_switcher = False
+            self.plugin._words_pending = None
+            self.fail(e)
+
     def after_hooked_method(self, param):
         try:
             player = self.plugin.player
             if player is not None:
-                player.update_album()
+                from . import words
+                in_wave = getattr(self.plugin, "_words_pending", None) is not None
+                if in_wave:
+                    new_album = player.album_text()
+                else:
+                    player.update_album(animate=False)
+                    new_album = None
                 player.update_like()
                 self.empty_cover(player)
                 want_neighbor_covers(self.plugin, player)
                 recheck_colors(self.plugin)
                 if getattr(player, "quality", None) is not None:
                     player.quality.update()
+                if in_wave:
+                    words.after_bind(self.plugin, param.thisObject, new_album)
+                    player.recenter()
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
+            else:
+                self.plugin._suppress_switcher = False
+                self.plugin._words_pending = None
         except Exception as e:
+            self.plugin._suppress_switcher = False
+            self.plugin._words_pending = None
             self.fail(e)
 
 

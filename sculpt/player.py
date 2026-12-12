@@ -1225,6 +1225,8 @@ class Player:
         layout.invalidate()
 
     def dispose(self):
+        from . import words
+        words.finish()
         self.lyrics_closed()
         self.unwatch_downloads()
         self.badge_listener = None
@@ -1672,9 +1674,7 @@ class Player:
         except Exception as e:
             self.plugin.report("lyrics_background", e)
 
-    def update_album(self):
-        if self.album is None:
-            return
+    def album_text(self):
         album = None
         try:
             controller = jclass("org.telegram.messenger.MediaController").getInstance()
@@ -1691,12 +1691,26 @@ class Player:
         text = str(album) if album else ""
         if "??" in text or text.count("?") >= 3:
             text = ""  # question marks for letters say nothing: no album line rather than that
-        if str(self.album.getText()) != text:
-            self.album.setText(text)
+        return text
+
+    def update_album(self, animate=True):
+        if self.album is None:
+            return
+        text = self.album_text()
+        old = str(self.album.getText() or "")
+        if old != text:
+            if animate:
+                from . import words
+                if not words.animate_album_late(self.plugin, self, old, text):
+                    self.album.setText(text)
+            else:
+                self.album.setText(text)
         self.recenter()
 
     def set_style(self):
         """The design picked in "Вид плеера": made when the player is built, and again when the choice changes."""
+        from . import words
+        words.finish()
         from .styles import make_style
         from .library_ui import set_shape
         self.style = make_style(self)
@@ -1723,6 +1737,8 @@ class Player:
 
     def on_orientation_changed(self):
         """Called once when PlayerLayout flips between portrait and landscape."""
+        from . import words
+        words.finish()
         self.light_slot = None
         if getattr(self, "visualizer", None) is not None:
             self.visualizer.built_key = None

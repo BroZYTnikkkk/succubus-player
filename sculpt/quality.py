@@ -225,7 +225,9 @@ class QualityPill:
             if info is not None:
                 self.show(info)
                 return
-            self.view.setVisibility(8)
+            from . import words
+            if not words.capture_pill(self.plugin, ""):
+                self.view.setVisibility(8)
 
             def read():
                 try:
@@ -256,12 +258,21 @@ class QualityPill:
     def show(self, info):
         self.info = info
         text = short_text(info)
+        from . import words
         if not text:
-            self.view.setVisibility(8)
+            if not words.capture_pill(self.plugin, ""):
+                old = str(self.view.getText() or "") if self.view.getVisibility() == 0 else ""
+                if not words.animate_pill(self.plugin, self.player, self.view, old, "", self.faded):
+                    self.view.setVisibility(8)
             return
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
-        self.view.setText(text)
         self.view.setContentDescription(tr("Качество: %s") % long_text(info))
+        if words.capture_pill(self.plugin, text):
+            return
+        old = str(self.view.getText() or "") if self.view.getVisibility() == 0 else ""
+        if words.animate_pill(self.plugin, self.player, self.view, old, text, self.faded):
+            return
+        self.view.setText(text)
         self.view.setVisibility(4 if self.faded else 0)
         self.view.requestLayout()
 
