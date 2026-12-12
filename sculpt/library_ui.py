@@ -473,8 +473,11 @@ class Screen:
 
     def nav_tiles(self, container, entries, columns=2):
         """Places to go as plates in a grid (the Succubus settings' first screen): the icon in the accent at the
-        top, the name at the bottom. entries: (icons, title, action)."""
+        top, the name at the bottom. Three in a row are smaller and centered, like the library's authors, albums and
+        genres. entries: (icons, title, action)."""
         owner = self.owner
+        small = columns > 2
+        gap = _dp(8 if small else 10)
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         radius = _dp(max(14, self.look.card_radius))
@@ -485,16 +488,20 @@ class Screen:
             line = LinearLayout(owner.context)
             line.setOrientation(0)
             for index in range(columns):
-                at = Params(0, _dp(88), 1.0)
+                at = Params(0, _dp(92 if small else 88), 1.0)
                 if index:
-                    at.setMarginStart(_dp(10))
+                    at.setMarginStart(gap)
                 if start + index >= len(entries):
                     line.addView(jclass("android.view.View")(owner.context), at)
                     continue
                 icons, title, action = entries[start + index]
                 plate = LinearLayout(owner.context)
                 plate.setOrientation(1)
-                plate.setPadding(_dp(14), _dp(14), _dp(14), _dp(12))
+                if small:
+                    plate.setPadding(_dp(6), _dp(14), _dp(6), _dp(8))
+                    plate.setGravity(1)
+                else:
+                    plate.setPadding(_dp(14), _dp(14), _dp(14), _dp(12))
                 self.back(plate, "card", radius)
                 plate.setClipToOutline(True)
                 plate.setForeground(owner.selector(0))
@@ -503,18 +510,33 @@ class Screen:
                 icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
                 self.tint_icon(icon, "accent")
                 plate.addView(icon, owner.params(24, 24))
-                plate.addView(jclass("android.view.View")(owner.context), Params(-1, 0, 1.0))
-                name = self.label(15, "text", True)
+                name = self.label(13 if small else 15, "text", True)
                 name.setText(title)
+                if small:  # one line or two, the icons of a row stay level: the name is centered in the rest
+                    name.setSingleLine(False)
+                    name.setGravity(17)
+                    self.fit_words(name, title, (owner.context.getResources().getDisplayMetrics().widthPixels
+                                                 - _dp(32) - gap * (columns - 1)) // columns - _dp(12))
+                    plate.addView(name, Params(-1, 0, 1.0))
+                else:
+                    plate.addView(jclass("android.view.View")(owner.context), Params(-1, 0, 1.0))
+                    plate.addView(name, Params(-1, -2))
                 name.setMaxLines(2)
-                plate.addView(name, Params(-1, -2))
                 self.click(plate, action)
                 line.addView(plate, at)
             at = Params(-1, -2)
             if start:
-                at.topMargin = _dp(10)
+                at.topMargin = gap
             grid.addView(line, at)
         container.addView(grid, Params(-1, -2))
+
+    @staticmethod
+    def fit_words(view, text, width):
+        """Makes the text smaller until its longest word fits the width: a long one is not torn in two."""
+        paint = view.getPaint()
+        widest = max(float(paint.measureText(word)) for word in text.split())
+        if widest > width:
+            view.setTextSize(0, max(float(_dp(10)), float(view.getTextSize()) * width / widest * 0.98))
 
     def search_pill(self, container, text, action):
         """A field-shaped button that opens a search screen; the field itself, with the keyboard, is there."""

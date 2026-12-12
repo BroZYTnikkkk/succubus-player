@@ -118,7 +118,7 @@ class SettingsRoot(Screen):
                  (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
                  (("su_all_songs", "msg_folders", "msg_music"), tr("Медиатека"), owner.open_library_settings),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Энергосбережение"), owner.open_power))
-        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 2)):
+        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
             self.section_title(column, heading)
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)

@@ -912,7 +912,8 @@ class MusicData:
                     if value and str(value) != "<unknown>":
                         row[column] = str(value)
                 row["added"] = int(row.pop("date_added", 0) or row["mtime"])
-                if "?" in row["title"] + row["artist"] + row["album"]:
+                # broken letters, or a file Android could not read at all: no author, no length
+                if "?" in row["title"] + row["artist"] + row["album"] or artist == UNKNOWN_ARTIST or not row["duration"]:
                     way = self._fix_mangled(row, old.get(path))
                     self.fixes[way] = self.fixes.get(way, 0) + 1
                 tracks.append(row)
@@ -922,22 +923,35 @@ class MusicData:
 
     @staticmethod
     def _fix_mangled(row, cached):
-        """MediaStore turns characters it cannot store into "?"; the file's own tags still have them.
+        """MediaStore turns characters it cannot store into "?", and knows nothing of some files; the file's own tags
+        still have it all.
 
         Android's own tag reader loses the same characters (letters outside the basic plane, such as styled
         bold ones), so mutagen reads the tags first and the retriever is only the fallback."""
         if cached and cached.get("mtime") == row["mtime"] and cached.get("tags_fixed") == TAGS_FIXED:
-            for key in ("title", "artist", "album"):
-                row[key] = cached.get(key) or row[key]
+            for key in ("title", "artist", "album", "duration"):
+                if key != "artist" or not cached.get("no_artist"):  # the word for it is in the language of now
+                    row[key] = cached.get(key) or row[key]
+            if cached.get("no_artist"):
+                row["no_artist"] = True
             row["tags_fixed"] = TAGS_FIXED
             return "saved"
+        way = MusicData._read_row(row)
         row["tags_fixed"] = TAGS_FIXED
+        if row["artist"] == UNKNOWN_ARTIST:
+            row["no_artist"] = True
+        return way
+
+    @staticmethod
+    def _read_row(row):
         if mutagen is not None:
             try:
                 tags = None
                 try:
                     easy = mutagen.File(row["path"], easy=True)
                     tags = easy.tags if easy is not None else None
+                    if easy is not None and not row["duration"]:
+                        row["duration"] = int(getattr(easy.info, "length", 0) or 0)
                 except Exception:
                     pass
                 if tags is None:

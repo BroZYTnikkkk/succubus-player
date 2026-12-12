@@ -149,11 +149,13 @@ def search_query(track, before=None, path=None):
 
 def search_metadata(manager, query, duration=0, providers=SEARCH_PROVIDERS, limit=CANDIDATES, stop=None, tries=0, slow=None):
     """Asks metadata extensions in priority order for tracks matching query, sorted by duration closeness.
-    For many songs in a row: tries caps how many are asked for one song, slow is a set kept between the calls with
-    the extensions that hung. Call off the UI thread."""
-    found, asked = [], 0
+    For many songs in a row: tries caps how many answer or hang for one song (one that refuses at once, waiting for a
+    login, does not count), slow is a set kept between the calls with the extensions that hung. Call off the UI thread."""
+    found, asked, tried = [], 0, 0
     names = [ext for ext in manager.priorities("metadata") if not slow or ext not in slow]
-    for ext in names[:tries] if tries else names:
+    for ext in names:
+        if tries and tried >= tries:
+            break
         if stop is not None and stop.is_set():
             break
         started = time.time()
@@ -162,9 +164,12 @@ def search_metadata(manager, query, duration=0, providers=SEARCH_PROVIDERS, limi
         except Exception as e:
             spent = time.time() - started
             _log("tags: search in %s failed after %.1f s: %s" % (ext, spent, e))
-            if slow is not None and spent > SLOW_SECONDS:
-                slow.add(ext)
+            if spent > SLOW_SECONDS:
+                tried += 1
+                if slow is not None:
+                    slow.add(ext)
             continue
+        tried += 1
         items = [i for i in ((value or {}).get("tracks") or []) if isinstance(i, dict)]
         manifest = manager.manifest(ext)
         service = manifest.display_name if manifest is not None else ext
