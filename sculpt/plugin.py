@@ -1006,6 +1006,8 @@ class SculptPlayerPlugin(BasePlugin):
             if self.queues is not None:
                 self.queues.snapshot()  # the queue comes back at this song after a restart
                 self.queues.save()
+            if self.player is not None:
+                self.player.flush_bind()
             self.update_pill()
             self.warm_neighbors()
         except Exception as e:

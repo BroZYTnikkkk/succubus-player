@@ -8,7 +8,7 @@ from java import jclass, jint, jlong
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
-from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
+from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PANEL_ACTIVE, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
 from . import profiler
 from .music import local_path
 
@@ -811,13 +811,18 @@ class BindHook(_Hook):
         try:
             player = self.plugin.player
             if player is not None:
-                player.update_album()
-                player.update_like()
-                self.empty_cover(player)
-                want_neighbor_covers(self.plugin, player)
+                if player.active_tab != PANEL_ACTIVE:
+                    # a tab covers the big player: defer its hidden views until song_settled or show_tab(PANEL_ACTIVE)
+                    player.bind_dirty = True
+                else:
+                    player.bind_dirty = False
+                    player.update_album()
+                    player.update_like()
+                    self.empty_cover(player)
+                    want_neighbor_covers(self.plugin, player)
+                    if getattr(player, "quality", None) is not None:
+                        player.quality.update()
                 recheck_colors(self.plugin)
-                if getattr(player, "quality", None) is not None:
-                    player.quality.update()
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
         except Exception as e:

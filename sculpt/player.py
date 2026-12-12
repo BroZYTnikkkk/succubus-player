@@ -105,6 +105,7 @@ class Player:
         self.panel_hidden = False
         self.context = None
         self.active_tab = PANEL_ACTIVE
+        self.bind_dirty = False
         self.library = None
         self.search_tab = None
         self.search_shape = None
@@ -480,6 +481,8 @@ class Player:
                 root.animate().cancel()
                 root.setAlpha(1.0)
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
+        if index == PANEL_ACTIVE:
+            self.flush_bind()
         self.plugin.last_tab = index  # the next opening comes back here
         if self.mini is not None:
             self.mini.tab_changed(index)
@@ -515,6 +518,7 @@ class Player:
     def peek(self, index):
         """The tab beside the open one, drawn under a finger that pages to it; it is not the open tab yet."""
         if index == PANEL_ACTIVE:
+            self.flush_bind()
             for view in self.own_views():
                 view.setTransitionAlpha(1.0)
             return
@@ -1623,10 +1627,36 @@ class Player:
             _log("color animator: %s" % type(e).__name__)
             return False
 
+    def flush_bind(self):
+        """Big-player updates deferred from BindHook while another tab covered it."""
+        if not self.bind_dirty:
+            return
+        self.bind_dirty = False
+        from .hooks import BindHook, want_neighbor_covers
+        self.update_album()
+        self.update_like()
+        BindHook.empty_cover(self)
+        want_neighbor_covers(self.plugin, self)
+        if getattr(self, "quality", None) is not None:
+            self.quality.update()
+
     def apply_colors(self, colors, moving=False):
         """moving: a step on the way to the new colors, with more to come: only what shows, and cheaply."""
         if self.album is None or colors is None:
             return
+        covered = self.active_tab != PANEL_ACTIVE
+        self.paint_tabs(colors, moving)
+        if self.mini is not None:
+            self.mini.colors(colors, moving)
+        if not moving or self.selection.active():
+            self.selection.colors(colors)
+        if self.queue_visible():
+            self.queue_screen.set_colors(colors)
+        for _, stack in self.stacks():
+            if stack is not None and (not moving or stack.visible):
+                stack.set_colors(colors)
+        if covered and moving:
+            return  # the big player is under a tab: its views get the final colors when the fade ends
         if getattr(self, "quality", None) is not None:
             self.quality.colors(colors)
         self.album.setTextColor(colors.textSecondary)
@@ -1636,20 +1666,11 @@ class Player:
         self.equalizer.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
             self.remote_button.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
-        self.paint_tabs(colors, moving)
-        if self.mini is not None:
-            self.mini.colors(colors)
-        self.selection.colors(colors)
-        if self.queue_visible():
-            self.queue_screen.set_colors(colors)
         if self.like is not None:
             path = local_path(self.playing())
             self.tint_like(colors, path, path is not None and self.plugin.music.is_favorite(path))
             self.add.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
             self.add_ring.setStroke(_dp(1.5), colors.icon)
-        for _, stack in self.stacks():
-            if stack is not None:
-                stack.set_colors(colors)
         if self.divider is not None and not moving:
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             self.divider.setBackgroundColor(ColorUtils.setAlphaComponent(colors.text, 30))
