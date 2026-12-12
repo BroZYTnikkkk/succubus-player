@@ -2046,10 +2046,11 @@ class LibraryView:
         under icons and the pills read as colored buttons, not as grey. Their text is picked against the result."""
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         colors = self.colors
-        if role == "onTonal":
-            tonal = self.color("tonal")
-            return colors.background if float(ColorUtils.calculateLuminance(tonal)) > 0.42 else colors.text
         light_theme = float(ColorUtils.calculateLuminance(colors.background)) > 0.5
+        if role == "onTonal":
+            # dark words on a light plate, light ones on a dark plate: which of the two is dark depends on the theme
+            light_plate = float(ColorUtils.calculateLuminance(self.color("tonal"))) > (0.2 if light_theme else 0.42)
+            return colors.background if light_plate != light_theme else colors.text
         base, toward, lift, boost = ((colors.tonal, 0.30, 0.10, 0.30) if role == "tonal"
                                      else (colors.surfaceContainer, 0.20, 0.06, 0.25))
         mixed = ColorUtils.blendARGB(base, colors.accent, toward)

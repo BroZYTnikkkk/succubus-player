@@ -20,9 +20,10 @@ import os
 import threading
 import time
 
-from .lyricfy_py import cache as cache_module, model, saved, search, tokens, voices
+from .lyricfy_py import cache as cache_module, model, saved, search, tokens, voices, words
 from .lyricfy_py.choices import Choices, fingerprint, parse_shift, shift_label, shift_steps, shift_value
 from .lyricfy_py.text import Track
+from .lyricfy_py.words import tr
 
 JOIN = 8.0  # seconds a look-up waits for one already running for the same song
 SYNCED_TEXT_DP = 22.0  # the client's own size for timed lines; the pane's "text size" multiplies it
@@ -59,6 +60,7 @@ def app_class(name):
 
 
 def setup(api):
+    words.bind(api.plugin)
     lyricfy = LyricFy(api)
     lyricfy.bar = ChoiceBar(api, lyricfy)
     _state["lyricfy"] = lyricfy
@@ -205,7 +207,7 @@ class LyricFy:
             tokens.give(song, self.pane, self.api.log)  # LyricFy's own syllables for Predict, before the pane reads it
         except Exception as e:
             self.api.log("syllables: %s" % e)
-        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % (song.source or "?"),
+        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % tr(song.source or "?"),
                 "words": bool(song.words), "synced": bool(song.synced)}
 
     def export(self, title, artist, duration):
@@ -452,16 +454,16 @@ class LyricFy:
         mark = fingerprint(current)
         if action == "like":
             if current is None:
-                return "Нечего сохранять: этот текст нашёл не LyricFy"
+                return tr("Нечего сохранять: этот текст нашёл не LyricFy")
             self.liked.put(key, current)
             self.temporary.pop(key, None)
             self.choices.update(key, lambda entry: entry.__setitem__("liked", mark))
-            return "Текст закреплён: он будет показываться для этой песни"
+            return tr("Текст закреплён: он будет показываться для этой песни")
         if action == "unlike":
             self.liked.delete(key)
             self.temporary.pop(key, None)
             self.choices.update(key, lambda entry: entry.pop("liked", None))
-            return "Текст больше не закреплён"
+            return tr("Текст больше не закреплён")
 
         def turn_down(entry):
             if mark:
@@ -498,22 +500,23 @@ class LyricFy:
             if action == "block" and mark:
                 self.temporary.pop(key, None)
                 self.cache.delete(key)
-                return "Другого текста не нашлось, этот убран"
-            return "Другого текста не нашлось"
+                return tr("Другого текста не нашлось, этот убран")
+            return tr("Другого текста не нашлось")
         found, name, song = choice
         label = song.source or search.NAMES.get(name, name)
         self.api.log("%s: the listener asked for another text (%s): %s" % (track, action, label))
-        prefix = "Все тексты были запрещены, показываю снова. " if again else ""
+        label = tr(label)
+        prefix = tr("Все тексты были запрещены, показываю снова. ") if again else ""
         if liked is not None:
             if found == fingerprint(liked):
                 self.temporary.pop(key, None)
-                return prefix + "Снова закреплённый текст: %s" % label
+                return prefix + tr("Снова закреплённый текст: %s") % label
             self.temporary[key] = song
-            return prefix + "Текст: %s. Закреплённый вернётся, когда закроешь текст" % label
+            return prefix + tr("Текст: %s. Закреплённый вернётся, когда закроешь текст") % label
         self.temporary.pop(key, None)
         self.choices.update(key, lambda entry: entry.__setitem__("picked", found))
         self.keep(track, song)
-        return prefix + "Текст: %s" % label
+        return prefix + tr("Текст: %s") % label
 
     def has_choice(self, title, artist, duration=0):
         entry = self.choices.entry(Track(title, artist or "", duration).cache_key)
@@ -617,7 +620,7 @@ class PaneLink:
             query = _playing_query()
             path = _playing_file(Track(*query)) if saver is not None and query is not None else None
             if path and int(lyrics.source) != SOURCE_FILE and self.mark(path, lyrics) not in self.saved:
-                text = "Сохранить этот текст в песню"
+                text = tr("Сохранить этот текст в песню")
             if self.saving == text:
                 return
             self.saving = text
@@ -983,7 +986,7 @@ class ChoiceBar:
                 button.setTextSize(19.0)
                 button.setGravity(17)
             buttons.append((button, bool(icon)))
-            button.setContentDescription(description)
+            button.setContentDescription(tr(description))
             button.setOnClickListener(OnClickListener(lambda v, action=action: self.act(action, v)))
             ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(0x22FFFFFF, 1)
             button.setBackground(ripple)
@@ -1010,7 +1013,7 @@ class ChoiceBar:
                 heart.setImageResource((_icon(context, ICON_LIKED) if liked else 0) or _icon(context, ICON_LIKE))
             else:
                 heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
-            heart.setContentDescription("Текст закреплён" if liked else "Закрепить текст")
+            heart.setContentDescription(tr("Текст закреплён") if liked else tr("Закрепить текст"))
 
     def act(self, action, view=None):
         query = _playing_query()
@@ -1025,16 +1028,16 @@ class ChoiceBar:
             # a small warning first (BroNik 2026-12-11): turned down, the text never shows for this song again
             if self.armed is None or self.armed[0] != query or time.time() - self.armed[1] > BAN_WAIT:
                 self.armed = (query, time.time())
-                self.toast("Нажми \u2296 ещё раз: этот текст больше не будет показываться для песни")
+                self.toast(tr("Нажми \u2296 ещё раз: этот текст больше не будет показываться для песни"))
                 return
             self.armed = None
         searching = action in ("next", "block")
         if searching:
             if self.busy:
-                self.toast("Уже ищу другой текст…")
+                self.toast(tr("Уже ищу другой текст…"))
                 return
             self.busy = True
-            self.toast("Ищу другой текст…")
+            self.toast(tr("Ищу другой текст…"))
         from android_utils import run_on_ui_thread
 
         def work():
@@ -1042,7 +1045,7 @@ class ChoiceBar:
                 text = self.lyricfy.choose(action, *query)
             except Exception as e:
                 self.api.log("choose %s: %s" % (action, e))
-                text = "Не вышло: %s" % e
+                text = tr("Не вышло: %s") % e
             run_on_ui_thread(lambda: self.done(action, query, text))
 
         threading.Thread(target=work, name="lyricfy-choice", daemon=True).start()
@@ -1055,28 +1058,28 @@ class ChoiceBar:
             sheets = importlib.import_module(root + ".sheets")
             current = self.lyricfy.song_offset(*query)
             common = float(self.lyricfy.setting("offset") or 0)
-            note = ("Секунды, только для этой песни: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, "
-                    "своё число — в поле. 0 — без сдвига. Сдвиг для всех песен — в настройках LyricFy")
-            note += (" (сейчас %s)." % shift_label(common)) if common else "."
+            note = tr("Секунды, только для этой песни: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, "
+                      "своё число — в поле. 0 — без сдвига. Сдвиг для всех песен — в настройках LyricFy")
+            note += (tr(" (сейчас %s).") % shift_label(common)) if common else "."
 
             def done(typed):
                 seconds = parse_shift(typed)
                 if seconds is None:
-                    self.toast("Нужно число секунд, например -0,4 или 1,25")
+                    self.toast(tr("Нужно число секунд, например -0,4 или 1,25"))
                     return
                 threading.Thread(target=lambda: self.lyricfy.set_song_offset(query[0], query[1], query[2], seconds),
                                  name="lyricfy-shift", daemon=True).start()
-                self.toast("Сдвиг текста: %s" % shift_label(seconds).lower())
+                self.toast(tr("Сдвиг текста: %s") % shift_label(seconds).lower())
 
             extra = {}
             if "steps" in getattr(sheets.ask_text, "__code__", None).co_varnames:  # players before 0.76.9: the field alone
                 extra["steps"] = shift_steps()
-            sheets.ask_text(view.getContext(), "Сдвиг текста", shift_value(current) or "0", "Готово", done,
-                            owner=getattr(self.api.plugin, "player", None), hint="например -0,4 или 1,25", text=note,
+            sheets.ask_text(view.getContext(), tr("Сдвиг текста"), shift_value(current) or "0", tr("Готово"), done,
+                            owner=getattr(self.api.plugin, "player", None), hint=tr("например -0,4 или 1,25"), text=note,
                             **extra)
         except Exception as e:
             self.api.log("shift: %s" % e)
-            self.toast("Не вышло: %s" % e)
+            self.toast(tr("Не вышло: %s") % e)
 
     def done(self, action, query, text):
         if action in ("next", "block"):
@@ -1294,7 +1297,7 @@ def _close_button(root, dialog, utils):
     circle.setShape(1)  # OVAL
     circle.setColor(0x55000000)
     button.setBackground(circle)
-    button.setContentDescription("Закрыть")
+    button.setContentDescription(tr("Закрыть"))
     button.setOnClickListener(Close())
     params = jclass("android.widget.FrameLayout$LayoutParams")(side, side)
     params.gravity = 0x30 | 0x800005  # TOP | END

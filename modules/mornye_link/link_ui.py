@@ -178,7 +178,7 @@ class LinkSongsScreen(LinkBase):
 
 class LinkScreen(LinkBase):
     def __init__(self, owner):
-        super().__init__(owner, "Mornye Link")
+        super().__init__(owner, tr("Mornye Link (бета)"))
         self.page()
         self.plugin = owner.plugin
         self.share = owner.plugin.link_share  # this load of the module's: the screen may outlive it

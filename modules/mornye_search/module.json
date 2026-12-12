@@ -1,8 +1,18 @@
 {
   "id": "mornye_search",
   "name": "Mornye: поиск и загрузки",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
+  "translations": {
+    "uk": {
+      "name": "Mornye: пошук і завантаження",
+      "description": "Пошук пісень, альбомів і виконавців у сервісах через розширення Mornye, завантаження з вибором якості й теки, вкладка «Завантаження», каталог розширень, тексти й теги з розширень. Раніше був частиною плеєра."
+    },
+    "en": {
+      "name": "Mornye: search and downloads",
+      "description": "Search for songs, albums and artists in services through Mornye’s extensions, downloads with a choice of quality and folder, the Downloads tab, the catalog of extensions, lyrics and tags from them. It used to be a part of the player."
+    }
+  },
   "authors": [
     "@BroZYTnikkkk",
     "zarzet (Mornye)"

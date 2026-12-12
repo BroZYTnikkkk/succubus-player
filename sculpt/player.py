@@ -116,6 +116,7 @@ class Player:
         self.selection = Selection(self)  # songs chosen together, and their panel (selection.py)
         from .styles import make_style
         self.style = make_style(self)  # the design: where the page's views go (styles.py)
+        self.labels_slot = None  # the place the tabs' names were last fitted to (squeeze)
         self.labels = []  # names under the tab bar's icons, for the designs that show them
         from .library_ui import set_shape
         set_shape(self.style.shape_scale, self.style.look)
@@ -241,10 +242,7 @@ class Player:
             label.setText(title)
             label.setGravity(17)
             label.setSingleLine(True)
-            try:
-                label.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, 2)  # sp: a long name shrinks to fit
-            except Exception:
-                label.setTextSize(1, 10.0)
+            label.setTextSize(1, 10.0)  # squeeze() makes a long name smaller
             label.setImportantForAccessibility(2)  # the tab's own description says it
             label.setVisibility(8)
             self.layout.addOwnView(label)
@@ -680,6 +678,17 @@ class Player:
         wanted = (inset_left, top, inset_right, bottom)
         if (root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), root.getPaddingBottom()) != wanted:
             root.setPadding(*wanted)
+
+    def squeeze(self, label, width):
+        """A tab's name: 10 dp, down to 8 in a narrow place, then narrower letters too, so it is never cut (seven tabs
+        on a 360 dp screen). The client's auto size looks only at the height of a single line."""
+        label.setTextScaleX(1.0)
+        label.setTextSize(1, 10.0)
+        fits = width / (float(label.getPaint().measureText(str(label.getText()))) + _dp(1))
+        if fits < 1.0:
+            size = max(8.0, 10.0 * fits)
+            label.setTextSize(1, size)
+            label.setTextScaleX(max(0.7, min(1.0, 10.0 * fits / size)))
 
     def dock_labels_shown(self):
         """Labels under tab icons: hidden in the compact 48 dp landscape dock."""
@@ -1736,6 +1745,10 @@ class Player:
                 measure(tab, self.dock_strip[1] + 2 * _dp(SIDE_OVER) if index in self.dock else 0, slot)
             else:
                 measure(tab, slot if index in self.dock else 0, self.panel_h)
+        if show_labels and self.labels_slot != slot:
+            self.labels_slot = slot
+            for label in self.labels:
+                self.squeeze(label, slot - _dp(2))
         for index, label in enumerate(self.labels):
             measure(label, slot - _dp(2) if (index in self.dock and show_labels) else 0, _dp(14))
         thin = max(1, _dp(1) // 2)

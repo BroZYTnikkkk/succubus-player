@@ -64,6 +64,7 @@ def main():
                 entries.append({"name": rel, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
                 archive.writestr(rel, data)
         modules.append({key: manifest.get(key) for key in ("id", "name", "version", "description", "authors")}
+                       | ({"translations": manifest["translations"]} if manifest.get("translations") else {})
                        | {"path": "modules/" + name, "files": entries})
         modules[-1]["signature"] = signature_of(modules[-1])
         print("%s %s: %d files, %s" % (name, manifest.get("version"), len(entries), os.path.relpath(sbm, ROOT)))

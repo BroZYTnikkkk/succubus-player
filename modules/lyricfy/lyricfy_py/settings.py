@@ -7,6 +7,7 @@ import json
 import threading
 
 from . import search
+from .words import Page, tr
 
 # lyricfy.Pane's settings, in its order (Pane.P_*), with its defaults
 FX_DEFAULTS = [0, 0, 30, 1, 350, 1, 1, 60, 0, 1500, 2.6, 0, 0, 150, 35, 60, 10, 1, 0, 40, 0, 0,
@@ -132,6 +133,7 @@ def _nearest(options, value):
 def page(api, lyricfy, ui):
     """ui: the player's ModulePage (section, note, toggle, choice, action, toast, refresh). The same page serves the
     module's own screen (Settings -> Модули -> LyricFy) and, on players before 0.63, the lyrics settings."""
+    ui = Page(ui)  # the Russian words below are keys: it translates them
     get = lyricfy.setting
     ui.section("LyricFy: эффекты")
     ui.toggle("Эффекты LyricFy", "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента "
@@ -245,7 +247,7 @@ def _search(api, lyricfy, ui):
             api.set("order", ",".join(current))
             ui.refresh()
 
-        ui.action("%d. %s" % (position + 1, search.LABELS.get(name, name)), "", move)
+        ui.action("%d. %s" % (position + 1, tr(search.LABELS.get(name, name))), "", move)
     ui.toggle("Сервер LyricFy", "Свой сервер автора LyricFy: тексты по словам там, где их нет у других.",
               get("server"), setter("server"))
     ui.toggle("Тексты из «Избранного»", ".lrc, .ttml, .krc и другие файлы в Избранном, по имени файла "
@@ -261,12 +263,12 @@ def _search(api, lyricfy, ui):
         def work():
             count = lyricfy.cache.clear()
             from android_utils import run_on_ui_thread
-            run_on_ui_thread(lambda: (ui.toast("Удалено текстов из кэша: %d" % count), ui.refresh()))
+            run_on_ui_thread(lambda: (ui.toast(tr("Удалено текстов из кэша: %d") % count), ui.refresh()))
 
         threading.Thread(target=work, name="lyricfy-clear", daemon=True).start()
 
     files, size = lyricfy.cache.info()
-    ui.action("Очистить кэш", "%d текстов, %.1f МБ. Хранятся 15 дней." % (files, size / 1048576.0), clear)
+    ui.action("Очистить кэш", tr("%d текстов, %.1f МБ. Хранятся 15 дней.") % (files, size / 1048576.0), clear)
     if getattr(ui, "dev", False):  # the player's developer mode (players 0.74.5 on)
         _developer(api, lyricfy, ui)
 
@@ -282,17 +284,18 @@ def _developer(api, lyricfy, ui):
         def changed(text):
             api.set("server_url", text.strip() or search.SERVER_URL)
 
-        ui.action("Адрес сервера LyricFy", current + ("" if current != search.SERVER_URL else " (по умолчанию)"),
-                  lambda: ui.ask_text("Адрес сервера LyricFy", current, changed, "http://адрес:порт"))
+        ui.action("Адрес сервера LyricFy", current + ("" if current != search.SERVER_URL else tr(" (по умолчанию)")),
+                  lambda: ui.ask_text(tr("Адрес сервера LyricFy"), current, changed, tr("http://адрес:порт")))
 
 
 def experimental(api, lyricfy):
     """The module's switches on the player's developer screen: api.provide("experimental:<id>", ...)."""
     api.provide("experimental:lyricfy_predict", (
-        "LyricFy: угадывать слова", PREDICT_HINT, lambda: _fx(lyricfy)[P_PREDICT] >= 0.5,
+        tr("LyricFy: угадывать слова"), tr(PREDICT_HINT), lambda: _fx(lyricfy)[P_PREDICT] >= 0.5,
         lambda on: _set_fx(api, lyricfy, P_PREDICT, 1 if on else 0)))
     api.provide("experimental:lyricfy_autosync", (
-        "LyricFy: текст без таймингов — по длине песни", AUTOSYNC_HINT, lambda: bool(lyricfy.setting("autosync")),
+        tr("LyricFy: текст без таймингов — по длине песни"), tr(AUTOSYNC_HINT),
+        lambda: bool(lyricfy.setting("autosync")),
         lambda on: api.set("autosync", bool(on))))
 
 
@@ -318,11 +321,11 @@ def _text(api, ui, get):
 
         def ask():
             if "steps" in ui.ask_text.__func__.__code__.co_varnames:  # players before 0.76.9: the field alone
-                ui.ask_text("Сдвиг всех текстов", shift_value(offset) or "0", typed, "например -0,4 или 1,25",
-                            text="Секунды: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, своё число — "
-                                 "в поле.", steps=shift_steps())
+                ui.ask_text(tr("Сдвиг всех текстов"), shift_value(offset) or "0", typed, tr("например -0,4 или 1,25"),
+                            text=tr("Секунды: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, своё "
+                                    "число — в поле."), steps=shift_steps())
             else:
-                ui.ask_text("Сдвиг всех текстов, секунды", shift_value(offset), typed, "например -0,4 или 1,25")
+                ui.ask_text(tr("Сдвиг всех текстов, секунды"), shift_value(offset), typed, tr("например -0,4 или 1,25"))
 
         ui.action("Сдвиг всех текстов", shift_label(offset), ask)
     else:

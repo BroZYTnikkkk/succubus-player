@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import model
 from .text import from_filename, artist_match, confidence, similarity, title_core, title_match
+from .words import tr
 
 TIMEOUT = 6
 SURE = 0.72  # match confidence from which an answer counts as this song
@@ -165,7 +166,7 @@ def lrclib(track):
             return None
     url = "https://lrclib.net/api/get/%s" % best.get("id")
     if best.get("instrumental") and not best.get("syncedLyrics"):
-        song = model.parse_lrc("[00:00.00]Инструментал")
+        song = model.parse_lrc("[00:00.00]" + tr("Инструментал"))
     elif best.get("syncedLyrics"):
         song = model.parse_lrc(best["syncedLyrics"])
     else:

@@ -4,13 +4,21 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.7.2",
-   "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
+   "version": "1.8.0",
+   "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
     "@Beefba",
     "@whyfantiq"
    ],
+   "translations": {
+    "uk": {
+     "description": "Синхронізований текст пісень: пошук у восьми сервісах одразу, караоке за словами, анімації рядків, заливка, розмиття, .lrc зі Збереженого. LyricFy, переписаний модулем плеєра."
+    },
+    "en": {
+     "description": "Synced lyrics: a search in eight services at once, karaoke by words, line animations, sweep, blur, .lrc from Saved Messages. LyricFy rewritten as a module of the player."
+    }
+   },
    "path": "modules/lyricfy",
    "files": [
     {
@@ -20,13 +28,13 @@
     },
     {
      "name": "module.json",
-     "sha256": "29c72387db04c0b5a76353079e93ecfbe8b2e9e9e2964cc1b26243e8ba08f1d9",
-     "size": 581
+     "sha256": "6f85c7e4ef15c713f30c9857f5ea1a072b5263d1b3a649d6d423b4aa7846e9e0",
+     "size": 1173
     },
     {
      "name": "succubus.py",
-     "sha256": "9274ec68f96f879dac588208a00494f7f4d920a76cbedddafb0140f8d826ffea",
-     "size": 62266
+     "sha256": "ff5d0d2e99843ca4ca94643ece6699ea69085709b561de154f9feb1ee01d7031",
+     "size": 62468
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -40,8 +48,8 @@
     },
     {
      "name": "lyricfy_py/choices.py",
-     "sha256": "c817e7e74f3e7d009a3be3327b92203e830cfc97c5a470156c126b533681a390",
-     "size": 4275
+     "sha256": "837469259a085f54693b5b877e6732a0634e747471a7b2a1ea4b3b1ee58fbb70",
+     "size": 4285
     },
     {
      "name": "lyricfy_py/model.py",
@@ -55,13 +63,13 @@
     },
     {
      "name": "lyricfy_py/search.py",
-     "sha256": "f8a5b8758c54e45bc41f65a66a853b5d696a85ff639fd6577bb088570d5e71ca",
-     "size": 28972
+     "sha256": "da1eafb862928a86e77bfe09e79771deed7c1facd77aee8a443e6d82c3803dfc",
+     "size": 29004
     },
     {
      "name": "lyricfy_py/settings.py",
-     "sha256": "7e7984e5d3a7806321b33c2229d740f98e58da1997bff273643ad651b83c640b",
-     "size": 20323
+     "sha256": "dce9e8a2d8ed1fdb0a3e22643612a3b7f199e27800aaa7d34eeed6b9e32bb555",
+     "size": 20499
     },
     {
      "name": "lyricfy_py/syllables.py",
@@ -82,19 +90,34 @@
      "name": "lyricfy_py/voices.py",
      "sha256": "49a905b8e6f2db90156c1697f222d136ad9b2ae80e404b8290f418276e44d238",
      "size": 6059
+    },
+    {
+     "name": "lyricfy_py/words.py",
+     "sha256": "522cb590898b8b442cf4eb725582c38320dc813fb79a836a9f12b1a3ed866bb8",
+     "size": 29738
     }
    ],
-   "signature": "MEQCIDoHxgV/dOZ3K7v3e8wAMJKttlOS0xsKgMTSExPqmAkkAiA1DBDpVYOcsCDTxWlLxvkejosFxOfiXFnVsjrnzwjPeA=="
+   "signature": "MEYCIQC0WX0cbDikKCEmsG4EEBgp/oys8HdCuB5lzXUXr69oAAIhANlN6BhvLa/ZO6kvSXYdKDsXwE3njcLMfWWTH7N6FC1L"
   },
   {
    "id": "mornye_link",
-   "name": "Mornye Link",
-   "version": "1.1.0",
-   "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
+   "name": "Mornye Link (бета)",
+   "version": "1.1.1",
+   "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Бета: основное работает, но ещё не всё доведено до конца.",
    "authors": [
     "@BroZYTnikkkk",
     "zarzet (Mornye)"
    ],
+   "translations": {
+    "uk": {
+     "name": "Mornye Link (бета)",
+     "description": "Зв’язок із Mornye на комп’ютері: бібліотека комп’ютера в плеєрі, пісні телефона на комп’ютері та пульт для плеєра комп’ютера. Бета: основне працює, але ще не все доведено до кінця."
+    },
+    "en": {
+     "name": "Mornye Link (beta)",
+     "description": "A link with Mornye on your computer: the computer’s library in the player, the phone’s songs on the computer and a remote for the computer’s player. Beta: the main parts work, but not everything is finished."
+    }
+   },
    "path": "modules/mornye_link",
    "files": [
     {
@@ -124,13 +147,13 @@
     },
     {
      "name": "link_ui.py",
-     "sha256": "d06ffabbe0d76a42082ba21bda972a55998d8e49f1931b3199e4e045df763f58",
-     "size": 23374
+     "sha256": "3393b4780d7de959e26b9df2fba9a36801efb5224c95d01fdac9f207f3e6fec2",
+     "size": 23389
     },
     {
      "name": "module.json",
-     "sha256": "9f69bef62b585b618b7153261274217027975687b3b8723166bbc6a883c7926b",
-     "size": 544
+     "sha256": "2882cf00565679e644bddd3271bc7ba4e2758dfd8647b5364ca2bb72e6c703d5",
+     "size": 1334
     },
     {
      "name": "player.py",
@@ -143,17 +166,27 @@
      "size": 3764
     }
    ],
-   "signature": "MEUCIECMWEY0LeFjuau/gUls12STiiXAi+yROJXdBje4hP41AiEA5BA09xLN1kA2gMrZXqYfWGMrkbJ9WOXDhguO54qJlco="
+   "signature": "MEUCIBCBMmFhGoQx/LwjN1K1xUc92ehoPY4qJggSfHmQtCd9AiEAvlXi/uqUdFqtNW1kfBut51OvjENN9h8BSeL1w5eTWiQ="
   },
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.14",
+   "version": "1.0.15",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
     "zarzet (Mornye)"
    ],
+   "translations": {
+    "uk": {
+     "name": "Mornye: пошук і завантаження",
+     "description": "Пошук пісень, альбомів і виконавців у сервісах через розширення Mornye, завантаження з вибором якості й теки, вкладка «Завантаження», каталог розширень, тексти й теги з розширень. Раніше був частиною плеєра."
+    },
+    "en": {
+     "name": "Mornye: search and downloads",
+     "description": "Search for songs, albums and artists in services through Mornye’s extensions, downloads with a choice of quality and folder, the Downloads tab, the catalog of extensions, lyrics and tags from them. It used to be a part of the player."
+    }
+   },
    "path": "modules/mornye_search",
    "files": [
     {
@@ -178,8 +211,8 @@
     },
     {
      "name": "module.json",
-     "sha256": "cf0ec9e007d444851ba478ec8769d7050680fb7462d41766492b24a85a46abee",
-     "size": 682
+     "sha256": "1efc4ecda07041bcac2fb1c2fb559a894bd34f0a194e4f941575c1ec89909301",
+     "size": 1510
     },
     {
      "name": "player.py",
@@ -272,7 +305,7 @@
      "size": 910
     }
    ],
-   "signature": "MEQCIEN2ZCbVkTY2QrS8Ahqf0p6X3M/hxupzZvo0k2FvBjM8AiAiyZVPz9geFtd4527xH5TGc7Mxh/DR63hwwns1165Ggw=="
+   "signature": "MEUCIQCsQfNgw4HIKpbPj7exhl7hNCQDJ2JBhnrgA7oBhX9bDgIgBzAW0XuB6ETY+fbcjPHT4k/O/vi5K/Q02iMetPtPNBE="
   }
  ]
 }

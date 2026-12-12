@@ -1,0 +1,331 @@
+"""The module's words in the player's language (Russian, Ukrainian, English). The Russian text in the code is the key,
+as in the player (sculpt/i18n.py); the language is the one the player uses."""
+
+import importlib
+
+_player = {"i18n": None}
+
+
+def bind(plugin):
+    """Called by succubus.setup(): the running player knows the language."""
+    try:
+        root = type(plugin).__module__.rpartition(".")[0]
+        _player["i18n"] = importlib.import_module(root + ".i18n")
+    except Exception:
+        _player["i18n"] = None
+
+
+def language():
+    i18n = _player["i18n"]
+    return i18n.language() if i18n is not None else "ru"
+
+
+def tr(text):
+    code = language()
+    return text if code == "ru" else (UK if code == "uk" else EN).get(text, text)
+
+
+def decimal(text):
+    """A number as the listener's language writes it."""
+    return text.replace(".", ",") if language() in ("ru", "uk") else text
+
+
+class Page:
+    """The player's ModulePage with everything the settings say translated on the way. The rest is the page's own."""
+
+    def __init__(self, ui):
+        self._ui = ui
+
+    def __getattr__(self, name):
+        return getattr(self._ui, name)
+
+    def section(self, title):
+        self._ui.section(tr(title))
+
+    def note(self, text):
+        self._ui.note(tr(text))
+
+    def toggle(self, title, hint, value, changed):
+        self._ui.toggle(tr(title), tr(hint), value, changed)
+
+    def choice(self, title, labels, index, changed):
+        self._ui.choice(tr(title), [tr(label) for label in labels], index, changed)
+
+    def action(self, title, hint, run):
+        self._ui.action(tr(title), tr(hint), run)
+
+    def toast(self, text):
+        self._ui.toast(tr(text))
+
+
+# Russian: (Ukrainian, English)
+WORDS = {
+    # settings: effects
+    "LyricFy: эффекты": ("LyricFy: ефекти", "LyricFy: effects"),
+    "Эффекты LyricFy": ("Ефекти LyricFy", "LyricFy effects"),
+    "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента и ни один эффект ниже.": (
+        "Рядки малює LyricFy (на Java, кожен кадр); вимкнено — рідний екран клієнта й жоден ефект нижче.",
+        "LyricFy draws the lines (in Java, every frame). Off: the client's own lyrics, without the effects below."),
+    "LyricFy: сброс": ("LyricFy: скидання", "LyricFy: reset"),
+    "Сбросить эффекты": ("Скинути ефекти", "Reset effects"),
+    "Вернуть экран, голоса, жесты и фон как в LyricFy по умолчанию.": (
+        "Повернути екран, голоси, жести й фон, як у LyricFy за замовчуванням.",
+        "Brings back LyricFy's default look, voices, gestures and background."),
+    "Анимация строки": ("Анімація рядка", "Line animation"),
+    "Текущая строка загорается плавно или заливается по словам; выключено — сразу целиком.": (
+        "Поточний рядок засвічується плавно або заливається за словами; вимкнено — одразу цілком.",
+        "The current line lights up smoothly or fills word by word. Off: the whole line at once."),
+    "Как загорается": ("Як засвічується", "How it lights up"),
+    "Плавно": ("Плавно", "Smoothly"),
+    "Заливка по словам (Sweep)": ("Заливка за словами (Sweep)", "Word by word (Sweep)"),
+    "Кривая строки": ("Крива рядка", "Line curve"),
+    "Линейная": ("Лінійна", "Linear"),
+    "Синус": ("Синус", "Sine"),
+    "Плавная": ("Плавна", "Smooth"),
+    "Квадрат": ("Квадрат", "Quadratic"),
+    "Куб": ("Куб", "Cubic"),
+    "Четвёртая степень": ("Четвертий степінь", "Quartic"),
+    "Круговая": ("Кругова", "Circular"),
+    "Экспонента": ("Експонента", "Exponential"),
+    "Окно строки": ("Вікно рядка", "Line window"),
+    "Вокруг начала": ("Навколо початку", "Around the start"),
+    "С начала": ("З початку", "From the start"),
+    "Полная яркость, % строки": ("Повна яскравість, % рядка", "Full brightness, % of the line"),
+    "Гаснет после слов, мс": ("Згасає після слів, мс", "Fades after the words, ms"),
+    "Заливка гасит спетое после, % строки": ("Заливка гасить проспіване після, % рядка",
+                                             "Sweep dims sung words after, % of the line"),
+    "Кривая заливки": ("Крива заливки", "Sweep curve"),
+    "Мягкие края заливки": ("М’які краї заливки", "Soft sweep edges"),
+    "Слова по их таймингам": ("Слова за їхніми таймінгами", "Words by their timings"),
+    "Каждое слово загорается в своё время, а не вся строка сразу.": (
+        "Кожне слово засвічується у свій час, а не весь рядок одразу.",
+        "Each word lights up at its own time, not the whole line at once."),
+    "Слова по буквам": ("Слова за літерами", "Words letter by letter"),
+    "Слово загорается буква за буквой.": ("Слово засвічується літера за літерою.", "A word lights up letter by letter."),
+    "Свечение спетого": ("Світіння проспіваного", "Glow of sung words"),
+    "Мягкий свет вокруг уже спетых слов.": ("М’яке світло навколо вже проспіваних слів.",
+                                            "A soft light around the words already sung."),
+    "Размытие дальних строк": ("Розмиття далеких рядків", "Blur of distant lines"),
+    "Чем дальше строка от текущей, тем она размытее.": ("Що далі рядок від поточного, то він розмитіший.",
+                                                        "The farther a line is from the current one, the blurrier."),
+    "Анимация прокрутки": ("Анімація прокручування", "Scroll animation"),
+    "Строки плавно едут к текущей; выключено — переходят сразу.": (
+        "Рядки плавно їдуть до поточного; вимкнено — переходять одразу.",
+        "The lines glide to the current one. Off: they jump."),
+    "Как едут строки": ("Як їдуть рядки", "How the lines move"),
+    "Кинетически": ("Кінетично", "Kinetic"),
+    "Вместе со строкой": ("Разом із рядком", "With the line"),
+    "Скорость прокрутки, мс": ("Швидкість прокручування, мс", "Scroll time, ms"),
+    "Тень под текстом": ("Тінь під текстом", "Text shadow"),
+    "Тень под строками, чтобы их было видно на светлой обложке.": (
+        "Тінь під рядками, щоб їх було видно на світлій обкладинці.",
+        "A shadow under the lines, so they can be read over a light cover."),
+    "Сила тени": ("Сила тіні", "Shadow strength"),
+    "Лёгкая": ("Легка", "Light"),
+    "Обычная": ("Звичайна", "Normal"),
+    "Заметная": ("Помітна", "Noticeable"),
+    "Сильная": ("Сильна", "Strong"),
+    # look
+    "LyricFy: вид": ("LyricFy: вигляд", "LyricFy: look"),
+    "Текст без таймингов": ("Текст без таймінгів", "Lyrics without timings"),
+    "Мельница": ("Млин", "Mill"),
+    "Барабан": ("Барабан", "Drum"),
+    "Плоско": ("Пласко", "Flat"),
+    "Размер текста": ("Розмір тексту", "Text size"),
+    "Прозрачность остальных строк": ("Прозорість інших рядків", "Opacity of the other lines"),
+    "Размер остальных строк": ("Розмір інших рядків", "Size of the other lines"),
+    "Где текущая строка": ("Де поточний рядок", "Where the current line is"),
+    "Выше": ("Вище", "Higher"),
+    "Чуть выше центра": ("Трохи вище центру", "Just above the center"),
+    "По центру": ("По центру", "In the center"),
+    "Сдвиг анимаций, с": ("Зсув анімацій, с", "Animation shift, s"),
+    # words and voices
+    "LyricFy: слова и голоса": ("LyricFy: слова й голоси", "LyricFy: words and voices"),
+    "Подсветка по слогам": ("Підсвічування за складами", "Highlight by syllables"),
+    "Слоги вместо целых слов: и у угаданных, и у настоящих таймингов.": (
+        "Склади замість цілих слів: і в угаданих, і в справжніх таймінгів.",
+        "Syllables instead of whole words, for both guessed and real timings."),
+    "Второй голос с другой стороны": ("Другий голос з іншого боку", "Second voice on the other side"),
+    "Дуэт: строки второго голоса у другого края, если у него их две и больше.": (
+        "Дует: рядки другого голосу біля іншого краю, якщо в нього їх два й більше.",
+        "Duet: the second voice's lines go to the other edge when it has two or more."),
+    "Яркость бэк-вокала": ("Яскравість бек-вокалу", "Backing vocals brightness"),
+    "Размер бэк-вокала": ("Розмір бек-вокалу", "Backing vocals size"),
+    # gestures
+    "LyricFy: жесты": ("LyricFy: жести", "LyricFy: gestures"),
+    "Двойное касание текущей строки — пауза": ("Подвійний дотик до поточного рядка — пауза",
+                                              "Double tap on the current line pauses"),
+    "Двойное касание другой строки — переход и play; мимо строк — play/пауза.": (
+        "Подвійний дотик до іншого рядка — перехід і play; повз рядки — play/пауза.",
+        "A double tap on another line goes there and plays; beside the lines: play/pause."),
+    "К строке только двойным касанием": ("До рядка лише подвійним дотиком", "Go to a line only by a double tap"),
+    "Одиночное касание больше не перематывает.": ("Одиночний дотик більше не перемотує.",
+                                                  "A single tap no longer seeks."),
+    "Касание между строками": ("Дотик між рядками", "Tap between lines"),
+    "Берёт ближайшую строку, если она не дальше 48 dp.": ("Бере найближчий рядок, якщо він не далі 48 dp.",
+                                                         "Takes the nearest line if it is within 48 dp."),
+    "Свайпы": ("Свайпи", "Swipes"),
+    "Влево — следующая песня; вправо — с начала, а в первые 3 секунды — предыдущая.": (
+        "Ліворуч — наступна пісня; праворуч — з початку, а в перші 3 секунди — попередня.",
+        "Left: the next song. Right: from the start, or the previous song in the first 3 seconds."),
+    "Перемотка удержанием": ("Перемотування утриманням", "Hold to seek"),
+    "Удержи текущую строку и веди палец вверх или вниз: строки идут по одной, чем дальше палец — тем быстрее.": (
+        "Утримай поточний рядок і веди палець угору чи вниз: рядки йдуть по одному, що далі палець — то швидше.",
+        "Hold the current line and move your finger up or down: the lines go one by one, faster the farther you move."),
+    "Отдача вибрацией": ("Віддача вібрацією", "Vibration"),
+    "Все строки в полный размер": ("Усі рядки на повний розмір", "All lines at full size"),
+    "Пока идёт перемотка.": ("Поки триває перемотування.", "While seeking."),
+    "Плашка контуром": ("Плашка контуром", "Outlined plate"),
+    "Вместо заливки.": ("Замість заливки.", "Instead of a filled one."),
+    "Задержка удержания, мс": ("Затримка утримання, мс", "Hold delay, ms"),
+    "Скорость перемотки": ("Швидкість перемотування", "Seek speed"),
+    "Заливка плашки": ("Заливка плашки", "Plate fill"),
+    # the viewer
+    "LyricFy: свой экран": ("LyricFy: свій екран", "LyricFy: full screen"),
+    "Экран LyricFy на весь экран (кнопка в углу текста): обложка под строками и эффекты поверх неё.": (
+        "LyricFy на весь екран (кнопка в куті тексту): обкладинка під рядками й ефекти поверх неї.",
+        "LyricFy in full screen (the button in the corner of the lyrics): the cover under the lines, effects over it."),
+    "Затемнение обложки": ("Затемнення обкладинки", "Cover dimming"),
+    "Обложка под строками темнее.": ("Обкладинка під рядками темніша.", "The cover under the lines is darker."),
+    "Сила затемнения": ("Сила затемнення", "Dimming strength"),
+    "Виньетка": ("Віньєтка", "Vignette"),
+    "Края экрана темнее середины.": ("Краї екрана темніші за середину.",
+                                     "The edges of the screen are darker than the middle."),
+    "Сила виньетки": ("Сила віньєтки", "Vignette strength"),
+    "Слабая": ("Слабка", "Weak"),
+    "Максимум": ("Максимум", "Maximum"),
+    "Зерно": ("Зерно", "Grain"),
+    "Плёночный шум поверх обложки.": ("Плівковий шум поверх обкладинки.", "Film noise over the cover."),
+    "Сила зерна": ("Сила зерна", "Grain strength"),
+    "Слабое": ("Слабке", "Weak"),
+    "Обычное": ("Звичайне", "Normal"),
+    "Сильное": ("Сильне", "Strong"),
+    # search
+    "LyricFy: поиск": ("LyricFy: пошук", "LyricFy: search"),
+    "Порядок сервисов: нажатие поднимает сервис на одну строку (первый уходит в конец). "
+    "Сверху — те, чей ответ лучше.": (
+        "Порядок сервісів: натискання піднімає сервіс на один рядок (перший іде в кінець). "
+        "Зверху — ті, чия відповідь краща.",
+        "Order of the services: a tap moves a service one row up (the first one goes to the end). "
+        "Put those with better answers on top."),
+    "Сервер LyricFy": ("Сервер LyricFy", "LyricFy server"),
+    "KuGou (по словам)": ("KuGou (за словами)", "KuGou (by words)"),
+    "lrc.red (по словам)": ("lrc.red (за словами)", "lrc.red (by words)"),
+    "Binimum (по словам и строкам)": ("Binimum (за словами й рядками)", "Binimum (by words and lines)"),
+    "Unison (по словам)": ("Unison (за словами)", "Unison (by words)"),
+    "LRCLIB (по строкам)": ("LRCLIB (за рядками)", "LRCLIB (by lines)"),
+    "Genius (только текст)": ("Genius (лише текст)", "Genius (text only)"),
+    "Свой сервер автора LyricFy: тексты по словам там, где их нет у других.": (
+        "Власний сервер автора LyricFy: тексти за словами там, де їх немає в інших.",
+        "The LyricFy author's own server: lyrics by words where the others have none."),
+    "Тексты из «Избранного»": ("Тексти зі «Збереженого»", "Lyrics from Saved Messages"),
+    ".lrc, .ttml, .krc и другие файлы в Избранном, по имени файла («Исполнитель Название» или «Название»).": (
+        ".lrc, .ttml, .krc та інші файли у Збереженому, за назвою файлу («Виконавець Назва» або «Назва»).",
+        ".lrc, .ttml, .krc and other files in Saved Messages, by file name (“Artist Title” or “Title”)."),
+    "Файл .lrc рядом с песней": ("Файл .lrc поруч із піснею", "A .lrc file beside the song"),
+    "«Песня.lrc» в одной папке с «Песня.mp3»: этот текст идёт первым, раньше поиска. Две строки с одним временем — "
+    "строка и её перевод.": (
+        "«Пісня.lrc» в одній теці з «Пісня.mp3»: цей текст іде першим, раніше за пошук. Два рядки з одним часом — "
+        "рядок і його переклад.",
+        "“Song.lrc” in the same folder as “Song.mp3”: this text goes first, before the search. Two lines with the same "
+        "time are a line and its translation."),
+    "Повторять поиск в фоне": ("Повторювати пошук у фоні", "Retry in the background"),
+    "Если текста нет нигде: ещё 6 попыток за 6 минут, с другими формами названия.": (
+        "Якщо тексту немає ніде: ще 6 спроб за 6 хвилин, з іншими формами назви.",
+        "When no lyrics were found: 6 more tries in 6 minutes, with other forms of the title."),
+    "Копия в Загрузки": ("Копія в Завантаження", "A copy in Downloads"),
+    "Каждый найденный текст ещё и в Download/LyricFy как .ttml.": (
+        "Кожен знайдений текст ще й у Download/LyricFy як .ttml.",
+        "Every text found is also kept in Download/LyricFy as .ttml."),
+    "Удалено текстов из кэша: %d": ("Видалено текстів із кешу: %d", "Lyrics removed from the cache: %d"),
+    "Очистить кэш": ("Очистити кеш", "Clear the cache"),
+    "%d текстов, %.1f МБ. Хранятся 15 дней.": ("Текстів: %d, %.1f МБ. Зберігаються 15 днів.",
+                                              "Lyrics: %d, %.1f MB. Kept for 15 days."),
+    # developer
+    "LyricFy: для разработчика": ("LyricFy: для розробника", "LyricFy: for developers"),
+    "Ждать сервис выше, с": ("Чекати на вищий сервіс, с", "Wait for a higher service, s"),
+    "Адрес сервера LyricFy": ("Адреса сервера LyricFy", "LyricFy server address"),
+    " (по умолчанию)": (" (за замовчуванням)", " (default)"),
+    "http://адрес:порт": ("http://адреса:порт", "http://address:port"),
+    "LyricFy: угадывать слова": ("LyricFy: вгадувати слова", "LyricFy: guess the words"),
+    "У текста только по строкам LyricFy сам раскладывает слоги по ритму строки (как LFy Predict). "
+    "Повторы строк поются одинаково.": (
+        "У тексті лише за рядками LyricFy сам розкладає склади за ритмом рядка (як LFy Predict). "
+        "Повтори рядків співаються однаково.",
+        "For lyrics timed only by lines, LyricFy spreads the syllables over the line itself (like LFy Predict). "
+        "Repeated lines are sung the same way."),
+    "LyricFy: текст без таймингов — по длине песни": ("LyricFy: текст без таймінгів — за довжиною пісні",
+                                                     "LyricFy: untimed lyrics spread over the song"),
+    "Строки идут по песне, каждая по доле своих букв (как LFy AutoSync). Грубо: начало и паузы не угадываются.": (
+        "Рядки йдуть по пісні, кожен за часткою своїх літер (як LFy AutoSync). Грубо: початок і паузи не вгадуються.",
+        "The lines follow the song, each by its share of the letters (like LFy AutoSync). Rough: the intro and the "
+        "pauses are not guessed."),
+    # text
+    "LyricFy: текст": ("LyricFy: текст", "LyricFy: text"),
+    "Скобки — в бэк-вокал": ("Дужки — у бек-вокал", "Brackets become backing vocals"),
+    "«(yeah, yeah)» и «[oh]» внутри строки уходят под неё отдельной строкой бэк-вокала, со своими таймингами.": (
+        "«(yeah, yeah)» і «[oh]» усередині рядка йдуть під нього окремим рядком бек-вокалу, зі своїми таймінгами.",
+        "“(yeah, yeah)” and “[oh]” inside a line go under it as backing vocals, with their own timings."),
+    "Строки с одним временем — бэк-вокал": ("Рядки з одним часом — бек-вокал", "Lines with the same time are backing"),
+    "Строка, что начинается вместе с предыдущей, становится её бэк-вокалом.": (
+        "Рядок, що починається разом із попереднім, стає його бек-вокалом.",
+        "A line that starts together with the one before it becomes its backing vocals."),
+    "Нужно число секунд, например -0,4 или 1,25": ("Потрібне число секунд, наприклад -0,4 або 1,25",
+                                                   "Type a number of seconds, for example -0.4 or 1.25"),
+    "Сдвиг всех текстов": ("Зсув усіх текстів", "Shift of all lyrics"),
+    "Сдвиг всех текстов, секунды": ("Зсув усіх текстів, секунди", "Shift of all lyrics, seconds"),
+    "например -0,4 или 1,25": ("наприклад -0,4 або 1,25", "for example -0.4 or 1.25"),
+    "Секунды: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, своё число — в поле.": (
+        "Секунди: плюс — рядки пізніше, мінус — раніше. Кнопки рухають на крок, своє число — у полі.",
+        "Seconds: plus makes the lines later, minus earlier. The buttons move by a step, or type your own number."),
+    "Плюс — строки позже, минус — раньше. Для одной песни — кнопка с часами под текстом; оба сдвига складываются.": (
+        "Плюс — рядки пізніше, мінус — раніше. Для однієї пісні — кнопка з годинником під текстом; обидва зсуви "
+        "додаються.",
+        "Plus makes the lines later, minus earlier. For one song, use the clock button under the lyrics; both shifts "
+        "add up."),
+    "Без сдвига": ("Без зсуву", "No shift"),
+    " с": (" с", " s"),
+    # under the lyrics
+    "Файл .lrc": ("Файл .lrc", ".lrc file"),
+    "Избранное": ("Збережене", "Saved Messages"),
+    "Инструментал": ("Інструментал", "Instrumental"),
+    "Нечего сохранять: этот текст нашёл не LyricFy": ("Нема чого зберігати: цей текст знайшов не LyricFy",
+                                                     "Nothing to keep: LyricFy did not find this text"),
+    "Текст закреплён: он будет показываться для этой песни": ("Текст закріплено: він показуватиметься для цієї пісні",
+                                                             "Lyrics pinned: they will be shown for this song"),
+    "Текст больше не закреплён": ("Текст більше не закріплено", "Lyrics are no longer pinned"),
+    "Другого текста не нашлось, этот убран": ("Іншого тексту не знайшлося, цей прибрано",
+                                             "No other lyrics found, this text is removed"),
+    "Другого текста не нашлось": ("Іншого тексту не знайшлося", "No other lyrics found"),
+    "Все тексты были запрещены, показываю снова. ": ("Усі тексти були заборонені, показую знову. ",
+                                                    "All lyrics were turned down, showing them again. "),
+    "Снова закреплённый текст: %s": ("Знову закріплений текст: %s", "The pinned lyrics again: %s"),
+    "Текст: %s. Закреплённый вернётся, когда закроешь текст": (
+        "Текст: %s. Закріплений повернеться, коли закриєш текст",
+        "Lyrics: %s. The pinned ones come back when you close the lyrics"),
+    "Текст: %s": ("Текст: %s", "Lyrics: %s"),
+    "Сохранить этот текст в песню": ("Зберегти цей текст у пісню", "Save these lyrics into the song"),
+    "Другой текст": ("Інший текст", "Other lyrics"),
+    "Закрепить текст": ("Закріпити текст", "Pin the lyrics"),
+    "Текст закреплён": ("Текст закріплено", "Lyrics pinned"),
+    "Не тот текст": ("Не той текст", "Wrong lyrics"),
+    "Сдвиг текста": ("Зсув тексту", "Lyrics shift"),
+    "Нажми ⊖ ещё раз: этот текст больше не будет показываться для песни": (
+        "Натисни ⊖ ще раз: цей текст більше не показуватиметься для пісні",
+        "Tap ⊖ again: this text will no longer be shown for the song"),
+    "Уже ищу другой текст…": ("Уже шукаю інший текст…", "Already looking for other lyrics…"),
+    "Ищу другой текст…": ("Шукаю інший текст…", "Looking for other lyrics…"),
+    "Не вышло: %s": ("Не вийшло: %s", "It did not work: %s"),
+    "Секунды, только для этой песни: плюс — строки позже, минус — раньше. Кнопки двигают на шаг, своё число — в поле. "
+    "0 — без сдвига. Сдвиг для всех песен — в настройках LyricFy": (
+        "Секунди, лише для цієї пісні: плюс — рядки пізніше, мінус — раніше. Кнопки рухають на крок, своє число — у "
+        "полі. 0 — без зсуву. Зсув для всіх пісень — у налаштуваннях LyricFy",
+        "Seconds, for this song only: plus makes the lines later, minus earlier. The buttons move by a step, or type "
+        "your own number. 0 is no shift. The shift for all songs is in LyricFy's settings"),
+    " (сейчас %s).": (" (зараз %s).", " (now %s)."),
+    "Сдвиг текста: %s": ("Зсув тексту: %s", "Lyrics shift: %s"),
+    "Готово": ("Готово", "Done"),
+    "Закрыть": ("Закрити", "Close"),
+}
+UK = {key: pair[0] for key, pair in WORDS.items()}
+EN = {key: pair[1] for key, pair in WORDS.items()}

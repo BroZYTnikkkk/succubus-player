@@ -1,8 +1,18 @@
 {
   "id": "mornye_link",
-  "name": "Mornye Link",
-  "version": "1.1.0",
-  "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Раньше была частью плеера.",
+  "name": "Mornye Link (бета)",
+  "version": "1.1.1",
+  "description": "Связь с Mornye на компьютере: библиотека компьютера в плеере, песни телефона на компьютере и пульт для плеера компьютера. Бета: основное работает, но ещё не всё доведено до конца.",
+  "translations": {
+    "uk": {
+      "name": "Mornye Link (бета)",
+      "description": "Зв’язок із Mornye на комп’ютері: бібліотека комп’ютера в плеєрі, пісні телефона на комп’ютері та пульт для плеєра комп’ютера. Бета: основне працює, але ще не все доведено до кінця."
+    },
+    "en": {
+      "name": "Mornye Link (beta)",
+      "description": "A link with Mornye on your computer: the computer’s library in the player, the phone’s songs on the computer and a remote for the computer’s player. Beta: the main parts work, but not everything is finished."
+    }
+  },
   "authors": [
     "@BroZYTnikkkk",
     "zarzet (Mornye)"

@@ -14,6 +14,7 @@ import json
 import os
 import threading
 
+from .words import decimal, tr
 
 SHIFT_LIMIT = 30.0  # seconds a text can be moved by, either way
 
@@ -21,16 +22,16 @@ SHIFT_LIMIT = 30.0  # seconds a text can be moved by, either way
 def shift_label(seconds):
     """+0,4 с / −1,25 с / Без сдвига."""
     if not seconds:
-        return "Без сдвига"
-    amount = ("%.2f" % abs(seconds)).rstrip("0").rstrip(".").replace(".", ",")
-    return ("+" if seconds > 0 else "\u2212") + amount + " с"
+        return tr("Без сдвига")
+    amount = ("%.2f" % abs(seconds)).rstrip("0").rstrip(".")
+    return ("+" if seconds > 0 else "\u2212") + decimal(amount) + tr(" с")
 
 
 def shift_value(seconds):
     """The shift as the field shows it: "-0,4", "" for none."""
     if not seconds:
         return ""
-    return ("%.2f" % seconds).rstrip("0").rstrip(".").replace(".", ",")
+    return decimal(("%.2f" % seconds).rstrip("0").rstrip("."))
 
 
 def parse_shift(text):
@@ -58,7 +59,7 @@ def shift_steps():
             now = parse_shift(text) or 0.0
             return shift_value(round(max(-SHIFT_LIMIT, min(SHIFT_LIMIT, now + by)), 2)) or "0"
         return change
-    return [(("+" if by > 0 else "\u2212") + ("%g" % abs(by)).replace(".", ","), step(by)) for by in STEPS]
+    return [(("+" if by > 0 else "\u2212") + decimal("%g" % abs(by)), step(by)) for by in STEPS]
 
 
 def fingerprint(song):

@@ -1,8 +1,16 @@
 {
   "id": "lyricfy",
   "name": "LyricFy",
-  "version": "1.7.2",
-  "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
+  "version": "1.8.0",
+  "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
+  "translations": {
+    "uk": {
+      "description": "Синхронізований текст пісень: пошук у восьми сервісах одразу, караоке за словами, анімації рядків, заливка, розмиття, .lrc зі Збереженого. LyricFy, переписаний модулем плеєра."
+    },
+    "en": {
+      "description": "Synced lyrics: a search in eight services at once, karaoke by words, line animations, sweep, blur, .lrc from Saved Messages. LyricFy rewritten as a module of the player."
+    }
+  },
   "authors": [
     "@mrtwentis",
     "@Beefba",
