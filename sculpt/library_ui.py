@@ -515,7 +515,7 @@ class Screen:
                 if small:  # one line or two, the icons of a row stay level: the name is centered in the rest
                     name.setSingleLine(False)
                     name.setGravity(17)
-                    self.fit_words(name, title, (owner.context.getResources().getDisplayMetrics().widthPixels
+                    self.fit_words(name, title, (owner.screen_width()
                                                  - _dp(32) - gap * (columns - 1)) // columns - _dp(12))
                     plate.addView(name, Params(-1, 0, 1.0))
                 else:
@@ -1643,20 +1643,16 @@ class RootScreen(Screen):
         if week is None:
             return
         owner = self.owner
-        width = owner.context.getResources().getDisplayMetrics().widthPixels
-        try:
-            pane = owner.plugin.layout_fields.int(owner.player.layout, "paneWidth")
-            if pane > 0:
-                width = pane
-        except Exception:
-            pass
-        width = max(1, width - _dp(48))
+        width = max(1, owner.screen_width() - _dp(48))
         key = (tuple(week["values"]), week["today"], width, owner.color("accent"), owner.color("textSecondary"))
         if week["drawn"] == key:
             return  # the same week in the same colors: the picture stands
         week["drawn"] = key
         from .stats import draw_week
         week["picture"].setImageBitmap(draw_week(owner, week["values"], week["today"], width, _dp(self.WEEK_H)))
+
+    def on_width_changed(self):
+        self.paint_week()
 
     def chips(self):
         """Authors, albums and genres as a row of filter chips that scrolls sideways."""
@@ -1835,7 +1831,7 @@ class RootScreen(Screen):
     def grid_size(self):
         """A grid tile's side in dp: half the screen's width between the margins."""
         metrics = self.owner.context.getResources().getDisplayMetrics()
-        width = float(metrics.widthPixels) / float(metrics.density)
+        width = float(self.owner.screen_width()) / float(metrics.density)
         return max(96, int((min(width, 600) - 40 - 16) / 2))
 
     def refresh(self):
@@ -2511,6 +2507,18 @@ class LibraryView:
 
     def close_player(self):
         self.player.collapseButton.performClick()
+
+    def screen_width(self):
+        """Current tab screen width in px: the layout's contentWidth once laid out, else displayMetrics."""
+        player = getattr(self, "player", None)
+        if player is not None:
+            try:
+                _, width = player.content_span()
+                if width > 0:
+                    return width
+            except Exception:
+                pass
+        return int(self.context.getResources().getDisplayMetrics().widthPixels)
 
     def show(self):
         self.visible = True

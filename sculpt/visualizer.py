@@ -439,9 +439,14 @@ class Visualizer:
         if strip:
             show_top, show_bottom = True, False
             inset = 0.0
-            full_left = left = float(f.int(lay, "paneLeft") + _dp(MARGIN))
-            full_size = size = float(f.int(lay, "paneWidth") - 2 * _dp(MARGIN))
-            top = float(f.int(lay, "titleTop") + _dp(LYRICS_SHIFT) - _dp(6))
+            if getattr(player, "landscape", False):
+                full_left = left = float(f.int(lay, "stageLeft") + _dp(MARGIN))
+                full_size = size = float(max(0, f.int(lay, "stageWidth") - 2 * _dp(MARGIN)))
+                top = float(f.int(lay, "stageBottom") - _dp(4))
+            else:
+                full_left = left = float(f.int(lay, "paneLeft") + _dp(MARGIN))
+                full_size = size = float(f.int(lay, "paneWidth") - 2 * _dp(MARGIN))
+                top = float(f.int(lay, "titleTop") + _dp(LYRICS_SHIFT) - _dp(6))
             if getattr(self, "strip_on_top", False):
                 # hanging from the header and growing down, the way the bottom row grows from a cover's lower edge
                 show_top, show_bottom = False, True

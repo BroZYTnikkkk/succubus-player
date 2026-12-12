@@ -417,20 +417,28 @@ class MiniPlayer:
 
     def measure(self, measure, pane):
         if self.root is not None:
+            from . import landscape
             # the bars' room first: set during this measure pass, a later setLayoutParams would wait for a pass
             # that never comes (the layout is already being laid out), and the room kept its old height
             extra = self.extra()
             params = self.viz_top.getLayoutParams()
             if params.height != max(1, extra):
                 params.height = max(1, extra)
-            measure(self.root, pane - 2 * _dp(SIDE), _dp(HEIGHT) + extra)
+            _, width = landscape.float_span(0, pane, SIDE, self.player.landscape, dp=_dp)
+            measure(self.root, width, _dp(HEIGHT) + extra)
 
     def place(self, put, pane_left, panel_top):
         if self.root is None:
             return
+        from . import landscape
+        _, content_width = self.player.content_span()
+        left, _ = landscape.float_span(pane_left, content_width, SIDE, self.player.landscape, dp=_dp)
         self.base_top = panel_top - _dp(GAP) - _dp(HEIGHT) - self.extra()
-        self.max_offset = float(max(0, self.base_top + self.extra() - _dp(TOP_LIMIT)))
-        put(self.root, pane_left + _dp(SIDE), self.base_top)
+        top_limit = _dp(TOP_LIMIT)
+        if self.player.landscape:
+            top_limit = max(_dp(8), self.player.plugin.layout_fields.int(self.player.layout, "contentTop") + _dp(8))
+        self.max_offset = float(max(0, self.base_top + self.extra() - top_limit))
+        put(self.root, left, self.base_top)
         clamped = max(0.0, min(self.offset, self.max_offset))
         if clamped != self.offset:
             # the room shrank (rotation, a taller tab bar): the card comes down inside it

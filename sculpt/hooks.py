@@ -31,7 +31,7 @@ class ConstructorHook(_Hook):
 
 
 class LayoutHook(_Hook):
-    """PlayerLayout.computeGeometry / onMeasure / onLayout, after the original, portrait only."""
+    """PlayerLayout.computeGeometry / onMeasure / onLayout, after the original."""
 
     def __init__(self, plugin, name, action):
         super().__init__(plugin, name)
@@ -236,15 +236,16 @@ class TransitionsHook(_Hook):
         try:
             player = self.plugin.player
             if player is not None and player.album is not None:
-                player.album.setAlpha(1.0 - min(1.0, max(0.0, self.plugin.sheet_fields.float(player.sheet, "modeProgress"))))
+                mode_progress = max(0.0, min(1.0, self.plugin.sheet_fields.float(player.sheet, "modeProgress")))
+                player.album.setAlpha(1.0 if player.landscape else 1.0 - mode_progress)
                 # the heart and the plus come and go the way the player's own heart would
-                alpha = player.profileButton.getAlpha()
+                alpha = 1.0 if player.landscape else player.profileButton.getAlpha()
                 player.like.setAlpha(alpha)
                 player.add.setAlpha(alpha)
                 player.recenter()
-                player.lyrics_layout(max(0.0, min(1.0, self.plugin.sheet_fields.float(player.sheet, "modeProgress"))))
+                player.lyrics_layout(mode_progress)
                 if getattr(player, "quality", None) is not None:
-                    player.quality.mode(max(0.0, min(1.0, self.plugin.sheet_fields.float(player.sheet, "modeProgress"))))
+                    player.quality.mode(mode_progress)
                 player.hide_panel(self.plugin.layout_fields.bool(player.layout, "keyboardLayout"))
         except Exception as e:
             self.fail(e)

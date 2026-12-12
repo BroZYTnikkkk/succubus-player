@@ -168,10 +168,15 @@ class QualityPill:
         spec = jclass("android.view.View$MeasureSpec")
         self.view.measure(spec.makeMeasureSpec(_dp(220), spec.AT_MOST), spec.makeMeasureSpec(_dp(HEIGHT), spec.EXACTLY))
 
-    def place(self, put, cover_left, cover_top, size, title_top):
+    def place(self, put, cover_left, cover_top, size, title_top, landscape=False, centered=True):
         if self.view is None:
             return
         width = self.view.getMeasuredWidth()
+        if landscape:
+            from . import landscape as land
+            x, y = land.pill_spot(self.where(), centered, cover_left, cover_top, size, width, dp=_dp)
+            put(self.view, x, y)
+            return
         if self.where() == CORNER:
             x = cover_left + size - width - _dp(10)
             y = cover_top + size - _dp(HEIGHT) - _dp(10)

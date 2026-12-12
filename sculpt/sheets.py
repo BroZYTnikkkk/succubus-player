@@ -571,15 +571,35 @@ class Sheet:
         return self
 
     def show_panel(self):
+        from . import landscape
         sheet = jclass("org.telegram.ui.ActionBar.BottomSheet")(self.context, self.focus)
         page, scroll = self.build()
-        sheet.setCustomView(page)
-        if self.colors.own:
+        avail_w = int(self.context.getResources().getDisplayMetrics().widthPixels)
+        narrowed = avail_w > _dp(landscape.FLOAT_MAX)
+        if narrowed:
+            # Wide screen (landscape / tablet): center the panel at <= 480 dp instead of stretching across the screen.
+            width = landscape.sheet_width(avail_w, margin_dp=16.0, dp=_dp)
+            page.setBackground(rounded(self.colors.background, _dp(24), _dp(1), self.colors.edge))
+            page.setClickable(True)
+            wrap = jclass("android.widget.FrameLayout")(self.context)
+            at = jclass("android.widget.FrameLayout$LayoutParams")(width, -2, 1)
+            at.bottomMargin = _dp(8)
+            wrap.addView(page, at)
+            self.click(wrap, self.close)
+            sheet.setCustomView(wrap)
             try:
-                sheet.setBackgroundColor(self.colors.background)
-                sheet.fixNavigationBar(self.colors.background)
+                sheet.setBackgroundColor(0)
+                sheet.fixNavigationBar(0)
             except Exception as e:
                 _log("sheet colors: %s" % e)
+        else:
+            sheet.setCustomView(page)
+            if self.colors.own:
+                try:
+                    sheet.setBackgroundColor(self.colors.background)
+                    sheet.fixNavigationBar(self.colors.background)
+                except Exception as e:
+                    _log("sheet colors: %s" % e)
         try:  # the sheet's drag gives way to the scroll of a long text
             _field(sheet, "nestedScrollChild").set(sheet, scroll)
         except Exception:
@@ -606,8 +626,12 @@ class Sheet:
         page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
         page.setElevation(float(_dp(16)))
         page.setClickable(True)  # a tap on the card stays on it
-        width = min(_dp(400), int(context.getResources().getDisplayMetrics().widthPixels) - _dp(40))
-        frame.addView(page, Params(width, -2, 17))
+        from . import landscape
+        width = landscape.sheet_width(int(context.getResources().getDisplayMetrics().widthPixels),
+                                      margin_dp=20.0, cap_dp=400.0, dp=_dp)
+        card_at = Params(width, -2, 17)
+        card_at.topMargin = card_at.bottomMargin = _dp(12)
+        frame.addView(page, card_at)
         self.click(frame, self.close)  # a tap around the card closes it
         root.setOnApplyWindowInsetsListener(_Insets(frame))
         dialog = jclass("android.app.Dialog")(context, TRANSLUCENT)

@@ -85,6 +85,10 @@ class ClassicStyle:
     tool_names = ()  # names under the bottom row's buttons: (attribute, label), start to end
     lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
     pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
+    # landscape.player_geometry flags: controls stay in the portrait order in the right pane
+    land_tools_above_seek = True
+    land_inline_times = True
+    land_tool_labels = False
 
     def __init__(self, player):
         self.p = player
@@ -262,6 +266,44 @@ class ClassicStyle:
         title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
         self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(12))
 
+    def landscape_geometry(self, height):
+        """Two-pane landscape numbers: cover in the client's left stage pane, controls in the right pane."""
+        from . import landscape
+        p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        content_top = f.int(lay, "contentTop")
+        stage_left = f.int(lay, "stageLeft")
+        stage_width = f.int(lay, "stageWidth")
+        pane_left = f.int(lay, "paneLeft")
+        pane_width = f.int(lay, "paneWidth")
+        quality = getattr(p, "quality", None)
+        pill_under = quality is not None and quality.where() == 1
+        g = landscape.player_geometry(
+            content_top, height, stage_left, stage_width, pane_left, pane_width,
+            shows_album=self.shows_album,
+            tools_above_seek=self.land_tools_above_seek,
+            inline_times=self.land_inline_times,
+            has_tool_labels=self.land_tool_labels,
+            pill_under=pill_under,
+            dp=_dp,
+        )
+        p.land = g
+        p.panel_top = g["panel_top"]
+        p.panel_h = g["panel_h"]
+        f.set_int(lay, "headerBottom", g["header_bottom"])
+        f.set_int(lay, "stageTop", g["stage_top"])
+        f.set_float(lay, "coverSize", g["cover_size"])
+        f.set_float(lay, "coverLeft", g["cover_left"])
+        f.set_float(lay, "coverTop", g["cover_top"])
+        f.set_int(lay, "titleTop", g["title_top"])
+        f.set_int(lay, "toolbarTop", g["toolbar_top"])
+        f.set_int(lay, "lineCenter", g["line_center"])
+        f.set_int(lay, "timesTop", g["times_top"])
+        f.set_int(lay, "transportTop", g["transport_top"])
+        if not f.bool(lay, "keyboardLayout"):
+            f.set_int(lay, "stageBottom", g["stage_bottom"])
+
     def put_numbers(self, title_top, toolbar_top, line_center, times_top, transport_top, cover_gap):
         """The cover takes what is left between the header and the text."""
         p = self.p
@@ -291,7 +333,12 @@ class ClassicStyle:
         lay = self.p.layout
         pane_left = f.int(lay, "paneLeft")
         pane = f.int(lay, "paneWidth")
-        return pane_left + _dp(self.margin), pane_left + pane - _dp(self.margin), pane
+        if self.p.landscape:
+            from . import landscape
+            margin = landscape.side_margin(pane, self.margin, dp=_dp)
+        else:
+            margin = _dp(self.margin)
+        return pane_left + margin, pane_left + pane - margin, pane
 
     def text_width(self, full):
         """The title block leaves room for the ⋯ on its right, and as much on its left, so it stays centered."""
@@ -299,8 +346,8 @@ class ClassicStyle:
 
     def measure_page(self, measure):
         p = self.p
-        _, _, pane = self.edges()
-        full = pane - 2 * _dp(self.margin)
+        left, right, _ = self.edges()
+        full = right - left
         text = self.text_width(full)
         p.plugin.layout_fields.set_int(p.layout, "textWidth", text)
         measure(p.titleView, text, _dp(TITLE_H))
@@ -315,7 +362,8 @@ class ClassicStyle:
         controls = self.controls_width(full)
         if controls is not None:
             measure(p.controlsView, controls, _dp(TRANSPORT_H))
-        measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.lyrics_shift))
+        if not p.landscape:
+            measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.lyrics_shift))
 
     def seek_width(self, full):
         return full - 2 * _dp(TIME_WIDTH + 4)
@@ -325,10 +373,10 @@ class ClassicStyle:
         return None
 
     def step(self):
-        _, _, pane = self.edges()
+        left, right, _ = self.edges()
         # the row is laid out for seven buttons (heart, plus, lyrics, a free place, speed, repeat, shuffle), so
         # the spacing stays the one it had with the queue button, which is a tab now
-        return min(_dp(STEP), (pane - 2 * _dp(self.margin) - _dp(BUTTON)) // 6)
+        return min(_dp(STEP), (right - left - _dp(BUTTON)) // 6)
 
     def lyrics_x(self):
         left, _, _ = self.edges()
@@ -361,7 +409,8 @@ class ClassicStyle:
         p = self.p
         _, right, _ = self.edges()
         size = _dp(BUTTON)
-        top = p.plugin.layout_fields.int(p.layout, "contentTop") + (_dp(HEADER_H) - size) // 2
+        header_h = p.land["header_h"] if p.landscape and p.land is not None else _dp(HEADER_H)
+        top = p.plugin.layout_fields.int(p.layout, "contentTop") + (header_h - size) // 2
         return right - size - index * (size + _dp(4)), top
 
     def place_page(self, put):
@@ -378,7 +427,10 @@ class ClassicStyle:
         inset = _dp(BUTTON)
         put(p.titleView, left + inset, title_top)
         put(p.artistView, left + inset - _dp(6), title_top + _dp(ARTIST_OFFSET))
-        put(p.album, left + inset, title_top + _dp(ALBUM_OFFSET))
+        if p.landscape and p.land is not None and not p.land["show_album"]:
+            p.album.layout(0, 0, 0, 0)
+        else:
+            put(p.album, left + inset, title_top + _dp(ALBUM_OFFSET))
         put(p.moreButton, *self.more_spot())
         step = self.step()
         put(p.remote_button, *self.header_spot(0))
@@ -412,6 +464,22 @@ class ClassicStyle:
         p = self.p
         sf, f = p.plugin.sheet_fields, p.plugin.layout_fields
         progress = sf.float(p.sheet, "modeProgress")
+        if p.landscape:
+            # In landscape lyrics sit in the left stage pane: keep the right-pane title full width and unshifted.
+            p.moreButton.setAlpha(1.0)
+            p.moreButton.setEnabled(True)
+            if progress > 0.0:
+                text_w = f.int(p.layout, "textWidth")
+                for switcher, bleed in ((p.titleView, 0), (p.artistView, 2 * _dp(self.artist_bleed))):
+                    lp = switcher.getLayoutParams()
+                    if lp is not None and text_w > 0 and lp.width != text_w + bleed:
+                        lp.width = text_w + bleed
+                        switcher.setLayoutParams(lp)
+                    switcher.setTranslationX(0.0)
+            else:
+                for switcher in (p.titleView, p.artistView):
+                    switcher.setTranslationX(0.0)
+            return
         if self.fades_more():
             p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
             p.moreButton.setEnabled(progress < 0.5)
@@ -439,6 +507,16 @@ class ClassicStyle:
         """With the lyrics open the icon row goes, the title drops into its place (lyrics_shift), and the lyrics
         button stays where lyrics_back_spot says. Runs after applyTransitions, which has just set these views."""
         p = self.p
+        if p.landscape:
+            # Two-pane landscape: lyrics replace the cover on the left while all controls stay in place on the right.
+            for view in (p.titleView, p.artistView):
+                view.setTranslationY(0.0)
+            for view in self.faded_in_lyrics():
+                if view is not None:
+                    view.setAlpha(1.0)
+                    view.setEnabled(True)
+            self.lyrics_button(progress)
+            return
         shift = _dp(self.lyrics_shift)
         if shift:
             for view in (p.titleView, p.artistView):
@@ -453,8 +531,12 @@ class ClassicStyle:
         """The lyrics button's offset from its slot in the icon row toward lyrics_back_spot. Alone, so a layout pass
         can set it again without the rest of lyrics_layout (which works on the values applyTransitions has just set)."""
         p = self.p
-        shift = _dp(self.lyrics_shift)
         lyrics = p.lyricsButton
+        if p.landscape:
+            lyrics.setTranslationX(0.0)
+            lyrics.setTranslationY(0.0)
+            return
+        shift = _dp(self.lyrics_shift)
         # counted from the places worked out here, not read from the views: on the first opening the player's own
         # layout still holds the ⋯ in the header, and the button would follow it there
         x, top = getattr(p, "lyrics_slot", (lyrics.getLeft(), lyrics.getTop()))
@@ -518,6 +600,8 @@ class ExpressiveStyle(ClassicStyle):
     shape_scale = 1.25  # M3E rounds harder
     tab_labels = True  # M3 navigation bar: label under every icon
     tab_marker = "pill"  # the active indicator is a pill behind the icon
+    land_tools_above_seek = False
+    land_inline_times = False
 
     def cover_radius(self, chosen):
         return 28.0
@@ -596,7 +680,21 @@ class ExpressiveStyle(ClassicStyle):
     def recenter(self):
         """No small cover beside the text in this design: the title stays at the start."""
         p = self.p
-        progress = p.plugin.sheet_fields.float(p.sheet, "modeProgress")
+        sf, f = p.plugin.sheet_fields, p.plugin.layout_fields
+        progress = sf.float(p.sheet, "modeProgress")
+        if p.landscape:
+            p.moreButton.setAlpha(1.0)
+            p.moreButton.setEnabled(True)
+            if progress > 0.0:
+                text_w = f.int(p.layout, "textWidth")
+                for switcher, bleed in ((p.titleView, 0), (p.artistView, 2 * _dp(self.artist_bleed))):
+                    lp = switcher.getLayoutParams()
+                    if lp is not None and text_w > 0 and lp.width != text_w + bleed:
+                        lp.width = text_w + bleed
+                        switcher.setLayoutParams(lp)
+            for switcher in (p.titleView, p.artistView):
+                switcher.setTranslationX(0.0)
+            return
         if self.fades_more():
             p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
             p.moreButton.setEnabled(progress < 0.5)
@@ -705,6 +803,10 @@ class MornyeStyle(ExpressiveStyle):
 
     def lyrics_layout(self, progress):
         ExpressiveStyle.lyrics_layout(self, progress)
+        if self.p.landscape:
+            if self.p.like is not None and self.p.like.getVisibility() != 0:
+                self.p.like.setVisibility(0)
+            return
         # the lyrics button waits where the heart was: a disabled heart still takes the taps meant for it
         like = self.p.like
         if like is not None:
@@ -739,6 +841,7 @@ class SuccubusStyle(MornyeStyle):
     now_playing = True
     lyrics_backdrop = False
     tab_marker = "floor"
+    land_tool_labels = True
     NAME_H = 14.0  # a name under its button
     DROP = BUTTON + NAME_H - 6.0  # dp: with the lyrics open the line and the transport go down into the tools' row
     lyrics_shift = ALBUM_H + DROP  # and the title and the author into the album's line, as far again
@@ -875,7 +978,8 @@ class SuccubusStyle(MornyeStyle):
         p = self.p
         for label in (getattr(p, "tool_labels", None) or {}).values():
             measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
-        measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.LYRICS_ROOM))
+        if not p.landscape:
+            measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.LYRICS_ROOM))
 
     def place_page(self, put):
         p = self.p
@@ -894,7 +998,10 @@ class SuccubusStyle(MornyeStyle):
         text_left = self.text_start()
         put(p.titleView, text_left, title_top)
         put(p.artistView, text_left - _dp(self.artist_bleed), title_top + _dp(ARTIST_OFFSET))
-        put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
+        if p.landscape and p.land is not None and not p.land["show_album"]:
+            p.album.layout(0, 0, 0, 0)
+        else:
+            put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
         put(p.remote_button, *self.header_spot(0))
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
@@ -909,12 +1016,16 @@ class SuccubusStyle(MornyeStyle):
                 put(getattr(p, name), self.row_x(index), toolbar_top)
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
+        show_tool_labels = not (p.landscape and p.land is not None and not p.land["show_tool_labels"])
         top = toolbar_top + size - _dp(6)
         for index, (name, _) in enumerate(self.tool_names):
             label = labels.get(name)
             if label is not None:
-                center = self.row_x(index) + size // 2
-                put(label, center - _dp(self.NAME_W) // 2, top)
+                if show_tool_labels:
+                    center = self.row_x(index) + size // 2
+                    put(label, center - _dp(self.NAME_W) // 2, top)
+                else:
+                    label.layout(0, 0, 0, 0)
         self.recenter()
 
     def recenter(self):
@@ -939,6 +1050,28 @@ class SuccubusStyle(MornyeStyle):
         the lyrics get the room."""
         ExpressiveStyle.lyrics_layout(self, progress)  # the title's drop (lyrics_shift)
         p = self.p
+        if p.landscape:
+            # In landscape lyrics sit on the left; keep right-pane controls upright and just light the lyrics button.
+            labels = getattr(p, "tool_labels", None) or {}
+            for view in self.faded_in_lyrics():
+                if view is not None:
+                    view.setTranslationY(0.0)
+                    view.setAlpha(1.0)
+                    if view.getVisibility() != 0:
+                        view.setVisibility(0)
+            for label in labels.values():
+                label.setTranslationY(0.0)
+                label.setAlpha(1.0)
+            for view in (p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton, p.controlsView,
+                         p.album, p.moreButton):
+                if view is not None:
+                    view.setTranslationY(0.0)
+            p.album.setAlpha(1.0)
+            quality = getattr(p, "quality", None)
+            if quality is not None and quality.view is not None:
+                quality.view.setTranslationY(0.0)
+            self.light(progress)
+            return
         leave = float(_dp(self.LEAVE) * progress)
         fading = max(0.0, 1.0 - progress * 1.6)
         hidden = progress >= 0.6  # faded, out of touch as well
@@ -1015,7 +1148,10 @@ class _StartRowStyle(ExpressiveStyle):
         count = len(self.tools)
         if self.spread_tools and count > 1:
             return int(round(left + index * (right - left - _dp(BUTTON)) / float(count - 1)))
-        return left + index * (_dp(BUTTON) + _dp(8))
+        step = _dp(BUTTON) + _dp(8)
+        if count > 1:
+            step = min(step, max(0, (right - left - _dp(BUTTON)) // (count - 1)))
+        return left + index * step
 
     def lyrics_x(self):
         return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
@@ -1099,6 +1235,8 @@ class YouTubeMusicStyle(_StartRowStyle):
     title_row = ()
     tools = ("like", "add", "lyricsButton", "speedButton", "volume", "equalizer")
     spread_tools = False
+    land_tools_above_seek = True
+    land_inline_times = False
 
     def cover_radius(self, chosen):
         return 6.0

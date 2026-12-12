@@ -238,11 +238,13 @@ class Backdrop:
         bar's bottom for the rest (the navigation bar under it then shows what scrolls under it)."""
         f = self.plugin.layout_fields
         lay = self.player.layout
-        left = f.int(lay, "paneLeft")
-        right = left + f.int(lay, "paneWidth")
+        left, content_width = self.player.content_span()
+        right = left + content_width
         top = self.player.panel_top
-        bottom = top + _dp(PANEL_H)
+        bottom = top + self.player.panel_h
         if self.kind() == BACKDROP_FROST:
+            if self.player.landscape:
+                return 0, top, lay.getWidth(), max(bottom, lay.getHeight()), 0.0
             return left, top, right, max(bottom, lay.getHeight()), 0.0
         inset = _dp(12) if self.kind() == BACKDROP_LIQUID else _dp(10)
         box = (left + inset, top + _dp(2), right - inset, bottom - _dp(6))
@@ -257,7 +259,7 @@ class Backdrop:
         View = jclass("android.view.View")
         sculpt_method("sculpt.Glass", "front").invoke(None, TAB_GLASS, jarray(View)([v for v in panel if v is not None]))
         underlay = sculpt_method("sculpt.Glass", "underlay")
-        room = max(_dp(PANEL_H), self.player.layout.getHeight() - self.player.panel_top)  # the bar and the navigation bar
+        room = max(self.player.panel_h, self.player.layout.getHeight() - self.player.panel_top)  # the bar and the navigation bar
         for root in roots:
             underlay.invoke(None, root, JInteger(room))
         return True
@@ -291,7 +293,7 @@ class Backdrop:
             top = self.player.panel_top
             sculpt_method("sculpt.Backdrop", "plate").invoke(
                 None, canvas, self.bitmap, JInteger(width), JInteger(height), JFloat(0.0), JFloat(float(top)),
-                JFloat(float(width)), JFloat(float(top + _dp(PANEL_H))), JInteger(self.kind()),
+                JFloat(float(width)), JFloat(float(top + self.player.panel_h)), JInteger(self.kind()),
                 JInteger(int(colors.background)), JInteger(int(colors.text)), JBoolean(self.is_dark(colors)),
                 JFloat(float(_dp(100)) / 100.0), JFloat(float(shown)))
         except Exception as e:

@@ -169,7 +169,7 @@ def mix_header(screen, mix, play_action):
     outer.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, -2))
 
     metrics = context.getResources().getDisplayMetrics()
-    width, height = int(metrics.widthPixels / metrics.density), HERO_H
+    width, height = int(owner.screen_width() / float(metrics.density)), HERO_H
     stack = Frame(context)
     hero = Frame(context)
     art = MixArt(owner, hero, MIX_TILE, 0, hero=(width, height))

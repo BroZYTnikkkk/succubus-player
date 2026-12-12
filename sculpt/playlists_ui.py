@@ -69,14 +69,16 @@ class PlaylistsRoot(ExtScreen):
         for item in store.items:
             cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))
         metrics = self.owner.context.getResources().getDisplayMetrics()
-        width = int((metrics.widthPixels / metrics.density - 2 * CARD_EDGE - CARD_GAP) / 2)
+        avail = self.owner.screen_width() / float(metrics.density)
+        cols = 4 if avail >= 680 else (3 if avail >= 500 else 2)
+        width = int((avail - 2 * CARD_EDGE - (cols - 1) * CARD_GAP) / cols)
         height = int(width * 0.68)  # well lower than square (BroNik)
         Linear = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
-        for first in range(0, len(cards), 2):
+        for first in range(0, len(cards), cols):
             row = Linear(self.owner.context)
             row.setOrientation(0)
-            for index, make in enumerate(cards[first:first + 2]):
+            for index, make in enumerate(cards[first:first + cols]):
                 place = Params(_dp(width), _dp(height))
                 if index:
                     place.setMarginStart(_dp(CARD_GAP))
@@ -84,6 +86,9 @@ class PlaylistsRoot(ExtScreen):
             place = Params(-1, -2)
             place.setMargins(_dp(CARD_EDGE), _dp(4 if first else 8), _dp(CARD_EDGE), _dp(CARD_GAP - 4))
             self.body.addView(row, place)
+
+    def on_width_changed(self):
+        self.refresh()
 
     def card(self, item, tracks, width, height):
         from .home_ui import length_label

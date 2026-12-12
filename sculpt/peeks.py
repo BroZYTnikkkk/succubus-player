@@ -88,8 +88,12 @@ class Peeks:
         scale = 1.0 + (SIDE_SCALE - 1.0) * distance
         width = size * scale
         top = f.float(lay, "coverTop") + (size - width) / 2.0
-        pane_left = float(f.int(lay, "paneLeft"))
-        pane_width = float(f.int(lay, "paneWidth"))
+        if getattr(self.player, "landscape", False):
+            pane_left = float(f.int(lay, "stageLeft"))
+            pane_width = float(f.int(lay, "stageWidth"))
+        else:
+            pane_left = float(f.int(lay, "paneLeft"))
+            pane_width = float(f.int(lay, "paneWidth"))
         margin = float(_dp(16))
         room = min(width, pane_width * 0.6) - _dp(8)
         if int(room) != self.shown_width:

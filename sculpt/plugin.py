@@ -44,8 +44,6 @@ class SculptPlayerPlugin(BasePlugin):
         # "stop after this song": the song's identity, and the one that played last
         self.stop_after = None
         self.last_song = None
-        self.landscape = False
-        self.landscape_at = 0.0
         self.canvas_delegate_hooked = False
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
         self.canvas_grain = True  # grain over the sharp Canvas video (setting canvas_grain)
@@ -1130,12 +1128,7 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
         if player is None or layout.hashCode() != player.layout_id:
             return None
-        # asked on every frame: the turn of the phone is read again twice a second, not each time
-        now = time.monotonic()
-        if now - self.landscape_at > 0.5:
-            self.landscape_at = now
-            self.landscape = bool(self.layout_fields.bool(layout, "landscape"))
-        return None if self.landscape else player
+        return player
 
     def show_volume(self):
         audio = _ctx().getSystemService("audio")

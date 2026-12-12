@@ -303,11 +303,14 @@ class TagScreen(RemoteRows):
         if self.open and not self.searched:
             self.search()
 
+    def on_width_changed(self):
+        self.draw_pills()
+
     def draw_pills(self):
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         self.pills.removeAllViews()
-        width = int(owner.context.getResources().getDisplayMetrics().widthPixels) - _dp(32)
+        width = owner.screen_width() - _dp(32)
         spec = jclass("android.view.View$MeasureSpec").makeMeasureSpec(0, 0)
         line, used = None, 0
         for key in PILL_KEYS:

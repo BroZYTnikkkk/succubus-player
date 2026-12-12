@@ -348,17 +348,27 @@ class Panel:
     # -- size and place
 
     def height(self):
-        return _dp(CARD) + _dp(GAP) + _dp(LIST_MAX)
+        total = _dp(CARD) + _dp(GAP) + _dp(LIST_MAX)
+        if self.player.landscape and self.player.panel_top > 0:
+            content_top = self.player.plugin.layout_fields.int(self.player.layout, "contentTop")
+            room = max(_dp(CARD), self.player.panel_top - content_top - _dp(GAP) - _dp(8))
+            return min(total, room)
+        return total
 
     def measure(self, measure, pane):
         if self.root is not None:
+            from . import landscape
             from .mini_player import SIDE as MINI_SIDE
-            measure(self.root, pane - 2 * _dp(MINI_SIDE), self.height())
+            _, width = landscape.float_span(0, pane, MINI_SIDE, self.player.landscape, dp=_dp)
+            measure(self.root, width, self.height())
 
     def place(self, put, pane_left, panel_top):
         if self.root is not None:
+            from . import landscape
             from .mini_player import SIDE as MINI_SIDE
-            put(self.root, pane_left + _dp(MINI_SIDE), panel_top - _dp(GAP) - self.height())
+            _, content_width = self.player.content_span()
+            left, _ = landscape.float_span(pane_left, content_width, MINI_SIDE, self.player.landscape, dp=_dp)
+            put(self.root, left, panel_top - _dp(GAP) - self.height())
 
     # -- shown while songs are chosen, with every tab but the player
 
