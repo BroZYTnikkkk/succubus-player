@@ -278,14 +278,15 @@ class ClassicStyle:
         pane_left = f.int(lay, "paneLeft")
         pane_width = f.int(lay, "paneWidth")
         quality = getattr(p, "quality", None)
-        pill_under = quality is not None and quality.where() == 1
+        visualizer = getattr(p, "visualizer", None)
         g = landscape.player_geometry(
             content_top, height, stage_left, stage_width, pane_left, pane_width,
             shows_album=self.shows_album,
             tools_above_seek=self.land_tools_above_seek,
             inline_times=self.land_inline_times,
             has_tool_labels=self.land_tool_labels,
-            pill_under=pill_under,
+            pill=quality is not None and quality.where() == 1,
+            bars=visualizer.wanted_rows() if visualizer is not None else (0, 0),
             dp=_dp,
         )
         p.land = g
@@ -303,7 +304,7 @@ class ClassicStyle:
         f.set_int(lay, "transportTop", g["transport_top"])
         if not f.bool(lay, "keyboardLayout"):
             # the visualizer's bars stand under the lyrics here, not over their last line and LyricFy's buttons
-            strip = _dp(landscape.STRIP_H) if p.bars_under_lyrics() else 0
+            strip = g["strip_h"] if p.bars_under_lyrics() else 0
             f.set_int(lay, "stageBottom", g["stage_bottom"] - strip)
 
     def put_numbers(self, title_top, toolbar_top, line_center, times_top, transport_top, cover_gap):

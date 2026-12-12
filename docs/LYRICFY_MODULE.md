@@ -45,7 +45,10 @@ Java objects through JNI. Inside a Telegram client nothing per-frame may be Pyth
   the pinned one; ⊖ asks for a second press within 4 s, then turns the text down for good. When every text is turned
   down, the bans start over and all of them show again.
 - "Сохранить текст в песню" is a line under the last line of the pane (for a song on the phone, players 0.82 on),
-  `Pane.saving(text, Runnable)`; the song menu no longer has it.
+  `Pane.saving(text, tap, hold)`; the song menu no longer has it. Since 1.7.2 a tap writes the very text on the screen
+  (`sculpt/lyrics_save.py`, `shown_text`: the client's own lines, backing vocals in brackets; 13.1's words and backing
+  lines come from `PaneLink.extras`), with no search, in the form and place chosen last; a long press asks for them. A
+  text asked for over a pinned one becomes the pinned one when it is saved. Players before 0.92 keep their old sheet.
 
 ## Host changes this needs
 

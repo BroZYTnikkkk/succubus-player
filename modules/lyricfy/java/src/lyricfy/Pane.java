@@ -233,10 +233,11 @@ public final class Pane extends View {
 
     /** New settings for every pane; null or short arrays keep the defaults for what they leave out. */
     /** LyricFy's own cuts of one line (start, end, word; three ints a sound), used by Predict for that text. */
-    /** The line under the lyrics that saves them into the song; an empty text hides it. */
-    public static void saving(String text, Runnable action) {
+    /** The line under the lyrics that saves them into the song (hold: what a long press does); an empty text hides it. */
+    public static void saving(String text, Runnable action, Runnable hold) {
         saveText = text == null || text.isEmpty() ? null : text;
         saveAction = action;
+        saveHold = hold;
         for (Pane pane : new ArrayList<>(LIVE)) {
             pane.rebuild();
         }
@@ -314,6 +315,8 @@ public final class Pane extends View {
     // "Save the lyrics into the song" under the last line (BroNik 2026-12-11): the label and what a tap on it runs
     private static String saveText;
     private static Runnable saveAction;
+    private static Runnable saveHold;
+    private boolean saveHeld;  // the finger down now has already done the long press
     private StaticLayout saveLayout;
     private float saveTop = -1f;  // in the content, unscrolled; -1 while it is not drawn
     private final Paint saveFrame = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -2090,6 +2093,16 @@ public final class Pane extends View {
                     dragging = true;
                 }
                 final int generation = ++holdGeneration;
+                saveHeld = false;
+                if (saveHold != null && !dragging && onSave(y)) {
+                    postDelayed(() -> {
+                        if (generation == holdGeneration && !dragging && !horizontal && saveHold != null) {
+                            saveHeld = true;
+                            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                            saveHold.run();
+                        }
+                    }, ViewConfiguration.getLongPressTimeout());
+                }
                 if (synced && on(P_SCRUB) && !dragging) {
                     final int i = rowAt(y, false);
                     if (i >= 0 && current(i)) {
@@ -2144,7 +2157,9 @@ public final class Pane extends View {
                 final long held = SystemClock.elapsedRealtime() - downAt;
                 final float dx = event.getX() - downX;
                 final float dy = y - downY;
-                if (scrubbing) {
+                if (saveHeld) {
+                    saveHeld = false;
+                } else if (scrubbing) {
                     exitScrub();
                 } else if (horizontal) {
                     if (held <= SWIPE_MAX_MS && Math.abs(dx) >= SWIPE_DP * density && Math.abs(dx) > Math.abs(dy) * 1.5f) {
@@ -2183,14 +2198,18 @@ public final class Pane extends View {
         }
     }
 
-    /** A tap on the "save into the song" line: runs it, true. */
-    private boolean tapSave(float y) {
+    private boolean onSave(float y) {
         if (saveLayout == null || saveTop < 0 || saveAction == null) {
             return false;
         }
         final float top = saveTop - scrollPx - 6 * density;
         final float bottom = saveTop - scrollPx + saveLayout.getHeight() + 22 * density;
-        if (y < top || y > bottom) {
+        return y >= top && y <= bottom;
+    }
+
+    /** A tap on the "save into the song" line: runs it, true. */
+    private boolean tapSave(float y) {
+        if (!onSave(y)) {
             return false;
         }
         try {

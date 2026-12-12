@@ -10,9 +10,11 @@ HEADER_H = 44.0  # compact top header height in landscape (dp); fits 40 dp butto
 FLOAT_MAX = 480.0  # max width (dp) for mini player, selection bar, bottom sheets, cards and song info
 COVER_SIDE = 20.0  # min horizontal gutter around the cover in the left stage pane (dp)
 COVER_PAD = 8.0  # min top/bottom margin around the cover block in the left stage pane (dp)
-STRIP_H = 24.0  # room for the visualizer's bars between the lyrics and the dock (dp)
+STRIP_H = (24.0, 44.0)  # the least and the most room for the visualizer's bars between the lyrics and the dock (dp)
 PILL_H = 24.0  # quality pill height (dp)
-PILL_GAP = 6.0  # gap between the cover and an "under the cover" quality pill (dp)
+PILL_GAP = 4.0  # gap between the quality pill and the title under it (dp)
+BARS_EDGE = 4.0  # what the visualizer's bars keep from the top of the player and from the dock (dp)
+BARS_SHARE = 0.15  # of the height between them: the most that each row of bars takes from the cover
 PANE_MIN_INNER = 288.0  # inner width kept for 6-8 buttons in a narrow right pane (dp, e.g. 640x360)
 PANE_MIN_MARGIN = 12.0  # smallest side gutter in a narrow right pane (dp)
 
@@ -70,27 +72,17 @@ def sheet_width(avail_width, margin_dp=0.0, cap_dp=FLOAT_MAX, dp=None):
     return min(d(cap_dp), room) if room > 0 else d(cap_dp)
 
 
-def pill_spot(where, centered, cover_left, cover_top, cover_size, pill_width, dp=None):
-    """(x, y) for the quality pill in the left stage pane: in the cover's corner (2) or right under the cover (1)."""
-    d = _scale(dp)
-    if where == 2:
-        return (int(cover_left + cover_size - pill_width - d(10)),
-                int(cover_top + cover_size - d(PILL_H) - d(10)))
-    x = cover_left + (cover_size - pill_width) / 2.0 if centered else cover_left
-    y = cover_top + cover_size + d(PILL_GAP)
-    return int(x), int(y)
-
-
 def player_geometry(content_top, usable_height, stage_left, stage_width, pane_left, pane_width, *,
                     shows_album=True, tools_above_seek=False, inline_times=False,
-                    has_tool_labels=False, pill_under=False, dp=None):
+                    has_tool_labels=False, pill=False, bars=(0, 0), dp=None):
     """Two-pane landscape layout for all 8 player designs.
 
-    Left pane (stage): square cover centered between header and dock, with room reserved under it when the quality
-    pill sits below the cover.
-    Right pane: title, artist, optional album, seek bar with times, transport row and action row in the design's
-    portrait order, vertically centered. When height is tight (360 dp), gaps shrink first, then the album line hides,
-    never the controls.
+    Left pane (stage): square cover between header and dock, with room over and under it for the visualizer's bars
+    (bars: the heights wanted, px). Those over it rise beside the header, whose title stands in the screen's middle.
+    Right pane: the quality pill (pill: it stands over the title), title, artist, optional album, seek bar with
+    times, transport row and action row in the design's portrait order, vertically centered. When height is tight
+    (360 dp), gaps shrink first, then the album line and the tools' names hide; a pill that does not fit even then
+    goes to the cover's corner ("pill": False). The controls always stay.
     """
     d = _scale(dp)
     header_h = d(HEADER_H)
@@ -99,15 +91,16 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     panel_top = int(usable_height) - panel_h
     free = max(0, panel_top - header_bottom)
 
-    # Left stage: square cover (+ optional quality pill below it), centered in the stage pane.
-    pill_room = d(PILL_GAP + PILL_H) if pill_under else 0
+    # Left stage: square cover and the bars' room, centered in the stage pane.
+    bars_top = int(content_top) + d(BARS_EDGE)
+    bars_bottom = panel_top - d(BARS_EDGE)
+    most = int(max(0, bars_bottom - bars_top) * BARS_SHARE)
+    ceiling = max(header_bottom + d(COVER_PAD), bars_top + min(most, int(bars[0])))
+    floor = min(panel_top - d(COVER_PAD), bars_bottom - min(most, int(bars[1])))
     max_cover_w = max(0, int(stage_width) - 2 * d(COVER_SIDE))
-    max_cover_h = max(0, free - 2 * d(COVER_PAD) - pill_room)
-    cover_size = float(max(0, min(max_cover_w, max_cover_h)))
-    cover_block = cover_size + pill_room
+    cover_size = float(max(0, min(max_cover_w, floor - ceiling)))
     cover_left = float(stage_left) + (int(stage_width) - cover_size) / 2.0
-    cover_top = float(header_bottom) + (free - cover_block) / 2.0
-    vis_floor = int(cover_top + cover_size + d(PILL_GAP) - d(2)) if pill_under else (panel_top - d(4))
+    cover_top = ceiling + max(0.0, floor - ceiling - cover_size) / 2.0
 
     # Right pane: control blocks and adaptive vertical gaps.
     text_no_album = d(56)   # TITLE_H (28) + ARTIST_OFFSET (28)
@@ -135,15 +128,16 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
         min_gaps = sum(lo for lo, _ in bounds)
         return text_h, tool_h, fixed, bounds, min_gaps
 
-    show_album = bool(shows_album)
-    show_tool_labels = bool(has_tool_labels)
-    text_h, tool_h, fixed, bounds, min_gaps = spec(show_album, show_tool_labels)
-    if free < fixed + min_gaps + pad_min and show_album:
-        show_album = False
+    # what fits, tried from everything to the bare controls: the pill, the album line and the tools' names go in turn
+    album, labels = bool(shows_album), bool(has_tool_labels)
+    above = d(PILL_H + PILL_GAP) if pill else 0
+    tries = [(above, album, labels), (above, False, labels), (above, False, False)] if above else []
+    tries += [(0, album, labels), (0, False, labels), (0, False, False)]
+    for pill_room, show_album, show_tool_labels in tries:
         text_h, tool_h, fixed, bounds, min_gaps = spec(show_album, show_tool_labels)
-    if free < fixed + min_gaps + pad_min and show_tool_labels:
-        show_tool_labels = False
-        text_h, tool_h, fixed, bounds, min_gaps = spec(show_album, show_tool_labels)
+        if free - pill_room >= fixed + min_gaps + pad_min:
+            break
+    free -= pill_room
 
     max_gaps = sum(hi for _, hi in bounds)
     room = max(0, free - pad_min - fixed)
@@ -154,9 +148,9 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     stack_h = fixed + sum(gaps)
     slack = free - stack_h
     if slack >= pad_min:
-        title_top = header_bottom + pad_top_min + (slack - pad_min) // 2
+        title_top = header_bottom + pill_room + pad_top_min + (slack - pad_min) // 2
     else:
-        title_top = header_bottom + max(0, slack // 2)
+        title_top = header_bottom + pill_room + max(0, slack // 2)
 
     if not tools_above_seek:
         g_seek, g_times, g_trans, g_tools = gaps
@@ -190,7 +184,10 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
         "cover_size": cover_size,
         "cover_left": cover_left,
         "cover_top": cover_top,
-        "vis_floor": vis_floor,
+        "bars_top": bars_top,
+        "bars_bottom": bars_bottom,
+        "strip_h": max(d(STRIP_H[0]), min(d(STRIP_H[1]), (bars_bottom - bars_top) // 10)),
+        "pill": bool(pill_room),
         "title_top": int(title_top),
         "text_h": int(text_h),
         "line_center": int(line_center),

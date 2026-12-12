@@ -243,6 +243,20 @@ class Visualizer:
             self.settings_at = now
         return self.settings
 
+    def wanted_rows(self):
+        """The heights (px) of the rows over and under the cover, as set; 0 for a row that is off. The player lying
+        down keeps this much free around the cover (landscape.player_geometry)."""
+        show_top, show_bottom, _, _, height_dp, _, _ = self._config(time.monotonic())
+        return (_dp(height_dp) if show_top else 0, _dp(height_dp) if show_bottom else 0)
+
+    def _limits(self, lay, f, strip):
+        """(top, bottom) px that the bars stay between: the header and the title, or, for the cover of a player lying
+        down, the top of the screen and the tab bar (the title is beside the cover there)."""
+        land = self.player.land if getattr(self.player, "landscape", False) and not strip else None
+        if land is not None:
+            return land["bars_top"], land["bars_bottom"]
+        return f.int(lay, "headerBottom") + _dp(4), f.int(lay, "titleTop") - _dp(4)
+
     def _shader(self, left, size, top, height_top, height_bottom):
         """The paint for the bars: solid colors per layer in the three-layer mode, a gradient in the others."""
         mode = self.settings[3]
@@ -519,10 +533,12 @@ class Visualizer:
         else:
             self.moving = self._advance(count, bands, layered)
         wanted = _dp(48) if strip else _dp(height_index)  # dp, since the slider
+        if strip and show_top and getattr(self.player, "landscape", False) and self.player.land is not None:
+            wanted = self.player.land["strip_h"] - _dp(4)  # up to the lyrics' end and LyricFy's buttons, not over them
         full_top = top - inset
-        ceiling = f.int(lay, "headerBottom") + _dp(4)
+        ceiling, floor = self._limits(lay, f, strip)
         above = max(0.0, min(wanted, full_top - ceiling)) if show_top else 0.0
-        below = max(0.0, min(wanted, f.int(lay, "titleTop") - _dp(4) - (full_top + full_size))) if show_bottom else 0.0
+        below = max(0.0, min(wanted, floor - (full_top + full_size))) if show_bottom else 0.0
         self._shader(full_left, full_size, full_top, above, below)
 
         step = size / count
@@ -532,7 +548,7 @@ class Visualizer:
             room = top - ceiling
             rows.append((top, -1.0, max(0.0, min(wanted, room))))
         if show_bottom:
-            room = f.int(lay, "titleTop") - _dp(4) - (top + size)
+            room = floor - (top + size)
             rows.append((top + size, 1.0, max(0.0, min(wanted, room))))
 
         # The bars start under the cover, which is drawn over them: this also fills its rounded corners.

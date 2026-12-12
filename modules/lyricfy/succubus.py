@@ -28,6 +28,7 @@ JOIN = 8.0  # seconds a look-up waits for one already running for the same song
 SYNCED_TEXT_DP = 22.0  # the client's own size for timed lines; the pane's "text size" multiplies it
 PLAIN_TEXT_DP = 18.0
 STATE_READY = 3
+SOURCE_FILE = 0  # Lyrics.source: the text came from the song's own file
 LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
 
 DEFAULTS = {
@@ -121,7 +122,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
-        "saving": ("java.lang.String", "java.lang.Runnable"),
+        "saving": ("java.lang.String", "java.lang.Runnable", "java.lang.Runnable"),
     }
 
     def __init__(self, api):
@@ -559,6 +560,11 @@ class PaneLink:
         self.fields = {}
         self.saving = None  # the save line's text the pane has now
         self.save_action = None
+        self.save_hold = None
+        self.save_at = 0.0
+        self.extras = None  # 13.1: the words and backing lines given to the pane for them
+        self.lyrics = None  # the client's Lyrics on the screen now
+        self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
 
     def settings_changed(self):
         """The player's settings changed (sculpt/plugin.py): its lyrics alignment is the pane's too."""
@@ -594,37 +600,51 @@ class PaneLink:
         color = int(self.field("textColor").getInt(view))
         if synced:
             self.send_extras(lyrics)
-        self.offer_save()
+        self.offer_save(lyrics)
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6)
         follow_viewer(self.api, self.lyricfy, lyrics)
 
-    def offer_save(self):
-        """"Save the lyrics into the song" under the last line (BroNik 2026-12-11): for a song on the phone, with a
-        player that can write them (0.82 on)."""
+    def offer_save(self, lyrics):
+        """"Save these lyrics into the song" under the last line (BroNik 2026-12-11, 2026-12-12): a tap writes the very
+        text on the screen, a long press asks for the form and the place first. For a song on the phone whose text did
+        not come from its own file, with a player that can write them (0.82 on; the text on the screen since 0.92)."""
         try:
             text = ""
+            self.lyrics = lyrics
             saver = self.saver()
             query = _playing_query()
-            if saver is not None and query is not None and _playing_file(Track(*query)):
-                text = "Сохранить текст в песню"
+            path = _playing_file(Track(*query)) if saver is not None and query is not None else None
+            if path and int(lyrics.source) != SOURCE_FILE and self.mark(path, lyrics) not in self.saved:
+                text = "Сохранить этот текст в песню"
             if self.saving == text:
                 return
             self.saving = text
             if self.save_action is None:
                 from java import dynamic_proxy
                 from java.lang import Runnable
-                link = self
 
-                class Save(dynamic_proxy(Runnable)):
+                class Act(dynamic_proxy(Runnable)):
+                    def __init__(self, action):
+                        super().__init__()
+                        self.action = action
+
                     def run(self):
-                        link.save()
+                        self.action()
 
-                self.save_action = Save()
-            self.pane().saving(text, self.save_action if text else None)
+                self.save_action = Act(lambda: self.save(False))
+                self.save_hold = Act(lambda: self.save(True))
+            self.pane().saving(text, self.save_action if text else None, self.save_hold if text else None)
         except Exception as e:
             self.api.log("save line: %s" % e)
+
+    @staticmethod
+    def mark(path, lyrics):
+        """A text of a song, to know it was saved already: its file, its length and its first lines."""
+        lines = lyrics.lines
+        count = int(lines.size())
+        return path, count, tuple(str(lines.get(i).text or "") for i in range(min(count, 4)))
 
     def saver(self):
         try:
@@ -635,27 +655,70 @@ class PaneLink:
         except Exception:
             return None
 
-    def save(self):
-        """The tap on the line: the player's own "Save the lyrics into the song" sheet."""
+    def save(self, ask):
+        """The line under the lyrics: the text on the screen is written as it is (ask: the sheet with the form and the
+        place first). Nothing is searched for: another text of the same song would be saved otherwise."""
         try:
+            now = time.monotonic()
+            if now - self.save_at < 1.5:
+                return  # a second tap while the first is being written
+            self.save_at = now
             saver = self.saver()
             player = self.api.player()
             query = _playing_query()
-            if saver is None or player is None or query is None:
+            lyrics = self.lyrics
+            if saver is None or player is None or query is None or lyrics is None:
                 return
             path = _playing_file(Track(*query))
-            from java import jclass
-            message = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+            if path is None:
+                return
             viewer = _state.get("viewer")
             if viewer is not None:
-                viewer["dialog"].dismiss()  # the sheet opens over the player, under the full-screen viewer
-            saver.open_save(player, message, path)
+                viewer["dialog"].dismiss()  # the answer (and the sheet) show over the player, under the full screen
+            if not hasattr(saver, "save_shown"):  # a player before 0.92: its own way, through LyricFy's copy
+                from java import jclass
+                message = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+                saver.open_save(player, message, path)
+                return
+            from android_utils import run_on_ui_thread
+            mark = self.mark(path, lyrics)
+            extras = self.extras
+            over_liked = Track(*query).cache_key in self.lyricfy.temporary
+
+            def saved():
+                self.saved.add(mark)
+                if over_liked:  # a text asked for over the pinned one: saved, it is the pinned one from now on
+                    self.lyricfy.choose("like", *query)
+                    self.lyricfy.bar.update_heart()
+                self.offer_save(self.lyrics)
+
+            def open_it(result):
+                try:
+                    if result is None:
+                        self.api.log("save lyrics: no text on the screen")
+                        return
+                    (saver.choose_shown if ask else saver.save_shown)(player, path, result, query[:2], saved)
+                except Exception as e:
+                    self.api.log("save lyrics: %s" % e)
+
+            def read():
+                try:
+                    result = saver.shown_text(lyrics, extras)
+                    if result is not None:
+                        result["source"] = str(lyrics.provider or "").replace("LyricFy · ", "")
+                except Exception as e:
+                    self.api.log("save lyrics: %s" % e)
+                    return
+                run_on_ui_thread(lambda: open_it(result))
+
+            threading.Thread(target=read, name="lyricfy-save", daemon=True).start()
         except Exception as e:
             self.api.log("save lyrics: %s" % e)
 
     def send_extras(self, lyrics):
         """exteraGram 13.1 (AyuGram) keeps only a line's text and start: the words' timings, the second voice and the
         backing lines are taken from LyricFy's own copy of the song, matched line by line."""
+        self.extras = None
         if not legacy_lines():
             return
         try:
@@ -669,6 +732,7 @@ class PaneLink:
                 matched = extras_for(song, client) if song is not None else None
                 if matched is not None:
                     json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
+                    self.extras = matched
             self.pane().extras(lyrics, json_text)
         except Exception as e:
             self.api.log("extras: %s" % e)

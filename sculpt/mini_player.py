@@ -17,10 +17,10 @@ player leaves it in place. While shown it reads the song and its progress twice 
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import dynamic_proxy, jclass, jint
-from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
 from .i18n import tr
-from .common import FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_class, sculpt_method
+from .common import FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_method
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -644,7 +644,8 @@ class MiniPlayer:
             elif gesture == "drag":
                 self.settle(self.sticky(self.down_offset - dy), -self.speed(2) if action == 1 else 0.0)
             elif gesture == "swipe":
-                self.release_swipe(dx, self.speed() if action == 1 else 0.0)
+                # a touch taken away (a system gesture) changes no song: the contents go back
+                self.release_swipe(dx if action == 1 else 0.0, self.speed() if action == 1 else 0.0)
             return True
         return True
 
@@ -768,8 +769,10 @@ class MiniPlayer:
     def rest_slider(self):
         """The song's cover and words fully seen again, unless a swipe is moving them: a swipe cut short (the touch
         taken away, the card hidden mid-slide) must not leave them faded."""
-        if self.sliding or self.animators or self.slider is None:
+        if self.sliding or self.slider is None:
             return
+        for animator in list(self.animators):  # still on its way back from a short swipe: a new touch takes over
+            animator.cancel()
         self.slider.animate().cancel()
         self.slider.setAlpha(1.0)
         self.slider.setTranslationX(0.0)
@@ -809,14 +812,21 @@ class MiniPlayer:
             self.slider.animate().alpha(1.0).setDuration(240).start()
             self.slide(-direction * width * 0.55, 0.0, 240, 1.0, arrived)
 
-        self.slider.animate().alpha(0.5).setDuration(130).start()
-        self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
+        try:
+            self.slider.animate().alpha(0.5).setDuration(130).start()
+            self.slide(self.slider.getTranslationX(), direction * width * 0.7, 130, 1.0, gone)
+        except Exception as e:
+            self.sliding = False  # or no later swipe or button would do anything
+            self.rest_slider()
+            self.plugin.report("mini player switch", e)
 
     def slide(self, start, end, duration, blur, done):
         """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
         if self.plugin.power.cut_blur:
             blur = 0.0
-        slide = sculpt_class("sculpt.Slide")
+        # the method, not the class: what sculpt_class gives is a java.lang.Class, and its run() was an error on every
+        # swipe that left the song's cover and words half way out (BroNik 2026-12-12)
+        slide = sculpt_method("sculpt.Slide", "run")
         if slide is not None:
             # every frame in Java (sculpt.Slide); the Python below is only for a DEX that did not load
             holder = []
@@ -833,10 +843,14 @@ class MiniPlayer:
 
             finish = _Done(ended)
             self.runs.append(finish)
-            holder.append(slide.run(self.slider, float(start), float(end), int(duration), float(_dp(BLUR_DP)) * blur,
-                                    finish))
-            self.animators.append(holder[0])
-            return
+            try:
+                holder.append(slide.invoke(None, self.slider, JFloat(float(start)), JFloat(float(end)),
+                                           JLong(int(duration)), JFloat(float(_dp(BLUR_DP)) * blur), finish))
+                self.animators.append(holder[0])
+                return
+            except Exception as e:
+                finish.action = None
+                self.plugin.report("mini player slide", e)  # the Python way below still changes the song
         from .gestures import Ends, Updates
         Animator = jclass("android.animation.ValueAnimator")
         from java import jarray, jfloat

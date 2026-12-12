@@ -7,7 +7,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, SETTINGS_SHEET, SHEET, advanced, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
@@ -116,7 +116,7 @@ class SettingsRoot(Screen):
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
                  (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
                  (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
-                 (("su_all_songs", "msg_folders", "msg_music"), tr("Медиатека"), owner.open_library_settings),
+                 (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Энергосбережение"), owner.open_power))
         for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
             self.section_title(column, heading)

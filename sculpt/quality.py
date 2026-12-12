@@ -137,10 +137,17 @@ class QualityPill:
         self.view = None
         self.plate = None
         self.pressed = None  # (x, y) of a finger that went down on the pill
+        self.corner = None  # whether it was last colored for the cover's corner
         self.faded = False  # the lyrics are open: the pill is out of sight and out of touch
 
     def where(self):
         return int(self.plugin.get_setting("quality_pill", UNDER))
+
+    def cornered(self):
+        """In the cover's corner: chosen so, or the player lies down on a screen too low for it over the title."""
+        where = self.where()
+        land = self.player.land if getattr(self.player, "landscape", False) else None
+        return where == CORNER or (where == UNDER and land is not None and not land["pill"])
 
     def build(self, layout):
         view = jclass("android.widget.TextView")(self.player.context)
@@ -168,21 +175,24 @@ class QualityPill:
         spec = jclass("android.view.View$MeasureSpec")
         self.view.measure(spec.makeMeasureSpec(_dp(220), spec.AT_MOST), spec.makeMeasureSpec(_dp(HEIGHT), spec.EXACTLY))
 
-    def place(self, put, cover_left, cover_top, size, title_top, landscape=False, centered=True):
+    def place(self, put, cover_left, cover_top, size, title_top, over=None):
+        """over: (start, end, centered) of the title it stands over, while the player lies down; the cover is in the
+        other half of the screen then, so it goes by the title and not by the cover."""
         if self.view is None:
             return
         width = self.view.getMeasuredWidth()
-        if landscape:
-            from . import landscape as land
-            x, y = land.pill_spot(self.where(), centered, cover_left, cover_top, size, width, dp=_dp)
-            put(self.view, x, y)
-            return
-        if self.where() == CORNER:
+        corner = self.cornered()
+        if corner != self.corner:  # the phone was turned: its colors go with the place
+            self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
+        if corner:
             x = cover_left + size - width - _dp(10)
             y = cover_top + size - _dp(HEIGHT) - _dp(10)
         else:
             # right above the title: in the middle of the gap the visualizer's bars could cover it
             x = cover_left + (size - width) / 2
+            if over is not None:
+                start, end, centered = over
+                x = (start + end - width) / 2 if centered else start
             y = title_top - _dp(HEIGHT) - _dp(4)
         put(self.view, int(x), int(y))
 
@@ -190,7 +200,8 @@ class QualityPill:
         if self.view is None or colors is None:
             return
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        if self.where() == CORNER:
+        self.corner = self.cornered()
+        if self.corner:
             self.plate.setColor(ColorUtils.setAlphaComponent(0xFF000000 - 0x100000000, 120))
             self.view.setTextColor(0xFFFFFFFF - 0x100000000)
         else:
@@ -259,8 +270,11 @@ class QualityPill:
         invisible pill still took the taps meant for the lyrics' button under it ("save the lyrics in the song")."""
         if self.view is None:
             return
-        if self.where() != CORNER and getattr(getattr(self.player, "style", None), "pill_in_lyrics", False):
-            progress = 0.0  # the design keeps the pill over the lyrics' title (SuccubusStyle)
+        if not self.cornered() and (getattr(getattr(self.player, "style", None), "pill_in_lyrics", False)
+                                    or getattr(self.player, "landscape", False)):
+            # the design keeps the pill over the lyrics' title (SuccubusStyle); lying down the title does not move at
+            # all, the lyrics open in the other half
+            progress = 0.0
         self.view.setAlpha(max(0.0, 1.0 - progress))
         faded = progress > 0.5
         if faded != self.faded:

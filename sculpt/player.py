@@ -1807,8 +1807,12 @@ class Player:
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
         if getattr(self, "quality", None) is not None:
+            over = None
+            if self.landscape:
+                start, end, _ = self.style.edges()
+                over = (start if self.style.centered else self.style.text_start(), end, self.style.centered)
             self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
-                               f.int(lay, "titleTop"), landscape=self.landscape, centered=self.style.centered)
+                               f.int(lay, "titleTop"), over=over)
             pill = self.quality.view
             if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
                 put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too

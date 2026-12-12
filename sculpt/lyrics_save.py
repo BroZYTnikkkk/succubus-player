@@ -2,7 +2,8 @@
 
 """Saving the lyrics the module LyricFy shows into the song itself: plain text, LRC (a time at each line) or, as an
 experiment, Enhanced LRC (a time at each word); into the file's tags or a .lrc file of the same name beside it.
-The module gives the text ("lyrics_export"); this asks how and where, and writes it."""
+The line under the lyrics saves the text on the screen at once (save_shown), in the form and place chosen last; held, it
+asks for them (choose_shown). The module's own text ("lyrics_export") is for open_save, which has no text on screen."""
 
 import os
 import time
@@ -27,6 +28,89 @@ def exporter(plugin):
     """LyricFy's export, None without the module (or with one older than this)."""
     modules = getattr(plugin, "modules", None)
     return modules.get("lyrics_export") if modules is not None else None
+
+
+def _stamp(ms):
+    hundredths = max(0, int(ms)) // 10
+    return "%02d:%02d.%02d" % (hundredths // 6000, hundredths // 100 % 60, hundredths % 100)
+
+
+def _marked(text, words):
+    """A line in Enhanced LRC, words as [start, end, from, to]: <mm:ss.xx> before each word, and one after the last
+    word for its end."""
+    out, at = [], 0
+    for start, _, begin, end in words:
+        out.append("%s<%s>%s" % (text[at:begin], _stamp(start), text[begin:end]))
+        at = end
+    out.append(text[at:])
+    if words[-1][1] > 0:
+        out.append("<%s>" % _stamp(words[-1][1]))
+    return "".join(out)
+
+
+def shown_text(lyrics, extras=None):
+    """The client's Lyrics on the screen as texts to keep: {"plain", "lrc", "words", "source"}, None for a form it has
+    no times for. Backing vocals go into brackets at their line's end, as texts write them (LyricFy reads them back).
+    extras: what 13.1's lines do not hold, a line each: [voice, [[start, end, from, to]], backing, its words] or None."""
+    if lyrics is None:
+        return None
+    field = lambda owner, name: owner.getClass().getField(name)  # noqa: E731  (a static synced() hides the field)
+
+    def words_of(line):
+        try:
+            words = field(line, "words").get(line)
+        except Exception:
+            return []  # 13.1
+        return [[int(field(word, name).get(word)) for name in ("start", "end", "from", "to")] for word in words or ()]
+
+    def backing_of(line):
+        try:
+            back = field(line, "background").get(line)
+        except Exception:
+            return "", []
+        return ("", []) if back is None else (str(back.text or ""), words_of(back))
+
+    synced = bool(field(lyrics, "synced").getBoolean(lyrics))
+    lines = field(lyrics, "lines").get(lyrics)
+    plain, lrc, marked, any_words = [], [], [], False
+    for i in range(lines.size()):
+        line = lines.get(i)
+        text = str(line.text or "")
+        extra = extras[i] if extras and i < len(extras) else None
+        if extra:
+            words, backing, backing_words = extra[1], extra[2] or "", extra[3]
+        else:
+            words, (backing, backing_words) = words_of(line), backing_of(line)
+        left, right = ("", "") if not backing or backing.startswith("(") else ("(", ")")
+        tail = " %s%s%s" % (left, backing, right) if backing.strip() else ""
+        plain.append((text + tail).strip())
+        if not synced:
+            continue
+        start = "[%s]" % _stamp(int(line.time))
+        lrc.append(start + text + tail)
+        any_words = any_words or bool(words)
+        if tail and backing_words:
+            tail = " %s%s%s" % (left, _marked(backing, backing_words), right)
+        marked.append(start + (_marked(text, words) if words else text) + tail)
+    body = "\n".join(plain).strip()
+    if not body:
+        return None
+    return {"plain": body, "lrc": "\n".join(lrc) + "\n" if lrc else None,
+            "words": "\n".join(marked) + "\n" if any_words else None, "source": ""}
+
+
+def save_shown(player, path, result, query, saved=None):
+    """One tap: this very text (shown_text) goes into the song, with no search and no questions."""
+    sheet = SaveSheet(player, path, result, query)
+    sheet.after = saved
+    sheet.save()
+
+
+def choose_shown(player, path, result, query, saved=None):
+    """The same text, asking for the form and the place first."""
+    sheet = SaveSheet(player, path, result, query)
+    sheet.after = saved
+    sheet.show()
 
 
 def open_save(player, message, path):
@@ -86,6 +170,7 @@ class SaveSheet:
         self.place = self.pick_saved(PLACE_KEY, [p[0] for p in PLACES], "tags")
         self.rows = {}
         self.access_asked = False
+        self.after = None  # called once the text is written
 
     def pick_saved(self, key, allowed, default):
         saved = str(self.plugin.get_setting(key, default) or default)
@@ -239,6 +324,8 @@ class SaveSheet:
 
     def saved(self, text):
         self.say(text, "saved_messages")
+        if self.after is not None:
+            self.after()
         upgrade = getattr(self.plugin, "lyrics_upgrade", None)
         if upgrade is not None:
             try:

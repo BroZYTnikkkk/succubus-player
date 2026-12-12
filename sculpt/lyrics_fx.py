@@ -204,7 +204,11 @@ class LyricsEffects:
         self.save_button = button
 
     def save_text(self, button, path, lyrics):
-        text = str(lyrics.toText())
+        from .lyrics_save import shown_text
+        found = shown_text(lyrics) or {}
+        text = found.get("lrc") or found.get("plain") or ""
+        if not text:
+            return
         button.setText(tr("Сохраняю…"))
         button.setEnabled(False)
 
