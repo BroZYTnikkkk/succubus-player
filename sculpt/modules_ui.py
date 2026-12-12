@@ -111,6 +111,25 @@ class ModulesScreen(ExtScreen):
         self.item_row(self.body, tr("Обновить каталог"), None, self.refresh, icons=("msg_retry", "msg_reset"))
 
     def install(self, entry):
+        """An update goes on at once; a module that is not here yet is asked about first."""
+        name = entry.get("name") or entry["id"]
+        if any(m["id"] == entry["id"] for m in self.host.installed()):
+            self.put(entry)
+            return
+        if not entry.get("signed_by"):
+            self.say(tr("Модуль не установлен: %s") % describe_error("signature"))
+            return
+        from .sheets import confirm
+        size = sum(int(item.get("size") or 0) for item in entry.get("files") or ())
+        confirm(self.owner.context, tr("Установить модуль?"),
+                "%s %s · %s\n%s\n\n%s" % (name, entry.get("version") or "", tr("%d КБ") % max(1, size // 1024),
+                                         ", ".join(entry.get("authors") or []),
+                                         tr("Скачается с GitHub плеера, подпись автора (%s) проверена. Модуль получит "
+                                            "те же права, что и плеер.") % entry["signed_by"]),
+                tr("Установить"), lambda: self.alive and self.put(entry), owner=self.owner,
+                icons=("msg_download", "menu_download_round"))
+
+    def put(self, entry):
         self.say(tr("Ставлю «%s»…") % (entry.get("name") or entry["id"]))
         self.run(lambda manager: self.host.install_from_catalog(entry),
                  lambda manifest: self.say(tr("Модуль «%s» установлен.") % manifest.get("name"), "info"),
@@ -242,6 +261,8 @@ def describe_error(error):
     """What went wrong, in the words of this screen."""
     text = str(error)
     low = text.lower()
+    if "signature" in low:
+        return tr("нет подписи авторов плеера, такой файл плеер не ставит")
     if "checksum" in low:
         return tr("файл не совпал с каталогом, попробуй позже")
     if "needs player" in low:

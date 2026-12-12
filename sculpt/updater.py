@@ -9,7 +9,8 @@
 
 The plugin never installs itself: it downloads the release's succubus_player.elyx and opens the client's own install
 sheet for it (PluginsController.showInstallDialog), the one a tap on a plugin file in a chat opens, with its Update
-button. The release's notes are "What's new": shown before the update, and once more after it.
+button. The file must be signed by an author (succubus_player.elyx.sig of the release, trust.py); only dev builds are
+not, and the Dev channel warns about it. The release's notes are "What's new": shown before the update, and once more after it.
 """
 
 import hashlib
@@ -24,11 +25,13 @@ from java import jclass
 from . import devmode
 from .common import VERSION, _ctx, _log, on_ui, run_on_work
 from .i18n import tr
+from .trust import OLD_RELEASES, player_text, signer
 
 REPO = "BroZYTnikkkk/succubus-player"
 RELEASES_URL = "https://api.github.com/repos/%s/releases?per_page=30" % REPO
 PAGE_URL = "https://github.com/%s/releases" % REPO
 ASSET = "succubus_player.elyx"
+SIGNATURE = ASSET + ".sig"
 DEV_TAG = "dev"
 MAX_SIZE = 32 * 1024 * 1024
 CHECK_EVERY = 12 * 3600  # seconds between the checks at start
@@ -130,7 +133,9 @@ def best(releases, chosen):
 
 
 def entry_of(release, asset, version):
+    signature = next((a for a in release.get("assets") or () if a.get("name") == SIGNATURE), None)
     return {"version": version, "notes": notes_of(release), "url": asset.get("browser_download_url"),
+            "signature_url": signature and signature.get("browser_download_url"),
             "size": int(asset.get("size") or 0), "digest": str(asset.get("digest") or ""),
             "page": release.get("html_url") or PAGE_URL, "dev": release.get("tag_name") == DEV_TAG,
             "beta": bool(release.get("prerelease")) and release.get("tag_name") != DEV_TAG,
@@ -185,14 +190,33 @@ def fetch(plugin):
     return found
 
 
+def check_signature(update, sha256):
+    """Raises unless an author signed this very file as this version. The releases from before the signatures are
+    known by their sha256; a dev build has none: it comes only to who turned the Dev channel on."""
+    version = update["version"]
+    if update["dev"]:
+        _log("update %s: a dev build, not signed" % version)
+        return
+    if OLD_RELEASES.get(version) == sha256:
+        return
+    signature = None
+    if update.get("signature_url"):
+        signature = _get(update["signature_url"], 4096, accept="application/octet-stream").decode("ascii").strip()
+    name = signer(player_text(version, sha256), signature, "player")
+    if name is None:
+        raise ValueError(tr("нет подписи авторов плеера, такой файл плеер не ставит"))
+    _log("update %s: signed by %s" % (version, name))
+
+
 def download(update):
-    """On a background thread: the release's file in the cache, its size and SHA-256 checked."""
+    """On a background thread: the release's file in the cache, its size, SHA-256 and the author's signature checked."""
     data = _get(update["url"], MAX_SIZE, accept="application/octet-stream")
     if update["size"] and len(data) != update["size"]:
         raise ValueError(tr("файл скачался не целиком"))
     digest = update["digest"]
     if digest.startswith("sha256:") and hashlib.sha256(data).hexdigest() != digest[7:].lower():
         raise ValueError(tr("контрольная сумма не совпала"))
+    check_signature(update, hashlib.sha256(data).hexdigest())
     folder = os.path.join(str(_ctx().getCacheDir().getAbsolutePath()), "succubus_update")
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):

@@ -2,5 +2,8 @@ __pycache__/
 *.pyc
 # builds: attach them to a release or send them, not into the history
 /*.elyx
+/*.sig
+# an author's signing key lives outside the repository (sign.py); never here
+*.pem
 /*.plugin
 /dist/

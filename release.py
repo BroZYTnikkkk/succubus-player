@@ -5,12 +5,16 @@
 
 A version with a dash (0.68.0-beta.1) becomes a pre-release: the Beta channel. The notes are its section of
 CHANGELOG.md. Dev builds are not made here: GitHub Actions builds every push to main (.github/workflows/dev.yml).
-Needs the GitHub CLI (gh), signed in with write access to the repository.
+Needs the GitHub CLI (gh), signed in with write access to the repository, and an author's key (sign.py): the player
+installs only a signed update.
 """
+import hashlib
 import os
 import re
 import subprocess
 import sys
+
+import sign
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = "BroZYTnikkkk/succubus-player"
@@ -48,6 +52,10 @@ def main():
     print("version %s (%s)\n\n%s\n" % (version, "pre-release, Beta channel" if prerelease else "release", notes))
     if dry:
         return
+    if not sign.can_sign("player"):
+        fail("no signing key on this computer, or the player does not know it: python sign.py")
+    if sign.check():
+        fail("modules/index.json has modules without a signature: python modules/build_index.py")
     if git("status", "--porcelain", "--untracked-files=no"):
         fail("commit everything first: the release is made from the pushed commit")
     git("fetch", "-q")
@@ -55,7 +63,12 @@ def main():
     if head != git("rev-parse", "@{u}"):
         fail("push first: the release points at a commit on GitHub")
     subprocess.run([sys.executable, os.path.join(HERE, "build.py")], check=True)
-    command = ["gh", "release", "create", "v" + version, os.path.join(HERE, "succubus_player.elyx"), "-R", REPO,
+    built = os.path.join(HERE, "succubus_player.elyx")
+    with open(built, "rb") as f:
+        text = sign.trust().player_text(version, hashlib.sha256(f.read()).hexdigest())
+    with open(built + ".sig", "w", encoding="ascii") as f:
+        f.write(sign.sign(text))
+    command = ["gh", "release", "create", "v" + version, built, built + ".sig", "-R", REPO,
                "--target", head, "--title", "Succubus Player " + version, "--notes", notes]
     if prerelease:
         command.append("--prerelease")

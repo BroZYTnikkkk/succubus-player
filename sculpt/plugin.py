@@ -66,6 +66,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.stats = None
         self.media_fields = None
         self.sheet_methods = {}
+        self.split_wanted = []  # modules to ask about once the player is open (ask_split_modules)
         self.extensions = None  # the module mornye_search puts its extensions.Extensions here
         self.modules = None  # modules/host.py: LyricFy and other parts installed on their own
 
@@ -381,7 +382,7 @@ class SculptPlayerPlugin(BasePlugin):
         threading.Thread(target=self.load_modules, name="succubus-modules", daemon=True).start()
 
     # parts of the player that became modules, and the settings that show someone used them
-    # (module, its old settings or a test): whoever used the part gets the module (adopt_split_modules)
+    # (module, its old settings or a test): whoever used the part is asked about the module (ask_split_modules)
     SPLIT_MODULES = (("mornye_link", ("link_server", "link_share")),
                      ("mornye_search", lambda plugin: plugin.has_mornye_extensions()))
 
@@ -403,21 +404,58 @@ class SculptPlayerPlugin(BasePlugin):
     def load_modules(self):
         self.modules.load_all()
         try:
-            self.adopt_split_modules()
+            self.split_wanted = self.split_modules_wanted()
+            if self.split_wanted:
+                run_on_ui_thread(self.ask_split_modules)  # the player may be open already
         except Exception as e:
             _log("split modules: %s" % e)
 
-    def adopt_split_modules(self):
-        """Whoever used a part that left the player for a module gets the module once, from the catalog, by itself.
-        Taken out later, it stays out (adopted_<id>); a failed try is tried again at the next start."""
-        host = self.modules
-        have = {m["id"] for m in host.installed()}
-        wanted = [module_id for module_id, keys in self.SPLIT_MODULES
-                  if module_id not in have and not self.get_setting("adopted_" + module_id, False)
-                  and self.used_part(keys)]
-        if not wanted:
+    SPLIT_NAMES = {"mornye_link": "Mornye Link", "mornye_search": "Mornye: поиск и загрузки"}
+
+    def split_modules_wanted(self):
+        """Modules made of parts this person used, not installed and not answered about yet (adopted_<id>)."""
+        have = {m["id"] for m in self.modules.installed()}
+        return [module_id for module_id, keys in self.SPLIT_MODULES
+                if module_id not in have and not self.get_setting("adopted_" + module_id, False)
+                and self.used_part(keys)]
+
+    def ask_split_modules(self):
+        """Over the open player, once a run: may it download the modules of the parts this person used? Nothing is
+        downloaded before the yes. "Not now" is kept; a sheet closed without an answer asks again at the next start."""
+        wanted = self.split_wanted
+        if not wanted or self.player is None:
             return
-        entries = {entry["id"]: entry for entry in host.read_catalog()}
+        self.split_wanted = []
+        try:
+            import threading
+            from .sheets import Sheet
+            sheet = Sheet(self.player.context)
+            sheet.icon(("msg_download", "menu_download_round"))
+            sheet.title(tr("Скачать модули?"))
+            sheet.text(tr("Этим ты пользовался, а теперь оно ставится отдельно:"))
+            sheet.plate("\n".join("• " + tr(self.SPLIT_NAMES[module_id]) for module_id in wanted))
+            sheet.text(tr("Плеер скачает это со своей страницы на GitHub и проверит подпись автора. Модуль получит те же "
+                          "права, что и плеер. Без модулей остальное работает как обычно, поставить их можно и позже: "
+                          "Настройки → Модули."), top=12)
+            sheet.button(tr("Скачать"), lambda: threading.Thread(
+                target=self.adopt_split_modules, args=(wanted,), name="succubus-split-modules", daemon=True).start())
+            sheet.button(tr("Не сейчас"), lambda: [self.set_setting("adopted_" + m, True) for m in wanted], kind="tonal")
+            sheet.show()
+        except Exception as e:
+            self.report("split modules", e)
+
+    def adopt_split_modules(self, wanted):
+        """On a thread, after the yes. Taken out later, a module stays out (adopted_<id>); a failed one is asked about
+        again at the next start."""
+        host = self.modules
+        try:
+            entries = {entry["id"]: entry for entry in host.read_catalog()}
+        except Exception as e:
+            from .modules_ui import describe_error
+            _log("split modules: %s" % e)
+            text = describe_error(e)
+            run_on_ui_thread(lambda: BulletinHelper.show_error(tr("Модуль не установлен: %s") % text))
+            return
         for module_id in wanted:
             entry = entries.get(module_id)
             if entry is None:
@@ -425,12 +463,15 @@ class SculptPlayerPlugin(BasePlugin):
             try:
                 manifest = host.install_from_catalog(entry)
             except Exception as e:
+                from .modules_ui import describe_error
                 _log("split module %s: %s" % (module_id, e))
+                text = describe_error(e)
+                run_on_ui_thread(lambda text=text: BulletinHelper.show_error(tr("Модуль не установлен: %s") % text))
                 continue
             self.set_setting("adopted_" + module_id, True)
             name = manifest.get("name") or module_id
             run_on_ui_thread(lambda name=name: BulletinHelper.show_info(
-                tr("%s теперь отдельный модуль плеера. Он поставлен сам, всё работает как раньше.") % name))
+                tr("Модуль «%s» установлен. Он в настройках плеера, в «Модулях».") % name))
 
     FILE_ICONS = ("sbm", "sflx")
 
@@ -1132,6 +1173,8 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("canvas delegate: %s" % e)
         player.layout.requestLayout()
+        if self.split_wanted:
+            run_on_ui_thread(self.ask_split_modules, 900)  # once the sheet stands
 
     def player_for(self, layout):
         player = self.player

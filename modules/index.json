@@ -83,7 +83,8 @@
      "sha256": "49a905b8e6f2db90156c1697f222d136ad9b2ae80e404b8290f418276e44d238",
      "size": 6059
     }
-   ]
+   ],
+   "signature": "MEQCIDoHxgV/dOZ3K7v3e8wAMJKttlOS0xsKgMTSExPqmAkkAiA1DBDpVYOcsCDTxWlLxvkejosFxOfiXFnVsjrnzwjPeA=="
   },
   {
    "id": "mornye_link",
@@ -141,7 +142,8 @@
      "sha256": "7af71356d979a6c1d113a4d37a6a834eacd6570dbda68912487f75786c7ce203",
      "size": 3764
     }
-   ]
+   ],
+   "signature": "MEUCIECMWEY0LeFjuau/gUls12STiiXAi+yROJXdBje4hP41AiEA5BA09xLN1kA2gMrZXqYfWGMrkbJ9WOXDhguO54qJlco="
   },
   {
    "id": "mornye_search",
@@ -269,7 +271,8 @@
      "sha256": "ae7792e4f07d73de9d5c8403af055a5fa14a721565f41b07cf445218b3ddc991",
      "size": 910
     }
-   ]
+   ],
+   "signature": "MEQCIEN2ZCbVkTY2QrS8Ahqf0p6X3M/hxupzZvo0k2FvBjM8AiAiyZVPz9geFtd4527xH5TGc7Mxh/DR63hwwns1165Ggw=="
   }
  ]
 }

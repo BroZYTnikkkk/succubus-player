@@ -4,7 +4,7 @@
 
 A module is a folder with module.json and its files, kept in the plugin's data folder (modules/<id>/). It comes
 from the catalog in the player's GitHub repository (modules/index.json there, file by file, each checked against
-its sha256) or from a .sbm file sent in a chat (a zip of the same folder). See MODULES.md in the repository.
+its sha256, the list of them signed by an author: trust.py) or from a .sbm file sent in a chat (a zip of the same folder). See MODULES.md in the repository.
 
 module.json:
     id, name, version, description, authors, min_player (optional),
@@ -27,6 +27,7 @@ import zipfile
 
 from ..common import VERSION, _log
 from ..storage import data_dir
+from ..trust import module_signer
 from .compat import describe, run_plugin_file
 
 REPO = "BroZYTnikkkk/succubus-player"
@@ -367,7 +368,12 @@ class ModuleHost:
         return manifest
 
     def read_catalog(self):
-        self.catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
+        catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
+        for entry in catalog.get("modules") or []:
+            entry["signed_by"] = module_signer(entry)  # for the screens; install_from_catalog checks again by itself
+            if entry["signed_by"] is None:
+                self.log("%s %s in the catalog is not signed by the authors" % (entry.get("id"), entry.get("version")))
+        self.catalog = catalog
         try:
             from .. import notices
             notices.modules_found(self.plugin, self.updates())  # the count over the Modules tab
@@ -376,7 +382,10 @@ class ModuleHost:
         return self.catalog.get("modules") or []
 
     def install_from_catalog(self, entry):
-        """entry: one item of index.json's modules. Every file is checked against its sha256."""
+        """entry: one item of index.json's modules. Nothing is downloaded without an author's signature on the entry;
+        then every file is checked against the sha256 the signature covers."""
+        if module_signer(entry) is None:
+            raise ValueError("signature: %s is not signed by the player's authors" % entry.get("id"))
         base = RAW + entry["path"].strip("/") + "/"
         files = {}
         for item in entry["files"]:
@@ -405,10 +414,10 @@ class ModuleHost:
         self.changed()
 
     def updates(self):
-        """Catalog entries newer than what is installed (read_catalog first)."""
+        """Signed catalog entries newer than what is installed (read_catalog first)."""
         have = {m["id"]: m.get("version") for m in self.installed()}
         return [e for e in (self.catalog or {}).get("modules") or []
-                if e["id"] in have and newer(e.get("version"), have[e["id"]])]
+                if e["id"] in have and e.get("signed_by") and newer(e.get("version"), have[e["id"]])]
 
 
 def _quote(part):

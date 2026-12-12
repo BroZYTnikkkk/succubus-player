@@ -61,11 +61,11 @@
 - Mornye Link — `modules/mornye_link/` (с 0.68.0, раньше `sculpt/link*.py`): `succubus.py` (вход: хук
   `VideoPlayer.preparePlayer`, `plugin.link_share`, экраны `link_screen` / `link_remote_screen`), `player.py` (файлы
   плеера через `part("common")`: имя пакета плеера у клиента своё). Настройки `link_*` остаются у плеера; Java
-  `sculpt.LinkProxy` — в DEX плеера. Кто пользовался Link, получает модуль сам (`plugin.adopt_split_modules`).
+  `sculpt.LinkProxy` — в DEX плеера. Кто пользовался Link, того плеер один раз спросит про модуль (`plugin.ask_split_modules`).
 - Поиск и загрузки Mornye — `modules/mornye_search/` (с 0.69.0, раньше `sculpt/dl_ui.py`, `sculpt/ext/` и др.):
   `succubus.py` (вход: `plugin.extensions` и экраны), `ext/` (расширения: WebView-воркер, мост к Python), `assets/`
   (страница и скрипты воркера), `dl_ui.py`, `ext_screens.py`, `remote_ui.py`, `folder_ui.py`. Без модуля
-  `plugin.extensions` = None: каждое обращение плеера проверяет это. Кто ставил расширения, получает модуль сам.
+  `plugin.extensions` = None: каждое обращение плеера проверяет это. Кто ставил расширения, того плеер один раз спросит про модуль.
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
 - Строки: русский текст в коде — ключ, `tr("…")` из `sculpt/i18n.py`; перевод в `sculpt/texts.py` в оба словаря
@@ -112,6 +112,12 @@ python build.py                        # всегда перед установ�
 - Выпуск: поднять версию в обоих местах, дописать раздел `## <версия>` сверху `CHANGELOG.md` (по-русски, для
   людей, строка-две), закоммитить и запушить, потом `python release.py` (`--dry-run` — только показать). Раздел
   журнала становится текстом выпуска и окном «Что нового» до и после обновления.
+- **Подпись (с 0.92.1, `sculpt/trust.py`, `sign.py`).** Плеер ставит только модули и обновления, подписанные ключом
+  автора. Ключ — `~/.succubus/signing_key.pem` на компьютере автора: не в репозиторий, не в GitHub Secrets, не в чат.
+  `release.py` и `modules/build_index.py` подписывают сами; `python sign.py check` — чем подписан каталог. Выпуск
+  без файла `succubus_player.elyx.sig` плеер не поставит, руками через `gh` не выпускать. Dev-сборки без подписи.
+- **Плеер ничего не скачивает и не включает сам** (BroNik 2026-12-12, отчёт бота под постом): любой код из сети — после
+  вопроса человеку.
 - Dev-сборка получает версию `<версия>.devN` (N — номер запуска Actions); она новее `<версия>` и старше следующей
   беты. Пуш только `*.md`, `docs/`, `modules/` dev-сборку не запускает.
 - Выпуск, который увидят люди, делать после проверки на телефоне, не с непроверенного `main`.
