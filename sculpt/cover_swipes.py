@@ -156,6 +156,7 @@ class CoverSwipes:
             value = round(value * 20) / 20.0  # steps of 5%, like the slider in the settings
             if value != self.value:
                 self.plugin.canvas_alpha_live = value
+                self.plugin.sync_canvas_alpha()
                 self.player.apply_cover_alpha()
         else:
             value = max(0.02, value)
@@ -171,6 +172,8 @@ class CoverSwipes:
         if self.kind == ALPHA:
             self.plugin.set_setting("canvas_cover_alpha", int(round(self.value * 100)))
             self.plugin.canvas_alpha_live = None
+            self.plugin._canvas_cover_alpha = None
+            self.plugin.sync_canvas_alpha()
         self.hide()
 
     def audio(self):

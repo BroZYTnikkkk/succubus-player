@@ -99,6 +99,8 @@ def cover_color(jpg):
     if found > 0x7FFFFFFF:
         found -= 0x100000000
     with _lock:
+        if len(_colors) >= 512:
+            _colors.pop(next(iter(_colors)), None)
         _colors[jpg] = found
     return found
 

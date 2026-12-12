@@ -1,21 +1,29 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ComposeShader;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.HashMap;
 
 /**
- * The visualizer's bars, moved out of Python: their heights follow the bands, and they are laid out and painted
- * here. Python asks for a new layout 40 times a second and for a paint on every frame, one call each; before, each
- * frame took a few dozen calls across the bridge and every layout a few hundred lines of Python.
+ * The visualizer's bars, moved out of Python: their heights follow the bands, cover palette and shader are computed
+ * here, and they are laid out and painted in one call per frame. Python only pushes settings, layout bounds, and
+ * color changes when they actually change.
  *
  * Static state only: Python cannot hold objects of this DEX across a reinstall. There is one player at a time.
  */
@@ -23,6 +31,24 @@ public final class Bars {
 
     private static final int LAYERS = 3;
     private static final int PARAMS = 7;  // shift, rise, fall, gain, depth, speed, phase
+    private static final int BANDS = 24;
+    private static final int QUEUE_CAP = 128;  // ring buffer matching Spectrum.queue
+    private static final int QUEUE_MASK = QUEUE_CAP - 1;
+    private static final float MARGIN_DP = 24f;
+    private static final float LYRICS_SHIFT_DP = 62f;
+    private static final float[] VIS_WIDTHS = {0.62f, 0.55f};
+    private static final float VIS_CORNER = 0.3f;
+
+    private static final int VIS_SAMPLE = 48;
+    private static final int VIS_HUE_BINS = 36;
+    private static final int VIS_FAR_BINS = 4;
+    private static final float VIS_MIN_CHROMA = 0.09f;
+    private static final float VIS_MIN_HUE = 0.07f;
+    private static final float VIS_DARKER = 0.22f;
+    private static final float VIS_MIN_SHARE = 0.03f;
+    private static final float VIS_PALE_LIGHT = 0.88f;
+    private static final int VIS_GRAY = 0xFF808080;
+    private static final long COVER_CHECK_MS = 250L;
 
     private static float[][] values = new float[LAYERS][0];
     private static double lastTime;
@@ -42,6 +68,7 @@ public final class Bars {
     private static float tipWidth;
     private static float cornerWidth;
     private static int alpha;
+    private static boolean solidAccent;
     private static boolean moving;
     private static float centerX;
     private static float centerY;
@@ -53,6 +80,10 @@ public final class Bars {
     // frame(): what the player's views say, read here by reflection with the lookups kept
     public static final int LYRICS = 1;  // the lyrics are opening or open: Python draws their backdrop
     public static final int VIDEO = 2;  // a Spotify Canvas video stands where the cover was: nothing over it
+    public static final int BUILD = 4;  // Python needs to push config (e.g. cold start / hot reload)
+    public static final int PALETTE = 16;  // a new cover palette was extracted (Python syncs visualizer.parts)
+    public static final int OFFSET_CHECKED = 32;  // frame() read cover.getPageOffset() this frame
+    public static final int OFFSET_NONZERO = 64;  // cover.getPageOffset() != 0 (peeks needs to draw)
 
     // the bars over a Spotify Canvas video too (setting vis_over_canvas); off: none while the video plays
     private static boolean overVideo = true;
@@ -60,7 +91,7 @@ public final class Bars {
     public static void overVideo(boolean on) {
         overVideo = on;
     }
-    public static final int BUILD = 4;  // time to lay the bars out again (Python reads the bands and calls build)
+
     private static final long BUILD_MS = 24;
     private static final long BARS_FRAME_MS = 10;  // from one frame: the next vsync after it, 60 fps on 120 Hz
     private static final HashMap<String, Field> FIELDS = new HashMap<>();
@@ -75,7 +106,721 @@ public final class Bars {
     private static float builtScale = -1f;
     private static float lastMode;
 
+    // configuration pushed from Python on change
+    private static boolean configured;
+    private static boolean cfgShowTop = true;
+    private static boolean cfgShowBottom = true;
+    private static int cfgCount = 48;
+    private static int cfgColorMode;
+    private static float cfgHeightDp = 64f;
+    private static int cfgStyle;
+    private static float cfgCoverRadiusDp = 8f;
+    private static boolean cfgStripOnTop;
+    private static float cfgDensity = 3f;
+    private static float cfgBarRadiusPx = 9f;
+    private static float[] cfgLayerParams = new float[LAYERS * PARAMS];
+    private static boolean needBuild = true;
+
+    // layout bounds pushed from Python when Player.geometry changes
+    private static boolean cfgLandscape;
+    private static float cfgPanelTop;
+    private static float cfgStripH;
+    private static float cfgBarsTop = -1f;
+    private static float cfgBarsBottom = -1f;
+
+    // player colors pushed from Python on change
+    private static boolean hasColors;
+    private static int accentColor = 0xFFFFFFFF;
+    private static int glow0Color = 0xFF808080;
+
+    // cover palette & shader cache
+    private static long coverCheckedMs;
+    private static int coverId;
+    private static int coverGen;
+    private static int[] palette;
+    private static int[] vivid;
+    private static boolean shaderDirty = true;
+    private static int shaderLeft, shaderSize, shaderTop, shaderAbove, shaderBelow, shaderMode;
+    private static int shaderC0, shaderC1, shaderC2;
+    private static Shader cachedShader;
+    private static final int[] PIXELS_BUF = new int[VIS_SAMPLE * VIS_SAMPLE];
+
+    // RhythmTap spectrum state (mirrors Spectrum.poll in visualizer.py)
+    private static Method tapCurrent;
+    private static Field tapAnalyzerField, tapPosUsField, tapPosAtNsField;
+    private static Field analyzerFrameField, analyzerTimeField, analyzerBandField;
+    private static boolean tapBroken;
+    private static int tapErrors;
+    private static final long[] qTime = new long[QUEUE_CAP];
+    private static final float[][] qBands = new float[QUEUE_CAP][BANDS];
+    private static int qHead, qTail, qCount;
+    private static long lastFrame = -1L;
+    private static int tapId;
+    private static long freshAtMs;
+    private static final float[] peaks = new float[BANDS];
+    private static final float[] currentBands = new float[BANDS];
+    private static final float[] zeroBands = new float[BANDS];
+
+    static {
+        Arrays.fill(peaks, 0.05f);
+    }
+
     private Bars() {
+    }
+
+    /** Pushes visualizer settings from Python when config or power saving changes. */
+    public static void configure(boolean showTop, boolean showBottom, int count, int colorMode, float heightDp,
+                                 int style, float coverRadiusDp, boolean stripOnTop, boolean overVid,
+                                 float density, float barRadiusPx, float[] params) {
+        cfgShowTop = showTop;
+        cfgShowBottom = showBottom;
+        cfgCount = Math.max(1, count);
+        cfgColorMode = colorMode;
+        cfgHeightDp = heightDp;
+        cfgStyle = style;
+        cfgCoverRadiusDp = coverRadiusDp;
+        cfgStripOnTop = stripOnTop;
+        overVideo = overVid;
+        cfgDensity = density > 0f ? density : 1f;
+        cfgBarRadiusPx = barRadiusPx;
+        if (params != null && params.length >= LAYERS * PARAMS) {
+            System.arraycopy(params, 0, cfgLayerParams, 0, LAYERS * PARAMS);
+        }
+        configured = true;
+        shaderDirty = true;
+        needBuild = true;
+    }
+
+    /** Pushes landscape / strip layout bounds from Python when Player.geometry changes. */
+    public static void setLayout(boolean landscape, float panelTop, float stripH, float barsTop, float barsBottom) {
+        if (cfgLandscape == landscape && cfgPanelTop == panelTop && cfgStripH == stripH
+                && cfgBarsTop == barsTop && cfgBarsBottom == barsBottom) {
+            return;
+        }
+        cfgLandscape = landscape;
+        cfgPanelTop = panelTop;
+        cfgStripH = stripH;
+        cfgBarsTop = barsTop;
+        cfgBarsBottom = barsBottom;
+        needBuild = true;
+    }
+
+    /** Pushes player colors as primitives when apply_colors runs; avoids rebuilding shader when cover palette holds. */
+    public static void setColors(int accent, int glow0) {
+        if (hasColors && accentColor == accent && glow0Color == glow0) {
+            return;
+        }
+        hasColors = true;
+        boolean accentChanged = accentColor != accent;
+        boolean glowChanged = glow0Color != glow0;
+        accentColor = accent;
+        glow0Color = glow0;
+        if ((cfgColorMode == 2 && accentChanged) || (palette == null && glowChanged)) {
+            shaderDirty = true;
+        }
+    }
+
+    /** The current three vivid layer colors (front, middle, back), or null if none extracted yet. */
+    public static int[] parts() {
+        return vivid != null ? vivid.clone() : null;
+    }
+
+    /** Marks the layout/shader dirty so the next frame rebuilds. */
+    public static void invalidate() {
+        needBuild = true;
+        shaderDirty = true;
+    }
+
+    private static float chroma(float l, float s) {
+        return s * (1f - Math.abs(2f * l - 1f));
+    }
+
+    private static void rgbToHls(float r, float g, float b, float[] out) {
+        float maxc = Math.max(r, Math.max(g, b));
+        float minc = Math.min(r, Math.min(g, b));
+        float sumc = maxc + minc;
+        float l = sumc * 0.5f;
+        if (minc == maxc) {
+            out[0] = 0f;
+            out[1] = l;
+            out[2] = 0f;
+            return;
+        }
+        float span = maxc - minc;
+        float s = l <= 0.5f ? span / sumc : span / (2f - maxc - minc);
+        float rc = (maxc - r) / span;
+        float gc = (maxc - g) / span;
+        float bc = (maxc - b) / span;
+        float h;
+        if (r == maxc) {
+            h = bc - gc;
+        } else if (g == maxc) {
+            h = 2f + rc - bc;
+        } else {
+            h = 4f + gc - rc;
+        }
+        h = (h / 6f) % 1f;
+        if (h < 0f) {
+            h += 1f;
+        }
+        out[0] = h;
+        out[1] = l;
+        out[2] = s;
+    }
+
+    private static float hlsValue(float n1, float n2, float hue) {
+        hue = hue % 1f;
+        if (hue < 0f) {
+            hue += 1f;
+        }
+        if (hue < 1f / 6f) {
+            return n1 + (n2 - n1) * hue * 6f;
+        }
+        if (hue < 0.5f) {
+            return n2;
+        }
+        if (hue < 2f / 3f) {
+            return n1 + (n2 - n1) * (2f / 3f - hue) * 6f;
+        }
+        return n1;
+    }
+
+    private static int hlsToArgb(float h, float l, float s) {
+        h = h % 1f;
+        if (h < 0f) {
+            h += 1f;
+        }
+        if (s == 0f) {
+            int v = Math.round(l * 255f);
+            return 0xFF000000 | (v << 16) | (v << 8) | v;
+        }
+        float m2 = l <= 0.5f ? l * (1f + s) : l + s - l * s;
+        float m1 = 2f * l - m2;
+        int r = Math.round(hlsValue(m1, m2, h + 1f / 3f) * 255f);
+        int g = Math.round(hlsValue(m1, m2, h) * 255f);
+        int b = Math.round(hlsValue(m1, m2, h - 1f / 3f) * 255f);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    /** Extracts the 1-2 dominant vivid cover colors from a bitmap (matches visualizer.cover_palette). */
+    public static int[] coverPalette(Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            return new int[]{VIS_GRAY};
+        }
+        Bitmap src = bitmap;
+        Bitmap copied = null;
+        if (Build.VERSION.SDK_INT >= 26 && src.getConfig() == Bitmap.Config.HARDWARE) {
+            copied = src.copy(Bitmap.Config.ARGB_8888, false);
+            if (copied == null) {
+                return new int[]{VIS_GRAY};
+            }
+            src = copied;
+        }
+        Bitmap small = Bitmap.createScaledBitmap(src, VIS_SAMPLE, VIS_SAMPLE, true);
+        if (copied != null && copied != small) {
+            copied.recycle();
+        }
+        final int total = VIS_SAMPLE * VIS_SAMPLE;
+        small.getPixels(PIXELS_BUF, 0, VIS_SAMPLE, 0, 0, VIS_SAMPLE, VIS_SAMPLE);
+        if (small != bitmap) {
+            small.recycle();
+        }
+        int[] binCount = new int[VIS_HUE_BINS];
+        float[] binR = new float[VIS_HUE_BINS];
+        float[] binG = new float[VIS_HUE_BINS];
+        float[] binB = new float[VIS_HUE_BINS];
+        float[] binMass = new float[VIS_HUE_BINS];
+        float[] hls = new float[3];
+        for (int i = 0; i < total; i++) {
+            int color = PIXELS_BUF[i];
+            float r = ((color >> 16) & 255) / 255f;
+            float g = ((color >> 8) & 255) / 255f;
+            float b = (color & 255) / 255f;
+            rgbToHls(r, g, b, hls);
+            float c = chroma(hls[1], hls[2]);
+            if (c < VIS_MIN_CHROMA) {
+                continue;
+            }
+            int bin = ((int) (hls[0] * VIS_HUE_BINS)) % VIS_HUE_BINS;
+            if (bin < 0) {
+                bin += VIS_HUE_BINS;
+            }
+            binCount[bin]++;
+            binR[bin] += r * c;
+            binG[bin] += g * c;
+            binB[bin] += b * c;
+            binMass[bin] += c;
+        }
+        int[] weights = new int[VIS_HUE_BINS];
+        Integer[] order = new Integer[VIS_HUE_BINS];
+        for (int i = 0; i < VIS_HUE_BINS; i++) {
+            int prev = (i - 1 + VIS_HUE_BINS) % VIS_HUE_BINS;
+            int next = (i + 1) % VIS_HUE_BINS;
+            weights[i] = binCount[prev] + binCount[i] + binCount[next];
+            order[i] = i;
+        }
+        Arrays.sort(order, (a, b) -> Integer.compare(weights[b], weights[a]));
+        int[] peaksIdx = new int[2];
+        int peakCount = 0;
+        float need = VIS_MIN_SHARE * total;
+        for (int idx : order) {
+            if (weights[idx] < need) {
+                break;
+            }
+            boolean ok = true;
+            for (int p = 0; p < peakCount; p++) {
+                int d = Math.abs(idx - peaksIdx[p]) % VIS_HUE_BINS;
+                if (Math.min(d, VIS_HUE_BINS - d) < VIS_FAR_BINS) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                peaksIdx[peakCount++] = idx;
+                if (peakCount == 2) {
+                    break;
+                }
+            }
+        }
+        if (peakCount == 0) {
+            return new int[]{VIS_GRAY};
+        }
+        int[] found = new int[peakCount];
+        for (int p = 0; p < peakCount; p++) {
+            int idx = peaksIdx[p];
+            int prev = (idx - 1 + VIS_HUE_BINS) % VIS_HUE_BINS;
+            int next = (idx + 1) % VIS_HUE_BINS;
+            float mass = binMass[prev] + binMass[idx] + binMass[next];
+            if (mass == 0f) {
+                mass = 1f;
+            }
+            float r = (binR[prev] + binR[idx] + binR[next]) / mass;
+            float g = (binG[prev] + binG[idx] + binG[next]) / mass;
+            float b = (binB[prev] + binB[idx] + binB[next]) / mass;
+            found[p] = 0xFF000000 | (Math.round(r * 255f) << 16) | (Math.round(g * 255f) << 8) | Math.round(b * 255f);
+        }
+        return found;
+    }
+
+    /** Produces the three layer ARGB colors (front, middle, back) from extracted palette colors. */
+    public static int[] vividParts(int[] found) {
+        if (found == null || found.length == 0) {
+            return new int[]{hlsToArgb(0f, 0.72f, 0f), hlsToArgb(0f, 0.55f, 0f), hlsToArgb(0f, 0.38f, 0f)};
+        }
+        float[][] lively = new float[found.length][3];
+        int livelyCount = 0;
+        float[] hls = new float[3];
+        for (int c : found) {
+            float r = ((c >> 16) & 255) / 255f;
+            float g = ((c >> 8) & 255) / 255f;
+            float b = (c & 255) / 255f;
+            rgbToHls(r, g, b, hls);
+            if (chroma(hls[1], hls[2]) >= VIS_MIN_CHROMA) {
+                lively[livelyCount][0] = hls[0];
+                lively[livelyCount][1] = hls[1];
+                lively[livelyCount][2] = hls[2];
+                livelyCount++;
+            }
+        }
+        if (livelyCount == 0) {
+            return new int[]{hlsToArgb(0f, 0.72f, 0f), hlsToArgb(0f, 0.55f, 0f), hlsToArgb(0f, 0.38f, 0f)};
+        }
+        float hue = lively[0][0];
+        float light = Math.max(0.5f, Math.min(0.66f, lively[0][1]));
+        float sat = Math.min(1f, lively[0][2] * 1.1f);
+        float backH = hue;
+        float backL = Math.max(0.3f, light - VIS_DARKER);
+        float backS = sat;
+        for (int i = 1; i < livelyCount; i++) {
+            float diff = Math.abs(((lively[i][0] - hue + 0.5f) % 1f + 1f) % 1f - 0.5f);
+            if (diff > VIS_MIN_HUE) {
+                backH = lively[i][0];
+                backL = Math.max(0.5f, Math.min(0.66f, lively[i][1]));
+                backS = Math.min(1f, lively[i][2] * 1.1f);
+                break;
+            }
+        }
+        return new int[]{
+                hlsToArgb(hue, (light + VIS_PALE_LIGHT) * 0.5f, sat * 0.5f),
+                hlsToArgb(hue, light, sat),
+                hlsToArgb(backH, backL, backS)
+        };
+    }
+
+    private static float[] pollSpectrum(boolean playing) {
+        if (tapBroken || !playing) {
+            qHead = qTail = qCount = 0;
+            return zeroBands;
+        }
+        try {
+            if (tapCurrent == null) {
+                ClassLoader loader = Bars.class.getClassLoader();
+                Class<?> tapCls = Class.forName("com.exteragram.messenger.player.rhythm.RhythmTap", false, loader);
+                tapAnalyzerField = tapCls.getDeclaredField("analyzer");
+                tapAnalyzerField.setAccessible(true);
+                tapPosUsField = tapCls.getDeclaredField("positionUs");
+                tapPosUsField.setAccessible(true);
+                tapPosAtNsField = tapCls.getDeclaredField("positionAtNs");
+                tapPosAtNsField.setAccessible(true);
+                Class<?> anaCls = Class.forName("com.exteragram.messenger.player.rhythm.RhythmAnalyzer", false, loader);
+                analyzerFrameField = anaCls.getDeclaredField("frame");
+                analyzerFrameField.setAccessible(true);
+                analyzerTimeField = anaCls.getDeclaredField("pendingTime");
+                analyzerTimeField.setAccessible(true);
+                analyzerBandField = anaCls.getDeclaredField("bandLevel");
+                analyzerBandField.setAccessible(true);
+                Method current = tapCls.getMethod("getCurrent");
+                current.setAccessible(true);
+                tapCurrent = current;  // last: set only once everything else was found
+            }
+            Object tap = tapCurrent.invoke(null);
+            if (tap == null) {
+                qHead = qTail = qCount = 0;
+                return zeroBands;
+            }
+            int id = System.identityHashCode(tap);
+            if (id != tapId) {
+                tapId = id;
+                qHead = qTail = qCount = 0;
+                lastFrame = -1L;
+                Arrays.fill(peaks, 0.05f);
+            }
+            Object analyzer = tapAnalyzerField.get(tap);
+            if (analyzer == null) {
+                return zeroBands;  // a song just starting: the next frame asks again
+            }
+            long frame = analyzerFrameField.getLong(analyzer);
+            if (frame < lastFrame) {
+                qHead = qTail = qCount = 0;
+            }
+            if (frame != lastFrame && frame > 0L) {
+                lastFrame = frame;
+                long[] times = (long[]) analyzerTimeField.get(analyzer);
+                float[] raw = (float[]) analyzerBandField.get(analyzer);
+                if (qCount == QUEUE_CAP) {
+                    qHead = (qHead + 1) & QUEUE_MASK;
+                    qCount--;
+                }
+                qTime[qTail] = times[(int) ((frame - 1L) % 64L)];
+                System.arraycopy(raw, 0, qBands[qTail], 0, Math.min(BANDS, raw.length));
+                qTail = (qTail + 1) & QUEUE_MASK;
+                qCount++;
+            }
+            long position = tapPosUsField.getLong(tap);
+            long elapsed = (SystemClock.elapsedRealtimeNanos() - tapPosAtNsField.getLong(tap)) / 1000L;
+            position += 40000L + Math.min(120000L, Math.max(0L, elapsed));
+            while (qCount > 0 && qTime[qHead] > position + 2000000L) {
+                qHead = (qHead + 1) & QUEUE_MASK;
+                qCount--;
+            }
+            float[] levels = null;
+            while (qCount > 0 && qTime[qHead] <= position) {
+                levels = qBands[qHead];
+                qHead = (qHead + 1) & QUEUE_MASK;
+                qCount--;
+            }
+            long nowMs = SystemClock.uptimeMillis();
+            if (levels == null && nowMs - freshAtMs > 250L) {
+                Arrays.fill(currentBands, 0f);
+            }
+            if (levels != null) {
+                for (int i = 0; i < BANDS; i++) {
+                    float level = levels[i];
+                    float peak = Math.max(level, Math.max(peaks[i] * 0.997f, 0.05f));
+                    peaks[i] = peak;
+                    float ratio = Math.max(0f, (level / peak - 0.55f) / 0.45f);
+                    currentBands[i] = ratio * ratio;
+                }
+                freshAtMs = nowMs;
+            }
+            return currentBands;
+        } catch (Throwable error) {
+            if (tapCurrent == null || ++tapErrors >= 20) {
+                tapBroken = true;
+                Log.w("SculptPlayer", "visualizer: no bands", error);
+            }
+            return zeroBands;
+        }
+    }
+
+    private static void updateShader(Paint paint, float fullLeft, float fullSize, float fullTop, float above, float below) {
+        if (!hasColors && vivid == null) {
+            return;
+        }
+        float span = above + fullSize + below;
+        if (cfgColorMode == 2 || span <= 0f) {
+            solidAccent = true;
+            if (cachedShader != null || shaderDirty) {
+                cachedShader = null;
+                paint.setShader(null);
+                shaderDirty = false;
+                shaderMode = 2;
+            }
+            return;
+        }
+        solidAccent = false;
+        int[] parts = vivid != null ? vivid : vividParts(new int[]{glow0Color});
+        if (cfgColorMode == 0) {
+            if (cachedShader != null || shaderDirty || shaderMode != 0) {
+                cachedShader = null;
+                paint.setShader(null);
+                shaderMode = 0;
+                shaderDirty = false;
+            }
+            return;
+        }
+        int rl = Math.round(fullLeft);
+        int rs = Math.round(fullSize);
+        int rt = Math.round(fullTop);
+        int ra = Math.round(above);
+        int rb = Math.round(below);
+        if (!shaderDirty && shaderMode == 1 && cachedShader != null && rl == shaderLeft && rs == shaderSize
+                && rt == shaderTop && ra == shaderAbove && rb == shaderBelow
+                && parts[0] == shaderC0 && parts[1] == shaderC1 && parts[2] == shaderC2) {
+            paint.setShader(cachedShader);
+            return;
+        }
+        shaderLeft = rl;
+        shaderSize = rs;
+        shaderTop = rt;
+        shaderAbove = ra;
+        shaderBelow = rb;
+        shaderMode = 1;
+        shaderC0 = parts[0];
+        shaderC1 = parts[1];
+        shaderC2 = parts[2];
+        shaderDirty = false;
+        float y0 = fullTop - above;
+        float y1 = fullTop + fullSize + below;
+        LinearGradient across = new LinearGradient(fullLeft, 0f, fullLeft + fullSize, 0f,
+                new int[]{parts[2], parts[1], parts[0], parts[1], parts[2]}, null, Shader.TileMode.CLAMP);
+        float[] marks = {
+                0f, 0.75f * above / span, above / span, (above + fullSize) / span,
+                (above + fullSize + 0.25f * below) / span, 1f
+        };
+        LinearGradient along = new LinearGradient(0f, y0, 0f, y1,
+                new int[]{-1, 16777215, 16777215, 16777215, 16777215, -1}, marks, Shader.TileMode.CLAMP);
+        cachedShader = new ComposeShader(across, along, PorterDuff.Mode.SRC_OVER);
+        paint.setShader(cachedShader);
+    }
+
+    private static boolean checkCover(Object cover, long nowMs) {
+        if (coverId != 0 && nowMs - coverCheckedMs < COVER_CHECK_MS) {
+            return false;
+        }
+        coverCheckedMs = nowMs;
+        try {
+            Object receiver = callObject(cover, "getImageReceiver");
+            if (receiver == null) {
+                return false;
+            }
+            Object bmpObj = callObject(receiver, "getBitmap");
+            if (!(bmpObj instanceof Bitmap)) {
+                return false;
+            }
+            Bitmap bmp = (Bitmap) bmpObj;
+            if (bmp.isRecycled()) {
+                return false;
+            }
+            int id = System.identityHashCode(bmp);
+            int gen = bmp.getGenerationId();
+            if (id == coverId && gen == coverGen) {
+                return false;
+            }
+            coverId = id;
+            coverGen = gen;
+            palette = coverPalette(bmp);
+            vivid = vividParts(palette);
+            shaderDirty = true;
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void buildInternal(Paint paint, Object layout, float rawLeft, float rawSize, float rawTop,
+                                      float mode, float scale, boolean playing, long nowMs) throws Exception {
+        if (!cfgShowTop && !cfgShowBottom) {
+            batches = 0;
+            builtAt = nowMs;
+            needBuild = false;
+            return;
+        }
+        boolean strip = mode > 0.5f;
+        Bars.strip = strip;
+        float inset = rawSize * (1f - scale) * 0.5f;
+        float left = rawLeft + inset;
+        float size = rawSize * scale;
+        float top = rawTop + inset;
+        float fullLeft = rawLeft;
+        float fullSize = rawSize;
+        boolean showTop = cfgShowTop;
+        boolean showBottom = cfgShowBottom;
+        if (strip) {
+            showTop = true;
+            showBottom = false;
+            inset = 0f;
+            float marginPx = MARGIN_DP * cfgDensity;
+            if (cfgLandscape) {
+                fullLeft = left = getInt(layout, "stageLeft") + marginPx;
+                fullSize = size = Math.max(0f, getInt(layout, "stageWidth") - 2f * marginPx);
+                top = cfgPanelTop - 8f * cfgDensity;
+            } else {
+                fullLeft = left = getInt(layout, "paneLeft") + marginPx;
+                fullSize = size = Math.max(0f, getInt(layout, "paneWidth") - 2f * marginPx);
+                top = getInt(layout, "titleTop") + (LYRICS_SHIFT_DP - 6f) * cfgDensity;
+            }
+            if (cfgStripOnTop) {
+                showTop = false;
+                showBottom = true;
+                top = (getInt(layout, "headerBottom") + 4f * cfgDensity) - size;
+            }
+        }
+
+        boolean layered = cfgColorMode == 0;
+        int count = cfgCount;
+        float[] bands = pollSpectrum(playing);
+        advance(bands, cfgLayerParams, count, layered, System.nanoTime() / 1_000_000_000.0);
+
+        float wanted = (strip ? 48f : cfgHeightDp) * cfgDensity;
+        if (strip && showTop && cfgLandscape && cfgStripH > 0f) {
+            wanted = cfgStripH - 4f * cfgDensity;
+        }
+        float fullTop = top - inset;
+        float ceiling = (cfgLandscape && !strip && cfgBarsTop >= 0f)
+                ? cfgBarsTop : (getInt(layout, "headerBottom") + 4f * cfgDensity);
+        float floor = (cfgLandscape && !strip && cfgBarsBottom >= 0f)
+                ? cfgBarsBottom : (getInt(layout, "titleTop") - 4f * cfgDensity);
+        float above = showTop ? Math.max(0f, Math.min(wanted, fullTop - ceiling)) : 0f;
+        float below = showBottom ? Math.max(0f, Math.min(wanted, floor - (fullTop + fullSize))) : 0f;
+        updateShader(paint, fullLeft, fullSize, fullTop, above, below);
+
+        float step = size / count;
+        float half = step * 0.5f;
+        int rows = 0;
+        float r0Base = 0f, r0Sign = 0f, r0Height = 0f;
+        float r1Base = 0f, r1Sign = 0f, r1Height = 0f;
+        if (showTop) {
+            r0Base = top;
+            r0Sign = -1f;
+            r0Height = Math.max(0f, Math.min(wanted, top - ceiling));
+            rows = 1;
+        }
+        if (showBottom) {
+            float bBase = top + size;
+            float bHeight = Math.max(0f, Math.min(wanted, floor - bBase));
+            if (rows == 0) {
+                r0Base = bBase;
+                r0Sign = 1f;
+                r0Height = bHeight;
+            } else {
+                r1Base = bBase;
+                r1Sign = 1f;
+                r1Height = bHeight;
+            }
+            rows++;
+        }
+
+        float width = step * VIS_WIDTHS[cfgStyle == 1 ? 1 : 0];
+        float inside = strip ? (cfgStyle == 0 ? 0f : -width * 0.5f) : (cfgCoverRadiusDp + 2f) * cfgDensity;
+        float radius = Math.min(cfgBarRadiusPx, width * VIS_CORNER);
+        float offset = width * 0.5f - radius;
+        alpha = strip ? (int) (255f * 0.85f * Math.max(0f, 2f * mode - 1f))
+                : (int) (255f * Math.max(0f, 1f - 2f * mode));
+        centerX = left + size * 0.5f;
+        centerY = strip ? r0Base : (top + size * 0.5f);
+        builtLeft = rawLeft;
+        builtSize = rawSize;
+        builtTop = rawTop;
+        builtMode = mode;
+        builtScale = scale;
+        coverRadius = cfgCoverRadiusDp * cfgDensity;
+        builtAt = nowMs;
+        needBuild = false;
+        square = cfgStyle == 0;
+        tipWidth = width - 2f * radius;
+        cornerWidth = 2f * radius;
+
+        int[] parts = vivid != null ? vivid : (hasColors ? vividParts(new int[]{glow0Color}) : null);
+        batches = 0;
+        int startLayer = layered ? 2 : 0;
+        for (int layer = startLayer; layer >= 0; layer--) {
+            float[] row = values[layer];
+            if (row.length < count) {
+                continue;
+            }
+            int b = batches;
+            int needed = rows * count * 4;
+            if (body[b].length < needed) {
+                body[b] = new float[needed];
+                tips[b] = new float[needed];
+                corners[b] = new float[needed];
+            }
+            int nb = 0, nt = 0, nc = 0;
+            for (int r = 0; r < rows; r++) {
+                float base = r == 0 ? r0Base : r1Base;
+                float sign = r == 0 ? r0Sign : r1Sign;
+                float height = r == 0 ? r0Height : r1Height;
+                float start = base - sign * inside;
+                for (int i = 0; i < count; i++) {
+                    float value = row[i];
+                    if (value <= 0.005f) {
+                        continue;
+                    }
+                    if (layered) {
+                        boolean hidden = false;
+                        for (int front = 0; front < layer; front++) {
+                            if (values[front].length > i && values[front][i] >= value) {
+                                hidden = true;
+                                break;
+                            }
+                        }
+                        if (hidden) {
+                            continue;
+                        }
+                    }
+                    float x = left + half + i * step;
+                    float reach = height * value;
+                    if (strip) {
+                        reach = Math.max(reach, square ? 2f * radius : width);
+                    }
+                    float tip = base + sign * reach;
+                    float[] lines = body[b];
+                    if (!square) {
+                        lines[nb++] = x;
+                        lines[nb++] = start;
+                        lines[nb++] = x;
+                        lines[nb++] = tip;
+                        continue;
+                    }
+                    float neck = tip - sign * radius;
+                    lines[nb++] = x;
+                    lines[nb++] = start;
+                    lines[nb++] = x;
+                    lines[nb++] = neck;
+                    float[] t = tips[b];
+                    t[nt++] = x;
+                    t[nt++] = neck - sign;
+                    t[nt++] = x;
+                    t[nt++] = tip;
+                    float[] c = corners[b];
+                    c[nc++] = x - offset;
+                    c[nc++] = neck;
+                    c[nc++] = x + offset;
+                    c[nc++] = neck;
+                }
+            }
+            if (nb == 0) {
+                continue;
+            }
+            bodyCount[b] = nb;
+            tipCount[b] = nt;
+            cornerCount[b] = nc;
+            batchColored[b] = layered && parts != null;
+            batchColor[b] = batchColored[b] ? parts[layer] : 0;
+            batchWidth[b] = width;
+            batches++;
+        }
     }
 
     /** The heights ease towards the bands; true while any bar still shows. */
@@ -147,6 +892,7 @@ public final class Bars {
         builtScale = geometry[12 + rows * 3];
         coverRadius = geometry.length > 13 + rows * 3 ? geometry[13 + rows * 3] : 0f;
         builtAt = SystemClock.uptimeMillis();
+        solidAccent = false;
         square = style == 0;
         tipWidth = width - 2f * radius;
         cornerWidth = 2f * radius;
@@ -241,6 +987,9 @@ public final class Bars {
             if (batchColored[b]) {
                 int color = batchColor[b];
                 paint.setARGB(faded, (color >> 16) & 255, (color >> 8) & 255, color & 255);
+            } else if (solidAccent) {
+                int a = (faded * ((accentColor >>> 24) & 255)) / 255;
+                paint.setARGB(a, (accentColor >> 16) & 255, (accentColor >> 8) & 255, accentColor & 255);
             } else {
                 paint.setAlpha(faded);
             }
@@ -262,6 +1011,7 @@ public final class Bars {
     public static void clear() {
         batches = 0;
         builtAt = SystemClock.uptimeMillis();
+        needBuild = true;
     }
 
     /** How far the lyrics are open, as the last frame read it. */
@@ -270,9 +1020,9 @@ public final class Bars {
     }
 
     /**
-     * One frame of the visualizer, with one call from Python: reads the player's state, paints the bars as laid out
-     * (following a finger that swipes the cover) and asks for the next frame while anything moves.
-     * Returns LYRICS, VIDEO and BUILD flags.
+     * One frame of the visualizer, with one call from Python: reads the player's state, builds if needed, paints the
+     * bars as laid out (following a finger that swipes the cover) and asks for the next frame while anything moves.
+     * Returns LYRICS, VIDEO, BUILD (only when not yet configured) and PALETTE flags.
      */
     public static int frame(Canvas canvas, Paint paint, Object sheet, Object layout, Object cover) {
         try {
@@ -283,15 +1033,36 @@ public final class Bars {
             if (!overVideo && mode < 0.5f && getFloat(sheet, "canvasProgress") > 0.01f) {
                 return flags | VIDEO;
             }
+            if (!configured) {
+                return flags | BUILD;
+            }
+            if (!cfgShowTop && !cfgShowBottom) {
+                batches = 0;
+                return flags;
+            }
             float scale = getFloat(cover, "pauseScale");
             float left = getFloat(layout, "coverLeft");
             float size = getFloat(layout, "coverSize");
             float top = getFloat(layout, "coverTop");
-            if (SystemClock.uptimeMillis() - builtAt >= BUILD_MS || left != builtLeft || size != builtSize || top != builtTop
-                    || Math.abs(mode - builtMode) > 0.001f || Math.abs(scale - builtScale) > 0.0005f) {
-                flags |= BUILD;
+            if (size <= 0f) {
+                batches = 0;
+                return flags;
+            }
+            long nowMs = SystemClock.uptimeMillis();
+            if (checkCover(cover, nowMs)) {
+                flags |= PALETTE;
+            }
+            boolean pausedNow = isPaused();
+            if (needBuild || shaderDirty || nowMs - builtAt >= BUILD_MS || left != builtLeft || size != builtSize
+                    || top != builtTop || Math.abs(mode - builtMode) > 0.001f
+                    || Math.abs(scale - builtScale) > 0.0005f) {
+                buildInternal(paint, layout, left, size, top, mode, scale, !pausedNow, nowMs);
             }
             float offset = call(cover, "getPageOffset");
+            flags |= OFFSET_CHECKED;
+            if (offset != 0f) {
+                flags |= OFFSET_NONZERO;
+            }
             float fade = 1f;
             // over a Canvas video the cover is see-through at the chosen alpha: the bars are as see-through as it.
             // The lyrics move the bars off the cover into their own strip, and the cover fades out there: the bars
@@ -334,7 +1105,7 @@ public final class Bars {
             // the cover redraws only itself while it slides: the layer under it is asked for each frame here
             if (offset != 0f || (scale > 0.941f && scale < 0.999f)) {
                 ((View) layout).postInvalidateOnAnimation();
-            } else if (!isPaused() || moving) {
+            } else if (!pausedNow || moving) {
                 // the bars are laid out 40 times a second: a 120 Hz screen redrew the whole player, and every
                 // plugin's draw hook on it, three times per layout for nothing
                 ((View) layout).postInvalidateDelayed(BARS_FRAME_MS);
@@ -369,6 +1140,10 @@ public final class Bars {
         return field(owner, name).getFloat(owner);
     }
 
+    private static int getInt(Object owner, String name) throws Exception {
+        return field(owner, name).getInt(owner);
+    }
+
     private static float call(Object owner, String name) throws Exception {
         String key = owner.getClass().getName() + "#" + name;
         Method found = METHODS.get(key);
@@ -378,6 +1153,16 @@ public final class Bars {
         }
         Object value = found.invoke(owner);
         return value instanceof Number ? ((Number) value).floatValue() : 0f;
+    }
+
+    private static Object callObject(Object owner, String name) throws Exception {
+        String key = owner.getClass().getName() + "#" + name;
+        Method found = METHODS.get(key);
+        if (found == null) {
+            found = owner.getClass().getMethod(name);
+            METHODS.put(key, found);
+        }
+        return found.invoke(owner);
     }
 
     private static boolean isPaused() throws Exception {
@@ -396,5 +1181,26 @@ public final class Bars {
         }
         batches = 0;
         lastTime = 0;
+        builtAt = 0;
+        builtLeft = builtSize = builtTop = builtMode = builtScale = -1f;
+        configured = false;
+        needBuild = true;
+        shaderDirty = true;
+        cachedShader = null;
+        solidAccent = false;
+        coverCheckedMs = 0;
+        coverId = 0;
+        coverGen = 0;
+        palette = null;
+        vivid = null;
+        hasColors = false;
+        tapId = 0;
+        tapErrors = 0;
+        tapBroken = false;
+        lastFrame = -1L;
+        qHead = qTail = qCount = 0;
+        freshAtMs = 0;
+        Arrays.fill(peaks, 0.05f);
+        Arrays.fill(currentBands, 0f);
     }
 }

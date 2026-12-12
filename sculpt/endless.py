@@ -140,6 +140,8 @@ class Endless:
             music = self.plugin.music
             for track in picks:
                 music.play_last(track)
+                if len(self.added) >= 2048:
+                    self.added.clear()
                 self.added.add(track["path"])
             _log("endless: +%d songs after the queue's end" % len(picks))
             player = self.plugin.player

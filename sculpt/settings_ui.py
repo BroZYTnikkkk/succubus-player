@@ -612,6 +612,8 @@ class LookScreen(ExtScreen):
 
     def canvas_alpha(self, value):
         self.plugin.set_setting("canvas_cover_alpha", value)
+        self.plugin._canvas_cover_alpha = None
+        self.plugin.sync_canvas_alpha()
         player = self.plugin.player
         if player is not None:
             try:

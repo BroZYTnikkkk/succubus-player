@@ -306,29 +306,49 @@ class MiniPlayer:
         self.colors_dirty = not self.shown and self.root.getVisibility() != 0
         if self.colors_dirty:
             return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        ColorUtils = getattr(self, "_cu", None)
+        if ColorUtils is None:
+            ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
         from .library_ui import shaped
         try:
-            surface = colors.surfaceContainer
+            surface = int(colors.surfaceContainer)
         except Exception:
-            surface = ColorUtils.blendARGB(colors.background, colors.tonal, 0.5)
-        self.plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
-        self.plate.setCornerRadius(float(shaped(_dp(18))))
-        self.title.setTextColor(colors.text)
-        self.artist.setTextColor(colors.textSecondary)
-        self.text_color = int(colors.text)
-        Filter = jclass("android.graphics.PorterDuffColorFilter")
-        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for button in (self.prev, self.pause, self.next):
-            button.setColorFilter(Filter(colors.icon, mode))
-        self.line_back.setBackgroundColor(ColorUtils.setAlphaComponent(colors.text, 28))
-        self.line.setBackgroundColor(colors.accent)
-        self.accent = int(colors.accent)
-        radius = shaped(_dp(10))
-        self.cover.setRoundRadius(int(radius))
-        if self.cover_plate is not None:
-            self.cover_plate.setColor(ColorUtils.setAlphaComponent(colors.text, 24))
-            self.cover_plate.setCornerRadius(float(radius))
+            surface = int(ColorUtils.blendARGB(colors.background, colors.tonal, 0.5))
+        text_c = int(colors.text)
+        sec_c = int(colors.textSecondary)
+        icon_c = int(colors.icon)
+        accent_c = int(colors.accent)
+        radius = int(shaped(_dp(10)))
+        plate_r = float(shaped(_dp(18)))
+        key = (surface, text_c, sec_c, icon_c, accent_c, radius, plate_r)
+        if getattr(self, "_last_color_key", None) != key:
+            prev = getattr(self, "_last_color_key", None)
+            self._last_color_key = key
+            if prev is None or prev[0] != surface:
+                self.plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
+            if prev is None or prev[6] != plate_r:
+                self.plate.setCornerRadius(plate_r)
+            if prev is None or prev[1] != text_c:
+                self.title.setTextColor(text_c)
+                self.line_back.setBackgroundColor(ColorUtils.setAlphaComponent(text_c, 28))
+                if self.cover_plate is not None:
+                    self.cover_plate.setColor(ColorUtils.setAlphaComponent(text_c, 24))
+            if prev is None or prev[2] != sec_c:
+                self.artist.setTextColor(sec_c)
+            self.text_color = text_c
+            if prev is None or prev[3] != icon_c:
+                mode = getattr(self, "_src_in", None)
+                if mode is None:
+                    mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+                for button in (self.prev, self.pause, self.next):
+                    button.setColorFilter(jint(icon_c), mode)
+            if prev is None or prev[4] != accent_c:
+                self.line.setBackgroundColor(accent_c)
+            self.accent = accent_c
+            if prev is None or prev[5] != radius:
+                self.cover.setRoundRadius(radius)
+                if self.cover_plate is not None:
+                    self.cover_plate.setCornerRadius(float(radius))
         if not moving:
             self.apply_viz()
 
@@ -779,10 +799,13 @@ class MiniPlayer:
     # -- swiping: the contents slide out with a motion blur, the song changes, the new one slides in
 
     def cancel_slide(self):
-        cancel = sculpt_method("sculpt.Slide", "cancel")
-        if cancel is not None and self.slider is not None:
+        method = sculpt_method("sculpt.Slide", "release" if self.disposed else "cancel")
+        if method is not None and (self.disposed or self.slider is not None):
             try:
-                cancel.invoke(None, self.slider)
+                if self.disposed:
+                    method.invoke(None)
+                else:
+                    method.invoke(None, self.slider)
             except Exception:
                 pass
         for animator in list(self.animators):
@@ -1052,6 +1075,10 @@ class MiniPlayer:
             except Exception:
                 pass
         self.listeners = []
+        self.fade_end = None
+        for run in self.runs:
+            if hasattr(run, "owner"):
+                run.owner = None
         self.runs = []
         try:
             method = sculpt_method("sculpt.MiniViz", "release")

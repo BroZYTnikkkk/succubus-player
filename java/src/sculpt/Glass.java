@@ -165,7 +165,7 @@ public final class Glass {
         }
     }
 
-    private static boolean isHolder(View view) {
+    static boolean isHolder(View view) {
         return HOLDERS.containsKey(view);
     }
 
@@ -521,8 +521,14 @@ public final class Glass {
         private boolean capturing;
         int drawn;  // how many times it drew, for state()
 
+        // Downscale heavy pure-blur glass (bend == 0, e.g. Frosted) to cut GPU blur cost ~8x without visible loss.
+        // Lens-refraction glass (Liquid, ColorOS) stays 1:1 to keep sharp edges. Set BLUR_DOWNSCALE = 1 to disable.
+        private static final int BLUR_DOWNSCALE = 2;
+        private static final float BLUR_DOWNSCALE_MIN_RADIUS = 24f;
+
         private RenderNode content;
         private int margin;
+        private float captureScale = 1f;
         private RenderEffect effect;
         private Object shine;  // RuntimeShader
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -637,6 +643,13 @@ public final class Glass {
         @Override
         protected void onDetachedFromWindow() {
             getViewTreeObserver().removeOnPreDrawListener(watch);
+            if (content != null) {
+                content.discardDisplayList();
+                content = null;
+            }
+            captureScale = 1f;
+            effect = null;
+            shine = null;
             super.onDetachedFromWindow();
             refreshTilt(getContext());
         }
@@ -654,9 +667,13 @@ public final class Glass {
             canvas.save();
             canvas.clipPath(clip);
             if (live) {
+                canvas.save();
                 canvas.translate(pad - margin, pad - margin);
+                if (captureScale != 1f) {
+                    canvas.scale(1f / captureScale, 1f / captureScale);
+                }
                 canvas.drawRenderNode(content);
-                canvas.translate(margin - pad, margin - pad);
+                canvas.restore();
             } else if (host() != null) {
                 // the picture of the cover the backdrop made: right for the base, blind to the views
                 View parent = host();
@@ -688,17 +705,28 @@ public final class Glass {
                     margin = wanted;
                     effect = null;
                 }
+                float scale = (BLUR_DOWNSCALE > 1 && bend == 0 && blur >= BLUR_DOWNSCALE_MIN_RADIUS)
+                        ? (1f / BLUR_DOWNSCALE) : 1f;
+                if (scale != captureScale) {
+                    captureScale = scale;
+                    effect = null;
+                }
                 int left = holder().getLeft() + getLeft() + pad - margin;
                 int top = holder().getTop() + getTop() + pad - margin;
                 int width = glassWidth + 2 * margin;
                 int height = glassHeight + 2 * margin;
+                int rw = Math.max(1, Math.round(width * scale));
+                int rh = Math.max(1, Math.round(height * scale));
                 if (content == null) {
                     content = new RenderNode("sculptGlass");
                 }
-                content.setPosition(0, 0, width, height);
-                RecordingCanvas rc = content.beginRecording(width, height);
+                content.setPosition(0, 0, rw, rh);
+                RecordingCanvas rc = content.beginRecording(rw, rh);
                 capturing = true;
                 try {
+                    if (scale != 1f) {
+                        rc.scale(scale, scale);
+                    }
                     rc.translate(-left, -top);
                     rc.drawColor(baseColor);
                     Backdrop.replay(rc, parent.getWidth(), parent.getHeight());
@@ -722,7 +750,7 @@ public final class Glass {
                     content.endRecording();
                 }
                 if (effect == null) {
-                    effect = effect(blur, bend, density);
+                    effect = effect(blur * scale, bend, density);
                     content.setRenderEffect(effect);
                 }
                 why = "live";

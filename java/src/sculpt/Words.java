@@ -74,6 +74,12 @@ public final class Words {
         }
     }
 
+    /** Finishes all animations and drops every retained view reference (called on sheet close / unload). */
+    public static void release() {
+        finish();
+        gone.clear();
+    }
+
     /**
      * A swipe of the cover: the view's words leave at once, with the covers, and stay away until the song changes;
      * the wave of that change (begin ... go) then only brings the new ones in.

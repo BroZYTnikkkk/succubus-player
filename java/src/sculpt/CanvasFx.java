@@ -13,10 +13,13 @@ import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.os.Build;
+import android.view.View;
 
 import org.telegram.messenger.ImageReceiver;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.HashMap;
 
 /**
  * The Spotify Canvas video under one of the plugin's tabs: drawn again, blurred and dimmed, over the sharp one the
@@ -29,10 +32,18 @@ public final class CanvasFx {
     private static Field thumbField;
     private static boolean broken;
 
+    // Downscale Canvas video blur RenderNodes when the blur radius is large enough that bilinear upscaling is
+    // visually lossless (cuts GPU fragment cost by up to 16x-64x). Set BLUR_DOWNSCALE = 1 to disable.
+    private static final int BLUR_DOWNSCALE = 4;
+    private static final float BLUR_DOWNSCALE_MIN_RADIUS = 16f;
+
     // one node per place: the whole player under a tab, and the cover's square. A node recorded twice in one frame
     // would draw its last recording at both places.
     private static final RenderNode[] nodes = new RenderNode[2];
     private static final float[] nodeRadius = {-1f, -1f};
+    private static final long[] nodeFrameKey = {Long.MIN_VALUE, Long.MIN_VALUE};
+    private static final int[] nodeW = {0, 0};
+    private static final int[] nodeH = {0, 0};
     private static final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private static final Paint scrim = new Paint();
     private static final Rect src = new Rect();
@@ -86,19 +97,35 @@ public final class CanvasFx {
             if (node == null) {
                 node = nodes[which] = new RenderNode("sculptCanvasBlur" + which);
             }
-            node.setPosition(0, 0, Math.round(w), Math.round(h));
-            if (nodeRadius[which] != radius) {
-                nodeRadius[which] = radius;
-                node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            float downScale = (BLUR_DOWNSCALE > 1 && radius >= BLUR_DOWNSCALE_MIN_RADIUS * 2f)
+                    ? (1f / BLUR_DOWNSCALE)
+                    : (BLUR_DOWNSCALE > 1 && radius >= BLUR_DOWNSCALE_MIN_RADIUS ? 0.5f : 1f);
+            int rw = Math.max(1, Math.round(w * downScale));
+            int rh = Math.max(1, Math.round(h * downScale));
+            float scaledRadius = radius * downScale;
+            long frameKey = ((long) System.identityHashCode(frame) << 32) ^ frame.getGenerationId();
+            if (nodeRadius[which] != scaledRadius) {
+                nodeRadius[which] = scaledRadius;
+                node.setRenderEffect(RenderEffect.createBlurEffect(scaledRadius, scaledRadius, Shader.TileMode.CLAMP));
             }
-            RecordingCanvas recording = node.beginRecording();
-            dst.set(0, 0, w, h);
-            recording.drawBitmap(frame, src, dst, paint);
-            node.endRecording();
+            if (!node.hasDisplayList() || nodeFrameKey[which] != frameKey || nodeW[which] != rw || nodeH[which] != rh) {
+                node.setPosition(0, 0, rw, rh);
+                RecordingCanvas recording = node.beginRecording();
+                dst.set(0, 0, rw, rh);
+                recording.drawBitmap(frame, src, dst, paint);
+                node.endRecording();
+                nodeFrameKey[which] = frameKey;
+                nodeW[which] = rw;
+                nodeH[which] = rh;
+            }
             node.setAlpha(Math.min(1f, amount));
+            canvas.save();
             canvas.translate(rect.left, rect.top);
+            if (rw != Math.round(w) || rh != Math.round(h)) {
+                canvas.scale(w / rw, h / rh);
+            }
             canvas.drawRenderNode(node);
-            canvas.translate(-rect.left, -rect.top);
+            canvas.restore();
         } else {
             int tw = 36;
             int th = Math.max(1, Math.round(tw * h / w));
@@ -399,12 +426,279 @@ public final class CanvasFx {
     private static Field sheetProgress;
     private static Field sheetMode;
     private static Field coverRadius;
+    private static Field inCoverSlots;
+    private static Field inCoverReceiver;
+    private static Field inCoverThumb;
     private static java.lang.reflect.Method checkVideo;
     private static java.lang.reflect.Method coverRect;
     private static java.lang.reflect.Method pageOffset;
     private static boolean coverBroken;
     public static String why = "";  // the last answer of inCover, for the log
     private static final RectF square = new RectF();
+
+    // Static configuration and per-frame state for drawFrame / coverSquareMoved.
+    private static final HashMap<String, Field> FIELDS = new HashMap<>();
+    private static final HashMap<String, Method> METHODS = new HashMap<>();
+    private static float cfgBlurRadiusPx = 108f;
+    private static float cfgDensity = 3f;
+    private static float cfgCoverAlpha = 0.75f;
+    private static int cfgBlurMode;
+    private static int dockLeft;
+    private static int dockTop;
+    private static int dockRight;
+    private static int dockBottom;
+    private static final Paint panelShadePaint = new Paint();
+    private static final android.graphics.Path coverClipPath = new android.graphics.Path();
+    private static final RectF coverClipRect = new RectF();
+    private static final float[] lastCoverSquare = new float[5];
+    private static final float[] tmpCoverSquare = new float[5];
+    private static boolean hasLastCoverSquare;
+    private static Field cfgCanvasField;
+    private static boolean cfgCanvasChecked;
+
+    public static void configure(float blurRadiusPx, float density, float coverAlpha, int blurMode) {
+        cfgBlurRadiusPx = blurRadiusPx;
+        cfgDensity = density;
+        cfgCoverAlpha = coverAlpha;
+        cfgBlurMode = blurMode;
+    }
+
+    public static void setCoverAlpha(float coverAlpha) {
+        cfgCoverAlpha = coverAlpha;
+    }
+
+    public static void setDockBox(int left, int top, int right, int bottom) {
+        dockLeft = left;
+        dockTop = top;
+        dockRight = right;
+        dockBottom = bottom;
+    }
+
+    /**
+     * One frame of cover alpha + Canvas grain/blur/panel-shade/cover-blur in a single Java call.
+     * flags: 1=videoCut, 2=inCover, 4=grain, 8=cutBlur, 16=wantShadePanel.
+     */
+    public static boolean drawFrame(Canvas canvas, Object sheet, Object layout, Object cover,
+                                    float playerShift, float swipeShown, float swipeFocus, int flags) {
+        try {
+            boolean videoCut = (flags & 1) != 0;
+            boolean inCover = (flags & 2) != 0;
+            boolean wantGrain = (flags & 4) != 0;
+            boolean cutBlur = (flags & 8) != 0;
+            boolean wantShadePanel = (flags & 16) != 0;
+            float mode = clamp01(getFloat(sheet, "modeProgress"));
+            float canvasProgress = clamp01(getFloat(sheet, "canvasProgress"));
+            float canvasAmount = videoCut ? 0f : (swipeShown >= 0f ? swipeShown : canvasProgress);
+            if (mode <= 0f) {
+                float targetAlpha = inCover ? 1f : (1f - canvasAmount * (1f - cfgCoverAlpha));
+                View coverView = (View) cover;
+                if (Math.abs(coverView.getAlpha() - targetAlpha) > 0.004f) {
+                    coverView.setAlpha(targetAlpha);
+                }
+            }
+            if (videoCut || canvasAmount <= 0.01f) {
+                hasLastCoverSquare = false;
+                return true;
+            }
+            if (inCover) {
+                ((View) cover).invalidate();
+                hasLastCoverSquare = false;
+                return true;
+            }
+            float blur;
+            if (cfgBlurMode == 2) {
+                blur = 1f;
+            } else if (callFloat(cover, "getTransitionAlpha") < 0.5f) {
+                blur = 1f;
+            } else {
+                int w = ((View) layout).getWidth();
+                blur = w > 0 ? Math.min(1f, Math.abs(playerShift) / (float) w) : 0f;
+            }
+            Object background = getCanvasBg(sheet);
+            RectF rect = (RectF) getObj(layout, "backgroundRect");
+            if (background == null || rect == null) {
+                hasLastCoverSquare = false;
+                return true;
+            }
+            if (blur < 1f && wantGrain) {
+                grain(background, canvas, rect, canvasAmount * swipeFocus * (1f - mode), cfgDensity);
+            }
+            hasLastCoverSquare = false;
+            if (!cutBlur) {
+                int scrimColor = 0;
+                boolean haveScrim = false;
+                if (blur > 0f) {
+                    if (swipeShown < 0f) {
+                        scrimColor = getColorsBg(sheet);
+                        haveScrim = true;
+                        blur(background, canvas, rect, blur * canvasProgress * (1f - mode), cfgBlurRadiusPx, scrimColor, 0.35f);
+                    }
+                    if (wantShadePanel) {
+                        float shadeAmt = blur * canvasAmount;
+                        if (shadeAmt > 0.01f) {
+                            if (!haveScrim) {
+                                scrimColor = getColorsBg(sheet);
+                                haveScrim = true;
+                            }
+                            panelShadePaint.setColor(scrimColor);
+                            panelShadePaint.setAlpha((int) (255 * 0.78f * Math.min(1f, shadeAmt) * (1f - mode)));
+                            canvas.drawRect(dockLeft, dockTop, dockRight, dockBottom, panelShadePaint);
+                        }
+                    }
+                }
+                if (cfgBlurMode == 1 && blur < 1f) {
+                    if (computeCoverSquare(cover, lastCoverSquare)) {
+                        hasLastCoverSquare = true;
+                        coverClipPath.reset();
+                        coverClipRect.set(lastCoverSquare[0], lastCoverSquare[1], lastCoverSquare[2], lastCoverSquare[3]);
+                        coverClipPath.addRoundRect(coverClipRect, lastCoverSquare[4], lastCoverSquare[4], android.graphics.Path.Direction.CW);
+                        canvas.save();
+                        canvas.clipPath(coverClipPath);
+                        float amount = Math.min(1f, Math.max(0f, cfgCoverAlpha / 0.75f)) * swipeFocus;
+                        if (!haveScrim) {
+                            scrimColor = getColorsBg(sheet);
+                        }
+                        blurCover(background, canvas, rect, amount * canvasProgress * (1f - mode), cfgBlurRadiusPx, scrimColor, 0.35f);
+                        canvas.restore();
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            why = "drawFrame: " + t;
+            hasLastCoverSquare = false;
+            return false;
+        }
+    }
+
+    public static boolean coverSquareMoved(Object cover) {
+        try {
+            if (!computeCoverSquare(cover, tmpCoverSquare)) {
+                return hasLastCoverSquare;
+            }
+            if (!hasLastCoverSquare) {
+                return true;
+            }
+            for (int i = 0; i < 5; i++) {
+                if (tmpCoverSquare[i] != lastCoverSquare[i]) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean computeCoverSquare(Object cover, float[] out) throws Exception {
+        View cv = (View) cover;
+        if (cv.getAlpha() >= 0.995f || callFloat(cover, "getTransitionAlpha") < 0.5f) {
+            return false;
+        }
+        RectF rect = (RectF) callObj(cover, "getCoverRect");
+        if (rect == null || rect.width() <= 0f) {
+            return false;
+        }
+        float compact = clamp01(getFloat(cover, "compact"));
+        float pause = getFloat(cover, "pauseScale");
+        float scale = pause + (1f - pause) * compact;
+        float offset = getFloat(cover, "offset");
+        float page = callFloat(cover, "getPageWidth");
+        if (page > 0f) {
+            float swipe = (1f - getFloat(cover, "pager")) * Math.min(1f, Math.abs(offset) / page);
+            scale *= 1f - 0.14f * swipe;
+        }
+        float cx = rect.centerX() + offset + cv.getLeft() + cv.getTranslationX();
+        float cy = rect.centerY() + cv.getTop() + cv.getTranslationY();
+        float halfW = rect.width() * scale / 2f;
+        float halfH = rect.height() * scale / 2f;
+        float r = callFloat(cover, "getCoverRadius") * scale;
+        out[0] = cx - halfW;
+        out[1] = cy - halfH;
+        out[2] = cx + halfW;
+        out[3] = cy + halfH;
+        out[4] = r;
+        return true;
+    }
+
+    private static Object getCanvasBg(Object sheet) throws Exception {
+        if (!cfgCanvasChecked) {
+            cfgCanvasChecked = true;
+            try {
+                cfgCanvasField = field(sheet.getClass(), "canvasBackground");
+            } catch (NoSuchFieldException e) {
+                cfgCanvasField = field(sheet.getClass(), "spotifyCanvas");
+            }
+        }
+        return cfgCanvasField.get(sheet);
+    }
+
+    private static int getColorsBg(Object sheet) throws Exception {
+        Object colors = getObj(sheet, "colors");
+        return getInt(colors, "background");
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    private static Field cachedField(Object owner, String name) throws NoSuchFieldException {
+        String key = owner.getClass().getName() + "#" + name;
+        Field found = FIELDS.get(key);
+        if (found == null) {
+            for (Class<?> c = owner.getClass(); c != null && found == null; c = c.getSuperclass()) {
+                try {
+                    found = c.getDeclaredField(name);
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            if (found == null) {
+                throw new NoSuchFieldException(name);
+            }
+            found.setAccessible(true);
+            FIELDS.put(key, found);
+        }
+        return found;
+    }
+
+    private static Method cachedMethod(Object owner, String name) throws NoSuchMethodException {
+        String key = owner.getClass().getName() + "#" + name;
+        Method found = METHODS.get(key);
+        if (found == null) {
+            for (Class<?> c = owner.getClass(); c != null && found == null; c = c.getSuperclass()) {
+                try {
+                    found = c.getDeclaredMethod(name);
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            if (found == null) {
+                throw new NoSuchMethodException(name);
+            }
+            found.setAccessible(true);
+            METHODS.put(key, found);
+        }
+        return found;
+    }
+
+    private static float getFloat(Object owner, String name) throws Exception {
+        return cachedField(owner, name).getFloat(owner);
+    }
+
+    private static int getInt(Object owner, String name) throws Exception {
+        return cachedField(owner, name).getInt(owner);
+    }
+
+    private static Object getObj(Object owner, String name) throws Exception {
+        return cachedField(owner, name).get(owner);
+    }
+
+    private static float callFloat(Object owner, String name) throws Exception {
+        return ((Number) cachedMethod(owner, name).invoke(owner)).floatValue();
+    }
+
+    private static Object callObj(Object owner, String name) throws Exception {
+        return cachedMethod(owner, name).invoke(owner);
+    }
 
     /**
      * Called after the cover view drew itself: the current song's Canvas video in the cover's square, rounded like
@@ -439,9 +733,10 @@ public final class CanvasFx {
                 why = "no background";
                 return false;
             }
-            Field slotsOf = background.getClass().getDeclaredField("slots");
-            slotsOf.setAccessible(true);
-            Object[] slots = (Object[]) slotsOf.get(background);
+            if (inCoverSlots == null) {
+                inCoverSlots = field(background.getClass(), "slots");
+            }
+            Object[] slots = (Object[]) inCoverSlots.get(background);
             if (slots == null || slots.length < 2 || slots[1] == null) {
                 why = "no slot";
                 return false;
@@ -450,11 +745,11 @@ public final class CanvasFx {
             if (checkVideo == null) {
                 checkVideo = slot.getClass().getDeclaredMethod("checkVideo");
                 checkVideo.setAccessible(true);
+                inCoverReceiver = field(slot.getClass(), "receiver");
+                inCoverThumb = field(slot.getClass(), "thumbReceiver");
             }
             boolean video = (Boolean) checkVideo.invoke(slot);
-            Field which = slot.getClass().getDeclaredField(video ? "receiver" : "thumbReceiver");
-            which.setAccessible(true);
-            ImageReceiver receiver = (ImageReceiver) which.get(slot);
+            ImageReceiver receiver = (ImageReceiver) (video ? inCoverReceiver : inCoverThumb).get(slot);
             if (receiver == null) {
                 why = "no receiver, video " + video;
                 return false;
@@ -543,6 +838,9 @@ public final class CanvasFx {
         sheetProgress = null;
         sheetMode = null;
         coverRadius = null;
+        inCoverSlots = null;
+        inCoverReceiver = null;
+        inCoverThumb = null;
         checkVideo = null;
         coverRect = null;
         pageOffset = null;
@@ -552,6 +850,11 @@ public final class CanvasFx {
         playBroken = false;
         swProgress = null;
         swBroken = false;
+        hasLastCoverSquare = false;
+        cfgCanvasField = null;
+        cfgCanvasChecked = false;
+        FIELDS.clear();
+        METHODS.clear();
         releaseBlur();
     }
 
@@ -562,6 +865,9 @@ public final class CanvasFx {
             }
             nodes[i] = null;
             nodeRadius[i] = -1f;
+            nodeFrameKey[i] = Long.MIN_VALUE;
+            nodeW[i] = 0;
+            nodeH[i] = 0;
         }
         for (int i = 0; i < pages.length; i++) {
             if (pages[i] != null) {

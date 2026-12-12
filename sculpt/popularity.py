@@ -87,6 +87,8 @@ def lookup(plugin, kind, name, artist):
         _log("popularity %s: %s" % (kind, type(e).__name__))
     if not failed:
         with _lock:
+            if len(_cache) >= 512:
+                _cache.pop(next(iter(_cache)), None)
             _cache[key] = found
     return found
 

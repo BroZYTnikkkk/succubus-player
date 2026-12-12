@@ -139,6 +139,8 @@ class QualityPill:
         self.pressed = None  # (x, y) of a finger that went down on the pill
         self.corner = None  # whether it was last colored for the cover's corner
         self.faded = False  # the lyrics are open: the pill is out of sight and out of touch
+        self._last_colors = None
+        self._cu = None
 
     def where(self):
         return int(self.plugin.get_setting("quality_pill", UNDER))
@@ -199,14 +201,26 @@ class QualityPill:
     def colors(self, colors):
         if self.view is None or colors is None:
             return
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        self.corner = self.cornered()
-        if self.corner:
-            self.plate.setColor(ColorUtils.setAlphaComponent(0xFF000000 - 0x100000000, 120))
+        corner = self.cornered()
+        self.corner = corner
+        if corner:
+            key = (True, 0, 0)
+            if self._last_colors == key:
+                return
+            self._last_colors = key
+            if self._cu is None:
+                self._cu = jclass("androidx.core.graphics.ColorUtils")
+            self.plate.setColor(self._cu.setAlphaComponent(0xFF000000 - 0x100000000, 120))
             self.view.setTextColor(0xFFFFFFFF - 0x100000000)
         else:
-            self.plate.setColor(ColorUtils.setAlphaComponent(colors.text, 30))
-            self.view.setTextColor(colors.textSecondary)
+            key = (False, int(colors.text), int(colors.textSecondary))
+            if self._last_colors == key:
+                return
+            self._last_colors = key
+            if self._cu is None:
+                self._cu = jclass("androidx.core.graphics.ColorUtils")
+            self.plate.setColor(self._cu.setAlphaComponent(key[1], 30))
+            self.view.setTextColor(key[2])
 
     def update(self):
         """The song changed, or its file was probed: the pill says what is known now."""
@@ -231,7 +245,10 @@ class QualityPill:
 
             def read():
                 try:
-                    found = _file_infos[path] = FileInfo(path)
+                    found = FileInfo(path)
+                    if len(_file_infos) >= 512:
+                        _file_infos.pop(next(iter(_file_infos)), None)
+                    _file_infos[path] = found
                 except Exception as e:
                     from .common import _log
                     _log("quality %s: %s" % (path.rsplit("/", 1)[-1], e))
@@ -305,13 +322,15 @@ class QualityPill:
     def touch(self, cover, event):
         """From CoverTouchHook: the cover view lies over the pill and takes its touches first, so a tap on the
         pill is found here. True: the touch is the pill's."""
+        action = event.getActionMasked()
+        if action != 0 and self.pressed is None:
+            return False
         view = self.view
         if view is None or view.getVisibility() != 0 or view.getAlpha() < 0.5:
             self.pressed = None
             return False
         x = float(event.getX()) + cover.getLeft()
         y = float(event.getY()) + cover.getTop()
-        action = event.getActionMasked()
         if action == 0:
             slack = _dp(6)
             inside = (view.getLeft() - slack <= x <= view.getRight() + slack

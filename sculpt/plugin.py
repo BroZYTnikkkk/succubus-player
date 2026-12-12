@@ -11,7 +11,7 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider
 
 from .i18n import tr
-from .common import on_ui, CANVAS_BACKGROUNDS, CANVAS_FIELDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
+from .common import _dp, on_ui, CANVAS_BACKGROUNDS, CANVAS_FIELDS, CHECKS, first_class, ID_OPEN_SETTINGS, COLORS, CONFIG, CONTROLS, COVER, Fields, ID_COVER_RADIUS, ID_FLAT_SEEK, ID_VIS_BOTTOM, ID_VIS_COLORS, ID_VIS_DENSITY, ID_VIS_HEIGHT, ID_VIS_STYLE, ID_VIS_TOP, LAYOUT, MEDIA_CONTROLLER, MESSAGE_OBJECT, PLAYER_COVERS, RADIUS_LABELS, RADIUS_VALUES, SEGMENT_DRAWABLE, SETTINGS_SHEET, SHEET, VERSION, VIS_COLORS, VIS_DENSITIES, VIS_HEIGHTS, VIS_STYLES, _ctx, sculpt_method, _java_class, _log, _show_error, OLD_PLUGIN_ID, PLUGIN_ID
 from .music import ListenTimer, MusicData, local_path
 from .library_ui import Run
 from .player import Player
@@ -57,6 +57,13 @@ class SculptPlayerPlugin(BasePlugin):
         self._canvas_play = None  # CanvasFx.play, found when first needed
         self._media = None  # MediaController.getInstance(), read on every frame of the Canvas
         self.canvas_alpha_live = None  # the cover's alpha over a Canvas video while a finger sets it (CoverSwipes)
+        self._canvas_cover_alpha = None
+        self._cover_radius = None
+        self._cover_radius_px = None
+        self._cover_radius_jfloat = None
+        self._dp14_jfloat = None
+        self._dp36 = None
+        self._density = None
         self.cover_from_cache = False  # inside PlayerCovers.setCover for a song whose square cover is kept
         self._words_pending = None  # the words before a song change, while bindMessage runs (sculpt/words.py)
         self._suppress_switcher = False  # the client's own change of the title and artist is off meanwhile
@@ -681,7 +688,9 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
 
         def take_out():
-            song_words.finish()
+            song_words.release()
+            from .hooks import clear_full_cover
+            clear_full_cover()
             # an update reloads the plugin: the open player closes with the old code, so the new one does not
             # start over views the old one left in its sheet
             if player is not None:
@@ -696,6 +705,21 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("bottom tab unload: %s" % e)
             if pill_on:
                 pill.unregister()
+            for cls_name, method_name in (
+                ("sculpt.Backdrop", "release"),
+                ("sculpt.CanvasFx", "release"),
+                ("sculpt.Behind", "release"),
+                ("sculpt.TabLight", "release"),
+                ("sculpt.LyricsFx", "release"),
+                ("sculpt.Slide", "release"),
+                ("sculpt.Bars", "reset"),
+            ):
+                method = sculpt_method(cls_name, method_name)
+                if method is not None:
+                    try:
+                        method.invoke(None)
+                    except Exception:
+                        pass
 
         on_ui(take_out)
         self.power.stop()
@@ -1145,6 +1169,8 @@ class SculptPlayerPlugin(BasePlugin):
         # 0: blurred only under the tabs, 1: only where the cover is (behind the see-through cover), 2: everywhere;
         # the switch of 0.54.0 ("canvas_blur_always") meant 2
         self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
+        self._canvas_cover_alpha = None
+        self.sync_canvas_fx()
         pause = bool(self.get_setting("canvas_pause", True))
         if pause != self.canvas_pause:
             self.canvas_pause = pause
@@ -1169,19 +1195,66 @@ class SculptPlayerPlugin(BasePlugin):
                     if path is not None:
                         self.music.covers.warm([path], first=True)
 
+    def invalidate_visual_cache(self):
+        self._cover_radius = None
+        self._cover_radius_px = None
+        self._cover_radius_jfloat = None
+        self._dp14_jfloat = None
+        self._dp36 = None
+        self._density = None
+        self._canvas_cover_alpha = None
+
+    def density(self):
+        if self._density is None:
+            self._density = float(_dp(1000)) / 1000.0
+        return self._density
+
+    def dp14_jfloat(self):
+        if self._dp14_jfloat is None:
+            self._dp14_jfloat = JFloat(float(_dp(14)))
+        return self._dp14_jfloat
+
+    def sync_canvas_fx(self):
+        method = sculpt_method("sculpt.CanvasFx", "configure")
+        if method is not None:
+            if self._dp36 is None:
+                self._dp36 = float(_dp(36))
+            method.invoke(None, JFloat(self._dp36), JFloat(self.density()),
+                          JFloat(float(self.canvas_cover_alpha())), JInteger(int(getattr(self, "canvas_blur_mode", 0))))
+
+    def sync_canvas_alpha(self):
+        method = sculpt_method("sculpt.CanvasFx", "setCoverAlpha")
+        if method is not None:
+            method.invoke(None, JFloat(float(self.canvas_cover_alpha())))
+
     def canvas_cover_alpha(self):
         """How solid the big cover stays over a Spotify Canvas video, 0..1."""
         if self.canvas_alpha_live is not None:
             return self.canvas_alpha_live
-        return max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 75)))) / 100.0
+        if self._canvas_cover_alpha is None:
+            self._canvas_cover_alpha = max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 75)))) / 100.0
+        return self._canvas_cover_alpha
 
     def cover_radius(self):
         """The big cover's corners in dp: the slider's, unless the design draws its own."""
-        chosen = self.chosen_cover_radius()
-        player = self.player
-        if player is not None and getattr(player, "style", None) is not None:
-            return float(player.style.cover_radius(chosen))
-        return chosen
+        if self._cover_radius is None:
+            chosen = self.chosen_cover_radius()
+            player = self.player
+            if player is not None and getattr(player, "style", None) is not None:
+                self._cover_radius = float(player.style.cover_radius(chosen))
+            else:
+                return chosen
+        return self._cover_radius
+
+    def cover_radius_px(self):
+        if self._cover_radius_px is None:
+            self._cover_radius_px = float(_dp(self.cover_radius()))
+        return self._cover_radius_px
+
+    def cover_radius_jfloat(self):
+        if self._cover_radius_jfloat is None:
+            self._cover_radius_jfloat = JFloat(self.cover_radius_px())
+        return self._cover_radius_jfloat
 
     def chosen_cover_radius(self):
         radius = self.get_setting("cover_radius_dp", None)
@@ -1192,9 +1265,17 @@ class SculptPlayerPlugin(BasePlugin):
 
     def open_player(self, sheet, context):
         self.power.refresh(notify=False)
+        if self.player is not None:
+            try:
+                self.player.dispose()
+            except Exception as e:
+                _log("dispose previous player: %s" % e)
+            self.player = None
+        self.invalidate_visual_cache()
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        self.sync_canvas_fx()
         self.reopen_tab(player)
         try:
             colors = self.sheet_fields.get(sheet, "colors")
@@ -1245,6 +1326,7 @@ class SculptPlayerPlugin(BasePlugin):
             run_on_ui_thread(lambda: BulletinHelper.show_error(tr("На этом телефоне нет системного эквалайзера")))
 
     def settings_changed(self):
+        self.invalidate_visual_cache()
         self.read_canvas_place()
         if self.modules is not None:
             # a module that draws the lyrics follows the player's lyrics settings (the alignment)

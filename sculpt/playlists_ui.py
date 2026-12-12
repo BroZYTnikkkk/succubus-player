@@ -59,6 +59,7 @@ class PlaylistsRoot(ExtScreen):
         """Cards two in a row (BroNik 2026-12-09, option B4): the playlist's covers in a tilted grid on the right
         half of a card in the cover's color, the name over it on the left (mix_art.py draws the picture)."""
         self.clear_body()
+        self.arts = []
         store = self.owner.plugin.playlists
         if not store.items and not store.telegram:
             self.empty_state()

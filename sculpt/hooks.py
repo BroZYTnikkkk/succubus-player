@@ -4,13 +4,34 @@ import os
 import time
 
 from base_plugin import MethodHook
-from java import jclass, jint, jlong
+from java import cast, dynamic_proxy, jclass, jint, jlong
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
-from .common import CHECKS, ID_OPEN_SETTINGS, MODE_LYRICS, PANEL_ACTIVE, PLAYER_COVERS, RHYTHM_TAP, _dp, _log
+from .common import CHECKS, ID_OPEN_SETTINGS, MEDIA_CONTROLLER, MODE_LYRICS, PANEL_ACTIVE, PLAYER_COVERS, RHYTHM_TAP, _dp, _log, run_on_work, sculpt_method
 from . import profiler
 from .music import local_path
+
+
+_java_refs = {}
+
+
+def _media_controller():
+    inst = _java_refs.get("media")
+    if inst is None:
+        inst = _java_refs["media"] = jclass(MEDIA_CONTROLLER).getInstance()
+    return inst
+
+
+def _cls(name):
+    found = _java_refs.get(name)
+    if found is None:
+        found = _java_refs[name] = jclass(name)
+    return found
+
+
+def _cover_delegate(delegate):
+    return cast(_cls("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), delegate)
 
 
 class _Hook(MethodHook):
@@ -62,12 +83,22 @@ class ModeSegmentsHook(_Hook):
 class ModeSegmentColorsHook(_Hook):
     """applyModeSegment(ImageView, ExpressiveStateDrawable, PlayerColors): plain icon, accent when selected."""
 
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self._apply = None
+
     def before_hooked_method(self, param):
         try:
             player = self.plugin.player
             if player is not None and player.style.containers:
                 return  # the design keeps the player's own toggle containers
             view, background, colors = param.args[0], param.args[1], param.args[2]
+            method = self._apply
+            if method is None:
+                method = self._apply = sculpt_method("sculpt.Backdrop", "applyModeSegment") or False
+            if method and method.invoke(None, view, background, colors):
+                param.setResult(None)
+                return
             tint = jclass("androidx.core.graphics.ColorUtils").blendARGB(colors.icon, colors.accent, background.getSelectProgress())
             view.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(tint, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
             background.setColors(tint, 0).setSelectedContainerColor(0)
@@ -121,15 +152,33 @@ class SpeedColorsHook(_Hook):
     """applySpeedColors: the speed button is a plain label like its neighbours, without the outline, and gets a dot
     under it when the playing song has its own speed or tone."""
 
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self._apply = None
+        self._dot_dp = None
+
     def after_hooked_method(self, param):
         try:
             speed = self.plugin.speed
+            player = self.plugin.player
+            clear_outline = not (player is not None and player.style.containers)
+            show_dot = bool(speed is not None and speed._dot_ok and speed.active_per_song)
+            method = self._apply
+            if method is None:
+                method = self._apply = sculpt_method("sculpt.Backdrop", "applySpeedColors") or False
+            if method:
+                if self._dot_dp is None:
+                    from .speed import TOGGLE_DOT_DP
+                    self._dot_dp = JFloat(float(TOGGLE_DOT_DP))
+                if method.invoke(None, param.thisObject, param.args[0],
+                                 JBoolean.TRUE if show_dot else JBoolean.FALSE,
+                                 self._dot_dp,
+                                 JBoolean.TRUE if clear_outline else JBoolean.FALSE):
+                    return
             if speed is not None:
                 speed.apply_button_colors(param.thisObject, param.args[0])
-            player = self.plugin.player
-            if player is not None and player.style.containers:
-                return
-            self.plugin.sheet_fields.get(param.thisObject, "speedBackground").setOutline(0, 1.0)
+            if clear_outline:
+                self.plugin.sheet_fields.get(param.thisObject, "speedBackground").setOutline(0, 1.0)
         except Exception as e:
             self.fail(e)
 
@@ -220,16 +269,19 @@ class CoverRectHook(_Hook):
                 param.args[0] = JFloat(float(f.float(lay, "coverLeft") - (grown - size) / 2.0))
                 param.args[1] = JFloat(float(f.float(lay, "coverTop") - (grown - size) / 2.0))
                 param.args[2] = JFloat(float(grown))
-                param.args[3] = JFloat(float(_dp(self.plugin.cover_radius())))
+                param.args[3] = self.plugin.cover_radius_jfloat()
                 param.args[4] = JFloat(0.0)
                 param.thisObject.setAlpha(max(0.0, 1.0 - compact * 1.6))
                 return
             if player is not None:
-                player.apply_cover_alpha()
+                player.apply_cover_alpha(mode=compact)
             else:
                 param.thisObject.setAlpha(1.0)
-            radius = _dp(self.plugin.cover_radius()) * (1.0 - compact) + _dp(14) * compact
-            param.args[3] = JFloat(float(radius))
+            if compact <= 0.0:
+                param.args[3] = self.plugin.cover_radius_jfloat()
+            else:
+                radius = self.plugin.cover_radius_px() * (1.0 - compact) + float(self.plugin.dp14_jfloat()) * compact
+                param.args[3] = JFloat(float(radius))
         except Exception as e:
             self.fail(e)
 
@@ -243,14 +295,19 @@ class TransitionsHook(_Hook):
     def __init__(self, plugin, name):
         super().__init__(plugin, name)
         self.title_canvas = None
+        self._canvas_field = None
+        self._mode_field = None
+        self._kbd_field = None
 
     def before_hooked_method(self, param):
         try:
-            f = self.plugin.sheet_fields
-            value = f.float(param.thisObject, "canvasTitleProgress")
+            field = self._canvas_field
+            if field is None:
+                field = self._canvas_field = self.plugin.sheet_fields.field("canvasTitleProgress")
+            value = field.getFloat(param.thisObject)
             if value != 0.0:
                 self.title_canvas = value
-                f.set_float(param.thisObject, "canvasTitleProgress", 0.0)
+                field.setFloat(param.thisObject, 0.0)
         except Exception as e:
             self.title_canvas = None
             self.fail(e)
@@ -258,24 +315,50 @@ class TransitionsHook(_Hook):
     def after_hooked_method(self, param):
         if self.title_canvas is not None:
             try:
-                self.plugin.sheet_fields.set_float(param.thisObject, "canvasTitleProgress", self.title_canvas)
+                self._canvas_field.setFloat(param.thisObject, float(self.title_canvas))
             except Exception as e:
                 self.fail(e)
             self.title_canvas = None
         try:
             player = self.plugin.player
             if player is not None and player.album is not None:
-                mode_progress = max(0.0, min(1.0, self.plugin.sheet_fields.float(player.sheet, "modeProgress")))
-                player.album.setAlpha(1.0 if player.landscape else 1.0 - mode_progress)
-                # the heart and the plus come and go the way the player's own heart would
-                alpha = 1.0 if player.landscape else player.profileButton.getAlpha()
-                player.like.setAlpha(alpha)
-                player.add.setAlpha(alpha)
-                player.recenter()
-                player.lyrics_layout(mode_progress)
-                if getattr(player, "quality", None) is not None:
-                    player.quality.mode(mode_progress)
-                player.hide_panel(self.plugin.layout_fields.bool(player.layout, "keyboardLayout"))
+                mode_field = self._mode_field
+                if mode_field is None:
+                    mode_field = self._mode_field = self.plugin.sheet_fields.field("modeProgress")
+                kbd_field = self._kbd_field
+                if kbd_field is None:
+                    kbd_field = self._kbd_field = self.plugin.layout_fields.field("keyboardLayout")
+                mode_progress = max(0.0, min(1.0, mode_field.getFloat(player.sheet)))
+                keyboard = kbd_field.getBoolean(player.layout)
+                if mode_progress == 0.0 and not player.landscape and not keyboard:
+                    if player._album_alpha != 1.0:
+                        player._album_alpha = 1.0
+                        player.album.setAlpha(1.0)
+                    if player._like_alpha != 1.0:
+                        player._like_alpha = 1.0
+                        player.like.setAlpha(1.0)
+                        player.add.setAlpha(1.0)
+                    player.recenter(0.0)
+                    if not player._lyrics_at_zero:
+                        player.lyrics_layout(0.0)
+                        if getattr(player, "quality", None) is not None:
+                            player.quality.mode(0.0)
+                        player.hide_panel(False)
+                        player._lyrics_at_zero = True
+                else:
+                    player._lyrics_at_zero = False
+                    player._album_alpha = None
+                    player._like_alpha = None
+                    player.album.setAlpha(1.0 if player.landscape else 1.0 - mode_progress)
+                    # the heart and the plus come and go the way the player's own heart would
+                    alpha = 1.0 if player.landscape else player.profileButton.getAlpha()
+                    player.like.setAlpha(alpha)
+                    player.add.setAlpha(alpha)
+                    player.recenter(mode_progress)
+                    player.lyrics_layout(mode_progress)
+                    if getattr(player, "quality", None) is not None:
+                        player.quality.mode(mode_progress)
+                    player.hide_panel(keyboard)
         except Exception as e:
             self.fail(e)
 
@@ -306,13 +389,30 @@ class RhythmVisibleHook(_Hook):
     """RhythmBackground.isVisible: under a blurred backdrop the glow is covered, so the player need not draw and
     animate it every frame (PlayerLayout.onDraw asks this before drawing it)."""
 
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self._canvas_field = None
+
     def before_hooked_method(self, param):
         try:
             if self.plugin.power.cut_glow:
                 param.setResult(JBoolean.FALSE)
                 return
             player = self.plugin.player
-            if player is not None and player.backdrop is not None and player.backdrop.covers_glow():
+            backdrop = player.backdrop if player is not None else None
+            if backdrop is None or not backdrop.can_cover_glow():
+                return
+            if self.plugin.canvas_in_cover or self.plugin.video_cut():
+                param.setResult(JBoolean.FALSE)
+                return
+            if player.canvas_swipe is not None:
+                if player.canvas_swipe[0] <= 0.0:
+                    param.setResult(JBoolean.FALSE)
+                return
+            field = self._canvas_field
+            if field is None:
+                field = self._canvas_field = self.plugin.sheet_fields.field("canvasProgress")
+            if field.getFloat(player.sheet) <= 0.0:
                 param.setResult(JBoolean.FALSE)
         except Exception as e:
             self.fail(e)
@@ -379,7 +479,7 @@ class CoverDrawHook(_Hook):
         again, a frame later. The same for the shadow under the cover, which the player draws too: with nothing
         else moving (a paused Canvas video) it stayed at the cover's playing size."""
         player = self.plugin.player
-        if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
+        if player is None or param.thisObject.hashCode() != player.cover_id:
             return
         try:
             backdrop = player.backdrop
@@ -397,7 +497,7 @@ class CoverDrawHook(_Hook):
         if not self.plugin.canvas_in_cover or self.plugin.video_cut():
             return
         player = self.plugin.player
-        if player is None or param.thisObject.hashCode() != player.coverView.hashCode():
+        if player is None or param.thisObject.hashCode() != player.cover_id:
             return
         try:
             if self.method is None:
@@ -436,32 +536,12 @@ class DrawHook(_Hook):
                     player.backdrop.draw_plate(canvas)
                 if mark:
                     mark("draw.lyrics_backdrop")
-                player.apply_cover_alpha()
-                if self.plugin.canvas_in_cover and not self.plugin.video_cut() and player.canvas_amount() > 0.01:
-                    # the video's frames wake the player's layout, not the cover view, which draws them now
-                    player.coverView.invalidate()
-                blur = player.tab_amount()
-                blur_mode = getattr(self.plugin, "canvas_blur_mode", 0)
-                if blur_mode == 2:
-                    blur = 1.0  # "Размытие видео Canvas: везде": the video behind the player stays blurred
-                video = not self.plugin.video_cut() and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
-                if video and blur < 1.0 and self.plugin.canvas_grain:
-                    # under the blur passes: where they draw, the grain is covered with the sharp video
-                    player.grain_canvas(canvas, player.canvas_amount() * player.canvas_focus())
-                if not self.plugin.power.cut_blur:
-                    if blur > 0.0 and video:
-                        if player.canvas_swipe is None:  # a swipe draws the video blurred already
-                            player.blur_canvas(canvas, blur)
-                        if player.backdrop is not None:
-                            player.backdrop.shade_panel(canvas, blur * player.canvas_amount())
-                    if blur_mode == 1 and video and blur < 1.0:
-                        # blurred only behind the see-through cover, over the video and under the cover view
-                        player.blur_canvas_in_cover(canvas)
+                player.draw_canvas_fx(canvas)
                 if mark:
                     mark("draw.canvas_blur")
                 # over a Spotify Canvas video the bars stay away from the moving picture; the names a swipe brings in
                 # are drawn as always, since the cover stays big there (NoCanvasHook)
-                video = not covered and visualizer.video()
+                video = not covered and visualizer.bars is None and visualizer.video()
                 if mark:
                     mark("draw.canvas_check")
                 shift = player.player_shift
@@ -472,7 +552,7 @@ class DrawHook(_Hook):
                     visualizer.draw(canvas)  # the Java frame sees the video itself, and must keep looking
                 if mark:
                     mark("draw.visualizer")
-                if player.peeks is not None and not covered:
+                if player.peeks is not None and not covered and (getattr(visualizer, "raw_flags", 0) & 96) != 32:
                     player.peeks.draw(canvas, visualizer.colors)
                 if shift:
                     canvas.restore()
@@ -493,11 +573,12 @@ class CoverSwapHook(_Hook):
     """PlayerCoverView.setCover(message, animated, direction): after a swipe the cover view makes the neighbor's
     slot the current one and loads nothing if that slot already holds this very song. The neighbor was loaded for
     the swipe, from a preview or a small copy, maybe before the file's cover was read: the playing song then kept
-    that, or an empty cover. Here the playing song is loaded again, in full, as for any other start."""
+    that, or an empty cover. Here the playing song is loaded again only if needed (or starts full-res async)."""
 
     def __init__(self, plugin, name):
         super().__init__(plugin, name)
         self.swapped = False
+        self.msg = None
 
     def before_hooked_method(self, param):
         try:
@@ -507,15 +588,33 @@ class CoverSwapHook(_Hook):
             neighbor = f.int(cover, "neighbor")
             self.swapped = (waiting != 0 and neighbor >= 0 and f.int(cover, "neighborDirection") == waiting
                             and f.get(cover, "messages")[neighbor] == param.args[0])
+            self.msg = param.args[0] if self.swapped else None
         except Exception as e:
             self.swapped = False
+            self.msg = None
             self.fail(e)
 
     def after_hooked_method(self, param):
         try:
-            if self.swapped:
-                self.swapped = False
-                param.thisObject.refreshCover()
+            if not self.swapped:
+                return
+            self.swapped = False
+            msg, self.msg = self.msg, None
+            cover = param.thisObject
+            f = self.plugin.cover_fields
+            current = f.int(cover, "current")
+            if bool(f.get(cover, "placeholders")[current]):
+                cover.refreshCover()
+                return
+            path = audio_file(msg)
+            if path is not None:
+                if full_cover_of(path) is not None or self.plugin.music.covers.big(path) is None:
+                    cover.refreshCover()
+                else:
+                    # neighbor slot already displays the 1080 px big cover: kick off full-res decode without re-setting it
+                    load_full_cover(self.plugin, path)
+                return
+            cover.refreshCover()
         except Exception as e:
             self.fail(e)
 
@@ -586,6 +685,9 @@ class SwipeHook(_Hook):
         if self.waiting is None:
             return
         _, player, direction, _, since = self.waiting
+        if player is not self.plugin.player:
+            self.waiting = None
+            return
         try:
             cover = player.coverView
             page = float(cover.getPageWidth())
@@ -746,21 +848,23 @@ class CoverTouchHook(_Hook):
     def before_hooked_method(self, param):
         try:
             player = self.plugin.player
-            if player is not None and param.thisObject.hashCode() == player.coverView.hashCode():
+            if player is not None and param.thisObject.hashCode() == player.cover_id:
+                event = param.args[0]
+                action = event.getActionMasked()
                 quality = getattr(player, "quality", None)
-                if quality is not None and quality.touch(param.thisObject, param.args[0]):
+                if quality is not None and (action == 0 or quality.pressed is not None) and quality.touch(param.thisObject, event):
                     param.setResult(JBoolean.TRUE)  # a tap on the quality pill, which lies under the cover view
                     return
-                if param.args[0].getActionMasked() == 0:
+                if action == 0:
                     if player.landing and self.plugin.swipe_hook is not None:
                         self.plugin.swipe_hook.land()  # the next swipe already: the last one's song starts now
                     player.hold_behind()  # it may become a swipe to another song
                 swipes = getattr(player, "swipes", None)
-                if swipes is not None and swipes.touch(param.thisObject, param.args[0]):
+                if swipes is not None and (action == 0 or swipes.start is not None or swipes.active) and swipes.touch(param.thisObject, event):
                     param.setResult(JBoolean.TRUE)  # up or down: the volume, the brightness, the cover's alpha
                     return
-                if player.taps is not None:
-                    player.taps.cover_touch(param.thisObject, param.args[0])
+                if player.taps is not None and (action == 0 or player.taps.inside):
+                    player.taps.cover_touch(param.thisObject, event)
         except Exception as e:
             self.fail(e)
 
@@ -834,10 +938,21 @@ class SwitcherTextHook(_Hook):
 
 
 class BindHook(_Hook):
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self.same = False
+
     def before_hooked_method(self, param):
+        self.same = False
         try:
+            player = self.plugin.player
+            playing = last = None
+            if player is not None and player.sheet == param.thisObject:
+                playing = _media_controller().getPlayingMessageObject()
+                last = self.plugin.sheet_fields.get(param.thisObject, "lastMessageObject")
+                self.same = playing is not None and last is not None and playing == last
             from . import words
-            words.before_bind(self.plugin, param.thisObject, bool(param.args[1]))
+            words.before_bind(self.plugin, param.thisObject, bool(param.args[1]), playing=playing, last=last)
         except Exception as e:
             self.plugin._suppress_switcher = False
             self.plugin._words_pending = None
@@ -847,25 +962,35 @@ class BindHook(_Hook):
         try:
             player = self.plugin.player
             if player is not None:
+                player._lyrics_at_zero = False
+                player._album_alpha = None
+                player._like_alpha = None
                 from . import words
                 if player.active_tab != PANEL_ACTIVE:
                     # a tab covers the big player: defer its hidden views until song_settled or show_tab(PANEL_ACTIVE)
                     player.bind_dirty = True
+                    if not self.same:
+                        recheck_colors(self.plugin)
+                        if player.queue_visible():
+                            player.queue_screen.playing_changed()
+                    return
+                if self.same and not player.bind_dirty:
+                    # client bound the exact same song again (e.g. play/pause or duplicate notify): skip heavy refresh
+                    return
+                player.bind_dirty = False
+                in_wave = self.plugin._words_pending is not None
+                if in_wave:
+                    new_album = player.album_text()
                 else:
-                    player.bind_dirty = False
-                    in_wave = self.plugin._words_pending is not None
-                    if in_wave:
-                        new_album = player.album_text()
-                    else:
-                        player.update_album(animate=words.moving(player))
-                    player.update_like()
-                    self.empty_cover(player)
-                    want_neighbor_covers(self.plugin, player)
-                    if getattr(player, "quality", None) is not None:
-                        player.quality.update()
-                    if in_wave:
-                        words.after_bind(self.plugin, param.thisObject, new_album)
-                        player.recenter()
+                    player.update_album(animate=words.moving(player))
+                player.update_like()
+                self.empty_cover(player)
+                want_neighbor_covers(self.plugin, player)
+                if getattr(player, "quality", None) is not None:
+                    player.quality.update()
+                if in_wave:
+                    words.after_bind(self.plugin, param.thisObject, new_album)
+                    player.recenter()
                 recheck_colors(self.plugin)
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
@@ -1029,6 +1154,13 @@ class ArtworkHook(_Hook):
             self.fail(e)
 
 
+_audio_files = {}  # (account, dialog_id, msg_id) -> (path_or_none, monotonic_time)
+
+
+def _msg_key(message):
+    return (int(message.currentAccount), int(message.getDialogId()), int(message.getId()))
+
+
 def audio_file(message):
     """The song's file on the phone: a library song's own, or a Telegram song's once it is downloaded; else None."""
     path = local_path(message)
@@ -1037,12 +1169,32 @@ def audio_file(message):
     try:
         if message is None or not message.isMusic():
             return None
+        key = _msg_key(message)
+        now = time.monotonic()
+        cached = _audio_files.get(key)
+        if cached is not None:
+            cached_path, checked_at = cached
+            if cached_path is not None:
+                if now - checked_at < 15.0 or os.path.exists(cached_path):
+                    if now - checked_at >= 15.0:
+                        _audio_files[key] = (cached_path, now)
+                    return cached_path
+                _audio_files.pop(key, None)
+            elif now - checked_at < 2.0:
+                return None
         attach = str(message.messageOwner.attachPath or "")
         if attach and os.path.exists(attach):
+            if len(_audio_files) >= 96:
+                _audio_files.clear()
+            _audio_files[key] = (attach, now)
             return attach
-        loader = jclass("org.telegram.messenger.FileLoader").getInstance(message.currentAccount)
+        loader = _cls("org.telegram.messenger.FileLoader").getInstance(message.currentAccount)
         file = loader.getPathToMessage(message.messageOwner)
-        return str(file.getAbsolutePath()) if file is not None and file.exists() else None
+        result = str(file.getAbsolutePath()) if file is not None and file.exists() else None
+        if len(_audio_files) >= 96:
+            _audio_files.clear()
+        _audio_files[key] = (result, now)
+        return result
     except Exception:
         return None
 
@@ -1069,7 +1221,7 @@ def want_big_covers(plugin, paths):
                         cover.refreshCover()
                     else:
                         # PlayerCoverView.COVER_SIZE_DP, the size the cover view asks for
-                        shown = jclass(PLAYER_COVERS).setCover(f.get(cover, "receivers")[slot], messages[slot], jint(360), True)
+                        shown = _cls(PLAYER_COVERS).setCover(f.get(cover, "receivers")[slot], messages[slot], jint(360), True)
                         f.get(cover, "placeholders")[slot] = not shown
                         cover.invalidate()
             except Exception as e:
@@ -1084,28 +1236,50 @@ def want_big_covers(plugin, paths):
 def want_neighbor_covers(plugin, player):
     """The playing song's neighbors get their big covers ahead: the cover view loads a neighbor only when a swipe
     starts, and then it shows whatever is ready. A Telegram song not downloaded yet has no file to read: its
-    picture from the web (the big artwork) is fetched ahead instead, where the client fetched only the small one."""
+    picture from the web (the big artwork) is fetched ahead instead, where the client fetched only the small one.
+    Disk checks run on sculptWork so bindMessage never stats FUSE storage on the UI thread."""
     try:
         cover = player.coverView
         f = plugin.cover_fields
         delegate = f.get(cover, "delegate")
         if delegate is not None:
             # the sheet's delegate is an anonymous class: called through its public interface
-            from java import cast
-            delegate = cast(jclass("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), delegate)
+            delegate = _cover_delegate(delegate)
         songs = [f.get(cover, "messages")[f.int(cover, "current")]]
         if delegate is not None:
             songs += [delegate.getNeighbor(d) for d in (1, -1)]
-        paths = []
-        for song in songs:
-            path = audio_file(song)
-            if path is not None:
-                paths.append(path)
-            elif song is not None:
-                url = song.getArtworkUrl(False)
-                if url:
-                    jclass("org.telegram.messenger.ImageLoader").getInstance().preloadArtwork(url)
-        want_big_covers(plugin, paths)
+        songs = [s for s in songs if s is not None]
+        if not songs:
+            return
+
+        def work():
+            try:
+                paths = []
+                web = []
+                for song in songs:
+                    path = audio_file(song)
+                    if path is not None:
+                        paths.append(path)
+                    else:
+                        web.append(song)
+                if paths:
+                    want_big_covers(plugin, paths)
+                if web:
+                    def preload():
+                        if plugin.player is None:
+                            return
+                        loader = _cls("org.telegram.messenger.ImageLoader").getInstance()
+                        for song in web:
+                            url = song.getArtworkUrl(False)
+                            if url:
+                                loader.preloadArtwork(url)
+
+                    from android_utils import run_on_ui_thread
+                    run_on_ui_thread(preload)
+            except Exception as e:
+                _log("neighbor covers: %s" % e)
+
+        run_on_work(work)
     except Exception as e:
         _log("neighbor covers: %s" % e)
 
@@ -1117,23 +1291,30 @@ class CoverSourceHook(_Hook):
     def __init__(self, plugin, name):
         super().__init__(plugin, name)
         self.told = set()  # songs whose missing cover was written to the log once
+        self._size_cache = None
 
     def before_hooked_method(self, param):
+        if not bool(param.args[3]):
+            return
         try:
-            if bool(param.args[3]) and self.big_cover(param):
+            if self.big_cover(param):
                 return
         except Exception as e:
             self.fail(e)
         try:
             message = param.args[1]
-            path = local_path(message) if bool(param.args[3]) else None
+            path = local_path(message)
+            if path is None:
+                self.plugin.cover_from_cache = False
+                return
             covers = self.plugin.music.covers
-            known, jpg = covers.cached(path) if path is not None else (True, None)
+            known, jpg = covers.cached(path)
             self.plugin.cover_from_cache = jpg is not None
-            if path is not None and path not in self.told:
+            if path not in self.told:
                 # one line per song for the next time a cover stays empty: what the cache and its queue knew
+                if len(self.told) >= 512:
+                    self.told.clear()
                 self.told.add(path)
-                import os
                 size = os.path.getsize(jpg) if jpg is not None and os.path.exists(jpg) else -1
                 _log("cover: %s read %s, kept %s (%d bytes), queue %s, waiting %d, last step %.0f s ago" % (
                     path.rsplit("/", 1)[-1], known, jpg is not None, size, covers.working, len(covers.wanted),
@@ -1143,7 +1324,8 @@ class CoverSourceHook(_Hook):
             self.fail(e)
 
     def after_hooked_method(self, param):
-        self.plugin.cover_from_cache = False
+        if self.plugin.cover_from_cache:
+            self.plugin.cover_from_cache = False
 
     def big_cover(self, param):
         """The big cover (the playing song and a swipe's neighbor alike) from the song's file, at most 1080 px: the
@@ -1166,15 +1348,17 @@ class CoverSourceHook(_Hook):
         if jpg is None:
             want_big_covers(self.plugin, [path])
             return False
-        ImageLocation = jclass("org.telegram.messenger.ImageLocation")
         # the client's filter (360 dp) has ImageLoader shrink the picture to about 540 px: asked for at the big
         # cover's own size instead, so the 1080 px copy is drawn as it is
-        from .common import BIG_COVER_SIZE
-        density = float(jclass("org.telegram.messenger.AndroidUtilities").density) or 1.0
-        side = max(int(param.args[2]), int(BIG_COVER_SIZE / density) + 1)
-        size = "%d_%d" % (side, side)
-        thumb = jclass(PLAYER_COVERS).getThumbLocation(message)
-        receiver.setImage(ImageLocation.getForPath(jpg), size, thumb, size, jlong(0), None, message, jint(1))
+        req = int(param.args[2])
+        if self._size_cache is None or self._size_cache[0] != req:
+            from .common import BIG_COVER_SIZE
+            density = float(_cls("org.telegram.messenger.AndroidUtilities").density) or 1.0
+            side = max(req, int(BIG_COVER_SIZE / density) + 1)
+            self._size_cache = (req, "%d_%d" % (side, side))
+        size = self._size_cache[1]
+        thumb = _cls(PLAYER_COVERS).getThumbLocation(message)
+        receiver.setImage(_cls("org.telegram.messenger.ImageLocation").getForPath(jpg), size, thumb, size, jlong(0), None, message, jint(1))
         param.setResult(JBoolean.TRUE)
         return True
 
@@ -1184,7 +1368,24 @@ class CoverSourceHook(_Hook):
 # right in the swipe to it, twice (a texture of 64 MB). Not the screen's width either: scaled twice, it lost a third of
 # its finest detail, while from twice the pixels the screen's own scaling comes closest to the ideal one (measured on
 # two covers, 2026-12-12). The full-screen cover shows the whole file (player_taps)
-_full = {"path": None, "bitmap": None, "loading": None}
+_full = {"path": None, "bitmap": None, "loading": None, "wanted": None, "queue": None, "side": 0, "token": 0}
+
+
+def clear_full_cover():
+    """Drops the cached full-resolution cover, invalidates in-flight decodes, and cancels color rechecks."""
+    _full["token"] += 1
+    _full["path"] = None
+    _full["bitmap"] = None
+    _full["loading"] = None
+    _full["wanted"] = None
+    handler = _recheck.get("handler")
+    runnable = _recheck.get("runnable")
+    if handler is not None and runnable is not None:
+        try:
+            handler.removeCallbacks(runnable)
+        except Exception:
+            pass
+    _recheck["plugin"] = None
 
 
 def full_cover_of(path):
@@ -1192,36 +1393,56 @@ def full_cover_of(path):
 
 
 def _is_playing(message):
-    playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+    playing = _media_controller().getPlayingMessageObject()
     return (playing is not None and message is not None and playing.getId() == message.getId()
             and playing.getDialogId() == message.getDialogId())
 
 
 def load_full_cover(plugin, path):
-    """Reads the playing song's picture on its own thread, then puts it in the cover view's middle slot if that still
-    shows this song. The copy kept on the disk is shown meanwhile."""
-    if full_cover_of(path) is not None or _full["loading"] == path:
+    """Reads the playing song's picture on a dedicated DispatchQueue, then puts it in the cover view's middle slot if
+    that still shows this song. The copy kept on the disk is shown meanwhile."""
+    if full_cover_of(path) is not None or _full["loading"] == path or _full["wanted"] == path:
         return
+    _full["wanted"] = path
+    _full["token"] += 1
+    token = _full["token"]
     _full["loading"] = path
-    import threading
     from android_utils import run_on_ui_thread
     from .common import BIG_COVER_SIZE, FULL_COVER_MAX
     from .music import decode_picture
-    screen = jclass("org.telegram.messenger.AndroidUtilities").displaySize
-    # the cover is about nine tenths of the screen's width in every design
-    side = max(BIG_COVER_SIZE, int(min(int(screen.x), int(screen.y)) * 1.8))
+    side = _full["side"]
+    if not side:
+        screen = _cls("org.telegram.messenger.AndroidUtilities").displaySize
+        # the cover is about nine tenths of the screen's width in every design
+        side = _full["side"] = max(BIG_COVER_SIZE, int(min(int(screen.x), int(screen.y)) * 1.8))
 
     def work():
+        if token != _full["token"] or _full["wanted"] != path:
+            return
         try:
             bitmap = decode_picture(path, FULL_COVER_MAX, side)
         except Exception as e:
             bitmap = None
             _log("full player cover: %s" % e)
+        if token != _full["token"] or _full["wanted"] != path:
+            if bitmap is not None:
+                try:
+                    bitmap.recycle()
+                except Exception:
+                    pass
+            return
 
         def done():
-            if _full["loading"] == path:
-                _full["loading"] = None
+            stale = token != _full["token"]  # another song was asked for since: its own read clears the marks
+            if not stale:
+                _full["loading"] = _full["wanted"] = None
             if bitmap is None:
+                return
+            if stale or plugin.player is None:
+                try:
+                    bitmap.recycle()
+                except Exception:
+                    pass
                 return
             _full["path"], _full["bitmap"] = path, bitmap
             try:
@@ -1237,36 +1458,102 @@ def load_full_cover(plugin, path):
 
         run_on_ui_thread(done)
 
-    threading.Thread(target=work, name="sculpt-full-cover", daemon=True).start()
+    queue = _full["queue"]
+    if queue is None:
+        queue = _full["queue"] = _cls("org.telegram.messenger.DispatchQueue")("sculptFullCover")
+    if "mock" in type(queue).__module__:
+        work()
+        return
+
+    queue.postRunnable(_full_cover_job()(work))
+
+
+def _full_cover_job():
+    """The Runnable class of load_full_cover, made once: a proxy class per song would stay in memory."""
+    made = _full.get("job")
+    if made is None:
+        class FullCoverJob(dynamic_proxy(_cls("java.lang.Runnable"))):
+            def __init__(self, job):
+                super().__init__()
+                self.job = job
+
+            def run(self):
+                job, self.job = self.job, None
+                if job is not None:
+                    job()
+
+        made = _full["job"] = FullCoverJob
+    return made
+
+
+_recheck = {"handler": None, "runnable": None, "plugin": None, "step": 0}
+_RECHECK_GAPS = (400, 900, 1700)  # cumulative 400 ms, 1300 ms, 3000 ms
+
+
+def _run_recheck():
+    plugin = _recheck["plugin"]
+    if plugin is None or plugin.player is None:
+        return
+    try:
+        plugin.sheet_method("updateCoverColors", jclass("java.lang.Boolean").TYPE).invoke(plugin.player.sheet, True)
+    except Exception as e:
+        _log("colors recheck: %s" % e)
+    step = _recheck["step"] + 1
+    if step < len(_RECHECK_GAPS) and _recheck["handler"] is not None:
+        _recheck["step"] = step
+        _recheck["handler"].postDelayed(_recheck["runnable"], _RECHECK_GAPS[step])
 
 
 def recheck_colors(plugin):
     """MusicPlayerSheet takes the new song's colors only if the extraction of its cover ends while the sheet still
-    holds the very MessageObject that started it, and only after waiting a second for it. A cover that came in as a
-    swipe's neighbor (another MessageObject of the same song), or was read later than that second, left the old
-    song's colors or the theme's on the screen. Asked again a few times: updateCoverColors takes the cached colors
-    of the playing song and does nothing when they are already shown."""
-    from android_utils import run_on_ui_thread
-
-    def check():
+    holds the very MessageObject that started it, and only after waiting a second for it. Uses one reusable Handler
+    and Runnable so rapid cover/song switches cancel older checks instead of stacking 15 closures per song."""
+    handler = _recheck["handler"]
+    if handler is None:
         try:
-            player = plugin.player
-            if player is not None:
-                plugin.sheet_method("updateCoverColors", jclass("java.lang.Boolean").TYPE).invoke(player.sheet, True)
-        except Exception as e:
-            _log("colors recheck: %s" % e)
+            looper = jclass("android.os.Looper").getMainLooper()
+            handler = jclass("android.os.Handler")(looper)
 
-    for delay in (400, 1300, 3000):
-        run_on_ui_thread(check, delay)
+            class Recheck(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(self):
+                    _run_recheck()
+
+            _recheck["handler"] = handler
+            _recheck["runnable"] = Recheck()
+        except Exception:
+            # fallback for test mocks without Android Handler/Looper
+            from android_utils import run_on_ui_thread
+            for delay in (400, 1300, 3000):
+                run_on_ui_thread(lambda: (
+                    plugin.sheet_method("updateCoverColors", jclass("java.lang.Boolean").TYPE).invoke(plugin.player.sheet, True)
+                    if plugin.player is not None else None), delay)
+            return
+    _recheck["plugin"] = plugin
+    _recheck["step"] = 0
+    handler.removeCallbacks(_recheck["runnable"])
+    handler.postDelayed(_recheck["runnable"], _RECHECK_GAPS[0])
 
 
 class CoverColorsHook(_Hook):
-    """MusicPlayerSheet.onCoverBitmapLoaded: a cover came in, its colors are asked for again a moment later."""
+    """MusicPlayerSheet.onCoverBitmapLoaded: a cover came in for the playing song, recheck its colors once per bitmap."""
+
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self.last = None
 
     def after_hooked_method(self, param):
         try:
-            if self.plugin.player is not None:
-                recheck_colors(self.plugin)
+            if self.plugin.player is None:
+                return
+            msg, receiver = param.args[0], param.args[1]
+            if not _is_playing(msg):
+                return  # preloaded neighbor: CoverColorExtractor already caches its seed for when it plays
+            bmp = receiver.getBitmap() if receiver is not None else None
+            key = (_msg_key(msg), bmp.hashCode() if bmp is not None else 0)
+            if key == self.last:
+                return
+            self.last = key
+            recheck_colors(self.plugin)
         except Exception as e:
             self.fail(e)
 
@@ -1278,7 +1565,28 @@ class FileLoadedHook(_Hook):
     def after_hooked_method(self, param):
         try:
             player = self.plugin.player
-            if player is not None:
+            if player is None:
+                return
+            file_name = str(param.args[0] or "")
+            if not file_name:
+                return
+            cover = player.coverView
+            f = self.plugin.cover_fields
+            delegate = f.get(cover, "delegate")
+            songs = [f.get(cover, "messages")[f.int(cover, "current")]]
+            if delegate is not None:
+                d = _cover_delegate(delegate)
+                songs += [d.getNeighbor(1), d.getNeighbor(-1)]
+            loader = _cls("org.telegram.messenger.FileLoader")
+            matched = False
+            for song in songs:
+                if song is None or local_path(song) is not None:
+                    continue
+                doc = song.getDocument()
+                if doc is not None and str(loader.getAttachFileName(doc)) == file_name:
+                    _audio_files.pop(_msg_key(song), None)
+                    matched = True
+            if matched:
                 want_neighbor_covers(self.plugin, player)
         except Exception as e:
             self.fail(e)

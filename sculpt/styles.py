@@ -180,7 +180,11 @@ class ClassicStyle:
             self.color_tool_names(colors)
 
     def color_tool_names(self, colors):
-        color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153)  # 60 %
+        text_c = int(colors.text)
+        if getattr(self, "_tool_text_color", None) == text_c:
+            return
+        self._tool_text_color = text_c
+        color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 153)  # 60 %
         for label in (getattr(self.p, "tool_labels", None) or {}).values():
             label.setTextColor(color)
 
@@ -231,10 +235,16 @@ class ClassicStyle:
         ripple there instead; the button's tint still shows when the lyrics are open (ModeSegmentColorsHook)."""
         p = self.p
         if self.containers:
-            p.lyricsButton.setBackground(p.plugin.sheet_fields.get(p.sheet, "lyricsBackground"))
+            if getattr(self, "_lyrics_bg", None) != "client":
+                self._lyrics_bg = "client"
+                p.lyricsButton.setBackground(p.plugin.sheet_fields.get(p.sheet, "lyricsBackground"))
             return
+        text_c = int(colors.text)
+        if getattr(self, "_lyrics_bg", None) == text_c:
+            return
+        self._lyrics_bg = text_c
         ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
-            jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
+            jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 40), 1)
         p.lyricsButton.setBackground(ripple)
 
     def decorate(self, colors):
@@ -242,13 +252,17 @@ class ClassicStyle:
         p = self.p
         if p.add is not None and p.add_ring is not None:
             if not self.add_ringed:
-                p.add.setBackground(None)
+                if not getattr(self, "_add_cleared", False):
+                    self._add_cleared = True
+                    p.add.setBackground(None)
             elif self._ringed is not p.add_ring:  # put on once: a background put on anew asks for a whole layout
                 self._ringed = p.add_ring
                 p.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(p.add_ring, _dp((BUTTON - 28.0) / 2.0)))
-        for view in (p.like, p.volume, p.equalizer):
-            if view is not None:
-                view.setBackground(None)
+        if not getattr(self, "_bare_cleared", False):
+            self._bare_cleared = True
+            for view in (p.like, p.volume, p.equalizer):
+                if view is not None:
+                    view.setBackground(None)
 
     def halo_color(self, colors):
         """The breathing halo under the play button (sculpt.PlayHalo): 0 for none."""
@@ -467,7 +481,7 @@ class ClassicStyle:
         """The ⋯ beside the title gives way to the lyrics button."""
         return not self.more_in_header
 
-    def recenter(self):
+    def recenter(self, progress=None):
         """Beside the small cover in queue and lyrics: the text keeps close to the middle of the screen.
 
         Its center sits halfway between the screen's right edge and the point halfway across the cover's left
@@ -475,11 +489,13 @@ class ClassicStyle:
         """
         p = self.p
         sf, f = p.plugin.sheet_fields, p.plugin.layout_fields
-        progress = sf.float(p.sheet, "modeProgress")
+        if progress is None:
+            progress = sf.float(p.sheet, "modeProgress")
         if p.landscape:
             # In landscape lyrics sit in the left stage pane: keep the right-pane title full width and unshifted.
             p.moreButton.setAlpha(1.0)
             p.moreButton.setEnabled(True)
+            p._more_alpha = 1.0
             if progress > 0.0:
                 text_w = f.int(p.layout, "textWidth")
                 for switcher, bleed in ((p.titleView, 0), (p.artistView, 2 * _dp(self.artist_bleed))):
@@ -493,8 +509,11 @@ class ClassicStyle:
                     switcher.setTranslationX(0.0)
             return
         if self.fades_more():
-            p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
-            p.moreButton.setEnabled(progress < 0.5)
+            alpha = max(0.0, 1.0 - 2.0 * progress)
+            if alpha != getattr(p, "_more_alpha", None):
+                p._more_alpha = alpha
+                p.moreButton.setAlpha(alpha)
+                p.moreButton.setEnabled(progress < 0.5)
         if progress <= 0.0:
             return
         lay = p.layout
@@ -646,19 +665,31 @@ class ExpressiveStyle(ClassicStyle):
 
     def decorate(self, colors):
         """The plugin's own buttons as M3 tonal icon buttons, beside the player's toggles in their containers."""
-        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
-        Filter = jclass("android.graphics.PorterDuffColorFilter")
-        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         p = self.p
-        for view in (p.like, p.add, p.volume, p.equalizer):
+        tonal = int(colors.tonal)
+        on_tonal = int(colors.onTonal)
+        circles = getattr(self, "_circles", None)
+        if circles is None:
+            circles = self._circles = {}
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        mode = getattr(self, "_src_in", None)
+        if mode is None:
+            mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        for idx, view in enumerate((p.like, p.add, p.volume, p.equalizer)):
             if view is None:
                 continue
-            circle = GradientDrawable()
-            circle.setShape(1)  # oval
-            circle.setColor(colors.tonal)
-            view.setBackground(circle)
+            entry = circles.get(idx)
+            if entry is None:
+                circle = GradientDrawable()
+                circle.setShape(1)  # oval
+                circle.setColor(tonal)
+                view.setBackground(circle)
+                circles[idx] = [circle, tonal]
+            elif entry[1] != tonal:
+                entry[0].setColor(tonal)
+                entry[1] = tonal
             if view is not p.like:  # the heart keeps its own tint: the accent while the song is a favorite
-                view.setColorFilter(Filter(colors.onTonal, mode))
+                view.setColorFilter(jint(on_tonal), mode)
 
     def controls_colors(self, args, colors):
         pass  # the player's own button group: tonal skip buttons, a filled play button
@@ -689,14 +720,16 @@ class ExpressiveStyle(ClassicStyle):
                 put(view, self.row_x(index), toolbar_top)
         self.place_mode_buttons()
 
-    def recenter(self):
+    def recenter(self, progress=None):
         """No small cover beside the text in this design: the title stays at the start."""
         p = self.p
         sf, f = p.plugin.sheet_fields, p.plugin.layout_fields
-        progress = sf.float(p.sheet, "modeProgress")
+        if progress is None:
+            progress = sf.float(p.sheet, "modeProgress")
         if p.landscape:
             p.moreButton.setAlpha(1.0)
             p.moreButton.setEnabled(True)
+            p._more_alpha = 1.0
             if progress > 0.0:
                 text_w = f.int(p.layout, "textWidth")
                 for switcher, bleed in ((p.titleView, 0), (p.artistView, 2 * _dp(self.artist_bleed))):
@@ -708,10 +741,14 @@ class ExpressiveStyle(ClassicStyle):
                 switcher.setTranslationX(0.0)
             return
         if self.fades_more():
-            p.moreButton.setAlpha(max(0.0, 1.0 - 2.0 * progress))
-            p.moreButton.setEnabled(progress < 0.5)
-        for switcher in (p.titleView, p.artistView):
-            switcher.setTranslationX(0.0)
+            alpha = max(0.0, 1.0 - 2.0 * progress)
+            if alpha != getattr(p, "_more_alpha", None):
+                p._more_alpha = alpha
+                p.moreButton.setAlpha(alpha)
+                p.moreButton.setEnabled(progress < 0.5)
+        if progress > 0.0:
+            for switcher in (p.titleView, p.artistView):
+                switcher.setTranslationX(0.0)
 
     def faded_in_lyrics(self):
         p = self.p
@@ -927,18 +964,39 @@ class SuccubusStyle(MornyeStyle):
     def lyrics_background(self, colors):
         """A soft halo in the accent (the icon's color when open) behind the lyrics button, fading to nothing at its
         edge: it shows while the lyrics are open, under the usual ripple. Not the M3E grey disc."""
-        Drawable = jclass("android.graphics.drawable.Drawable")
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         p = self.p
+        accent = int(colors.accent)
+        text_c = int(colors.text)
+        layers = getattr(self, "_lyrics_layers", None)
+        if layers is not None and getattr(self, "_ripple_text", None) == text_c:
+            if getattr(self, "_glow_accent", None) != accent:
+                self._glow_accent = accent
+                self.glow.setColors(jarray(jint)([ColorUtils.setAlphaComponent(accent, 120), ColorUtils.setAlphaComponent(accent, 56),
+                                                  ColorUtils.setAlphaComponent(accent, 0)]))
+                self.dot.setColor(accent)
+            return
+        self._ripple_text = text_c
+        self._glow_accent = accent
+        if layers is not None:
+            try:
+                self._ripple.setColor(jclass("android.content.res.ColorStateList").valueOf(
+                    ColorUtils.setAlphaComponent(text_c, 40)))
+                self.glow.setColors(jarray(jint)([ColorUtils.setAlphaComponent(accent, 120), ColorUtils.setAlphaComponent(accent, 56),
+                                                  ColorUtils.setAlphaComponent(accent, 0)]))
+                self.dot.setColor(accent)
+                return
+            except Exception:
+                pass
+        Drawable = jclass("android.graphics.drawable.Drawable")
         glow = jclass("android.graphics.drawable.GradientDrawable")()
         glow.setShape(1)  # oval
         glow.setGradientType(1)  # radial, from the middle
         glow.setGradientRadius(float(_dp(BUTTON / 2.0)))
-        accent = int(colors.accent)
         glow.setColors(jarray(jint)([ColorUtils.setAlphaComponent(accent, 120), ColorUtils.setAlphaComponent(accent, 56),
                                      ColorUtils.setAlphaComponent(accent, 0)]))
         ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(
-            jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 40), 1)
+            ColorUtils.setAlphaComponent(text_c, 40), 1)
         dot = jclass("android.graphics.drawable.GradientDrawable")()  # "Свечение": a dot under a lit button
         dot.setShape(1)
         dot.setColor(accent)
@@ -949,6 +1007,8 @@ class SuccubusStyle(MornyeStyle):
         p.lyricsButton.setBackground(layers)
         self.glow = glow
         self.dot = dot
+        self._ripple = ripple
+        self._lyrics_layers = layers
         try:
             progress = p.plugin.sheet_fields.float(p.sheet, "modeProgress")
         except Exception:
@@ -963,7 +1023,10 @@ class SuccubusStyle(MornyeStyle):
         label = (getattr(self.p, "tool_labels", None) or {}).get("lyricsButton")
         names = getattr(self, "names", None)
         if label is not None and names is not None:  # its name brightens with it
-            label.setTextColor(jclass("androidx.core.graphics.ColorUtils").blendARGB(names[0], names[1], progress))
+            color = int(jclass("androidx.core.graphics.ColorUtils").blendARGB(names[0], names[1], progress))
+            if getattr(self, "_last_lit_text", None) != color:
+                self._last_lit_text = color
+                label.setTextColor(color)
 
     def controls_colors(self, args, colors):
         """The play is a circle in the accent with its icon in the color made for it; the skips are bare."""
@@ -978,12 +1041,16 @@ class SuccubusStyle(MornyeStyle):
     def decorate(self, colors):
         MornyeStyle.decorate(self, colors)
         self.color_tool_names(colors)
-        self.names = (jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 153), int(colors.text))
-        p = self.p
-        try:
-            self.light(p.plugin.sheet_fields.float(p.sheet, "modeProgress"))
-        except Exception:
-            pass
+        text_c = int(colors.text)
+        if getattr(self, "_succ_text", None) != text_c:
+            self._succ_text = text_c
+            self.names = (jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 153), text_c)
+            p = self.p
+            p._lyrics_at_zero = False
+            try:
+                self.light(p.plugin.sheet_fields.float(p.sheet, "modeProgress"))
+            except Exception:
+                pass
 
     def measure_page(self, measure):
         MornyeStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_shift
@@ -1040,10 +1107,10 @@ class SuccubusStyle(MornyeStyle):
                     label.layout(0, 0, 0, 0)
         self.recenter()
 
-    def recenter(self):
+    def recenter(self, progress=None):
         """The title and the author stay in the middle of the row. With the lyrics open the client lays their
         switchers out again, narrower and further left (room for its small cover): the text is moved back."""
-        MornyeStyle.recenter(self)
+        MornyeStyle.recenter(self, progress)
         left, right, _ = self.edges()
         middle = (left + right) / 2.0
         for switcher in (self.p.titleView, self.p.artistView):
@@ -1271,15 +1338,27 @@ class YouTubeMusicStyle(_StartRowStyle):
 
     def decorate(self, colors):
         """The chips: tonal circles, as YouTube Music's action buttons under the title."""
-        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
         p = self.p
-        for view in (p.like, p.add, p.volume, p.equalizer):
+        text_c = int(colors.text)
+        if getattr(self, "_chips_text", None) == text_c and getattr(self, "_circles", None) is not None:
+            return
+        self._chips_text = text_c
+        chip_color = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 28))
+        circles = getattr(self, "_circles", None)
+        if circles is None:
+            circles = self._circles = {}
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        for idx, view in enumerate((p.like, p.add, p.volume, p.equalizer)):
             if view is None:
                 continue
-            circle = GradientDrawable()
-            circle.setShape(1)
-            circle.setColor(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 28))
-            view.setBackground(circle)
+            circle = circles.get(idx)
+            if circle is None:
+                circle = circles[idx] = GradientDrawable()
+                circle.setShape(1)
+                circle.setColor(chip_color)
+                view.setBackground(circle)
+            else:
+                circle.setColor(chip_color)
 
 
 class AppleMusicStyle(_StartRowStyle):

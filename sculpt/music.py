@@ -171,6 +171,7 @@ class CoverCache:
         self.on_extracted = None
         # path -> jpeg path or None, for the files whose cover is read: a scrolling list asks this for every row
         self.known = {}
+        self.checked = {}  # path -> monotonic timestamp of last exists() check on jpg
         self.names = {}  # path -> the cache file's base name
         # the player's big covers (BIG_COVER_SIZE), made only for the playing song and its neighbors: path -> the
         # file, or None when the song's file has no picture of its own (the small kept one is all there is)
@@ -216,6 +217,7 @@ class CoverCache:
     def forget(self, path):
         """The file changed here (its tags or cover were written): its cover is read again."""
         self.known.pop(path, None)
+        self.checked.pop(path, None)
         self.names.pop(path, None)
         with self.lock:
             self.web_seen.discard(path)
@@ -227,11 +229,16 @@ class CoverCache:
             if jpg is None:
                 self.look_online(path)
                 return True, None
+            now = time.monotonic()
+            if now - self.checked.get(path, 0.0) < 15.0:
+                return True, jpg
             if os.path.exists(jpg):
+                self.checked[path] = now
                 return True, jpg
             # the kept square was deleted (the cache folder was cleaned): the player and the lists were pointed at
             # a missing file and stayed without a cover; now the cover is read from the song again
             self.known.pop(path, None)
+            self.checked.pop(path, None)
             with self.lock:
                 self.queued.discard(path)
         base = self._name(path)
@@ -239,6 +246,7 @@ class CoverCache:
             return True, None
         if os.path.exists(base + ".jpg"):
             self.known[path] = base + ".jpg"
+            self.checked[path] = time.monotonic()
             return True, base + ".jpg"
         if os.path.exists(base + ".none"):
             self.known[path] = None

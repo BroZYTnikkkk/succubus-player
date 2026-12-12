@@ -35,10 +35,35 @@ class Backdrop:
         self.panel_paint = None
         self.panel_color = None
         self.painted = False
+        self._draw_frame = None
+        self._draw_plate = None
+        self._shadow_moved = None
+        self._kind_jint = None
+        self._strength_jfloat = None
+        self._density_jfloat = None
+        self._jints = tuple(JInteger(i) for i in range(128))
+        self._neg_one = JFloat(-1.0)
+        self._plate_box = None
+        self._plate_box_java = None
+        self._pending_plate = False
+        self._has_bitmap = False
+        self._has_canvas = False
+
+    def invalidate_box(self):
+        self._plate_box = None
+        self._plate_box_java = None
 
     def settings_changed(self):
         self.kind_value = None
         self.key = None
+        self._kind_jint = None
+        self._strength_jfloat = None
+        self._density_jfloat = None
+        self._has_bitmap = False
+        self.invalidate_box()
+        inv = sculpt_method("sculpt.Backdrop", "invalidate")
+        if inv is not None:
+            inv.invoke(None)
         if self.glass:
             if self.kind() not in PLATES:
                 self.hide_glass()
@@ -88,51 +113,50 @@ class Backdrop:
         """The backdrop over the player's background, fading out where a Spotify Canvas video comes in."""
         if self.failed:
             return
-        self.pending = None
+        self._pending_plate = False
         self.passing = False
         kind = self.kind()
         player = self.player
         if kind == BACKDROP_GLOW and not player.style.cover_shadow:
             return
-        f = self.plugin.layout_fields
-        lay = player.layout
+        method = self._draw_frame
+        if method is None:
+            method = self._draw_frame = sculpt_method("sculpt.Backdrop", "drawFrame")
+            if method is None:
+                self.failed = True
+                return
         try:
-            if not f.bool(lay, "fullscreen"):
-                self.passing = True  # the sheet is still sliding up: the glass stays as it is
+            kind_j = self._kind_jint
+            if kind_j is None:
+                kind_j = self._kind_jint = JInteger(kind)
+            strength_j = self._strength_jfloat
+            if strength_j is None:
+                strength_j = self._strength_jfloat = JFloat(float(self.strength))
+            density_j = self._density_jfloat
+            if density_j is None:
+                density_j = self._density_jfloat = JFloat(self.plugin.density())
+            flags = ((1 if player.style.cover_shadow else 0)
+                     | (2 if player.style.shade else 0)
+                     | (4 if self.plugin.canvas_in_cover else 0)
+                     | (8 if self.plugin.video_cut() else 0)
+                     | (16 if player.panel_hidden else 0)
+                     | (32 if player.player_shift else 0)
+                     | (64 if self.glass else 0))
+            swipe_j = self._neg_one if player.canvas_swipe is None else JFloat(float(player.canvas_swipe[0]))
+            res = int(method.invoke(
+                None, canvas, player.sheet, player.layout, player.coverView,
+                kind_j, strength_j, self.plugin.cover_radius_jfloat(), density_j, self._jints[flags], swipe_j))
+            if res < 0:
+                self.failed = True  # one report, then the player goes on without it
+                why = sculpt_method("sculpt.Backdrop", "why")
+                self.plugin.report("backdrop", RuntimeError(str(why.invoke(None)) if why is not None else "drawFrame"))
                 return
-            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
-            if colors is None:
+            if res & 1:
+                self.passing = True
                 return
-            background = int(colors.background)
-            if background != self.base_color and self.glass:
-                self.base_color = background
-                glass = sculpt_method("sculpt.Glass", "base")
-                if glass is not None:
-                    glass.invoke(None, JInteger(background))
-            # a video behind the player takes the backdrop's place; one set inside the cover leaves it alone
-            shown = 1.0 if self.plugin.canvas_in_cover else 1.0 - player.canvas_amount()
-            painted = False
-            width, height = lay.getWidth(), lay.getHeight()
-            if kind != BACKDROP_GLOW and shown > 0.01:
-                self.refresh(kind)
-                if self.bitmap is not None:
-                    sculpt_method("sculpt.Backdrop", "paint").invoke(
-                        None, canvas, self.bitmap, JInteger(width), JInteger(height), JInteger(kind), JFloat(float(shown)),
-                        JInteger(int(colors.background)))
-                    painted = True
-                    if player.style.shade and self.is_dark(colors):
-                        self.draw_shade(canvas, width, height, shown)
-            # the live glass needs no cover and stays over a Canvas video too: it is a part of the interface
-            self.pending = (width, height, shown, colors) if kind in PLATES and not player.panel_hidden else None
-            if painted != self.painted:
-                self.painted = painted
-                if not painted:
-                    forget = sculpt_method("sculpt.Backdrop", "forget")
-                    if forget is not None:
-                        forget.invoke(None)  # the glass replays the background color alone
-                self.refresh_glass()
-            if player.style.cover_shadow:
-                self.shadow(canvas, colors)
+            self._pending_plate = bool(res & 2)
+            self._has_canvas = bool(res & 4)
+            self._has_bitmap = bool(res & 8)
         except Exception as e:
             self.failed = True  # one report, then the player goes on without it
             self.plugin.report("backdrop", e)
@@ -276,38 +300,48 @@ class Backdrop:
 
     def draw_plate(self, canvas):
         """The glass under the tab bar, after the lyrics' own backdrop so that does not cover it."""
-        pending, self.pending = self.pending, None
-        if pending is None or self.failed:
+        pending, self._pending_plate = self._pending_plate, False
+        if not pending or self.failed:
             if not self.passing:
                 self.hide_glass()
             return
-        width, height, shown, colors = pending
-        if self.glass:
-            try:
-                left, top, right, bottom, radius = self.glass_box(width)
-                sculpt_method("sculpt.Glass", "place").invoke(
-                    None, TAB_GLASS, JInteger(left), JInteger(top), JInteger(right), JInteger(bottom), JFloat(radius),
-                    JInteger(self.kind()), JInteger(int(colors.background)), JInteger(int(colors.text)),
-                    JBoolean(self.is_dark(colors)), JFloat(float(self.strength)), JFloat(1.0))
+        method = self._draw_plate
+        if method is None:
+            method = self._draw_plate = sculpt_method("sculpt.Backdrop", "drawPlate")
+            if method is None:
+                self.failed = True
+                return
+        kind = self.kind()
+        box_java = self._plate_box_java
+        if box_java is None:
+            width = self.player.layout.getWidth()
+            if self.glass:
+                box = self.glass_box(width)
+            else:
+                left, top, right, bottom = self.player.dock_box()
+                if self.player.dock_side == "bottom":
+                    left, right, bottom = 0, width, top + self.player.panel_h
+                box = (left, top, right, bottom, 0.0)
+            box_java = tuple(JFloat(float(v)) for v in box)
+            if width > 0:
+                self._plate_box = box
+                self._plate_box_java = box_java
+        try:
+            res = int(method.invoke(
+                None, canvas, box_java[0], box_java[1], box_java[2], box_java[3], box_java[4],
+                self._kind_jint, self._strength_jfloat, self._density_jfloat,
+                JBoolean.TRUE if self.glass else JBoolean.FALSE))
+            if self.glass:
+                if res < 0:
+                    self.glass = False  # the picture-only plate below from now on
+                    self.invalidate_box()
+                    self._pending_plate = True
+                    self.draw_plate(canvas)
+                    return
                 if not self.glass_shown:
-                    _log("glass shown: box %s" % ((left, top, right, bottom, radius),))
+                    _log("glass shown: box %s" % (self._plate_box,))
                     self.log_glass_later()
                 self.glass_shown = True
-                return
-            except Exception as e:
-                self.glass = False  # the picture-only plate below from now on
-                self.plugin.report("glass", e)
-        if self.bitmap is None:
-            return  # the picture-only plate is made of the cover
-        try:
-            left, top, right, bottom = self.player.dock_box()
-            if self.player.dock_side == "bottom":
-                left, right, bottom = 0, width, top + self.player.panel_h
-            sculpt_method("sculpt.Backdrop", "plate").invoke(
-                None, canvas, self.bitmap, JInteger(width), JInteger(height), JFloat(float(left)), JFloat(float(top)),
-                JFloat(float(right)), JFloat(float(bottom)), JInteger(self.kind()),
-                JInteger(int(colors.background)), JInteger(int(colors.text)), JBoolean(self.is_dark(colors)),
-                JFloat(float(_dp(100)) / 100.0), JFloat(float(shown)))
         except Exception as e:
             self.failed = True
             self.plugin.report("backdrop plate", e)
@@ -348,6 +382,11 @@ class Backdrop:
     def shadow_moved(self):
         """The cover view is drawing itself: True when its pause spring has moved since the shadow was drawn."""
         try:
+            method = self._shadow_moved
+            if method is None:
+                method = self._shadow_moved = sculpt_method("sculpt.Backdrop", "shadowMoved")
+            if method is not None:
+                return bool(method.invoke(None, self.player.coverView))
             return abs(self.cover_scale() - getattr(self, "shadow_scale", 1.0)) > 0.0005
         except Exception:
             return False
@@ -356,9 +395,13 @@ class Backdrop:
         """Whether the tab bar sits on glass: its own divider line goes then."""
         return self.kind() in PLATES and not self.failed
 
+    def can_cover_glow(self):
+        """Cheap pre-check for RhythmVisibleHook before reading canvasProgress."""
+        return self.kind() != BACKDROP_GLOW and not self.failed and self._has_bitmap
+
     def covers_glow(self):
         """Whether the backdrop hides the player's glow completely: a blurred cover is drawn, no video comes in."""
-        return (self.kind() != BACKDROP_GLOW and not self.failed and self.bitmap is not None
+        return (self.can_cover_glow()
                 and (self.plugin.canvas_in_cover or self.player.canvas_amount() <= 0.0))
 
     def floating(self):
@@ -367,6 +410,9 @@ class Backdrop:
 
     def dispose(self):
         self.bitmap = None
+        self._has_bitmap = False
+        self._plate_box = None
+        self._plate_box_java = None
         if self.glass:
             try:
                 sculpt_method("sculpt.Glass", "release").invoke(None)

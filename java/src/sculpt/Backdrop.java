@@ -10,12 +10,26 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
 
+import org.telegram.messenger.ImageReceiver;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.Random;
+import java.util.WeakHashMap;
 
 /**
  * The player's backdrop: the cover blurred across the screen, and a glass plate under the tab bar that is made of
@@ -27,6 +41,7 @@ import java.util.Random;
  */
 public final class Backdrop {
 
+    public static final int GLOW = 1;
     public static final int GAUSS = 2;
     public static final int VIVID = 3;
     public static final int FROST = 4;
@@ -58,7 +73,48 @@ public final class Backdrop {
     private static float rimBottom = -1f;
     private static LinearGradient deepShader;
     private static int deepKey;
+    private static Bitmap plateBitmap;
+    private static BitmapShader plateShader;
+    private static Bitmap liquidBitmap;
+    private static BitmapShader liquidShader;
+    private static ColorMatrixColorFilter colorOsFilter;
     public static String why = "";
+
+    // Cached reflection and per-frame state for drawFrame / drawPlate / shadowMoved / modeSegment / peeks / hitScan.
+    private static final HashMap<String, Field> FIELDS = new HashMap<>();
+    private static final HashMap<String, Method> METHODS = new HashMap<>();
+    private static final WeakHashMap<View, Integer> LAST_MODE_TINT = new WeakHashMap<>();
+    private static WeakReference<Bitmap> lastSourceRef;
+    private static int lastSourceGen;
+    private static Bitmap currentBackdrop;
+    private static int lastMadeKind = -1;
+    private static float lastMadeStrength = -1f;
+    private static boolean lastPainted;
+    private static int lastBaseColor;
+    private static boolean hasBaseColor;
+    private static int lastDarkBg;
+    private static boolean lastDarkVal;
+    private static boolean hasDarkVal;
+    private static float lastShadowScale = 1f;
+    private static int lastFrameWidth;
+    private static int lastFrameHeight;
+    private static float lastFrameShown;
+    private static int lastFrameBg;
+    private static int lastFrameText;
+    private static boolean lastFrameDark;
+    private static Paint shadeRadialPaint;
+    private static Paint shadeLinearPaint;
+    private static int shadeW;
+    private static int shadeH;
+    private static Object lastSpeedBg;
+    private static int lastSpeedDot;
+    private static String lastPeekTitle;
+    private static int lastPeekRoom = -1;
+    private static String lastPeekShown = "";
+    private static float lastPeekHalf;
+    private static final int[] SCAN_LOC = new int[2];
+    private static Field buttonRectsField;
+    private static boolean buttonRectsBroken;
 
     private Backdrop() {
     }
@@ -385,13 +441,19 @@ public final class Backdrop {
         }
         Bitmap picture = (kind == FROST || kind == COLOROS) && heavyOf == backdrop && heavy != null && !heavy.isRecycled() ? heavy : backdrop;
         mapTo(picture);
-        BitmapShader shader = new BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        shader.setLocalMatrix(MATRIX);
-        PAINT.setShader(shader);
+        if (plateShader == null || plateBitmap != picture) {
+            plateBitmap = picture;
+            plateShader = new BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        }
+        plateShader.setLocalMatrix(MATRIX);
+        PAINT.setShader(plateShader);
         if (kind == COLOROS) {
-            ColorMatrix vivid = new ColorMatrix();
-            vivid.setSaturation(1.4f);
-            PAINT.setColorFilter(new ColorMatrixColorFilter(vivid));
+            if (colorOsFilter == null) {
+                ColorMatrix vivid = new ColorMatrix();
+                vivid.setSaturation(1.4f);
+                colorOsFilter = new ColorMatrixColorFilter(vivid);
+            }
+            PAINT.setColorFilter(colorOsFilter);
         } else {
             PAINT.setColorFilter(null);
         }
@@ -474,9 +536,12 @@ public final class Backdrop {
                 liquid = new RuntimeShader(LIQUID_SHADER);
             }
             RuntimeShader shader = (RuntimeShader) liquid;
-            BitmapShader image = new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            image.setLocalMatrix(MATRIX);
-            shader.setInputShader("img", image);
+            if (liquidShader == null || liquidBitmap != backdrop) {
+                liquidBitmap = backdrop;
+                liquidShader = new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
+            liquidShader.setLocalMatrix(MATRIX);
+            shader.setInputShader("img", liquidShader);
             shader.setFloatUniform("box", PLATE.left, PLATE.top, PLATE.right, PLATE.bottom);
             shader.setFloatUniform("rad", radius);
             shader.setFloatUniform("edge", 18f * density);
@@ -530,12 +595,550 @@ public final class Backdrop {
         return why;
     }
 
+    public static void invalidate() {
+        lastSourceRef = null;
+        lastSourceGen = 0;
+        lastMadeKind = -1;
+        lastMadeStrength = -1f;
+        lastPainted = false;
+        lastBackdrop = null;
+    }
+
+    private static boolean isDarkColor(int color) {
+        if (hasDarkVal && color == lastDarkBg) {
+            return lastDarkVal;
+        }
+        double r = ((color >> 16) & 255) / 255.0;
+        double g = ((color >> 8) & 255) / 255.0;
+        double b = (color & 255) / 255.0;
+        r = r < 0.04045 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+        g = g < 0.04045 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+        b = b < 0.04045 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+        lastDarkBg = color;
+        lastDarkVal = (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5;
+        hasDarkVal = true;
+        return lastDarkVal;
+    }
+
+    private static void drawShade(Canvas canvas, int width, int height, float amount) {
+        if (shadeRadialPaint == null || shadeW != width || shadeH != height) {
+            shadeW = width;
+            shadeH = height;
+            float rx = Math.max(1f, 1.2f * width);
+            float ry = Math.max(1f, 0.8f * height);
+            RadialGradient radial = new RadialGradient(width / 2f, 0f, rx,
+                    new int[]{Color.argb(13, 0, 0, 0), Color.argb(140, 0, 0, 0)},
+                    new float[]{0f, 0.7f}, Shader.TileMode.CLAMP);
+            Matrix stretch = new Matrix();
+            stretch.setScale(1f, ry / rx, width / 2f, 0f);
+            radial.setLocalMatrix(stretch);
+            LinearGradient linear = new LinearGradient(0f, 0f, 0f, Math.max(1f, (float) height),
+                    Color.argb(38, 0, 0, 0), Color.argb(166, 0, 0, 0), Shader.TileMode.CLAMP);
+            shadeRadialPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            shadeRadialPaint.setShader(radial);
+            shadeLinearPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            shadeLinearPaint.setShader(linear);
+        }
+        int alpha = (int) (255 * Math.max(0f, Math.min(1f, amount)));
+        shadeRadialPaint.setAlpha(alpha);
+        canvas.drawRect(0f, 0f, width, height, shadeRadialPaint);
+        shadeLinearPaint.setAlpha(alpha);
+        canvas.drawRect(0f, 0f, width, height, shadeLinearPaint);
+    }
+
+    /**
+     * One frame of the backdrop in Java: returns bitmask
+     * 1 = passing (!fullscreen), 2 = pending plate, 4 = has canvas video, 8 = has bitmap, 16 = dark.
+     */
+    public static int drawFrame(Canvas canvas, Object sheet, Object layout, Object cover, int kind, float strength,
+                                float coverRadiusPx, float density, int flags, float swipeShown) {
+        try {
+            if (!getBool(layout, "fullscreen")) {
+                return 1;
+            }
+            Object colors = getObj(sheet, "colors");
+            if (colors == null) {
+                return 0;
+            }
+            int bg = getInt(colors, "background");
+            int text = getInt(colors, "text");
+            boolean dark = isDarkColor(bg);
+            boolean coverShadow = (flags & 1) != 0;
+            boolean shade = (flags & 2) != 0;
+            boolean canvasInCover = (flags & 4) != 0;
+            boolean videoCut = (flags & 8) != 0;
+            boolean panelHidden = (flags & 16) != 0;
+            boolean playerShift = (flags & 32) != 0;
+            boolean glassAttached = (flags & 64) != 0;
+            if (glassAttached && (!hasBaseColor || bg != lastBaseColor)) {
+                lastBaseColor = bg;
+                hasBaseColor = true;
+                Glass.base(bg);
+            }
+            float canvasAmt;
+            if (videoCut) {
+                canvasAmt = 0f;
+            } else if (swipeShown >= 0f) {
+                canvasAmt = swipeShown;
+            } else {
+                canvasAmt = clamp01(getFloat(sheet, "canvasProgress"));
+            }
+            float shown = canvasInCover ? 1f : (1f - canvasAmt);
+            View layoutView = (View) layout;
+            int width = layoutView.getWidth();
+            int height = layoutView.getHeight();
+            boolean painted = false;
+            if (kind != GLOW && shown > 0.01f) {
+                Bitmap src = getCoverBitmap(cover);
+                if (src != null && !src.isRecycled()) {
+                    Bitmap prev = lastSourceRef == null ? null : lastSourceRef.get();
+                    int srcGen = src.getGenerationId();
+                    if (prev != src || srcGen != lastSourceGen || currentBackdrop == null || currentBackdrop.isRecycled()
+                            || kind != lastMadeKind || Math.abs(strength - lastMadeStrength) > 0.001f) {
+                        Bitmap made = make(src, kind, strength);
+                        if (made != null) {
+                            currentBackdrop = made;
+                            lastSourceRef = new WeakReference<>(src);
+                            lastSourceGen = srcGen;
+                            lastMadeKind = kind;
+                            lastMadeStrength = strength;
+                            if (glassAttached) {
+                                Glass.refresh();
+                            }
+                        }
+                    }
+                }
+                if (currentBackdrop != null && !currentBackdrop.isRecycled()) {
+                    paint(canvas, currentBackdrop, width, height, kind, shown, bg);
+                    painted = true;
+                    if (shade && dark) {
+                        drawShade(canvas, width, height, shown);
+                    }
+                }
+            }
+            if (painted != lastPainted) {
+                lastPainted = painted;
+                if (!painted) {
+                    forget();
+                }
+                if (glassAttached) {
+                    Glass.refresh();
+                }
+            }
+            if (coverShadow) {
+                float scale = coverScale(cover);
+                lastShadowScale = scale;
+                if (!playerShift && callFloat(cover, "getPageOffset") == 0f && callFloat(cover, "getTransitionAlpha") >= 0.5f) {
+                    float mode = clamp01(getFloat(sheet, "modeProgress"));
+                    float alpha = ((View) cover).getAlpha() * (1f - mode);
+                    if (alpha > 0.01f) {
+                        float size = getFloat(layout, "coverSize");
+                        float small = size * scale;
+                        float left = getFloat(layout, "coverLeft") + (size - small) / 2f;
+                        float top = getFloat(layout, "coverTop") + (size - small) / 2f;
+                        shadow(canvas, left, top, small, coverRadiusPx * scale, density, alpha, dark);
+                    }
+                }
+            }
+            lastFrameWidth = width;
+            lastFrameHeight = height;
+            lastFrameShown = shown;
+            lastFrameBg = bg;
+            lastFrameText = text;
+            lastFrameDark = dark;
+            int result = 0;
+            if ((kind == FROST || kind == LIQUID || kind == COLOROS) && !panelHidden) {
+                result |= 2;
+            }
+            if (canvasAmt > 0.01f) {
+                result |= 4;
+            }
+            if (currentBackdrop != null && !currentBackdrop.isRecycled()) {
+                result |= 8;
+            }
+            if (dark) {
+                result |= 16;
+            }
+            return result;
+        } catch (Throwable t) {
+            why = "drawFrame: " + t;
+            return -1;
+        }
+    }
+
+    /** Draws the tab plate via Glass (returns 1) or fallback picture plate (returns 0, -1 if glass threw). */
+    public static int drawPlate(Canvas canvas, float left, float top, float right, float bottom, float radius,
+                                int kind, float strength, float density, boolean useGlass) {
+        if (useGlass) {
+            try {
+                Glass.place("tabbar", Math.round(left), Math.round(top), Math.round(right), Math.round(bottom),
+                        radius, kind, lastFrameBg, lastFrameText, lastFrameDark, strength, 1f);
+                return 1;
+            } catch (Throwable t) {
+                why = "glass place: " + t;
+                return -1;
+            }
+        }
+        if (currentBackdrop == null || currentBackdrop.isRecycled()) {
+            return 0;
+        }
+        plate(canvas, currentBackdrop, lastFrameWidth, lastFrameHeight, left, top, right, bottom,
+                kind, lastFrameBg, lastFrameText, lastFrameDark, density, lastFrameShown);
+        return 0;
+    }
+
+    public static boolean hasBitmap() {
+        return currentBackdrop != null && !currentBackdrop.isRecycled();
+    }
+
+    public static boolean shadowMoved(Object cover) {
+        try {
+            return Math.abs(coverScale(cover) - lastShadowScale) > 0.0005f;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static float coverScale(Object cover) throws Exception {
+        float compact = clamp01(getFloat(cover, "compact"));
+        float pause = getFloat(cover, "pauseScale");
+        return pause + (1f - pause) * compact;
+    }
+
+    /** ModeSegmentColorsHook in one Java call: returns false if reflection fails so Python can fall back. */
+    public static boolean applyModeSegment(ImageView view, Object background, Object colors) {
+        try {
+            int icon = getInt(colors, "icon");
+            int accent = getInt(colors, "accent");
+            float progress = callFloat(background, "getSelectProgress");
+            float inv = 1f - progress;
+            int tint = Color.argb(
+                    (int) (Color.alpha(icon) * inv + Color.alpha(accent) * progress),
+                    (int) (Color.red(icon) * inv + Color.red(accent) * progress),
+                    (int) (Color.green(icon) * inv + Color.green(accent) * progress),
+                    (int) (Color.blue(icon) * inv + Color.blue(accent) * progress));
+            Integer prev = LAST_MODE_TINT.get(view);
+            if (prev == null || prev != tint || view.getColorFilter() == null) {
+                view.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+                LAST_MODE_TINT.put(view, tint);
+            }
+            Object same = method(background, "setColors", int.class, int.class).invoke(background, tint, 0);
+            if (same != null) {
+                method(same, "setSelectedContainerColor", int.class).invoke(same, 0);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** SpeedColorsHook in one Java call: returns false if reflection fails. */
+    public static boolean applySpeedColors(Object sheet, Object colors, boolean showDot, float dotDp, boolean clearOutline) {
+        try {
+            Object bg = getObj(sheet, "speedBackground");
+            if (bg == null) {
+                return true;
+            }
+            int dot = showDot && colors != null ? getInt(colors, "accent") : 0;
+            if (showDot || lastSpeedBg != bg || lastSpeedDot != 0) {
+                method(bg, "setDot", int.class, float.class).invoke(bg, dot, dotDp);
+                lastSpeedBg = bg;
+                lastSpeedDot = dot;
+            }
+            if (clearOutline) {
+                method(bg, "setOutline", int.class, float.class).invoke(bg, 0, 1f);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Peeks.draw in Java when a cover swipe is in flight. */
+    public static void drawPeek(Canvas canvas, Object sheet, Object layout, Object cover, TextPaint paint,
+                                String title, int textColor, boolean landscape, boolean landing,
+                                float marginPx, float gapPx, float padPx) {
+        try {
+            float offset = callFloat(cover, "getPageOffset");
+            if (offset == 0f || title == null || title.isEmpty()) {
+                return;
+            }
+            float mode = clamp01(getFloat(sheet, "modeProgress"));
+            if (mode >= 0.99f) {
+                return;
+            }
+            float size = getFloat(layout, "coverSize");
+            float page = callFloat(cover, "getPageWidth");
+            if (size <= 0f || page <= 0f) {
+                return;
+            }
+            int side = offset < 0f ? 1 : -1;
+            float center = getFloat(layout, "coverLeft") + size / 2f + side * page + offset;
+            float distance = Math.min(1f, Math.abs(side * page + offset) / page);
+            float scale = 1f + (0.86f - 1f) * distance;
+            float width = size * scale;
+            float top = getFloat(layout, "coverTop") + (size - width) / 2f;
+            float paneLeft = landscape ? getInt(layout, "stageLeft") : getInt(layout, "paneLeft");
+            float paneWidth = landscape ? getInt(layout, "stageWidth") : getInt(layout, "paneWidth");
+            float room = Math.min(width, paneWidth * 0.6f) - padPx;
+            int roomInt = (int) room;
+            if (!title.equals(lastPeekTitle) || roomInt != lastPeekRoom) {
+                lastPeekTitle = title;
+                lastPeekRoom = roomInt;
+                lastPeekShown = TextUtils.ellipsize(title, paint, room, TextUtils.TruncateAt.END).toString();
+                lastPeekHalf = paint.measureText(lastPeekShown) / 2f;
+            }
+            center = Math.max(paneLeft + marginPx + lastPeekHalf,
+                    Math.min(paneLeft + paneWidth - marginPx - lastPeekHalf, center));
+            float away = Math.abs(offset);
+            if (landing) {
+                away = Math.min(away, Math.max(0f, page - away));
+            }
+            float alpha = (1f - mode) * Math.min(1f, away / (page * 0.25f));
+            paint.setARGB((int) (230 * alpha), (textColor >> 16) & 255, (textColor >> 8) & 255, textColor & 255);
+            canvas.drawText(lastPeekShown, center, top - gapPx - paint.descent(), paint);
+            ((View) layout).postInvalidateOnAnimation();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** TabPager.scan in Java: 0=none, 1=OWN, 2=STOP, 3=DRAG. */
+    public static int hitScan(View view, float x, float y, View[] catchers, View cover, String handleDesc,
+                              float dp16, float dp24, float dp4) {
+        if (!(view instanceof ViewGroup)) {
+            return 0;
+        }
+        ViewGroup group = (ViewGroup) view;
+        View inner = "succubus_fence".equals(group.getTag()) ? Fence.inner(group) : null;
+        int count = inner != null ? 1 : group.getChildCount();
+        for (int i = count - 1; i >= 0; i--) {
+            View child = inner != null ? inner : group.getChildAt(i);
+            if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.01f
+                    || child.getTransitionAlpha() <= 0.01f || Glass.isHolder(child)) {
+                continue;
+            }
+            child.getLocationOnScreen(SCAN_LOC);
+            int left = SCAN_LOC[0];
+            int top = SCAN_LOC[1];
+            int right = left + child.getWidth();
+            int bottom = top + child.getHeight();
+            if (x < left || x >= right || y < top || y >= bottom) {
+                continue;
+            }
+            String simple = child.getClass().getSimpleName();
+            if ("WavySeekBar".equals(simple)) {
+                if (Math.abs(y - (bottom - dp16)) > dp24) {
+                    continue;
+                }
+            } else if ("PlayerControlsView".equals(simple) && !buttonRectsBroken) {
+                try {
+                    if (buttonRectsField == null) {
+                        buttonRectsField = child.getClass().getDeclaredField("buttonRects");
+                        buttonRectsField.setAccessible(true);
+                    }
+                    Object rectsObj = buttonRectsField.get(child);
+                    if (rectsObj instanceof Iterable) {
+                        boolean hit = false;
+                        float localX = x - left;
+                        for (Object item : (Iterable<?>) rectsObj) {
+                            if (item instanceof RectF) {
+                                RectF r = (RectF) item;
+                                if (r.left - dp4 <= localX && localX <= r.right + dp4) {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hit) {
+                            continue;
+                        }
+                    } else if (rectsObj instanceof RectF[]) {
+                        boolean hit = false;
+                        float localX = x - left;
+                        for (RectF r : (RectF[]) rectsObj) {
+                            if (r != null && r.left - dp4 <= localX && localX <= r.right + dp4) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                        if (!hit) {
+                            continue;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    buttonRectsBroken = true;
+                }
+            }
+            if ((cover != null && child == cover && onCoverHit(child, x, y, left, top, view))
+                    || child.canScrollHorizontally(1) || child.canScrollHorizontally(-1)
+                    || simple.contains("Seek") || simple.contains("Slider")
+                    || (handleDesc != null && child.getContentDescription() != null
+                        && handleDesc.contentEquals(child.getContentDescription()))
+                    || "succubus_drag".equals(child.getTag())) {
+                return 3;
+            }
+            if (child.getClass().getName().startsWith("lyricfy.")) {
+                return 1;
+            }
+            int inside = hitScan(child, x, y, catchers, cover, handleDesc, dp16, dp24, dp4);
+            if (inside == 3) {
+                return 3;
+            }
+            if (catchers != null) {
+                for (View catcher : catchers) {
+                    if (child == catcher) {
+                        return inside != 0 ? inside : 2;
+                    }
+                }
+            }
+            if (inside != 0) {
+                return inside;
+            }
+            if (child.isClickable() || child.isLongClickable()
+                    || simple.contains("Seek") || simple.contains("Slider")
+                    || simple.contains("Controls") || simple.contains("EditText")
+                    || simple.contains("Switch") || simple.contains("CheckBox")) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    private static boolean onCoverHit(View cover, float x, float y, int left, int top, View parent) {
+        try {
+            Object rectObj = callObj(cover, "getCoverRect");
+            if (rectObj instanceof RectF) {
+                RectF rect = (RectF) rectObj;
+                if (rect.width() > 0f) {
+                    float lx = x - left;
+                    float ly = y - top;
+                    return rect.left <= lx && lx < rect.right && rect.top <= ly && ly < rect.bottom;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (parent != null) {
+                parent.getLocationOnScreen(SCAN_LOC);
+                float lx = x - SCAN_LOC[0];
+                float ly = y - SCAN_LOC[1];
+                float cl = getFloat(parent, "coverLeft");
+                float ct = getFloat(parent, "coverTop");
+                float size = getFloat(parent, "coverSize");
+                if (size > 0f) {
+                    return cl <= lx && lx < cl + size && ct <= ly && ly < ct + size;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static Bitmap getCoverBitmap(Object cover) throws Exception {
+        Object ir = callObj(cover, "getImageReceiver");
+        return ir instanceof ImageReceiver ? ((ImageReceiver) ir).getBitmap() : null;
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    private static Field field(Object owner, String name) throws NoSuchFieldException {
+        String key = owner.getClass().getName() + "#" + name;
+        Field found = FIELDS.get(key);
+        if (found == null) {
+            for (Class<?> c = owner.getClass(); c != null && found == null; c = c.getSuperclass()) {
+                try {
+                    found = c.getDeclaredField(name);
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            if (found == null) {
+                throw new NoSuchFieldException(name);
+            }
+            found.setAccessible(true);
+            FIELDS.put(key, found);
+        }
+        return found;
+    }
+
+    private static Method method(Object owner, String name, Class<?>... params) throws NoSuchMethodException {
+        String key = owner.getClass().getName() + "#" + name + "#" + params.length;
+        Method found = METHODS.get(key);
+        if (found == null) {
+            for (Class<?> c = owner.getClass(); c != null && found == null; c = c.getSuperclass()) {
+                try {
+                    found = c.getDeclaredMethod(name, params);
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            if (found == null) {
+                throw new NoSuchMethodException(name);
+            }
+            found.setAccessible(true);
+            METHODS.put(key, found);
+        }
+        return found;
+    }
+
+    private static float getFloat(Object owner, String name) throws Exception {
+        return field(owner, name).getFloat(owner);
+    }
+
+    private static int getInt(Object owner, String name) throws Exception {
+        return field(owner, name).getInt(owner);
+    }
+
+    private static boolean getBool(Object owner, String name) throws Exception {
+        return field(owner, name).getBoolean(owner);
+    }
+
+    private static Object getObj(Object owner, String name) throws Exception {
+        return field(owner, name).get(owner);
+    }
+
+    private static float callFloat(Object owner, String name) throws Exception {
+        return ((Number) method(owner, name).invoke(owner)).floatValue();
+    }
+
+    private static Object callObj(Object owner, String name) throws Exception {
+        return method(owner, name).invoke(owner);
+    }
+
     public static void release() {
         heavy = null;
         heavyOf = null;
         liquid = null;
+        liquidBitmap = null;
+        liquidShader = null;
+        plateBitmap = null;
+        plateShader = null;
+        colorOsFilter = null;
         rim = null;
         deepShader = null;
         lastBackdrop = null;
+        lastSourceRef = null;
+        lastSourceGen = 0;
+        currentBackdrop = null;
+        lastMadeKind = -1;
+        lastMadeStrength = -1f;
+        lastPainted = false;
+        hasBaseColor = false;
+        hasDarkVal = false;
+        lastShadowScale = 1f;
+        shadeRadialPaint = null;
+        shadeLinearPaint = null;
+        shadeW = 0;
+        shadeH = 0;
+        lastSpeedBg = null;
+        lastSpeedDot = 0;
+        lastPeekTitle = null;
+        lastPeekRoom = -1;
+        lastPeekShown = "";
+        buttonRectsField = null;
+        buttonRectsBroken = false;
+        LAST_MODE_TINT.clear();
+        FIELDS.clear();
+        METHODS.clear();
     }
 }

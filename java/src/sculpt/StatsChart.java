@@ -432,6 +432,13 @@ public class StatsChart extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        stopMoving();
+        main.removeCallbacksAndMessages(null);
+    }
+
+    @Override
     public void computeScroll() {
         if (scroller.isFinished()) {
             return;

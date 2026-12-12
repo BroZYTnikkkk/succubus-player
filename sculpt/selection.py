@@ -581,6 +581,9 @@ class Panel:
             except Exception:
                 pass
         self.root = None
+        self.runs = []
+        self.pills = []
+        self.listed = []
 
 
 class Options:

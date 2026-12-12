@@ -326,6 +326,11 @@ class ModuleHost:
     def unload_all(self):
         for module_id in list(self.loaded):
             self.unload(module_id)
+        try:
+            from . import compat
+            compat._shims.pop(id(self), None)
+        except Exception:
+            pass
 
     def get(self, name):
         """Something a loaded module provides under that name, or None."""

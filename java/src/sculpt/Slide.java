@@ -92,6 +92,11 @@ public final class Slide implements Choreographer.FrameCallback {
         }
     }
 
+    /** Stops any active slide and drops the static view reference on dispose or plugin unload. */
+    public static void release() {
+        cancel(null);
+    }
+
     @Override
     public void doFrame(long frameTimeNanos) {
         if (cancelled || active != this) {

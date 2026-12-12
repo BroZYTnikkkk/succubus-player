@@ -43,6 +43,29 @@ _icon_sizes = {}  # resource id -> (drawn width, drawn height) in px of the intr
 CURRENT_SONG = object()  # add_playlist_item: not a song from a list, but the one that plays
 MENU_SWAP_MS = 180  # one menu closes before the other opens
 
+_player_refs = {}
+
+
+def _src_in():
+    mode = _player_refs.get("src_in")
+    if mode is None:
+        mode = _player_refs["src_in"] = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+    return mode
+
+
+def _color_utils():
+    cu = _player_refs.get("cu")
+    if cu is None:
+        cu = _player_refs["cu"] = jclass("androidx.core.graphics.ColorUtils")
+    return cu
+
+
+def _media_inst():
+    inst = _player_refs.get("media")
+    if inst is None:
+        inst = _player_refs["media"] = jclass(MEDIA_CONTROLLER).getInstance()
+    return inst
+
 
 class Player:
     """One open MusicPlayerSheet: its views and the ones this plugin adds to it."""
@@ -60,6 +83,7 @@ class Player:
         self.client_views = {self.layout.getChildAt(i).hashCode() for i in range(self.layout.getChildCount())}
         for name in self.NAMES:
             setattr(self, name, plugin.sheet_fields.get(sheet, name))
+        self.cover_id = self.coverView.hashCode() if self.coverView is not None else 0
         self.album = None
         self.volume = None
         self.equalizer = None
@@ -81,6 +105,16 @@ class Player:
         self._no_animator = False  # a client without the sheet's colorAnimator: every step is taken for the last
         self._canvas_swipe = None  # CanvasFx.swipe, found when first needed
         self._canvas_grain = None  # CanvasFx.grain, False when missing or broken
+        self._canvas_draw_frame = None
+        self._canvas_sq_moved = None
+        self._canvas_dock = None
+        self._f0 = JFloat(0.0)
+        self._f1 = JFloat(1.0)
+        self._fneg1 = JFloat(-1.0)
+        self._jints = tuple(JInteger(i) for i in range(32))
+        self._lyrics_at_zero = False
+        self._album_alpha = None
+        self._like_alpha = None
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
@@ -103,6 +137,23 @@ class Player:
         self.notice_listener = None
         self.badge_listener = None
         self.panel_hidden = False
+        self._tints = {}
+        self._tab_label_colors = {}
+        self._tab_bg_owner = None
+        self._tab_pill_pair = None
+        self._tab_pill_color = None
+        self._floor_attached = False
+        self._floor_style = None
+        self._pill_size = None
+        self._search_accent = None
+        self._divider_colors = None
+        self._album_color = None
+        self._add_ring_color = None
+        self._halo_last = None
+        self._halo_attach = None
+        self._play_beat_cached = None
+        self._like_res = None
+        self._like_fav = None
         self.context = None
         self.active_tab = PANEL_ACTIVE
         self.bind_dirty = False
@@ -909,9 +960,57 @@ class Player:
         except Exception as e:
             self.plugin.report("blur_canvas_in_cover", e)
 
+    def draw_canvas_fx(self, canvas):
+        """Cover alpha + Canvas grain/blur/panel-shade/cover-blur in one Java call."""
+        method = self._canvas_draw_frame
+        if method is None:
+            method = self._canvas_draw_frame = sculpt_method("sculpt.CanvasFx", "drawFrame") or False
+        if method:
+            try:
+                p = self.plugin
+                bd = self.backdrop
+                want_shade = bd is not None and not self.panel_hidden and not (bd.glass and bd.plate_shown())
+                flags = ((1 if p.video_cut() else 0)
+                         | (2 if p.canvas_in_cover else 0)
+                         | (4 if p.canvas_grain else 0)
+                         | (8 if p.power.cut_blur else 0)
+                         | (16 if want_shade else 0))
+                shift_j = self._f0 if not self.player_shift else JFloat(float(self.player_shift))
+                if self.canvas_swipe is None:
+                    shown_j, focus_j = self._fneg1, self._f1
+                else:
+                    shown_j = JFloat(float(self.canvas_swipe[0]))
+                    focus_j = JFloat(float(self.canvas_swipe[1]))
+                if method.invoke(None, canvas, self.sheet, self.layout, self.coverView,
+                                 shift_j, shown_j, focus_j, self._jints[flags]):
+                    return
+            except Exception as e:
+                self._canvas_draw_frame = False
+                self.plugin.report("draw_canvas_fx", e)
+        self.apply_cover_alpha()
+        if self.plugin.canvas_in_cover and not self.plugin.video_cut() and self.canvas_amount() > 0.01:
+            self.coverView.invalidate()
+        blur = 1.0 if getattr(self.plugin, "canvas_blur_mode", 0) == 2 else self.tab_amount()
+        video = not self.plugin.video_cut() and self.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
+        if video and blur < 1.0 and self.plugin.canvas_grain:
+            self.grain_canvas(canvas, self.canvas_amount() * self.canvas_focus())
+        if not self.plugin.power.cut_blur:
+            if blur > 0.0 and video:
+                if self.canvas_swipe is None:
+                    self.blur_canvas(canvas, blur)
+                if self.backdrop is not None:
+                    self.backdrop.shade_panel(canvas, blur * self.canvas_amount())
+            if getattr(self.plugin, "canvas_blur_mode", 0) == 1 and video and blur < 1.0:
+                self.blur_canvas_in_cover(canvas)
+
     def cover_square_moved(self):
         """The cover is drawing itself: True when its square is no longer where the player last drew the blur."""
         try:
+            method = self._canvas_sq_moved
+            if method is None:
+                method = self._canvas_sq_moved = sculpt_method("sculpt.CanvasFx", "coverSquareMoved") or False
+            if method:
+                return bool(method.invoke(None, self.coverView))
             return self.cover_square() != getattr(self, "_cover_square", None)
         except Exception:
             return False
@@ -928,11 +1027,12 @@ class Player:
         except Exception:
             return 0.0
 
-    def apply_cover_alpha(self):
+    def apply_cover_alpha(self, mode=None):
         """Over a Canvas video the big cover is see-through at the chosen alpha; toward the lyrics CoverRectHook
         dissolves it on its own."""
         try:
-            mode = self.plugin.sheet_fields.float(self.sheet, "modeProgress")
+            if mode is None:
+                mode = self.plugin.sheet_fields.float(self.sheet, "modeProgress")
             if mode > 0.0:
                 return
             if self.plugin.canvas_in_cover:
@@ -1002,22 +1102,43 @@ class Player:
             except Exception as e:
                 self.plugin.report("lyrics closed", e)
 
+    def _tint(self, key, view, color):
+        c = int(color)
+        if self._tints.get(key) != c:
+            self._tints[key] = c
+            view.setColorFilter(jint(c), _src_in())
+
     def tab_pill(self, color):
-        """The M3 navigation bar's active indicator: a pill behind the icon."""
-        Drawable = jclass("android.graphics.drawable.Drawable")
-        shape = jclass("android.graphics.drawable.GradientDrawable")()
-        shape.setCornerRadius(float(_dp(16)))
-        shape.setColor(color)
-        pill = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([shape]))
-        pill.setLayerSize(0, _dp(56), _dp(32))
-        pill.setLayerGravity(0, 17)
-        return pill
+        """The M3 navigation bar's active indicator: a pill behind the icon (reused across color steps)."""
+        c = int(color)
+        if self._tab_pill_pair is None:
+            Drawable = jclass("android.graphics.drawable.Drawable")
+            shape = jclass("android.graphics.drawable.GradientDrawable")()
+            shape.setCornerRadius(float(_dp(16)))
+            shape.setColor(c)
+            pill = jclass("android.graphics.drawable.LayerDrawable")(jarray(Drawable)([shape]))
+            pill.setLayerSize(0, _dp(56), _dp(32))
+            pill.setLayerGravity(0, 17)
+            self._tab_pill_pair = (shape, pill)
+            self._tab_pill_color = c
+        elif self._tab_pill_color != c:
+            self._tab_pill_pair[0].setColor(c)
+            self._tab_pill_color = c
+        return self._tab_pill_pair[1]
 
     def paint_tabs(self, colors, moving=False):
-        PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
-        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         marker = self.style.tab_marker
         floor = marker == "floor"
+        pill_mode = marker == "pill"
+        old_bg = self._tab_bg_owner
+        if old_bg is not None and (not pill_mode or old_bg != self.active_tab):
+            if 0 <= old_bg < len(self.tabs):
+                self.tabs[old_bg].setBackground(None)
+            self._tab_bg_owner = None
+        if not moving:
+            overshoot = _player_refs.get("overshoot")
+            if overshoot is None:
+                overshoot = _player_refs["overshoot"] = jclass("android.view.animation.OvershootInterpolator")(1.6)
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
             main = index == self.main_tab
@@ -1034,50 +1155,69 @@ class Player:
                 rise = rise if self.dock_side == "bottom" else 0.0
                 if view is not None and (view.getTranslationY() != rise or view.getTranslationX() != across
                                          or (view is tab and tab.getScaleX() != grow)):
-                    motion = view.animate().translationY(rise).translationX(across).setDuration(240).setInterpolator(
-                        jclass("android.view.animation.OvershootInterpolator")(1.6))
+                    motion = view.animate().translationY(rise).translationX(across).setDuration(240).setInterpolator(overshoot)
                     if view is tab:
                         motion.scaleX(grow).scaleY(grow)
                     motion.start()
             if index < len(self.labels):
-                self.labels[index].setTextColor(colors.accent if active and marker == "line" else
-                                                colors.text if active else colors.textSecondary)
-            if index == self.main_tab:
+                lcolor = int(colors.accent if active and marker == "line" else
+                             colors.text if active else colors.textSecondary)
+                if self._tab_label_colors.get(index) != lcolor:
+                    self._tab_label_colors[index] = lcolor
+                    self.labels[index].setTextColor(lcolor)
+            if main:
                 continue
-            if marker == "pill":
+            if pill_mode:
                 color = colors.onTonal if active else colors.icon
             elif marker in ("none", "floor"):
                 color = colors.text if active else colors.textSecondary  # the open tab is just the brighter one
             else:
                 color = colors.accent if active else colors.icon
-            tab.setColorFilter(PorterDuffColorFilter(color, mode))
-            tab.setBackground(self.tab_pill(colors.tonal) if marker == "pill" and active else None)
+            self._tint(("tab", index), tab, color)
+            if pill_mode and active:
+                bg = self.tab_pill(colors.tonal)
+                if self._tab_bg_owner != index:
+                    self._tab_bg_owner = index
+                    tab.setBackground(bg)
         if self.indicator is not None and not moving:
-            self.indicator.setVisibility(0 if marker == "line" else 4)
+            vis = 0 if marker == "line" else 4
+            if self.indicator.getVisibility() != vis:
+                self.indicator.setVisibility(vis)
         holder = getattr(self, "light_holder", None)
         if holder is not None and moving:
             if floor:
                 self.light_color = int(colors.accent)
-                self.floor_light("style", JInteger(self.light_color), JFloat(float(getattr(self, "light_slot", None) or self.slot_size())))
+                slot = float(getattr(self, "light_slot", None) or self.slot_size())
+                if self._floor_style != (self.light_color, slot):
+                    self._floor_style = (self.light_color, slot)
+                    self.floor_light("style", JInteger(self.light_color), JFloat(slot))
         elif holder is not None:
-            holder.setVisibility(0 if floor else 8)
+            want_vis = 0 if floor else 8
+            if holder.getVisibility() != want_vis:
+                holder.setVisibility(want_vis)
             if floor:
-                self.floor_light("attach", holder)
-                slot = self.slot_size()
+                if not self._floor_attached:
+                    self._floor_attached = True
+                    self.floor_light("attach", holder)
+                slot = float(self.slot_size())
                 self.light_color = int(colors.accent)
                 self.light_slot = slot
-                self.floor_light("style", JInteger(self.light_color), JFloat(float(slot)))
+                if self._floor_style != (self.light_color, slot):
+                    self._floor_style = (self.light_color, slot)
+                    self.floor_light("style", JInteger(self.light_color), JFloat(slot))
                 self.floor_light("shown", JBoolean(True))  # around the main tab too: it shows it is open
         pill = getattr(self, "search_pill", None)
-        if pill is not None and not moving:  # under the floor light the main tab is a size larger
+        if pill is not None and not moving and self._pill_size != floor:  # under the floor light the main tab is a size larger
+            self._pill_size = floor
             pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
             self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
         if self.search_shape is not None:
-            ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-            accent = colors.accent
-            self.search_shape.setColor(accent)
-            on_accent = -16777216 if ColorUtils.calculateLuminance(accent) > 0.5 else -1  # black or white
-            self.tabs[self.main_tab].setColorFilter(PorterDuffColorFilter(on_accent, mode))
+            accent = int(colors.accent)
+            if self._search_accent != accent:
+                self._search_accent = accent
+                self.search_shape.setColor(accent)
+                on_accent = -16777216 if _color_utils().calculateLuminance(accent) > 0.5 else -1  # black or white
+                self._tint(("tab", self.main_tab), self.tabs[self.main_tab], on_accent)
 
     def place_indicator(self):
         slot = self.slot_size()
@@ -1135,7 +1275,7 @@ class Player:
         self.indicator.layout(left, self.panel_top, left + self.indicator.getMeasuredWidth(), self.panel_top + self.indicator.getMeasuredHeight())
 
     def playing(self):
-        return jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        return _media_inst().getPlayingMessageObject()
 
     def like_pressed(self):
         path = local_path(self.playing())
@@ -1151,12 +1291,17 @@ class Player:
     def update_like(self):
         if self.like is None:
             return
-        res = self.context.getResources()
-        package = self.context.getPackageName()
+        if self._like_res is None:
+            res = self.context.getResources()
+            package = self.context.getPackageName()
+            self._like_res = (res.getIdentifier("media_like_active", "drawable", package),
+                              res.getIdentifier("media_like", "drawable", package))
         path = local_path(self.playing())
         favorite = path is not None and self.plugin.music.is_favorite(path)
-        self.like.setImageResource(res.getIdentifier("media_like_active" if favorite else "media_like", "drawable", package))
-        self.like.setContentDescription(tr("Убрать из любимых") if favorite else tr("В любимые"))
+        if self._like_fav != favorite:
+            self._like_fav = favorite
+            self.like.setImageResource(self._like_res[0] if favorite else self._like_res[1])
+            self.like.setContentDescription(tr("Убрать из любимых") if favorite else tr("В любимые"))
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None:
             self.tint_like(colors, path, favorite)
@@ -1165,8 +1310,8 @@ class Player:
         # A song from a chat cannot be marked: the heart stays visible, dimmed, and says why when pressed.
         color = colors.accent if favorite else colors.icon
         if path is None:
-            color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.icon, 90)
-        self.like.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(color, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
+            color = _color_utils().setAlphaComponent(colors.icon, 90)
+        self._tint("like", self.like, color)
 
     def add_pressed(self):
         message = self.playing()
@@ -1232,7 +1377,7 @@ class Player:
 
     def dispose(self):
         from . import words
-        words.finish()
+        words.release()
         self.lyrics_closed()
         self.unwatch_downloads()
         self.badge_listener = None
@@ -1255,6 +1400,8 @@ class Player:
             except Exception:
                 pass
         self.listeners = []
+        self.repeat_listener = None
+        self.time_listener = None
         if self.speed_long_listener is not None:
             self.speed_long_listener.action = None
             try:
@@ -1271,6 +1418,8 @@ class Player:
             if stack is not None:
                 stack.dispose()
                 setattr(self, name, None)
+        if self.visualizer is not None:
+            self.visualizer.reset()
         self.visualizer = None
         if self.peeks is not None:
             self.peeks.dispose()
@@ -1302,6 +1451,24 @@ class Player:
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.dispose()
             self.backdrop = None
+        swipe = getattr(self.plugin, "swipe_hook", None)
+        if swipe is not None and swipe.waiting is not None and swipe.waiting[1] is self:
+            swipe.waiting = None
+        self.landing = 0
+        from .hooks import clear_full_cover
+        clear_full_cover()
+        for cls_name, method_name in (
+            ("sculpt.CanvasFx", "release"),
+            ("sculpt.Behind", "release"),
+            ("sculpt.TabLight", "release"),
+            ("sculpt.Bars", "reset"),
+        ):
+            method = sculpt_method(cls_name, method_name)
+            if method is not None:
+                try:
+                    method.invoke(None)
+                except Exception:
+                    pass
 
     def run_later(self, action):
         run = Run(lambda: self.guarded_menu(action))
@@ -1373,6 +1540,9 @@ class Player:
         if hidden == self.panel_hidden or self.divider is None:
             return
         self.panel_hidden = hidden
+        self._lyrics_at_zero = False
+        if self.backdrop is not None:
+            self.backdrop.invalidate_box()
         extra = [self.mini.root] if self.mini is not None and self.mini.root is not None else []
         if self.selection.root() is not None:
             extra.append(self.selection.root())
@@ -1428,6 +1598,7 @@ class Player:
 
             self.repeat_listener = OnClickListener(pressed)
             self.repeatButton.setOnClickListener(self.repeat_listener)
+            self.listeners.append(self.repeatButton)
             try:
                 self.sheet.updateOrderButtons(False)
             except Exception as e:
@@ -1473,6 +1644,7 @@ class Player:
             return
         self.time_listener = OnClickListener(lambda view: self.toggle_time_left())
         self.durationView.setOnClickListener(self.time_listener)
+        self.listeners.append(self.durationView)
         self.apply_time_left()
 
     def toggle_time_left(self):
@@ -1665,32 +1837,47 @@ class Player:
             return  # the big player is under a tab: its views get the final colors when the fade ends
         if getattr(self, "quality", None) is not None:
             self.quality.colors(colors)
-        self.album.setTextColor(colors.textSecondary)
-        PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
-        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        self.volume.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
-        self.equalizer.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
+        sec = int(colors.textSecondary)
+        if self._album_color != sec:
+            self._album_color = sec
+            self.album.setTextColor(sec)
+        icon_c = int(colors.icon)
+        if not self.style.containers:
+            self._tint("volume", self.volume, icon_c)
+            self._tint("equalizer", self.equalizer, icon_c)
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
-            self.remote_button.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
+            self._tint("remote", self.remote_button, icon_c)
         if self.like is not None:
             path = local_path(self.playing())
             self.tint_like(colors, path, path is not None and self.plugin.music.is_favorite(path))
-            self.add.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
-            self.add_ring.setStroke(_dp(1.5), colors.icon)
+            if not self.style.containers:
+                self._tint("add", self.add, icon_c)
+            if self._add_ring_color != icon_c:
+                self._add_ring_color = icon_c
+                self.add_ring.setStroke(_dp(1.5), icon_c)
         if self.divider is not None and not moving:
-            ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-            self.divider.setBackgroundColor(ColorUtils.setAlphaComponent(colors.text, 30))
-            self.indicator.setBackgroundColor(colors.accent)
+            div_key = (int(colors.text), int(colors.accent))
+            if self._divider_colors != div_key:
+                self._divider_colors = div_key
+                self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))
+                self.indicator.setBackgroundColor(div_key[1])
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
         self.style.decorate(colors)
-        halo = sculpt_method("sculpt.PlayHalo", "attach")
+        if self._halo_attach is None:
+            self._halo_attach = sculpt_method("sculpt.PlayHalo", "attach")
+        halo = self._halo_attach
         if halo is not None:
             try:
                 power = self.plugin.power
                 halo_color = 0 if power.cut_glow else int(self.style.halo_color(colors))
-                halo_beat = bool(self.plugin.get_setting("play_beat", True)) and not power.cut_vis and not power.cut_glow
-                halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
+                if not moving or self._play_beat_cached is None:
+                    self._play_beat_cached = bool(self.plugin.get_setting("play_beat", True))
+                halo_beat = self._play_beat_cached and not power.cut_vis and not power.cut_glow
+                halo_state = (halo_color, halo_beat)
+                if self._halo_last != halo_state:
+                    self._halo_last = halo_state
+                    halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
             except Exception as e:
                 self.plugin.report("play halo", e)
         try:
@@ -1730,7 +1917,9 @@ class Player:
                     self.album.setText(text)
             else:
                 self.album.setText(text)
-        self.recenter()
+            self.recenter()
+        elif not animate:
+            self.recenter()
 
     def set_style(self):
         """The design picked in "Вид плеера": made when the player is built, and again when the choice changes."""
@@ -1738,8 +1927,25 @@ class Player:
         words.finish()
         from .styles import make_style
         from .library_ui import set_shape
+        self.plugin.invalidate_visual_cache()
+        self._tints.clear()
+        self._tab_label_colors.clear()
+        if self._tab_bg_owner is not None and 0 <= self._tab_bg_owner < len(self.tabs):
+            self.tabs[self._tab_bg_owner].setBackground(None)
+        self._tab_bg_owner = None
+        self._floor_attached = False
+        self._floor_style = None
+        self._pill_size = None
+        self._search_accent = None
+        self._add_ring_color = None
+        self._halo_last = None
+        self._play_beat_cached = None
         self.style = make_style(self)
         self.style.apply()
+        self.plugin.sync_canvas_fx()
+        self._lyrics_at_zero = False
+        self._album_alpha = None
+        self._like_alpha = None
         set_shape(self.style.shape_scale, self.style.look)
         try:
             self.refresh_icons()
@@ -1757,17 +1963,23 @@ class Player:
     def more_spot(self):
         return self.style.more_spot()
 
-    def recenter(self):
-        self.style.recenter()
+    def recenter(self, progress=None):
+        self.style.recenter(progress)
 
     def on_orientation_changed(self):
         """Called once when PlayerLayout flips between portrait and landscape."""
         from . import words
         words.finish()
         self.light_slot = None
+        self.plugin.invalidate_visual_cache()
+        self.plugin.sync_canvas_fx()
+        self._lyrics_at_zero = False
+        self._album_alpha = None
+        self._like_alpha = None
         if getattr(self, "visualizer", None) is not None:
             self.visualizer.built_key = None
         if self.backdrop is not None:
+            self.backdrop.invalidate_box()
             self.backdrop.refresh_glass()
         # Reset portrait-only lyrics transition offsets/visibility so controls settle cleanly in the new orientation.
         for view in (self.titleView, self.artistView, self.album, self.moreButton, self.seekBar, self.timeView,
@@ -1818,6 +2030,8 @@ class Player:
             self.panel_h = _dp(PANEL_H)
             self.panel_top = height - self.panel_h
             self.style.geometry(height)
+        if getattr(self, "visualizer", None) is not None:
+            self.visualizer.set_layout(self.landscape, self.panel_top, self.land)
         if changed:
             self.on_orientation_changed()
         elif turned:  # the phone turned over to its other side, or the setting did
@@ -2035,6 +2249,16 @@ class Player:
         slot = self.slot_size()
         side = self.dock_side != "bottom"
         bar = self.dock_box()
+        dock_fn = self._canvas_dock
+        if dock_fn is None:
+            dock_fn = self._canvas_dock = sculpt_method("sculpt.CanvasFx", "setDockBox") or False
+        if dock_fn:
+            dock_fn.invoke(None, JInteger(int(bar[0])), JInteger(int(bar[1])), JInteger(int(bar[2])), JInteger(int(bar[3])))
+        self._lyrics_at_zero = False
+        self._album_alpha = None
+        self._like_alpha = None
+        if self.backdrop is not None:
+            self.backdrop.invalidate_box()
         strip_left, strip_width = self.strip()
         holder = getattr(self, "light_holder", None)
         if side:

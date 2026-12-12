@@ -32,6 +32,14 @@ def vivid_parts(found):
     Everything comes from the pixels of the cover. A cover with a single color gets a darker shade of that color
     for the back layer, and a cover with no color stays gray in three tones.
     """
+    method = sculpt_method("sculpt.Bars", "vividParts")
+    if method is not None:
+        try:
+            arr = method.invoke(None, jarray(jint)([int(c) for c in found]))
+            if arr is not None:
+                return [int(c) for c in arr]
+        except Exception:
+            pass
     colors = [_hls(c) for c in found]
     lively = [c for c in colors if _chroma(c[1], c[2]) >= VIS_MIN_CHROMA]
     if not lively:
@@ -95,6 +103,14 @@ def palette_from_pixels(pixels):
 
 
 def cover_palette(bitmap):
+    method = sculpt_method("sculpt.Bars", "coverPalette")
+    if method is not None:
+        try:
+            arr = method.invoke(None, bitmap)
+            if arr is not None:
+                return [int(c) for c in arr]
+        except Exception:
+            pass
     small = jclass("android.graphics.Bitmap").createScaledBitmap(bitmap, VIS_SAMPLE, VIS_SAMPLE, True)
     pixels = jarray(jint)(VIS_SAMPLE * VIS_SAMPLE)
     small.getPixels(pixels, 0, VIS_SAMPLE, 0, 0, VIS_SAMPLE, VIS_SAMPLE)
@@ -209,12 +225,78 @@ class Visualizer:
         # the bars' heights, layout and paint in this plugin's Java code; None: the Python way below
         methods = [sculpt_method("sculpt.Bars", name) for name in ("advance", "build", "paint", "frame", "clear", "mode")]
         self.bars = methods if all(m is not None for m in methods) else None
+        self._cfg_m = sculpt_method("sculpt.Bars", "configure")
+        self._lay_m = sculpt_method("sculpt.Bars", "setLayout")
+        self._col_m = sculpt_method("sculpt.Bars", "setColors")
+        self._parts_m = sculpt_method("sculpt.Bars", "parts")
+        self._inv_m = sculpt_method("sculpt.Bars", "invalidate")
+        self._reset_m = sculpt_method("sculpt.Bars", "reset")
+        self._java_full = self.bars is not None and all(m is not None for m in (self._cfg_m, self._lay_m, self._col_m, self._parts_m))
+        self._sent_colors = None
+        self._sent_layout = None
+        self._config_dirty = True
         self.flags = 0  # what the last frame said (Bars.LYRICS, VIDEO, BUILD)
         self.layer_params = jarray(jfloat)([float(v) for layer in VIS_LAYERS for v in layer])
+        if self._java_full:
+            self._sync_config()
 
     def set_colors(self, colors):
         self.colors = colors
         self.shader_key = None
+        if self._java_full and colors is not None:
+            self._sync_colors()
+
+    def _sync_colors(self, force=False):
+        if not self._java_full or self.colors is None:
+            return
+        glow = self.colors.glow
+        glow0 = int(glow[0]) if glow is not None and len(glow) else int(self.colors.accent)
+        pair = (int(self.colors.accent), glow0)
+        if force or pair != self._sent_colors:
+            self._sent_colors = pair
+            self._col_m.invoke(None, JInteger(pair[0]), JInteger(pair[1]))
+
+    def _sync_config(self):
+        show_top, show_bottom, count, color_mode, height_dp, style, cover_radius = self._config(time.monotonic())
+        self._config_dirty = False
+        if not self._java_full:
+            return
+        over = self.over_video(refresh=True)
+        density = float(_dp(100)) / 100.0
+        self._cfg_m.invoke(
+            None,
+            JBoolean(bool(show_top)), JBoolean(bool(show_bottom)),
+            JInteger(int(count)), JInteger(int(color_mode)), JFloat(float(height_dp)),
+            JInteger(int(style)), JFloat(float(cover_radius)),
+            JBoolean(bool(getattr(self, "strip_on_top", False))),
+            JBoolean(bool(over)), JFloat(density), JFloat(float(_dp(BAR_RADIUS))),
+            self.layer_params,
+        )
+
+    def set_layout(self, landscape, panel_top, land):
+        """Pushes strip/landscape bounds to Bars only when Player.geometry changes."""
+        if not self._java_full:
+            return
+        strip_h = float(land["strip_h"]) if landscape and land is not None else 0.0
+        bars_top = float(land["bars_top"]) if landscape and land is not None else -1.0
+        bars_bottom = float(land["bars_bottom"]) if landscape and land is not None else -1.0
+        state = (bool(landscape), float(panel_top), strip_h, bars_top, bars_bottom)
+        if state == self._sent_layout:
+            return
+        self._sent_layout = state
+        self._lay_m.invoke(None, JBoolean(state[0]), JFloat(state[1]), JFloat(state[2]),
+                           JFloat(state[3]), JFloat(state[4]))
+
+    def reset(self):
+        """Resets Java state when the player sheet is dismissed."""
+        self.clear()
+        self._sent_colors = None
+        self._sent_layout = None
+        if self._reset_m is not None:
+            try:
+                self._reset_m.invoke(None)
+            except Exception:
+                pass
 
     def clear(self):
         """Clears any bars already laid out (used when power saving cuts the visualizer)."""
@@ -228,8 +310,8 @@ class Visualizer:
                 pass
 
     def _config(self, now):
-        """Reading settings goes through Java: once per second is enough, a change in the sheet resets it."""
-        if self.settings is None or now - self.settings_at > 1.0:
+        """Cached settings; invalidated by settings_changed() / power_changed() setting self.settings = None."""
+        if self.settings is None:
             get = self.plugin.get_setting
             density, height = get("vis_density", 1), get("vis_height", 1)
             # the sliders' values; before them, a choice of three
@@ -241,6 +323,7 @@ class Visualizer:
                              self.plugin.cover_radius())
             self.strip_on_top = int(get("lyrics_vis", 0)) == 1
             self.settings_at = now
+            self._config_dirty = True
         return self.settings
 
     def wanted_rows(self):
@@ -345,8 +428,39 @@ class Visualizer:
                 self._build = profiler.timed("vis.build", self._build)
                 self._config = profiler.timed("vis.config", self._config)
                 self.paint_batches = profiler.timed("vis.paint", self.paint_batches)
+        self.raw_flags = 0
         if self.player.library_visible() or self.player.queue_visible() or self.plugin.power.cut_vis:
             return  # hidden under the media library or the queue, or cut by power saving: nothing to draw
+        if self._java_full and self.bars is not None:
+            player = self.player
+            if self.settings is None or self._config_dirty:
+                self._sync_config()
+            if self.built_key is None:
+                self.built_key = True
+                self.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+                if self._inv_m is not None:
+                    self._inv_m.invoke(None)
+            flags = int(self.bars[3].invoke(None, canvas, self.paint, player.sheet, player.layout, player.coverView))
+            self.flags = flags & 7
+            if flags & 8:
+                _log("visualizer: the Java frame failed, Python draws")
+                self.bars = None
+                self._java_full = False
+            else:
+                if flags & 4:
+                    # Bars lost static state (e.g. cold start / hot reload): push config, layout, colors once
+                    self._sync_config()
+                    self._sent_layout = None
+                    self.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+                    self._sync_colors(force=True)
+                    flags = int(self.bars[3].invoke(None, canvas, self.paint, player.sheet, player.layout, player.coverView))
+                    self.flags = flags & 7
+                self.raw_flags = flags
+                if flags & 16:
+                    arr = self._parts_m.invoke(None)
+                    if arr is not None:
+                        self.parts = tuple(int(c) for c in arr)
+                return
         over = self.over_video()
         if self.bars is not None:
             # one call a frame: Java reads the player's state, paints the bars and says when to lay them out again
@@ -483,14 +597,12 @@ class Visualizer:
             return float(self.bars[5].invoke(None)) if self.flags & 1 else 0.0
         return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.player.sheet, "modeProgress")))
 
-    def over_video(self):
-        """Whether the bars stay over a Spotify Canvas video (setting vis_over_canvas, on by default); read once a
-        second, it goes through Java."""
-        now = time.monotonic()
-        if now - getattr(self, "over_at", 0.0) > 1.0:
-            self.over_at = now
+    def over_video(self, refresh=False):
+        """Whether the bars stay over a Spotify Canvas video (setting vis_over_canvas, on by default); cached until
+        settings_changed()."""
+        if refresh or not hasattr(self, "over"):
             self.over = bool(self.plugin.get_setting("vis_over_canvas", True))
-        return getattr(self, "over", True)
+        return self.over
 
     def video(self):
         """Whether a Spotify Canvas video stands where the cover was and keeps the bars away."""

@@ -8,8 +8,9 @@ The neighbor comes from the sheet's own getNeighborMessage, which NeighborHook t
 """
 
 from java import jclass
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
-from .common import _dp
+from .common import _dp, sculpt_method
 
 SIDE_SCALE = 0.86  # PlayerCoverView.drawSide
 TITLE_SP = 14.0
@@ -50,6 +51,10 @@ class Peeks:
         self.text = jclass("android.text.TextPaint")(1)  # ANTI_ALIAS_FLAG
         self.text.setTextSize(float(_dp(TITLE_SP)))
         self.text.setTextAlign(jclass("android.graphics.Paint$Align").CENTER)
+        self._draw_peek = None
+        self._margin_j = JFloat(float(_dp(16)))
+        self._gap_j = JFloat(float(_dp(10)))
+        self._pad_j = JFloat(float(_dp(8)))
 
     def dispose(self):
         self.title = ""
@@ -73,6 +78,21 @@ class Peeks:
         offset = float(cover.getPageOffset())
         if offset == 0.0 or colors is None:
             return
+        side = 1 if offset < 0.0 else -1  # dragging left brings the next song: PlayerCoverView.setDragOffset
+        title = self.neighbor_title(side)
+        if not title:
+            return
+        method = self._draw_peek
+        if method is None:
+            method = self._draw_peek = sculpt_method("sculpt.Backdrop", "drawPeek") or False
+        if method:
+            method.invoke(
+                None, canvas, self.player.sheet, self.player.layout, cover, self.text, title,
+                JInteger(int(colors.text)),
+                JBoolean.TRUE if getattr(self.player, "landscape", False) else JBoolean.FALSE,
+                JBoolean.TRUE if self.player.landing else JBoolean.FALSE,
+                self._margin_j, self._gap_j, self._pad_j)
+            return
         f = self.plugin.layout_fields
         lay = self.player.layout
         mode = max(0.0, min(1.0, self.plugin.sheet_fields.float(self.player.sheet, "modeProgress")))
@@ -81,10 +101,6 @@ class Peeks:
         size = f.float(lay, "coverSize")
         page = float(cover.getPageWidth())
         if size <= 0 or page <= 0:
-            return
-        side = 1 if offset < 0.0 else -1  # dragging left brings the next song: PlayerCoverView.setDragOffset
-        title = self.neighbor_title(side)
-        if not title:
             return
         # where the cover view draws that neighbor: a page away, moved by the finger, shrinking with the distance
         center = f.float(lay, "coverLeft") + size / 2.0 + side * page + offset

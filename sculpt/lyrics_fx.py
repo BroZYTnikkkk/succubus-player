@@ -123,6 +123,13 @@ class LyricsEffects:
         if self.save_button is not None:
             self.save_button.setOnClickListener(None)
             self.save_button = None
+        self.backdrop = None
+        release = sculpt_method("sculpt.LyricsFx", "release")
+        if release is not None:
+            try:
+                release.invoke(None)
+            except Exception:
+                pass
 
     # -- LyricFy's full-screen viewer
 

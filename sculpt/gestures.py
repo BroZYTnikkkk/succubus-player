@@ -10,8 +10,9 @@ import time
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
+from java.lang import Float as JFloat
 
-from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, fenced
+from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, fenced, sculpt_method
 from .i18n import tr
 
 TAP_MS = 350
@@ -77,43 +78,57 @@ class TabPager:
         self.speed = 0.0
         self.animator = None
         self.skip = None  # hashCode of a view the finger's lookup passes over: the tab bar's glass
+        self._hit_scan = None
+        self._handle_desc = tr("Перетащить")
+        self._dp16 = JFloat(float(_dp(16)))
+        self._dp24 = JFloat(float(_dp(24)))
+        self._dp4 = JFloat(float(_dp(4)))
+        self._view_cls = jclass("android.view.View")
+        self._group_cls = jclass("java.lang.Class").forName("android.view.ViewGroup")
 
     # -- touches
 
     def touch(self, event):
         """Every touch of the sheet before it is handed on. True: the drag took it, the views do not get it."""
         action = event.getActionMasked()
-        x, y, now = float(event.getRawX()), float(event.getRawY()), time.monotonic()
+        if action == 2:  # move
+            if self.start is None:
+                return False
+            if self.dragging:
+                x = float(event.getRawX())
+                now = time.monotonic()
+                self.follow(x - self.start[0], x, now)
+                return True
+            if not self.can_drag:
+                return False
+            x, y, now = float(event.getRawX()), float(event.getRawY()), time.monotonic()
+            x0, y0, _ = self.start
+            dx, dy = x - x0, y - y0
+            if abs(dy) > self.slop * 1.5 and abs(dy) >= abs(dx):
+                self.can_drag = False  # a scroll up or down: not a page any more
+                return False
+            if abs(dx) > self.slop * 1.5 and abs(dx) > 1.5 * abs(dy):
+                if self.under(x0, y0) == DRAG:
+                    self.can_drag = False  # it started on something dragged by itself: that one moves
+                    return False
+                self.begin(event, x)
+            return self.dragging
         if action == 0:  # down
             if self.animator is not None:
                 self.animator.end()  # a new touch while a tab settles: it lands at once
-            self.start = (x, y, now)
+            self.start = (float(event.getRawX()), float(event.getRawY()), time.monotonic())
             self.can_drag = True  # what is under the finger is looked up once a drag or a tap needs it
             self.dragging = False
             return False
         if self.start is None:
             return False
-        x0, y0, t0 = self.start
-        dx, dy = x - x0, y - y0
         if action == 5 or action == 3:  # a second finger, or taken over
             self.release(cancelled=True)
             return False
-        if action == 2:  # move
-            if not self.dragging:
-                if not self.can_drag:
-                    return False
-                if abs(dy) > self.slop * 1.5 and abs(dy) >= abs(dx):
-                    self.can_drag = False  # a scroll up or down: not a page any more
-                    return False
-                if abs(dx) > self.slop * 1.5 and abs(dx) > 1.5 * abs(dy):
-                    if self.under(x0, y0) == DRAG:
-                        self.can_drag = False  # it started on something dragged by itself: that one moves
-                        return False
-                    self.begin(event, x)
-                return self.dragging
-            self.follow(dx, x, now)
-            return True
         if action == 1:  # up
+            x, y, now = float(event.getRawX()), float(event.getRawY()), time.monotonic()
+            x0, y0, t0 = self.start
+            dx, dy = x - x0, y - y0
             if self.dragging:
                 self.follow_speed(x, now)
                 self.release()
@@ -245,19 +260,29 @@ class TabPager:
         layout = player.layout
         if layout is None or not self.shown(layout):
             return OWN
+        over_player = not (player.library_visible() or player.queue_visible())
+        cover = player.coverView if over_player and player.mode() != MODE_LYRICS else None
+        hit_scan = self._hit_scan
+        if hit_scan is None:
+            hit_scan = self._hit_scan = sculpt_method("sculpt.Backdrop", "hitScan") or False
+        if hit_scan:
+            roots = [screen.root for _, screen in player.stacks() if screen is not None]
+            if player.queue_screen is not None:
+                roots.append(player.queue_screen.root)
+            code = int(hit_scan.invoke(
+                None, layout, JFloat(float(x)), JFloat(float(y)),
+                jarray(self._view_cls)(roots), cover, self._handle_desc,
+                self._dp16, self._dp24, self._dp4))
+            return (None, OWN, STOP, DRAG)[code]
         catchers = {screen.root.hashCode() for _, screen in player.stacks() if screen is not None}
         if player.queue_screen is not None:
             catchers.add(player.queue_screen.root.hashCode())
-        over_player = not (player.library_visible() or player.queue_visible())
-        cover = player.coverView if over_player and player.mode() != MODE_LYRICS else None
         # the tab bar's live glass lies over the whole player and takes no touch; its view is of the plugin's own DEX,
         # which Python cannot hold: looked into, it read as "something unknown takes this", and a swipe on the cover or
         # the seek bar paged the tabs
         holder = getattr(getattr(player, "backdrop", None), "holder", None)
         self.skip = holder.hashCode() if holder is not None else None
-        # the java.lang.Class itself: the Python proxy of a class has no isInstance
-        group = jclass("java.lang.Class").forName("android.view.ViewGroup")
-        return self.scan(layout, x, y, group, catchers, cover, tr("Перетащить"))
+        return self.scan(layout, x, y, self._group_cls, catchers, cover, self._handle_desc)
 
     def on_cover(self, view, x, y):
         """Whether the finger is on the cover's picture itself: the cover view spans the bars around it too, but

@@ -64,7 +64,11 @@ public class QueueList extends RecyclerView {
             return value.getByteCount();
         }
     };
-    private static final ExecutorService DECODER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService DECODER = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "suc-queue-cover");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final Handler.Callback events;
     private final Handler main = new Handler(Looper.getMainLooper());

@@ -47,6 +47,18 @@ def finish():
         _log("words.finish: %s" % e)
 
 
+def release():
+    """Finish animations and release all static view references in Words."""
+    method = _method("release")
+    if method is None:
+        finish()
+        return
+    try:
+        method.invoke(None)
+    except Exception as e:
+        _log("words.release: %s" % e)
+
+
 def _blur_px(plugin):
     if getattr(getattr(plugin, "power", None), "cut_blur", False):
         return 0.0
@@ -117,7 +129,7 @@ def leave(plugin, player, direction, coming):
         method.invoke(None, view, JInteger(direction), shift, blur, JInteger(slot * LEAVE_STAGGER_MS))
 
 
-def before_bind(plugin, sheet, animated):
+def before_bind(plugin, sheet, animated, playing=None, last=None):
     """Snapshot old texts and direction before MusicPlayerSheet.bindMessage overwrites them."""
     plugin._words_pending = None
     plugin._suppress_switcher = False
@@ -129,8 +141,10 @@ def before_bind(plugin, sheet, animated):
     if _method("begin") is None or not animators_enabled():
         return
     try:
-        playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
-        last = plugin.sheet_fields.get(sheet, "lastMessageObject")
+        if playing is None:
+            playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        if last is None:
+            last = plugin.sheet_fields.get(sheet, "lastMessageObject")
     except Exception:
         return
     if playing is None or last is None or playing == last:

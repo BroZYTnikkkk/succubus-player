@@ -643,6 +643,13 @@ class CoverViewer:
         self.hider = None
         self.image = None
         self.dialog = None
+        self.bitmap = None
+        self.controls = []
+        self.pinch = None
+        self.pan = None
+        self.scaler = None
+        self.mover = None
+        self.taps = None
 
 
 def rounded(color, radius):

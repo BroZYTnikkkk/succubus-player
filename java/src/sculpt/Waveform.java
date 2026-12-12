@@ -97,6 +97,9 @@ public final class Waveform {
             if (wave != null) {
                 cache.put(path, wave);
             } else {
+                if (failed.size() >= 512) {
+                    failed.clear();
+                }
                 failed.add(path);
             }
             reading = null;

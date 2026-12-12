@@ -48,6 +48,20 @@ public final class LyricsFx {
     private LyricsFx() {
     }
 
+    /** Stops active lyric animators and drops retained line-view references. */
+    public static void release() {
+        if (animator != null) {
+            animator.cancel();
+            animator = null;
+        }
+        if (waveAnimator != null) {
+            waveAnimator.cancel();
+            waveAnimator = null;
+        }
+        waveLines = null;
+        waveCurrent = -1;
+    }
+
     public static void focus(List<? extends View> lines, int current, boolean blur, float density) {
         if (Build.VERSION.SDK_INT < 31 || lines == null) {
             return;
