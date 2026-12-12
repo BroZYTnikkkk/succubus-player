@@ -79,6 +79,7 @@ public class QueueList extends RecyclerView {
     private String[] covers = new String[0];
     private Object[] messages = new Object[0];  // a chat's song has no file to read a cover from: its message has it
     private int current = -1;
+    private boolean playsHere = true;  // false: another queue plays, the current row is only where this one was left
     private boolean[] chosen = new boolean[0];  // songs chosen together (the player's selection): a plate and a check
     private Drawable checkIcon;  // the check over a chosen song's cover, as the library draws it
     private int onAccentColor = 0xff000000;
@@ -148,6 +149,15 @@ public class QueueList extends RecyclerView {
         if (list != null && !java.util.Arrays.equals(list.chosen, marks)) {
             list.chosen = marks;
             list.adapter.notifyDataSetChanged();
+        }
+    }
+
+    /** Whether the queue shown is the one that plays: only then its current song has the bouncing bars. */
+    public static void here(ViewGroup holder, boolean plays) {
+        QueueList list = in(holder);
+        if (list != null && list.playsHere != plays) {
+            list.playsHere = plays;
+            list.setCurrent(list.current);
         }
     }
 
@@ -834,7 +844,7 @@ public class QueueList extends RecyclerView {
             handle.setAlpha(dragEnabled ? 1f : 0.3f);
             menu.setImageResource(menuIcon);
             menu.setColorFilter(tint);
-            bars.setVisibility(playing ? View.VISIBLE : View.GONE);
+            bars.setVisibility(playing && playsHere ? View.VISIBLE : View.GONE);
             bars.setColor(accentColor);
             itemView.setSelected(playing);
             Object message = position < messages.length ? messages[position] : null;

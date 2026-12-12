@@ -250,7 +250,7 @@ class QueueScreen:
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
               "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
-              "setChosen": "chosen", "setCheck": "check"}
+              "setChosen": "chosen", "setCheck": "check", "setHere": "here"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -524,6 +524,10 @@ class QueueScreen:
         self.order = [i for i, r in enumerate(self.rows)
                       if all(w in ("%s %s %s" % (r.title, r.artist, r.album)).lower() for w in words)]
 
+    def mark_here(self):
+        """The bars by the current song bounce only in the queue that plays; in another one it is where it was left."""
+        self.call("setHere", JBoolean(self.shown_key is None or self.shown_key == self.store.active))
+
     def show_rows(self, current=None, scroll=False):
         if current is None:
             current = self.current_index()
@@ -536,6 +540,7 @@ class QueueScreen:
         covers = self.music.covers
         cover_paths = [covers.cached(r.path)[1] if r.path else None for r in rows]
         shown_current = self.order.index(current) if current in self.order else -1
+        self.mark_here()
         self.call("setRows", jarray(String)([r.title for r in rows]), jarray(String)([r.artist for r in rows]),
                   jarray(String)([r.album for r in rows]), jarray(String)([clock(r.seconds) for r in rows]),
                   jarray(String)(cover_paths), JInteger(shown_current),
@@ -574,6 +579,7 @@ class QueueScreen:
         if current < 0 and self.rows:
             self.refresh()  # another list began: MediaController's queue changed under it
             return
+        self.mark_here()
         self.call("setCurrent", JInteger(self.order.index(current) if current in self.order else -1))
         self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
 
