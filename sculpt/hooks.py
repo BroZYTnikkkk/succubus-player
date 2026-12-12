@@ -291,9 +291,20 @@ class RhythmVisibleHook(_Hook):
 
 class CanvasBackgroundHook(_Hook):
     """CanvasBackground.draw (SpotifyCanvasBackground before 13.2): with the video set inside the cover (canvas_place), the player draws no video
-    behind itself; CoverDrawHook draws the same frames in the cover's square."""
+    behind itself; CoverDrawHook draws the same frames in the cover's square.
+
+    During a swipe to another song the video stays where it is and goes out of focus (Player.swipe_canvas): the player's
+    own draw keeps only its books, with the videos' alphas at nothing."""
+
+    def __init__(self, plugin, name):
+        super().__init__(plugin, name)
+        self.swiping = False
 
     def before_hooked_method(self, param):
+        self.swiping = False
+        player = self.plugin.player
+        if player is not None:
+            player.canvas_swipe = None
         if self.plugin.video_cut():
             self.plugin.canvas_pause_check(param.thisObject)
             param.setResult(JBoolean.FALSE)
@@ -302,6 +313,20 @@ class CanvasBackgroundHook(_Hook):
             self.plugin.canvas_pause_check(param.thisObject)  # a pause that came by another way than the hooks
         if self.plugin.canvas_in_cover:
             param.setResult(JBoolean.FALSE)
+            return
+        # draw(canvas, rect, radius, alpha, currentAlpha, offset, pageWidth, previousAlpha, nextAlpha)
+        if player is not None and not player.canvas_swipe_broken and param.args[5] and param.args[3] > 0.0:
+            self.swiping = True
+            self.current = param.args[4]
+            param.args[4] = param.args[7] = param.args[8] = JFloat(0.0)
+
+    def after_hooked_method(self, param):
+        if not self.swiping:
+            return
+        self.swiping = False
+        player = self.plugin.player
+        if player is not None:
+            player.swipe_canvas(param.thisObject, param.args)
 
 
 class CanvasEnabledHook(_Hook):
@@ -393,10 +418,11 @@ class DrawHook(_Hook):
                 video = not self.plugin.video_cut() and player.canvas_amount() > 0.01 and not self.plugin.canvas_in_cover
                 if video and blur < 1.0 and self.plugin.canvas_grain:
                     # under the blur passes: where they draw, the grain is covered with the sharp video
-                    player.grain_canvas(canvas, player.canvas_amount())
+                    player.grain_canvas(canvas, player.canvas_amount() * player.canvas_focus())
                 if not self.plugin.power.cut_blur:
                     if blur > 0.0 and video:
-                        player.blur_canvas(canvas, blur)
+                        if player.canvas_swipe is None:  # a swipe draws the video blurred already
+                            player.blur_canvas(canvas, blur)
                         if player.backdrop is not None:
                             player.backdrop.shade_panel(canvas, blur * player.canvas_amount())
                     if blur_mode == 1 and video and blur < 1.0:

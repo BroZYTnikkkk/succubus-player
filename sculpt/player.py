@@ -1,6 +1,7 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 import json
+import math
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass, jint
@@ -8,7 +9,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
 from .icons import drawn as drawn_icon
-from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, sculpt_method
+from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -25,6 +26,7 @@ from .settings_ui import SettingsView
 from .mini_player import MiniPlayer
 from .selection import Selection
 
+CANVAS_SWIPE_BLUR = 10  # dp: the Canvas video's blur halfway through a swipe to another song
 MAIN_LIFT = 4.5  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
 ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
@@ -73,6 +75,9 @@ class Player:
         self.gestures = None
         self.immersive = None
         self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
+        self.canvas_swipe = None  # (how far a Canvas video shows, its focus) while a swipe between songs draws it
+        self.canvas_swipe_broken = False
+        self._canvas_swipe = None  # CanvasFx.swipe, found when first needed
         self._canvas_grain = None  # CanvasFx.grain, False when missing or broken
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
         self.album_checked = 0.0
@@ -790,6 +795,36 @@ class Player:
             self._canvas_blur = None
             self.plugin.report("blur_canvas", e)
 
+    def swipe_canvas(self, background, args):
+        """The Spotify Canvas videos of the two songs a swipe is between, standing still and out of focus the further
+        the covers have gone (CanvasFx.swipe); args: of CanvasBackground.draw, which has just drawn no video."""
+        try:
+            method = self._canvas_swipe
+            if method is None:
+                method = self._canvas_swipe = sculpt_method("sculpt.CanvasFx", "swipe")
+            offset, page = float(args[5]), float(args[6])
+            base = 1.0 if getattr(self.plugin, "canvas_blur_mode", 0) == 2 else self.tab_amount()
+            sharp = self.plugin.power.cut_blur
+            shown = -1.0 if method is None else float(method.invoke(
+                None, self.sheet, background, args[0], args[1], JFloat(float(args[2])), JFloat(float(args[3])),
+                JFloat(offset), JFloat(page), JFloat(0.0 if sharp else float(_dp(CANVAS_SWIPE_BLUR))),
+                JFloat(0.0 if sharp else float(base)), JFloat(float(_dp(36))),
+                JInteger(int(self.plugin.sheet_fields.get(self.sheet, "colors").background)), JFloat(0.35)))
+            if shown < 0.0:
+                self.canvas_swipe_broken = True
+                why = sculpt_method("sculpt.CanvasFx", "why")
+                _log("canvas swipe: the video moves with the cover (%s)" % (why and why.invoke(None)))
+                return
+            away = min(1.0, abs(offset) / max(1.0, page))
+            self.canvas_swipe = (shown, 1.0 - math.sin(math.pi * away))
+        except Exception as e:
+            self.canvas_swipe_broken = True
+            self.plugin.report("canvas_swipe", e)
+
+    def canvas_focus(self):
+        """1 with the Canvas video in focus, 0 halfway through a swipe to another song."""
+        return 1.0 if self.canvas_swipe is None else self.canvas_swipe[1]
+
     def grain_canvas(self, canvas, amount):
         """Grain over the sharp Spotify Canvas video (CanvasFx.grain), more of it the softer the video."""
         method = self._canvas_grain
@@ -859,7 +894,8 @@ class Player:
             canvas.save()
             canvas.clipPath(path)
             # as strong as the cover is solid: at the usual 75% the full blur, a cover taken away leaves none
-            amount = min(1.0, max(0.0, self.plugin.canvas_cover_alpha() / 0.75))
+            # a swipe blurs the whole video instead
+            amount = min(1.0, max(0.0, self.plugin.canvas_cover_alpha() / 0.75)) * self.canvas_focus()
             self.blur_canvas(canvas, amount, cover=True)
             canvas.restore()
         except Exception as e:
@@ -877,6 +913,8 @@ class Player:
         cover view itself never goes into its Canvas mode, NoCanvasHook)."""
         if self.plugin.video_cut():
             return 0.0
+        if self.canvas_swipe is not None:
+            return self.canvas_swipe[0]
         try:
             return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.sheet, "canvasProgress")))
         except Exception:
