@@ -11,7 +11,8 @@ is added under this one's, after a line with its name, on this song's clock (whe
 crossfade's start, or after the end). When the song changes the same lines stay, on the new song's clock, so the
 list does not jump. Through a crossfade both songs' lines may sing at once: LyricFy's pane lights both (sculpt.
 LyricsJoin, overlap). The last song's lines go as soon as they are out of sight: scrolled away above, the lyrics
-closed, another tab, the player hidden (BroNik 2026-12-13: a queue changed meanwhile is not worth following)."""
+closed, another tab, the player hidden (BroNik 2026-12-13: a queue changed meanwhile is not worth following). When
+the new song has no text of its own, the last song's lines go up and away once their last line has been sung."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
@@ -22,6 +23,8 @@ from . import devmode
 from .lyrics_more import REPOSITORY, TRACK_QUERY, _flag
 
 PAST_WATCH_MS = 500  # how often the last song's lines are looked at while they are on the list
+LAST_LINE_MS = 4000  # how long the last song's last line stays before its lines leave (the new song has no text)
+STATE_LOADING = 2  # LyricsView.STATE_LOADING
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -109,6 +112,7 @@ class LyricsNext:
         self.load_method = None
         self.view_fields = None
         self.watching = False
+        self.client_state = STATE_READY  # what the client last wanted to show for the playing song
 
     # -- settings
 
@@ -336,6 +340,10 @@ class LyricsNext:
                 self.watching = False
                 self.drop_past()
                 return
+            if self.past_sung():
+                self.watching = False
+                self.leave_up()
+                return
         except Exception as e:
             _log("lyrics endless: %s" % e)
         run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
@@ -369,6 +377,44 @@ class LyricsNext:
                 bottom = line.getBottom() + line.getParent().getTop()
                 return scroll is None or bottom > scroll.getScrollY()
         return True
+
+    def past_sung(self):
+        """The playing song has no timed text of its own and the last song's last line has been sung."""
+        own = self.own
+        if own is not None and own[0] == _identity(_playing()):
+            if _timed(own[1]):
+                return False
+        elif self.client_state == STATE_LOADING:
+            return False  # its own text may still come
+        made = self.made
+        lines = made.lines if made is not None else None
+        last = None
+        for i in range(int(lines.size()) if lines is not None else 0):
+            line = lines.get(i)
+            if not str(line.text or "").startswith(DIVIDER_MARK):
+                last = int(line.time)
+        if last is None:
+            return True
+        player = self.plugin.media_fields.get(jclass(MEDIA_CONTROLLER).getInstance(), "audioPlayer")
+        return player is not None and int(player.getCurrentPosition()) > last + LAST_LINE_MS
+
+    def leave_up(self):
+        """The last song's lines rise and fade (sculpt.LyricsJoin.leave), then the client's own state shows."""
+        view = self.lyrics_on_screen()
+        method = sculpt_method("sculpt.LyricsJoin", "leave")
+        if view is None or method is None:
+            self.drop_past()
+            return
+        from java.lang import Runnable
+
+        class Done(dynamic_proxy(Runnable)):
+            def run(inner):
+                try:
+                    self.drop_past()
+                except Exception as e:
+                    _log("lyrics endless: %s" % e)
+
+        method.invoke(None, view, Done())
 
     def drop_past(self):
         """The screen shows the playing song's text again, without the last song's lines. UI thread."""
@@ -434,6 +480,7 @@ class LyricsNext:
             return
         song = _identity(_playing())
         self.own = (song, lyrics)
+        self.client_state = STATE_READY
         if self.carry is None and not self.endless_on():
             return
         joined = self.feed(song, lyrics)
@@ -447,6 +494,8 @@ class LyricsNext:
         """Before MusicPlayerSheet.showLyricsState(state): while the new song's text loads, or when it has none, the
         last song's lines stay instead of a spinner or "not found"."""
         carry = self.carry
+        if param.args:
+            self.client_state = int(param.args[0])
         if carry is None or not param.args or int(param.args[0]) == STATE_READY:
             return
         song = _identity(_playing())

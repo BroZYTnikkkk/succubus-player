@@ -1,6 +1,13 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
+
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -22,6 +29,55 @@ import java.util.List;
  * romanization; Lyrics with a translation language) and 13.1 (Line is time and text only). Static calls only.
  */
 public final class LyricsJoin {
+
+    private static final long LEAVE_MS = 520;
+
+    /**
+     * The last song's lines go up and away (the next song has no text, and the last line has been sung): what the
+     * lyrics view shows now rises a third of its height and fades; then done runs (the client shows its own state)
+     * and the moved views get their place back.
+     */
+    public static void leave(final ViewGroup host, final Runnable done) {
+        final List<View> moved = new ArrayList<>();
+        final List<float[]> was = new ArrayList<>();
+        for (int i = 0; i < host.getChildCount(); i++) {
+            final View child = host.getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE && child.getAlpha() > 0.01f && child.getHeight() > 0) {
+                moved.add(child);
+                was.add(new float[]{child.getTranslationY(), child.getAlpha()});
+            }
+        }
+        if (moved.isEmpty()) {
+            done.run();
+            return;
+        }
+        final float rise = host.getHeight() / 3f;
+        final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(LEAVE_MS);
+        animator.setInterpolator(new AccelerateInterpolator(1.4f));
+        animator.addUpdateListener(a -> {
+            final float f = (float) a.getAnimatedValue();
+            for (int i = 0; i < moved.size(); i++) {
+                moved.get(i).setTranslationY(was.get(i)[0] - rise * f);
+                moved.get(i).setAlpha(was.get(i)[1] * (1f - f));
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                try {
+                    done.run();
+                } finally {
+                    for (int i = 0; i < moved.size(); i++) {
+                        moved.get(i).setTranslationY(was.get(i)[0]);
+                        moved.get(i).setAlpha(was.get(i)[1]);
+                    }
+                }
+            }
+        });
+        animator.start();
+    }
+
     private static final long BEFORE_FIRST_MS = 400;  // the name line comes at least this long before the next song sings
 
     private LyricsJoin() {
