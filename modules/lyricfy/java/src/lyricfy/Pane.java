@@ -139,7 +139,20 @@ public final class Pane extends View {
         }
         final boolean comesIn = pane.getVisibility() != VISIBLE && host.isShown();
         pane.setVisibility(VISIBLE);
+        // over the client's own lines, but under the buttons laid over the text after it (the player's full screen
+        // button and the like): a tap on such a button is the button's, not a seek to the line under it
+        final int at = host.indexOfChild(pane);
+        final java.util.List<View> above = new java.util.ArrayList<>();
+        for (int i = at + 1; i < host.getChildCount(); i++) {
+            final View view = host.getChildAt(i);
+            if (view.isClickable()) {
+                above.add(view);
+            }
+        }
         pane.bringToFront();
+        for (View view : above) {
+            view.bringToFront();
+        }
         pane.set((Lyrics) lyrics, credit, face, textPx, color);
         if (comesIn) {
             // the text takes the place of the client's state on the open screen ("not found", a spinner): it shows in
