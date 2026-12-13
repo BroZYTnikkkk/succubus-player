@@ -279,6 +279,7 @@ public final class Pane extends View {
         boolean plain;     // a line of a text without timings in an endless text: spread over its song, never lit
         boolean past;      // a line of the last song in an endless text: a tap does not go back to it
         float drum = 1f;   // a plain line's brightness on the drum, as frameWheel gives a text without timings
+        float laidY;       // where the frame laid it, before the drum moved a plain line
         double start;      // seconds
         double end;        // when the line ends (next line's start, or later if words/TTML overlap)
         double ownEnd;     // explicit end from TTML/extras when available
@@ -351,6 +352,8 @@ public final class Pane extends View {
     private float glideFrom;
     private long glideAt = -1;
     private float blurMix = 1f;  // the depth blur, eased: none while a text without timings plays
+    private long textSong = Long.MIN_VALUE;  // the playing message (id) the text was given for
+    private double heldP = Double.NaN;  // the last position while the text was its song's: held after the song changes
     private boolean blurMoving;
     private long userUntil;
     private final OverScroller flinger;
@@ -410,7 +413,7 @@ public final class Pane extends View {
         if (!same && lyrics != null && lyrics.lines != null && laidWidth > 0) {
             final int k = droppedAbove(lyrics.lines);
             if (k > 0) {
-                dropped = rows.get(k).y;
+                dropped = rows.get(k).laidY;  // not where the drum moved it
             }
         }
         this.lyrics = lyrics;
@@ -424,6 +427,7 @@ public final class Pane extends View {
             userUntil = 0;
             clockBase = -1;
             wheelVelocity = 0;
+            textSong = songId(MediaController.getInstance());
         }
         rebuild();
         if (dropped > 0) {
@@ -1220,7 +1224,24 @@ public final class Pane extends View {
 
     // -- the clock
 
+    private static long songId(MediaController controller) {
+        final MessageObject playing = controller != null ? controller.getPlayingMessageObject() : null;
+        return playing != null ? playing.getDialogId() * 31 + playing.getId() : Long.MIN_VALUE;
+    }
+
+    /** The song's position for the lines, s. Once the song changes, the old text holds still where it was until the
+     *  new song's text comes: on the new song's clock its lines would rush back to the top for a moment, and in the
+     *  player's endless text the same lines come back on the new clock right after (BroNik 2026-12-13). */
     private double position() {
+        final double p = clockPosition();
+        if (textSong != Long.MIN_VALUE && !Double.isNaN(heldP) && songId(MediaController.getInstance()) != textSong) {
+            return heldP;
+        }
+        heldP = p;
+        return p;
+    }
+
+    private double clockPosition() {
         final long now = SystemClock.elapsedRealtime();
         if (clockBase < 0 || now - sampledAt >= SAMPLE_MS) {
             sampledAt = now;
@@ -1534,6 +1555,7 @@ public final class Pane extends View {
             row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider || row.plain ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
             row.scaleX = row.scale;
             row.y = y;
+            row.laidY = y;
             y += row.height * row.scale + gap;
             if (row.v > 0.001f) {
                 weight += row.v;

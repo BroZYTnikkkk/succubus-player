@@ -16,6 +16,10 @@ public class MessageObject {
         return 0;
     }
 
+    public long getDialogId() {
+        return 0;
+    }
+
     public MessageObject(int account, TLRPC.Message message, boolean generateLayout, boolean checkMediaExists) {
     }
 }
