@@ -297,10 +297,13 @@ class LyricsNext:
                 return base  # no text of its own: the old lines stay until they drift away (past_sung)
         if base is None or not self.endless_on():
             return base if carry is not None else None
+        # a text without timings stays spread, as it came in, until its song ends: handed back to the client, LyricFy
+        # would draw it its own way, smaller and turning on a drum (BroNik 2026-12-13)
+        kept = carry is not None or (mine is not None and not _timed(own) and self.overlap())
         found = self.next_text(playing) if playing is not None else None
         change = self.change_ahead(playing, found[0]) if found is not None else None
         if change is None:
-            return base if carry is not None else None
+            return base if kept else None
         following, text = found
         rate = change.rate if change.rate > 0 else 1.0
         joined = self.join(base, text, divider_text(following), (0, 0, 1.0), (change.switch_at, change.new_at, 1.0 / rate),

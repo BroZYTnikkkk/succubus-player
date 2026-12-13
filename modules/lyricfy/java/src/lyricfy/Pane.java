@@ -278,6 +278,7 @@ public final class Pane extends View {
         boolean divider;   // the line between two songs of an endless text (Succubus Player's lyrics_next.py)
         boolean plain;     // a line of a text without timings in an endless text: spread over its song, never lit
         boolean past;      // a line of the last song in an endless text: a tap does not go back to it
+        float drum = 1f;   // a plain line's brightness on the drum, as frameWheel gives a text without timings
         double start;      // seconds
         double end;        // when the line ends (next line's start, or later if words/TTML overlap)
         double ownEnd;     // explicit end from TTML/extras when available
@@ -344,10 +345,13 @@ public final class Pane extends View {
     private static final String DIVIDER = "\u2063";
     private static final String PLAIN = "\u2064";
     private static final String PAST = "\u2062";  // kept in the text: zero width, and the words' places count it
+    private static final float PLAIN_RATIO = 18f / 22f;  // the module's sizes: a text without timings to a timed one
     private static final float DIVIDER_RULE_DP = 40;  // the least each rule beside the song's name is long
     private static final float DIVIDER_PAD_DP = 18;   // room above and below it
     private float glideFrom;
     private long glideAt = -1;
+    private float blurMix = 1f;  // the depth blur, eased: none while a text without timings plays
+    private boolean blurMoving;
     private long userUntil;
     private final OverScroller flinger;
     private VelocityTracker tracker;
@@ -1010,6 +1014,13 @@ public final class Pane extends View {
             } else if (row.blank) {
                 row.layout = null;
                 row.height = 24 * density;
+            } else if (row.plain) {
+                // a text without timings in an endless text looks as LyricFy draws such a text (BroNik 2026-12-13)
+                final TextPaint p = new TextPaint(paint);
+                p.setTextSize(size * PLAIN_RATIO);
+                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), p, inner)
+                        .setAlignment(alignment).setIncludePad(false).build();
+                row.height = row.layout.getHeight();
             } else {
                 row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), paint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
@@ -1366,6 +1377,9 @@ public final class Pane extends View {
         lastFrame = now;
         final double p = position();
         final boolean animating = synced ? frameSynced(p, now) : frameWheel(p, dt);
+        if (synced) {
+            drumPlain();
+        }
         final boolean hardware = Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated();
         if (full) {
             drawBackdrop(canvas);
@@ -1377,8 +1391,19 @@ public final class Pane extends View {
         final float focusY = s(P_FOCUS) * height;
         final float depthPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 && now >= userUntil && !scrubbing ? s(P_BLUR_DP) * density : 0f;
         float center = active >= 0 ? active : 0;
-        // a text without timings is read as a page: no depth blur while one plays (BroNik 2026-12-13)
-        final float blurPx = active >= 0 && active < rows.size() && rows.get(active).plain ? 0f : depthPx;
+        // a text without timings is read as a page: no depth blur while one plays, eased in and out (BroNik 2026-12-13)
+        boolean page = false;
+        if (active >= 0 && active < rows.size()) {
+            final Row sung = rows.get(active);
+            page = sung.plain || sung.divider && active + 1 < rows.size() && rows.get(active + 1).plain;
+        }
+        final float wantedMix = page ? 0f : 1f;
+        blurMix += (wantedMix - blurMix) * (1f - (float) Math.exp(-dt / 0.25f));
+        blurMoving = Math.abs(wantedMix - blurMix) > 0.01f;
+        if (!blurMoving) {
+            blurMix = wantedMix;
+        }
+        final float blurPx = depthPx * blurMix;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
             final float top = row.y - scrollPx;
@@ -1444,7 +1469,7 @@ public final class Pane extends View {
         }
         canvas.restore();
         removeCallbacks(watch);
-        if (animating || dragging || scrubbing || !flinger.isFinished() || playing) {
+        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished() || playing) {
             postInvalidateOnAnimation();
         } else {
             postDelayed(watch, WATCH_MS);  // still: only a look at the player now and then
@@ -1474,8 +1499,11 @@ public final class Pane extends View {
     };
 
     private float alphaOf(Row row, int index) {
-        if (row.divider || row.plain) {
-            return 1f;  // the divider is drawn dim by itself; a line without timings reads as a page. Neither is lit
+        if (row.divider) {
+            return 1f;  // drawn dim by itself, and never lit
+        }
+        if (row.plain) {
+            return row.drum;  // never lit: bright in the drum's middle, as frameWheel draws a text without timings
         }
         final float inactive = s(P_INACTIVE_ALPHA);
         if (!synced) {
@@ -1520,7 +1548,17 @@ public final class Pane extends View {
             target = 0;
         }
         final Row anchorRow = rows.get(Math.min(rows.size() - 1, target));
-        final float kineticTarget = clamp(anchorRow.y + anchorRow.height * anchorRow.scale / 2f - focusY, 0, maxScroll);
+        float anchorY = anchorRow.y + anchorRow.height * anchorRow.scale / 2f;
+        if (anchorRow.plain && current >= 0 && current + 1 < rows.size()) {
+            // a text without timings flows on evenly between its lines, as LyricFy scrolls such a text, not line by line
+            final Row next = rows.get(current + 1);
+            final double span = next.start - anchorRow.start;
+            if (span > 1e-3) {
+                final float f = (float) Math.max(0, Math.min(1, (p - anchorRow.start) / span));
+                anchorY += (next.y + next.height * next.scale / 2f - anchorY) * f;
+            }
+        }
+        final float kineticTarget = clamp(anchorY - focusY, 0, maxScroll);
         if (!flinger.isFinished()) {
             flinger.computeScrollOffset();
             final int flung = flinger.getCurrY();
@@ -1549,9 +1587,12 @@ public final class Pane extends View {
             return false;
         }
         if (current != active) {
+            final boolean flowing = anchorRow.plain && active >= 0 && active < rows.size() && rows.get(active).plain;
             active = current;
-            glideFrom = scrollPx;
-            glideAt = now;
+            if (!flowing) {
+                glideFrom = scrollPx;
+                glideAt = now;
+            }
         }
         if (glideAt < 0) {
             scrollPx = kineticTarget;
@@ -1566,6 +1607,33 @@ public final class Pane extends View {
         final float eased = 1f - (float) Math.pow(1f - u, 2 * s(P_DECELERATE));  // DecelerateInterpolator(factor)
         scrollPx = glideFrom + (kineticTarget - glideFrom) * eased;
         return true;
+    }
+
+    /** The plain lines of an endless text (a text without timings, spread over its song) turn on the drum as in
+     *  frameWheel, once the frame's scroll is known: they look as LyricFy draws such a text. */
+    private void drumPlain() {
+        final int mode = (int) s(P_WHEEL);
+        final float height = area();
+        final float radius = Math.max(0.05f * height, height * s(P_WHEEL_RADIUS) / 100f);
+        final float middle = height * 0.5f;
+        for (Row row : rows) {
+            if (!row.plain) {
+                continue;
+            }
+            final float d = row.y + row.height / 2f - scrollPx - middle;
+            if (mode == 2) {
+                row.scale = 1f;
+                row.scaleX = 1f;
+                row.drum = 1f - 0.65f * Math.min(1f, Math.abs(d) / (middle * 1.2f));
+                continue;
+            }
+            final float theta = clamp(d / radius, -1.45f, 1.45f);
+            final float sc = 2f / (3f - (float) Math.cos(theta));
+            row.y += radius * (float) Math.sin(theta) * sc - d;
+            row.scaleX = sc;
+            row.scale = mode == 1 ? Math.max(0.35f, sc * (float) Math.cos(theta)) : sc;
+            row.drum = 1f - 0.65f * Math.min(1f, Math.abs(theta) / 1.2f);
+        }
     }
 
     /** Lyrics without timings: the "mill" scrolls with the song's progress, lines turn on a drum (AnimFeatures). */

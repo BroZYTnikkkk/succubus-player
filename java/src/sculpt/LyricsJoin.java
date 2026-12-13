@@ -104,7 +104,7 @@ public final class LyricsJoin {
             for (int i = 0; i < count; i++) {
                 String text = (String) textField.get(lines.get(i));
                 text = text == null ? "" : text;
-                out.add(make.newInstance(durationMs * i / count, text.trim().isEmpty() ? text : mark + text));
+                out.add(make.newInstance(durationMs * i / count, mark + text));  // blank lines too: the flow goes on
             }
             return build(lyricsClass, out, plain);
         } catch (Throwable error) {
