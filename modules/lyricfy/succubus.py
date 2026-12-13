@@ -563,6 +563,7 @@ class PaneLink:
         self.fields = {}
         self.save_at = 0.0
         self.extras = None  # 13.1: the words and backing lines given to the pane for them
+        self.song_kept = None  # ((the playing song, the client's own text object), LyricFy's copy as a model.Song)
         self.lyrics = None  # the playing song's own text, what the save button writes
         self.shown = None  # the client's Lyrics on the screen now (the player's endless text holds more songs)
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
@@ -723,13 +724,24 @@ class PaneLink:
             return
         try:
             query = _playing_query()
-            found = self.lyricfy.find(*query, cache_only=True) if query is not None else None
+            # the player's endless text shows the same song's text again and again (the next song joined, the last
+            # one gone): while the client's own text of the song is the same object, LyricFy's copy is the one read
+            # before, and the screen does not wait for it again
+            own = self.own_text(lyrics)
+            stamp = (query, _identity_of(own))
+            if self.song_kept is not None and self.song_kept[0] == stamp:
+                song = self.song_kept[1]
+            else:
+                found = self.lyricfy.find(*query, cache_only=True) if query is not None else None
+                song = None
+                if found and found.get("synced") and found.get("ttml"):
+                    song = model.parse_ttml(found["ttml"], found.get("source", ""))
+                self.song_kept = (stamp, song)
             json_text = None
-            if found and found.get("synced") and found.get("ttml"):
-                song = model.parse_ttml(found["ttml"], found.get("source", ""))
+            if song is not None:
                 lines = lyrics.lines
                 client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
-                matched = extras_for(song, client) if song is not None else None
+                matched = extras_for(song, client)
                 if matched is not None:
                     json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
                     self.extras = matched
@@ -865,6 +877,14 @@ def _place_words(song_text, words, target, end):
             cursor = to
         placed.append([int(round(start * 1000)), int(round(max(start, stop or start) * 1000)), int(at), int(to)])
     return placed
+
+
+def _identity_of(obj):
+    """A Java object's identity (a Python proxy is new on each read), 0 for None."""
+    if obj is None:
+        return 0
+    from java import jclass
+    return int(jclass("java.lang.System").identityHashCode(obj))
 
 
 def extras_for(song, client):

@@ -351,8 +351,24 @@ public final class Pane extends View {
     private static final float DIVIDER_PAD_DP = 18;   // room above and below it
     private float glideFrom;
     private long glideAt = -1;
+    private float glideMs;          // how long the running glide takes: longer for a longer way
+    private boolean glideSoft;
+    private float topSlack;         // how far above the top the scroll may stand after the past song went (it shrinks)      // the running glide starts slowly too (a long way: several lines at once)
     private float blurMix = 1f;  // the depth blur, eased: none while a text without timings plays
     private long textSong = Long.MIN_VALUE;  // the playing message (id) the text was given for
+    // a frame-by-frame log of the scroll for tuning, off unless asked: adb shell setprop log.tag.LyricFyPane DEBUG
+    private static long traceCheckedAt;
+    private static boolean tracing;
+
+    private static boolean tracing() {
+        final long now = SystemClock.uptimeMillis();
+        if (now - traceCheckedAt > 1000) {
+            traceCheckedAt = now;
+            tracing = android.util.Log.isLoggable("LyricFyPane", android.util.Log.DEBUG);
+        }
+        return tracing;
+    }
+
     private double heldP = Double.NaN;  // the last position while the text was its song's: held after the song changes
     private boolean blurMoving;
     private long userUntil;
@@ -410,12 +426,22 @@ public final class Pane extends View {
         // the player's endless text drops the oldest song at the top when the song changes: the lines under it stay
         // where they are on the screen (the scroll moves up by what went), instead of gliding through them
         float dropped = 0;
+        int k = 0;
+        boolean retimed = false;
         if (!same && lyrics != null && lyrics.lines != null && laidWidth > 0) {
-            final int k = droppedAbove(lyrics.lines);
+            k = droppedAbove(lyrics.lines);
             if (k > 0) {
                 dropped = rows.get(k).laidY;  // not where the drum moved it
+            } else {
+                retimed = sameLines(lyrics.lines);
             }
         }
+        // the same lines on another clock (the song changed under an endless text) or the same lines less the top
+        // ones: the scroll goes on as it went, a glide included, instead of starting over
+        final boolean goOn = k > 0 || retimed;
+        final int keptActive = active >= k ? active - k : -1;
+        final long keptGlideAt = glideAt;
+        final float keptGlideFrom = glideFrom - dropped;
         this.lyrics = lyrics;
         this.credit = credit;
         this.face = face;
@@ -424,15 +450,47 @@ public final class Pane extends View {
         if (!same) {
             active = -1;
             glideAt = -1;
+            topSlack = 0;
             userUntil = 0;
             clockBase = -1;
             wheelVelocity = 0;
             textSong = songId(MediaController.getInstance());
         }
+        final int before = rows.size();
+        final float scrollBefore = scrollPx;
+        final long t0 = SystemClock.elapsedRealtimeNanos();
         rebuild();
-        if (dropped > 0) {
-            scrollPx = Math.max(0, scrollPx - dropped);
+        final long rebuildUs = (SystemClock.elapsedRealtimeNanos() - t0) / 1000;
+        if (goOn) {
+            // not clamped at 0: a line that stood a bit below the top stays there, the glide takes it on
+            scrollPx -= dropped;
+            topSlack = Math.max(0, -scrollPx);
+            active = keptActive;
+            glideAt = keptGlideAt;
+            glideFrom = keptGlideFrom;
         }
+        if (tracing()) {
+            android.util.Log.d("LyricFyPane", "set rebuild " + rebuildUs / 1000 + " ms same=" + same + " rows " + before + "->" + rows.size() + " dropped=" + dropped
+                    + " scroll " + scrollBefore + "->" + scrollPx + " synced=" + synced + " song=" + textSong);
+        }
+    }
+
+    /** True when the new text starts with the shown lines (other times, the past song's mark, the next song's lines
+     *  added below are all right). */
+    private boolean sameLines(ArrayList<Lyrics.Line> lines) {
+        if (lines.size() < rows.size() || rows.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            if (!unpast(shownText(lines.get(i).text)).equals(unpast(rows.get(i).text))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String unpast(String text) {
+        return text.startsWith(PAST) ? text.substring(PAST.length()) : text;
     }
 
     /** How many lines at the top of the shown text the new one starts without (it goes on with the rest), else 0. */
@@ -969,6 +1027,14 @@ public final class Pane extends View {
     // -- layout
 
     private void layoutRows(int width) {
+        final long t0 = SystemClock.elapsedRealtimeNanos();
+        layoutRowsTimed(width);
+        if (tracing()) {
+            android.util.Log.d("LyricFyPane", "layout " + (SystemClock.elapsedRealtimeNanos() - t0) / 1000000 + " ms rows " + rows.size());
+        }
+    }
+
+    private void layoutRowsTimed(int width) {
         laidWidth = width;
         final float size = textPx * s(P_TEXT_SCALE);
         paint.setTypeface(face);
@@ -1401,6 +1467,10 @@ public final class Pane extends View {
         if (synced) {
             drumPlain();
         }
+        if (tracing()) {
+            android.util.Log.d("LyricFyPane", "f t=" + now + " p=" + Math.round(p * 1000) + " act=" + active + " scroll=" + Math.round(scrollPx)
+                    + " glide=" + (glideAt >= 0) + " held=" + (songId(MediaController.getInstance()) != textSong) + " blur=" + blurMix);
+        }
         final boolean hardware = Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated();
         if (full) {
             drawBackdrop(canvas);
@@ -1580,7 +1650,9 @@ public final class Pane extends View {
                 anchorY += (next.y + next.height * next.scale / 2f - anchorY) * f;
             }
         }
-        final float kineticTarget = clamp(anchorY - focusY, 0, maxScroll);
+        // after the past song went, the lines may stand lower than the top allows, until the song brings them there
+        topSlack = Math.min(topSlack, Math.max(0, focusY - anchorY));
+        final float kineticTarget = clamp(anchorY - focusY, -topSlack, maxScroll);
         if (!flinger.isFinished()) {
             flinger.computeScrollOffset();
             final int flung = flinger.getCurrY();
@@ -1614,19 +1686,27 @@ public final class Pane extends View {
             if (!flowing) {
                 glideFrom = scrollPx;
                 glideAt = now;
+                // a way of several lines at once (into the next song's text) takes longer and starts softly, so the
+                // lines do not fly
+                final float line = textPx * 1.6f + gap;
+                final float lines = Math.abs(kineticTarget - glideFrom) / Math.max(1f, line);
+                glideSoft = lines > 1.6f;
+                glideMs = s(P_SLIDE_MS) * (glideSoft ? Math.min(3f, (float) Math.sqrt(lines)) : 1f);
             }
         }
         if (glideAt < 0) {
             scrollPx = kineticTarget;
             return false;
         }
-        final float u = (now - glideAt) / Math.max(1f, s(P_SLIDE_MS));
+        final float u = (now - glideAt) / Math.max(1f, glideMs > 0 ? glideMs : s(P_SLIDE_MS));
         if (u >= 1f) {
             scrollPx = kineticTarget;
             glideAt = -1;
             return false;
         }
-        final float eased = 1f - (float) Math.pow(1f - u, 2 * s(P_DECELERATE));  // DecelerateInterpolator(factor)
+        final float eased = glideSoft
+                ? (float) (0.5 - 0.5 * Math.cos(Math.PI * u))  // in and out
+                : 1f - (float) Math.pow(1f - u, 2 * s(P_DECELERATE));  // DecelerateInterpolator(factor)
         scrollPx = glideFrom + (kineticTarget - glideFrom) * eased;
         return true;
     }

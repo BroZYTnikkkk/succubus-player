@@ -18,7 +18,7 @@ away from the moment their last line ends."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
-from java.lang import Boolean as JBoolean, Float as JFloat, Long as JLong
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
 from .common import CONFIG, MEDIA_CONTROLLER, _java_class, _log, sculpt_method
 from . import devmode
@@ -28,6 +28,7 @@ PAST_WATCH_MS = 500  # how often the last song's lines are looked at while they 
 STATE_LOADING = 2  # LyricsView.STATE_LOADING
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
+SHOW_IN_MS = 600  # the client's own state ("not found") comes in after the last song's lines drifted away
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
 LYRICS = "com.exteragram.messenger.player.lyrics.Lyrics"
 LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
@@ -149,6 +150,7 @@ class LyricsNext:
         self.made_key = None
         self.show_method = None
         self.load_method = None
+        self.state_method = None
         self.view_fields = None
         self.watching = False
         self.client_state = STATE_READY  # what the client last wanted to show for the playing song
@@ -442,14 +444,15 @@ class LyricsNext:
         class Done(dynamic_proxy(Runnable)):
             def run(inner):
                 try:
-                    self.drop_past()
+                    self.drop_past(fade_in=True)
                 except Exception as e:
                     _log("lyrics endless: %s" % e)
 
         method.invoke(None, view, Done())
 
-    def drop_past(self):
-        """The screen shows the playing song's text again, without the last song's lines. UI thread."""
+    def drop_past(self, fade_in=False):
+        """The screen shows the playing song's text again, without the last song's lines. UI thread. fade_in: the lines
+        drifted away on the screen, what comes after them shows in softly."""
         self.carry = None
         self.made_key = None
         player = self.plugin.player
@@ -460,11 +463,25 @@ class LyricsNext:
         if own is not None and own[0] == _identity(_playing()) and own[1] is not None:
             self.show(sheet, own[1])  # through the hook: the endless text goes on from it, or the client shows it
             return
-        if self.load_method is None:  # no text of its own on the screen: the client shows its own state again
-            method = _java_class(SHEET).getDeclaredMethod("loadLyrics", JBoolean.TYPE)
-            method.setAccessible(True)
-            self.load_method = method
-        self.load_method.invoke(sheet, JBoolean(True))
+        state = self.client_state
+        if state is not None and state not in (STATE_LOADING, STATE_READY):
+            # the client said already what it has ("not found", an instrumental, the offer to search): that state
+            # again, not a new search with a spinner first
+            if self.state_method is None:
+                method = _java_class(SHEET).getDeclaredMethod("showLyricsState", JInteger.TYPE)
+                method.setAccessible(True)
+                self.state_method = method
+            self.state_method.invoke(sheet, JInteger(int(state)))
+        else:  # no text of its own on the screen: the client looks for it again and shows its own state
+            if self.load_method is None:
+                method = _java_class(SHEET).getDeclaredMethod("loadLyrics", JBoolean.TYPE)
+                method.setAccessible(True)
+                self.load_method = method
+            self.load_method.invoke(sheet, JBoolean(True))
+        view = self.plugin.sheet_fields.get(sheet, "lyricsView") if fade_in else None
+        if view is not None:
+            view.setAlpha(0.0)
+            view.animate().alpha(1.0).setDuration(SHOW_IN_MS).start()
 
     # -- the change
 
