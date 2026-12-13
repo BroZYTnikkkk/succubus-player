@@ -39,6 +39,7 @@ ENDLESS_DEFAULT = ENDLESS_AUTOMIX  # BroNik 2026-12-13
 # LyricFy's pane takes the marker for the line between songs; the client's own screen shows the rest as it is
 DIVIDER_MARK = "⁣"
 PLAIN_MARK = "⁤"  # a line of a text without timings: LyricFy's pane shows it unlit
+PAST_MARK = "⁢"  # a line of the last song: LyricFy's pane lets no tap go back to it
 RULE = "─" * 4
 
 _callback_class = []
@@ -271,7 +272,7 @@ class LyricsNext:
             return Change(duration - fade, 0, 1.0, fade)
         return Change(duration, 0, 1.0, 0)
 
-    def join(self, first, second, divider, first_map, second_map, switch_at, fade_end):
+    def join(self, first, second, divider, first_map, second_map, switch_at, fade_end, mark=""):
         method = sculpt_method("sculpt.LyricsJoin", "join")
         if method is None:
             return None
@@ -279,7 +280,7 @@ class LyricsNext:
         return method.invoke(None, first, second, divider,
                              JLong(int(a_base)), JLong(int(a_from)), JFloat(float(a_rate)),
                              JLong(int(b_base)), JLong(int(b_from)), JFloat(float(b_rate)),
-                             JLong(int(switch_at)), JLong(int(fade_end)), JBoolean(self.overlap()))
+                             JLong(int(switch_at)), JLong(int(fade_end)), JBoolean(self.overlap()), mark)
 
     def feed(self, song, own):
         """The text to show for the playing song: the last song's lines and this one's on this clock (after a
@@ -291,7 +292,7 @@ class LyricsNext:
         if carry is not None:
             c = carry.change
             after = ((c.new_at, c.switch_at, c.rate), (0, 0, 1.0), c.new_at, c.new_at + c.rate * c.fade_ms)
-            base = self.join(carry.lyrics, mine, carry.divider, *after)
+            base = self.join(carry.lyrics, mine, carry.divider, *after, mark=PAST_MARK)
             if mine is None:
                 return base  # no text of its own: the old lines stay until they drift away (past_sung)
         if base is None or not self.endless_on():

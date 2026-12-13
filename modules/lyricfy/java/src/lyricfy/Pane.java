@@ -277,6 +277,7 @@ public final class Pane extends View {
         boolean blank;
         boolean divider;   // the line between two songs of an endless text (Succubus Player's lyrics_next.py)
         boolean plain;     // a line of a text without timings in an endless text: spread over its song, never lit
+        boolean past;      // a line of the last song in an endless text: a tap does not go back to it
         double start;      // seconds
         double end;        // when the line ends (next line's start, or later if words/TTML overlap)
         double ownEnd;     // explicit end from TTML/extras when available
@@ -342,6 +343,7 @@ public final class Pane extends View {
     // lyrics screen shows the same line as plain text ("──── Title · Artist ────"), so the marker is invisible
     private static final String DIVIDER = "\u2063";
     private static final String PLAIN = "\u2064";
+    private static final String PAST = "\u2062";  // kept in the text: zero width, and the words' places count it
     private static final float DIVIDER_RULE_DP = 40;  // the least each rule beside the song's name is long
     private static final float DIVIDER_PAD_DP = 18;   // room above and below it
     private float glideFrom;
@@ -449,6 +451,9 @@ public final class Pane extends View {
     private static String shownText(String text) {
         if (text == null) {
             return "";
+        }
+        if (text.startsWith(PAST + PLAIN)) {
+            return PAST + text.substring(PAST.length() + PLAIN.length());
         }
         if (text.startsWith(PLAIN)) {
             return text.substring(PLAIN.length());
@@ -600,7 +605,8 @@ public final class Pane extends View {
             final Row row = new Row();
             row.text = shownText(line.text);
             row.divider = line.text != null && line.text.startsWith(DIVIDER);
-            row.plain = line.text != null && line.text.startsWith(PLAIN);
+            row.past = line.text != null && line.text.startsWith(PAST);
+            row.plain = line.text != null && line.text.startsWith(row.past ? PAST + PLAIN : PLAIN);
             row.blank = !row.divider && row.text.trim().isEmpty();
             row.start = line.time / 1000.0;
             if (RICH) {
@@ -1369,8 +1375,10 @@ public final class Pane extends View {
         drawPill(canvas);
         final float height = area();
         final float focusY = s(P_FOCUS) * height;
-        final float blurPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 && now >= userUntil && !scrubbing ? s(P_BLUR_DP) * density : 0f;
+        final float depthPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 && now >= userUntil && !scrubbing ? s(P_BLUR_DP) * density : 0f;
         float center = active >= 0 ? active : 0;
+        // a text without timings is read as a page: no depth blur while one plays (BroNik 2026-12-13)
+        final float blurPx = active >= 0 && active < rows.size() && rows.get(active).plain ? 0f : depthPx;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
             final float top = row.y - scrollPx;
@@ -2264,6 +2272,9 @@ public final class Pane extends View {
             togglePlay();
             return;
         }
+        if (rows.get(i).past) {
+            return;
+        }
         seekRow(i);
         final MediaController controller = MediaController.getInstance();
         if (on(P_TAP_PAUSE) && message != null && controller.isMessagePaused()) {
@@ -2309,8 +2320,8 @@ public final class Pane extends View {
         }
         final double duration = message.getDuration();
         final Row row = rows.get(i);
-        if (duration <= 0 || row.blank) {
-            return;
+        if (duration <= 0 || row.blank || row.past) {
+            return;  // the last song's lines in an endless text: no way back to them (BroNik 2026-12-13)
         }
         MediaController.getInstance().seekToProgress(message, (float) Math.max(0, Math.min(1, row.start / duration)));
         // the player reports the old position for a moment after a seek: the clock holds the new one meanwhile

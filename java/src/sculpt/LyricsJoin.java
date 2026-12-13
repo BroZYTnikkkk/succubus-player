@@ -165,11 +165,13 @@ public final class LyricsJoin {
      * The joined text, or null when this client's Lyrics cannot be built. second is the next song's text, or null
      * when it has none: then only the old lines are kept, up to the end of the fade, so the last of them stays.
      * switchAt and fadeEnd: where the songs change and where the old one is silent, on the result's clock.
+     * firstMark goes before each of first's lines ("" for none): the last song's lines, which LyricFy's pane does not
+     * let a tap go back to.
      */
     public static Object join(Object first, Object second, String divider,
                               long firstBase, long firstFrom, float firstRate,
                               long secondBase, long secondFrom, float secondRate,
-                              long switchAt, long fadeEnd, boolean overlap) {
+                              long switchAt, long fadeEnd, boolean overlap, String firstMark) {
         try {
             Class<?> lyricsClass = first.getClass();
             ClassLoader loader = lyricsClass.getClassLoader();
@@ -223,7 +225,7 @@ public final class LyricsJoin {
                 if (!overlap) {
                     mapped = Math.max(last, mapped);
                 }
-                out.add(copier.moved(line, mapped, firstBase, firstFrom, a));
+                out.add(copier.moved(line, mapped, firstBase, firstFrom, a, firstMark));
                 last = mapped;
             }
             if (nextLines != null) {
@@ -233,7 +235,7 @@ public final class LyricsJoin {
                 long floor = overlap ? 0 : at;
                 for (Object line : nextLines) {
                     long mapped = Math.max(floor, secondBase + (long) (b * (timeField.getLong(line) - secondFrom)));
-                    out.add(copier.moved(line, mapped, secondBase, secondFrom, b));
+                    out.add(copier.moved(line, mapped, secondBase, secondFrom, b, ""));
                 }
             }
             return build(lyricsClass, out, second != null ? second : first);
@@ -345,11 +347,16 @@ public final class LyricsJoin {
 
         /** The line at the new time; its words and backing line on the mapped clock: base + speed * (t - from).
          *  A line moved forward keeps its words where they are heard, the first ones before the line itself. */
-        Object moved(Object line, long at, long base, long from, float speed) throws Exception {
-            if (base == from && speed == 1f && at == time.getLong(line)) {
+        Object moved(Object line, long at, long base, long from, float speed, String mark) throws Exception {
+            String words = (String) text.get(line);
+            boolean marking = !mark.isEmpty() && words != null && !words.trim().isEmpty() && !words.startsWith(mark);
+            if (base == from && speed == 1f && at == time.getLong(line) && !marking) {
                 return line;  // on its own clock already
             }
-            String words = (String) text.get(line);
+            int shift = marking ? mark.length() : 0;  // the words' places in the text move with the mark
+            if (marking) {
+                words = mark + words;
+            }
             if (full == null || this.words == null) {
                 return plain.newInstance(at, words);
             }
@@ -361,14 +368,15 @@ public final class LyricsJoin {
                 for (int i = 0; i < count; i++) {
                     Object w = Array.get(old, i);
                     Array.set(moved, i, word.newInstance(base + (long) (speed * (wordStart.getLong(w) - from)),
-                            base + (long) (speed * (wordEnd.getLong(w) - from)), wordFrom.getInt(w), wordTo.getInt(w)));
+                            base + (long) (speed * (wordEnd.getLong(w) - from)), wordFrom.getInt(w) + shift,
+                            wordTo.getInt(w) + shift));
                 }
             }
             Object back = background != null ? background.get(line) : null;
             Object backMoved = null;
             if (back != null) {
                 long backAt = Math.max(at, base + (long) (speed * (time.getLong(back) - from)));
-                backMoved = moved(back, backAt, base, from, speed);
+                backMoved = moved(back, backAt, base, from, speed, "");
             }
             return full.newInstance(at, words, moved, backMoved,
                     voice != null ? voice.getInt(line) : 0,
