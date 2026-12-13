@@ -738,6 +738,7 @@ class LyricsScreen(LookScreen):
                                     "«Свой экран»: кнопка текста сразу открывает LyricFy."))
         self.native("getLyricsOnline", "setLyricsOnline", tr("Автоматический поиск текста"),
                     tr("Если в файле нет текста, он ищется сам: сначала в расширениях с текстами, затем на LRCLIB и lrcmux."), "onLyricsOnlineChanged")
+        self.lyrics_next_rows()
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
         from .immersive import DELAY, DELAYS, DEFAULT
@@ -758,6 +759,29 @@ class LyricsScreen(LookScreen):
             except Exception as e:
                 self.plugin.report("lyrics_settings", e)
 
+
+    def lyrics_next_rows(self):
+        """The next song's text looked up ahead, and the endless text built on it (lyrics_next.py; the endless text
+        only in developer mode for now)."""
+        from .lyrics_next import AHEAD_KEY, ENDLESS_KEY, ENDLESS_DEFAULT
+
+        def ahead(on):
+            self.plugin.set_setting(AHEAD_KEY, bool(on))
+            self.show()  # the endless text's row follows it
+
+        on = bool(self.plugin.get_setting(AHEAD_KEY, True))
+        title = tr("Искать текст следующей песни заранее")
+        switch = self.switch(on, ahead, title)
+        row, _, _ = self.item_row(self.body, title, tr("Пока играет песня, текст следующей ищется в фоне: на смене он есть сразу. "
+                                                      "Нужно для бесконечного текста."), trailing=switch)
+        self.linked(row, AHEAD_KEY)
+        if not devmode.is_on(self.plugin):
+            return
+        self.choice(ENDLESS_KEY, tr("Бесконечный текст"),
+                    (tr("Выключен"), tr("Только с AutoMix"), tr("С AutoMix и кроссфейдом"), tr("Всегда")), ENDLESS_DEFAULT)
+        self.note(self.body, tr("Текст следующей песни идёт под текстом этой, после строки с её названием, одной лентой. "
+                                "Во время перехода горят строки обеих песен. Работает, когда текст ищется заранее.")
+                  if on else tr("Бесконечному тексту нужен поиск текста заранее: включи его выше."))
 
     def open_module(self, module_id):
         from .modules_ui import ModuleScreen

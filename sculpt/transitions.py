@@ -420,6 +420,9 @@ class Transitions:
 
             def adopt():
                 self.plan = plan
+                lyrics_next = getattr(self.plugin, "lyrics_next", None)
+                if lyrics_next is not None:
+                    lyrics_next.plan_changed()  # the endless text moves the next song's lines to the planned change
                 if token == self.token:
                     self.token += 1  # the checks start over: the fade may now start earlier than planned before
                     self._post(self.token, 30)

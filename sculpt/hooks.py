@@ -1909,6 +1909,11 @@ class NextSongHook(_Hook):
             self.plugin.song_ended = bool(param.args[0])
             if self.plugin.new_round is not None:
                 self.plugin.new_round.before(bool(param.args[0]))
+            transitions = self.plugin.transitions
+            lyrics_next = self.plugin.lyrics_next
+            if bool(param.args[0]) and lyrics_next is not None and not (transitions is not None and transitions.mixing):
+                # ended by itself, no crossfade: the endless text goes on into the next song
+                lyrics_next.song_ending(jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject())
         except Exception as e:
             self.fail(e)
 

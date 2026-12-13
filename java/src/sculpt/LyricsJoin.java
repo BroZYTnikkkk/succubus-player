@@ -8,10 +8,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * One text for a crossfade (AutoMix): the lines of the song that fades out, timed on the clock of the song that
- * comes in, then a line with the next song's name, then the next song's own lines. The client's lyrics screen and
- * LyricFy's pane follow the playing song's position, and at the switch that is already the next song, so the old
- * lines move onto its clock: an old line at oldTime is heard at newAt + rate * (oldTime - oldAt).
+ * The player's endless text: one song's lines, a line with the next song's name, the next song's lines, in one list
+ * on one clock. Ahead of a change it is on the playing song's clock (the next song's lines where they will be heard);
+ * once the next song plays, on its clock (the old lines where they were heard). The same lines in the same order
+ * both times, so the list does not jump when the song changes. Each text's times go through its own map:
+ * t -> base + rate * (t - from).
+ *
+ * overlap (LyricFy's pane, which lights every line by its own time): the old song's lines go on to the end of the
+ * fade while the next one already sings, and both are lit. Without it (the client's own lyrics screen, one current
+ * line found by a binary search) the times only grow: the old lines end where the next song's name comes.
  *
  * Built by reflection, for both clients: exteraGram 13.2 (Line with words, background, voice, translation,
  * romanization; Lyrics with a translation language) and 13.1 (Line is time and text only). Static calls only.
@@ -23,12 +28,16 @@ public final class LyricsJoin {
     }
 
     /**
-     * The joined text, or null when this client's Lyrics cannot be built. after is the next song's text, or null
+     * The joined text, or null when this client's Lyrics cannot be built. second is the next song's text, or null
      * when it has none: then only the old lines are kept, up to the end of the fade, so the last of them stays.
+     * switchAt and fadeEnd: where the songs change and where the old one is silent, on the result's clock.
      */
-    public static Object join(Object before, Object after, String divider, long oldAt, long newAt, float rate, long fadeMs) {
+    public static Object join(Object first, Object second, String divider,
+                              long firstBase, long firstFrom, float firstRate,
+                              long secondBase, long secondFrom, float secondRate,
+                              long switchAt, long fadeEnd, boolean overlap) {
         try {
-            Class<?> lyricsClass = before.getClass();
+            Class<?> lyricsClass = first.getClass();
             ClassLoader loader = lyricsClass.getClassLoader();
             Class<?> lineClass = Class.forName(lyricsClass.getName() + "$Line", false, loader);
             Class<?> wordClass = null;
@@ -44,51 +53,65 @@ public final class LyricsJoin {
             Constructor<?> plain = lineClass.getDeclaredConstructor(long.class, String.class);
             plain.setAccessible(true);
             Copier copier = new Copier(lineClass, wordClass, full, plain, timeField, textField);
+            float a = sane(firstRate);
+            float b = secondRate > 0.25f && secondRate < 4f ? secondRate : 1f;
 
-            float speed = rate > 0.5f && rate < 2f ? rate : 1f;
-            List<?> newLines = after != null ? (List<?>) linesField.get(after) : null;
-            long fadeEnd = newAt + (long) (speed * Math.max(0, fadeMs));
+            List<?> nextLines = second != null ? (List<?>) linesField.get(second) : null;
             long dividerAt = -1;
-            if (newLines != null) {
-                long first = Long.MAX_VALUE;
-                for (Object line : newLines) {
+            if (nextLines != null) {
+                long sings = Long.MAX_VALUE;
+                for (Object line : nextLines) {
                     if (!((String) textField.get(line)).isEmpty()) {
-                        first = timeField.getLong(line);
+                        sings = secondBase + (long) (b * (timeField.getLong(line) - secondFrom));
                         break;
                     }
                 }
-                // the old song is about as loud as the new one halfway through the fade
-                dividerAt = Math.max(0, Math.min(newAt + (long) (speed * Math.max(0, fadeMs) / 2), first - BEFORE_FIRST_MS));
+                // halfway through the fade the old song is about as loud as the new one
+                long half = switchAt + Math.max(0, fadeEnd - switchAt) / 2;
+                dividerAt = Math.max(0, Math.min(half, overlap ? sings : sings - BEFORE_FIRST_MS));
             }
-            long limit = dividerAt >= 0 ? Math.min(dividerAt, fadeEnd) : fadeEnd;
+            long limit = fadeEnd;
+            if (dividerAt >= 0 && !overlap) {
+                limit = Math.min(limit, dividerAt);
+            }
 
             ArrayList<Object> out = new ArrayList<>();
             long last = 0;
-            for (Object line : (List<?>) linesField.get(before)) {
+            for (Object line : (List<?>) linesField.get(first)) {
                 long time = timeField.getLong(line);
-                long mapped = newAt + (long) (speed * (time - oldAt));
+                long mapped = firstBase + (long) (a * (time - firstFrom));
                 if (mapped >= limit && !out.isEmpty()) {
                     break;
                 }
                 // lines long before the switch fold onto the start, in their order: only the one sung at the switch
                 // is ever current there, and its words are heard after the switch
-                mapped = Math.max(last, Math.max(0, mapped));
-                out.add(copier.moved(line, mapped, newAt, oldAt, speed));
+                // (with overlap a list joined before keeps its own order of times: the earlier change's overlap stays)
+                mapped = Math.max(0, mapped);
+                if (!overlap) {
+                    mapped = Math.max(last, mapped);
+                }
+                out.add(copier.moved(line, mapped, firstBase, firstFrom, a));
                 last = mapped;
             }
-            if (newLines != null) {
-                out.add(plain.newInstance(Math.max(last, dividerAt), divider));
-                for (Object line : newLines) {
-                    long time = timeField.getLong(line);
-                    out.add(time >= dividerAt ? line : copier.moved(line, dividerAt, 0, 0, 1f));
+            if (nextLines != null) {
+                long at = overlap ? dividerAt : Math.max(last, dividerAt);
+                last = Math.max(last, at);
+                out.add(plain.newInstance(at, divider));
+                long floor = overlap ? 0 : at;
+                for (Object line : nextLines) {
+                    long mapped = Math.max(floor, secondBase + (long) (b * (timeField.getLong(line) - secondFrom)));
+                    out.add(copier.moved(line, mapped, secondBase, secondFrom, b));
                 }
             }
-            Object source = after != null ? after : before;
-            return build(lyricsClass, out, source);
+            return build(lyricsClass, out, second != null ? second : first);
         } catch (Throwable error) {
             android.util.Log.w("SculptPlayer", "lyrics join: " + error);
             return null;
         }
+    }
+
+    private static float sane(float rate) {
+        return rate > 0.25f && rate < 4f ? rate : 1f;
     }
 
     /** The constructor with the most parameters whose first one is first. */
@@ -190,6 +213,9 @@ public final class LyricsJoin {
         /** The line at the new time; its words and backing line on the mapped clock: base + speed * (t - from).
          *  A line folded forward keeps its words where they are heard, the first ones before the line itself. */
         Object moved(Object line, long at, long base, long from, float speed) throws Exception {
+            if (base == from && speed == 1f && at == time.getLong(line)) {
+                return line;  // on its own clock already
+            }
             String words = (String) text.get(line);
             if (full == null || this.words == null) {
                 return plain.newInstance(at, words);
