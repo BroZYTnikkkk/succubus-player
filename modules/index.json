@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.8.0",
+   "version": "1.8.1",
    "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
@@ -23,18 +23,18 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "d1526c9c0e7ebfd539715774773aa4bc810f6128f94371cce95faf1eb09eb437",
-     "size": 59244
+     "sha256": "b29eee3de25051011a1afc4b6cbc4940b122d230a54349261b71b43c20d2e0f0",
+     "size": 59524
     },
     {
      "name": "module.json",
-     "sha256": "6f85c7e4ef15c713f30c9857f5ea1a072b5263d1b3a649d6d423b4aa7846e9e0",
+     "sha256": "613ce1e41c1188a4a093c366db7c3a63929c26d6ab19cb2eeda4880d8ba234ed",
      "size": 1173
     },
     {
      "name": "succubus.py",
-     "sha256": "ff5d0d2e99843ca4ca94643ece6699ea69085709b561de154f9feb1ee01d7031",
-     "size": 62468
+     "sha256": "7b73f255a8dd94f33536a6562ac0fa126375395ccf6db339b5a7f68a32f479bd",
+     "size": 66258
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -97,7 +97,7 @@
      "size": 29738
     }
    ],
-   "signature": "MEYCIQC0WX0cbDikKCEmsG4EEBgp/oys8HdCuB5lzXUXr69oAAIhANlN6BhvLa/ZO6kvSXYdKDsXwE3njcLMfWWTH7N6FC1L"
+   "signature": "MEUCIQDy3e8RfevQnMdDmWnqk++U0i0bTHTbhZdJmKATR0/lKAIgO6ucNNTIExsHIjsmYUBv5R1wV4b4vKGMB5/3ryH+5dM="
   },
   {
    "id": "mornye_link",
