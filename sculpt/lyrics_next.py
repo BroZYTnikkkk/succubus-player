@@ -29,6 +29,7 @@ STATE_LOADING = 2  # LyricsView.STATE_LOADING
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
 LEAVE_MS, LEAVE_RISE = 8000, 0.6  # as sculpt.LyricsJoin.leave
+QUICK_MS, QUICK_RISE = 900, 1.0  # the last song's lines someone looked at fly off once the look is over
 SHOW_IN_MS = 600  # the client's own state ("not found") comes in after the last song's lines drifted away
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
 LYRICS = "com.exteragram.messenger.player.lyrics.Lyrics"
@@ -156,6 +157,7 @@ class LyricsNext:
         self.watching = False
         self.past_only = False  # the screen shows the last song's lines and nothing of the playing song's
         self.past_held = False  # a finger may hold those lines (keep_past)
+        self.browsed = False  # someone looked at them: they go quickly
         self.client_state = STATE_READY  # what the client last wanted to show for the playing song
 
     # -- settings
@@ -194,6 +196,7 @@ class LyricsNext:
         song = _identity(_playing())
         if self.carry is not None and self.carry.song != song:
             self.carry = None  # another song than the change's: its text is its own
+            self.browsed = False
             self.keep_past(False)
         if self.own is not None and self.own[0] != song:
             self.own = None
@@ -387,9 +390,10 @@ class LyricsNext:
                 self.drop_past()
                 return
             if self.past_only and self.held():
-                self.join_call("stop")  # a finger holds the lines: they stay; let go, they leave again
+                self.browsed = True
+                self.join_call("stop")  # looked at: the lines stay while the look goes on
             elif self.past_sung() and not self.join_call("leaving"):
-                self.leave_up()
+                self.leave_up(quick=self.browsed)
         except Exception as e:
             _log("lyrics endless: %s" % e)
         run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
@@ -484,8 +488,6 @@ class LyricsNext:
         if own is not None and own[0] == _identity(playing):
             if text_of(self.plugin, playing, own[1]) is not None:
                 return False
-        elif self.client_state == STATE_LOADING:
-            return False  # its own text may still come
         method = sculpt_method("sculpt.LyricsJoin", "endOf")
         if self.made is None or method is None:
             return True
@@ -493,10 +495,11 @@ class LyricsNext:
         player = self.plugin.media_fields.get(jclass(MEDIA_CONTROLLER).getInstance(), "audioPlayer")
         return player is not None and int(player.getCurrentPosition()) >= end
 
-    def leave_up(self):
-        """The last song's lines drift slowly up and fade (sculpt.LyricsJoin.leave), then the client's own state shows."""
+    def leave_up(self, quick=False):
+        """The last song's lines drift slowly up and fade (sculpt.LyricsJoin.leave), then the client's own state shows
+        (its search spinner while it still looks). quick: someone looked at them, they fly off the screen."""
         view = self.lyrics_on_screen()
-        method = sculpt_method("sculpt.LyricsJoin", "leave")
+        method = sculpt_method("sculpt.LyricsJoin", "leaveIn")
         if view is None or method is None:
             self.drop_past()
             return
@@ -509,11 +512,12 @@ class LyricsNext:
                 except Exception as e:
                     _log("lyrics endless: %s" % e)
 
-        method.invoke(None, view, Done())
+        ms, rise = (QUICK_MS, QUICK_RISE) if quick else (LEAVE_MS, LEAVE_RISE)
+        method.invoke(None, view, Done(), JLong(ms), JFloat(rise))
         modules = self.plugin.modules
         viewer_leave = modules.get("lyrics_viewer_leave") if modules is not None else None
         if viewer_leave is not None:
-            viewer_leave(LEAVE_MS, LEAVE_RISE)  # LyricFy's full screen, if open, lets them go the same way
+            viewer_leave(ms, rise)  # LyricFy's full screen, if open, lets them go the same way
 
     def drop_past(self, fade_in=False):
         """The screen shows the playing song's text again, without the last song's lines. UI thread. fade_in: the lines
@@ -521,6 +525,7 @@ class LyricsNext:
         self.carry = None
         self.made_key = None
         self.past_only = False
+        self.browsed = False
         self.keep_past(False)
         player = self.plugin.player
         sheet = player.sheet if player is not None else None
@@ -531,9 +536,9 @@ class LyricsNext:
             self.show(sheet, own[1])  # through the hook: the endless text goes on from it, or the client shows it
             return
         state = self.client_state
-        if state is not None and state not in (STATE_LOADING, STATE_READY):
-            # the client said already what it has ("not found", an instrumental, the offer to search): that state
-            # again, not a new search with a spinner first
+        if state is not None and state != STATE_READY:
+            # the client said already what it has ("not found", an instrumental, the offer to search) or that it still
+            # looks (its spinner; its search goes on and shows what it finds): that state again, not a new search
             if self.state_method is None:
                 method = _java_class(SHEET).getDeclaredMethod("showLyricsState", JInteger.TYPE)
                 method.setAccessible(True)
@@ -555,6 +560,7 @@ class LyricsNext:
     def mix_starting(self, message, following, plan, fade_ms, old_at_ms):
         """Right before a crossfade switches to the next song (UI thread): this song's text goes with the change."""
         self.carry = None
+        self.browsed = False
         if following is None or not self.endless_on() or self.lyrics_on_screen() is None:
             return  # nobody sees the lyrics: the next song's text shows on its own
         own = self.own[1] if self.own is not None and self.own[0] == _identity(message) else self.client_text(message)
@@ -602,6 +608,8 @@ class LyricsNext:
             return
         joined = self.feed(song, lyrics)
         self.keep_past(self.past_only)
+        if self.carry is not None and not self.past_only:
+            self.join_call("stop")  # its own text came while the last song's lines were leaving: they stay above it
         if joined is not None:
             self.made = joined
             param.args[0] = joined

@@ -108,7 +108,6 @@ public final class Pane extends View {
 
     private static final int TAG = 0x4c794679;  // "LyFy": the pane on a host view
     private static final long USER_SCROLL_MS = 3000;
-    private static final long PAST_BACK_MS = 900;  // the last song's lines glide back after the finger
     private static final long SAMPLE_MS = 40;
     private static final int WINDOW_BACK = 8;
     private static final int WINDOW_FORWARD = 14;
@@ -177,7 +176,8 @@ public final class Pane extends View {
         final float way = host.getHeight() * rise;
         final android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(ms);
-        animator.setInterpolator(new android.view.animation.LinearInterpolator());
+        animator.setInterpolator(ms < 8000 ? new android.view.animation.AccelerateInterpolator(1.5f)  // a quick leave
+                : new android.view.animation.LinearInterpolator());
         animator.addUpdateListener(a -> {
             final float f = (float) a.getAnimatedValue();
             pane.lift = way * f;
@@ -201,9 +201,9 @@ public final class Pane extends View {
 
     /** No lines, the backdrop stays: the viewer while the player says there is no text. */
     /**
-     * The last song's lines are all the pane shows (the playing song has none of its own): a finger holds them, and
-     * stops their leave; let go, they go back to their place at once, with no fling or wait, and the player lets them
-     * leave again (BroNik 2026-12-13).
+     * The last song's lines are all the pane shows (the playing song has none of its own): a finger stops their leave
+     * and scrolls them as always; once looked at they stay where the finger left them, no going back to the sung line,
+     * and the player lets them go fast once the look is over (busy() false) (BroNik 2026-12-13).
      */
     public static void past(ViewGroup host, boolean on) {
         final Pane pane = find(host);
@@ -213,14 +213,16 @@ public final class Pane extends View {
         pane.past = on;
         if (!on) {
             pane.fingerDown = false;
-            pane.backUntil = 0;
+            pane.browsed = false;
+            pane.invalidate();  // a text of its own came: the lines go back to the sung one
         }
     }
 
-    /** A finger is on the lines, or they are going back to their place after it. */
+    /** The lines are being looked at: a finger on them, their fling, or the usual wait after it. */
     public static boolean busy(ViewGroup host) {
         final Pane pane = find(host);
-        return pane != null && (pane.fingerDown || SystemClock.elapsedRealtime() < pane.backUntil);
+        return pane != null && (pane.fingerDown || !pane.flinger.isFinished()
+                || SystemClock.elapsedRealtime() < pane.userUntil);
     }
 
     public static void quiet(ViewGroup host) {
@@ -236,7 +238,7 @@ public final class Pane extends View {
     private android.animation.ValueAnimator leaving;
     private boolean past;           // the last song's lines only (past())
     private boolean fingerDown;
-    private long backUntil;         // the lines go back to their place after the finger till then
+    private boolean browsed;        // a finger moved the last song's lines: they stay where it left them
     private float lift;             // px the lines stand higher (a leaving text)
     private float textFade = 1f;    // the lines' opacity over the backdrop
 
@@ -1805,7 +1807,7 @@ public final class Pane extends View {
             }
             userUntil = Math.max(userUntil, now + USER_SCROLL_MS);  // the lines go back to the sung one after it stops
         }
-        if (dragging || now < userUntil) {
+        if (dragging || now < userUntil || (past && browsed)) {
             active = current;
             placed = true;
             return true;
@@ -1927,7 +1929,7 @@ public final class Pane extends View {
             userUntil = Math.max(userUntil, SystemClock.elapsedRealtime() + USER_SCROLL_MS);
         }
         boolean moving = false;
-        if (!dragging && SystemClock.elapsedRealtime() >= userUntil) {
+        if (!dragging && SystemClock.elapsedRealtime() >= userUntil && !(past && browsed)) {
             final float err = target - scrollPx;
             if (err > 1f) {
                 final float desired = Math.min(err / 0.6f, Math.max(0.9f * height, err));
@@ -2483,10 +2485,10 @@ public final class Pane extends View {
             final int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 fingerDown = true;
+                browsed = true;
                 stopLeaving(true);  // held: the leaving lines come back
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 fingerDown = false;
-                backUntil = SystemClock.elapsedRealtime() + PAST_BACK_MS;
             }
         }
         if (tracker == null) {
@@ -2566,10 +2568,6 @@ public final class Pane extends View {
                     if (held <= SWIPE_MAX_MS && Math.abs(dx) >= SWIPE_DP * density && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                         swipe(dx < 0);
                     }
-                } else if (past) {
-                    flinger.forceFinished(true);
-                    userUntil = 0;  // the last song's lines: back to their place now, then they leave
-                    invalidate();
                 } else if (dragging) {
                     tracker.computeCurrentVelocity(1000);
                     flinger.fling(0, Math.round(scrollPx), 0, -Math.round(tracker.getYVelocity()), 0, 0, 0, Integer.MAX_VALUE);

@@ -41,6 +41,14 @@ public final class LyricsJoin {
      * (past(), stop()): the views come back softly and done does not run.
      */
     public static void leave(final ViewGroup host, final Runnable done) {
+        leaveIn(host, done, LEAVE_MS, LEAVE_RISE);
+    }
+
+    /**
+     * As leave(host, done), in ms, rising by rise of the view's height. A quick leave (under LEAVE_MS) speeds up as
+     * it goes: the lines someone looked at fly off the screen once the look is over (BroNik 2026-12-13).
+     */
+    public static void leaveIn(final ViewGroup host, final Runnable done, final long ms, final float riseOf) {
         final List<View> moved = new ArrayList<>();
         final List<float[]> was = new ArrayList<>();
         final List<Boolean> rises = new ArrayList<>();
@@ -56,10 +64,11 @@ public final class LyricsJoin {
             done.run();
             return;
         }
-        final float rise = host.getHeight() * LEAVE_RISE;
+        final float rise = host.getHeight() * riseOf;
         final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(LEAVE_MS);
-        animator.setInterpolator(new LinearInterpolator());
+        animator.setDuration(ms);
+        animator.setInterpolator(ms < LEAVE_MS ? new android.view.animation.AccelerateInterpolator(1.5f)
+                : new LinearInterpolator());
         animator.addUpdateListener(a -> {
             final float f = (float) a.getAnimatedValue();
             for (int i = 0; i < moved.size(); i++) {
@@ -104,7 +113,7 @@ public final class LyricsJoin {
     }
 
     private static final long COME_BACK_MS = 400;
-    private static final long BACK_MS = 900;  // a let-go text glides back to its line (LyricFy's pane: as long)
+    private static final long BACK_MS = 3000;  // a let-go text is still looked at (LyricFy's pane waits as long)
     private static ValueAnimator leaving;
     private static boolean fingerDown;
     private static long backUntil;
@@ -123,7 +132,7 @@ public final class LyricsJoin {
 
     /**
      * The last song's lines are all the screen shows (the playing song has no text of its own, or not yet): a finger
-     * on them holds them (BroNik 2026-12-13): the leave stops, and busy() says so till they are back on their line.
+     * on them stops their leave (BroNik 2026-12-13), and busy() says they are looked at till a while after it.
      */
     public static void past(final ViewGroup host, final boolean on) {
         for (int i = 0; i < host.getChildCount(); i++) {
@@ -138,7 +147,7 @@ public final class LyricsJoin {
         }
     }
 
-    /** A finger is on the last song's lines, or they glide back after it. */
+    /** A finger is on the last song's lines, or was a moment ago. */
     public static boolean busy() {
         return fingerDown || android.os.SystemClock.elapsedRealtime() < backUntil;
     }
