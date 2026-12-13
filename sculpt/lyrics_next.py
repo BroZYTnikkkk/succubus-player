@@ -10,7 +10,8 @@ Endless text (P-83, setting lyrics_endless; for now only in developer mode): onc
 is added under this one's, after a line with its name, on this song's clock (where it will be heard: after the
 crossfade's start, or after the end). When the song changes the same lines stay, on the new song's clock, so the
 list does not jump. Through a crossfade both songs' lines may sing at once: LyricFy's pane lights both (sculpt.
-LyricsJoin, overlap). The list holds the last song, this one and the next: older ones go when the song changes."""
+LyricsJoin, overlap). The last song's lines go as soon as they are out of sight: scrolled away above, the lyrics
+closed, another tab, the player hidden (BroNik 2026-12-13: a queue changed meanwhile is not worth following)."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
@@ -20,6 +21,7 @@ from .common import CONFIG, MEDIA_CONTROLLER, _java_class, _log, sculpt_method
 from . import devmode
 from .lyrics_more import REPOSITORY, TRACK_QUERY, _flag
 
+PAST_WATCH_MS = 500  # how often the last song's lines are looked at while they are on the list
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
@@ -104,7 +106,9 @@ class LyricsNext:
         self.made = None  # the joined text last handed to the screen: it passes the hook as it is
         self.made_key = None
         self.show_method = None
+        self.load_method = None
         self.view_fields = None
+        self.watching = False
 
     # -- settings
 
@@ -309,13 +313,88 @@ class LyricsNext:
         """AutoMix planned the change into the next song (transitions.py): the next song's lines move to it."""
         run_on_ui_thread(self.extend)
 
+    def own_text(self, lyrics):
+        """The playing song's own text inside what the screen shows (LyricFy's save button writes it), or None."""
+        if lyrics is None or self.made is None or not lyrics.equals(self.made):
+            return lyrics
+        own = self.own
+        return own[1] if own is not None and own[0] == _identity(_playing()) else None
+
+    # -- the last song's lines go once they are out of sight
+
+    def watch_past(self):
+        if not self.watching:
+            self.watching = True
+            run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
+
+    def look_at_past(self):
+        if self.carry is None:
+            self.watching = False
+            return
+        try:
+            if not self.past_in_sight():
+                self.watching = False
+                self.drop_past()
+                return
+        except Exception as e:
+            _log("lyrics endless: %s" % e)
+        run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
+
+    def lyrics_on_screen(self):
+        """The lyrics view, when the lyrics are open on the player's tab and the player is shown; else None."""
+        player = self.plugin.player
+        sheet = player.sheet if player is not None else None
+        gestures = player.gestures if player is not None else None
+        view = self.plugin.sheet_fields.get(sheet, "lyricsView") if sheet is not None else None
+        if view is None or not view.isShown() or gestures is None or not gestures.lyrics_open():
+            return None
+        return view
+
+    def past_in_sight(self):
+        view = self.lyrics_on_screen()
+        if view is None:
+            return False
+        modules = self.plugin.modules
+        pane = modules.get("lyrics_pane") if modules is not None else None
+        if pane is not None and hasattr(pane, "divider_gone") and pane.showing(view):
+            return not pane.divider_gone(view)
+        fields = self.lyrics_view()
+        lyrics, lines = fields.get(view, "lyrics"), fields.get(view, "lineViews")
+        if lyrics is None or lines is None:
+            return True
+        for i in range(min(int(lyrics.lines.size()), int(lines.size()))):
+            if str(lyrics.lines.get(i).text or "").startswith(DIVIDER_MARK):
+                line = lines.get(i)
+                scroll = fields.get(view, "scrollView")
+                bottom = line.getBottom() + line.getParent().getTop()
+                return scroll is None or bottom > scroll.getScrollY()
+        return True
+
+    def drop_past(self):
+        """The screen shows the playing song's text again, without the last song's lines. UI thread."""
+        self.carry = None
+        self.made_key = None
+        player = self.plugin.player
+        sheet = player.sheet if player is not None else None
+        if sheet is None:
+            return
+        own = self.own
+        if own is not None and own[0] == _identity(_playing()) and _timed(own[1]):
+            self.show(sheet, own[1])
+            return
+        if self.load_method is None:  # no text of its own on the screen: the client shows its own state again
+            method = _java_class(SHEET).getDeclaredMethod("loadLyrics", JBoolean.TYPE)
+            method.setAccessible(True)
+            self.load_method = method
+        self.load_method.invoke(sheet, JBoolean(True))
+
     # -- the change
 
     def mix_starting(self, message, following, plan, fade_ms, old_at_ms):
         """Right before a crossfade switches to the next song (UI thread): this song's text goes with the change."""
         self.carry = None
-        if following is None or not self.endless_on():
-            return
+        if following is None or not self.endless_on() or self.lyrics_on_screen() is None:
+            return  # nobody sees the lyrics: the next song's text shows on its own
         own = self.own[1] if self.own is not None and self.own[0] == _identity(message) else self.client_text(message)
         if not _timed(own):
             return
@@ -361,6 +440,8 @@ class LyricsNext:
         if joined is not None:
             self.made = joined
             param.args[0] = joined
+            if self.carry is not None:
+                self.watch_past()
 
     def before_state(self, param):
         """Before MusicPlayerSheet.showLyricsState(state): while the new song's text loads, or when it has none, the
@@ -377,3 +458,4 @@ class LyricsNext:
         self.made = joined
         param.setResult(None)
         self.show(param.thisObject, joined)
+        self.watch_past()

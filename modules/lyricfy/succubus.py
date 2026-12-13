@@ -124,7 +124,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
-        "saving": ("java.lang.String", "java.lang.Runnable", "java.lang.Runnable"),
+        "dividerGone": ("android.view.ViewGroup",),
     }
 
     def __init__(self, api):
@@ -561,12 +561,10 @@ class PaneLink:
         self.api = api
         self.lyricfy = lyricfy
         self.fields = {}
-        self.saving = None  # the save line's text the pane has now
-        self.save_action = None
-        self.save_hold = None
         self.save_at = 0.0
         self.extras = None  # 13.1: the words and backing lines given to the pane for them
-        self.lyrics = None  # the client's Lyrics on the screen now
+        self.lyrics = None  # the playing song's own text, what the save button writes
+        self.shown = None  # the client's Lyrics on the screen now (the player's endless text holds more songs)
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
 
     def settings_changed(self):
@@ -603,44 +601,43 @@ class PaneLink:
         color = int(self.field("textColor").getInt(view))
         if synced:
             self.send_extras(lyrics)
-        self.offer_save(lyrics)
+        self.shown = lyrics
+        self.offer_save(self.own_text(lyrics))
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6)
         follow_viewer(self.api, self.lyricfy, lyrics)
 
-    def offer_save(self, lyrics):
-        """"Save these lyrics into the song" under the last line (BroNik 2026-12-11, 2026-12-12): a tap writes the very
-        text on the screen, a long press asks for the form and the place first. For a song on the phone whose text did
-        not come from its own file, with a player that can write them (0.82 on; the text on the screen since 0.92)."""
+    def own_text(self, lyrics):
+        """The playing song's own text inside what the screen shows: the player's endless text holds the last and the
+        next song too (players 0.93 on: lyrics_next.own_text); None when the song has no text of its own."""
+        endless = getattr(self.api.plugin, "lyrics_next", None)
+        own = getattr(endless, "own_text", None)
         try:
-            text = ""
+            return own(lyrics) if own is not None else lyrics
+        except Exception as e:
+            self.api.log("own text: %s" % e)
+            return lyrics
+
+    def offer_save(self, lyrics):
+        """The save button over \u21bb \u2661 \u2296 (BroNik 2026-12-13; under the last line before): a tap writes the
+        playing song's text as it is on the screen, a long press asks for the form and the place first. For a song on
+        the phone whose text did not come from its own file, with a player that can write them."""
+        try:
             self.lyrics = lyrics
+            offered = False
             saver = self.saver()
             query = _playing_query()
-            path = _playing_file(Track(*query)) if saver is not None and query is not None else None
+            path = _playing_file(Track(*query)) if saver is not None and query is not None and lyrics is not None else None
             if path and int(lyrics.source) != SOURCE_FILE and self.mark(path, lyrics) not in self.saved:
-                text = tr("Сохранить этот текст в песню")
-            if self.saving == text:
-                return
-            self.saving = text
-            if self.save_action is None:
-                from java import dynamic_proxy
-                from java.lang import Runnable
-
-                class Act(dynamic_proxy(Runnable)):
-                    def __init__(self, action):
-                        super().__init__()
-                        self.action = action
-
-                    def run(self):
-                        self.action()
-
-                self.save_action = Act(lambda: self.save(False))
-                self.save_hold = Act(lambda: self.save(True))
-            self.pane().saving(text, self.save_action if text else None, self.save_hold if text else None)
+                offered = True
+            self.lyricfy.bar.offer_save(offered, lambda: self.save(False), lambda: self.save(True))
         except Exception as e:
-            self.api.log("save line: %s" % e)
+            self.api.log("save button: %s" % e)
+
+    def divider_gone(self, view):
+        """Whether the line between songs is out of sight above (the player's endless text asks)."""
+        return bool(self.pane().dividerGone(view))
 
     @staticmethod
     def mark(path, lyrics):
@@ -685,7 +682,7 @@ class PaneLink:
                 return
             from android_utils import run_on_ui_thread
             mark = self.mark(path, lyrics)
-            extras = self.extras
+            extras = self.extras if self.shown is not None and lyrics.equals(self.shown) else None
             over_liked = Track(*query).cache_key in self.lyricfy.temporary
 
             def saved():
@@ -799,6 +796,7 @@ GLYPH_NEXT, GLYPH_LIKE, GLYPH_LIKED, GLYPH_BLOCK, GLYPH_SHIFT = "\u21bb", "\u266
 # from three different fonts and are only the fallback when an icon is missing.
 ICON_NEXT, ICON_LIKE, ICON_LIKED, ICON_BLOCK = "msg_retry", "media_like", "media_like_active", "msg_block"
 ICON_SHIFT = "msg_recent"
+ICON_SAVE, GLYPH_SAVE = "msg_download", "\u2913"  # ⤓
 
 
 def _playing_file(track):
@@ -935,6 +933,10 @@ class ChoiceBar:
         self.api = api
         self.lyricfy = lyricfy
         self.bars = {}  # host's hashCode -> (host, bar, (heart, is icon), plate, [(button, is icon)])
+        self.saves = {}  # host's hashCode -> (host, save button, its plate, is icon): just over the bar
+        self.save_on = False
+        self.save_tap = None
+        self.save_hold = None
         self.busy = False
         self.armed = None  # (query, time) of a first press on ⊖: the second one within BAN_WAIT turns the text down
 
@@ -955,6 +957,17 @@ class ChoiceBar:
             plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
             bar.setVisibility(0)
             bar.bringToFront()
+            save = self.saves.get(host.hashCode())
+            if save is None or save[0] is not host:
+                save = self.saves[host.hashCode()] = self._make_save(host, bottom_dp)
+            _, button, save_plate, icon = save
+            if icon:
+                button.setColorFilter(soft, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
+            else:
+                button.setTextColor(soft)
+            save_plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
+            button.setVisibility(0 if self.save_on else 8)
+            button.bringToFront()
             self.update_heart()
         except Exception as e:
             self.api.log("choice bar: %s" % e)
@@ -1000,9 +1013,56 @@ class ChoiceBar:
         host.addView(bar, params)
         return host, bar, heart, plate, buttons
 
+    def _make_save(self, host, bottom_dp):
+        from java import jclass, dynamic_proxy
+        from android_utils import OnClickListener
+        context = host.getContext()
+        utils = jclass("org.telegram.messenger.AndroidUtilities")
+        icon = _icon(context, ICON_SAVE)
+        if icon:
+            button = jclass("android.widget.ImageView")(context)
+            button.setImageResource(icon)
+            button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        else:
+            button = jclass("android.widget.TextView")(context)
+            button.setText(GLYPH_SAVE)
+            button.setTextSize(19.0)
+            button.setGravity(17)
+        button.setContentDescription(tr("Сохранить этот текст в песню"))
+        plate = jclass("android.graphics.drawable.GradientDrawable")()
+        plate.setCornerRadius(float(utils.dp(18)))
+        ripple = jclass("org.telegram.ui.ActionBar.Theme").createSelectorDrawable(0x22FFFFFF, 1)
+        button.setBackground(plate)
+        button.setForeground(ripple)
+        button.setOnClickListener(OnClickListener(lambda v: self.save_tap and self.save_tap()))
+
+        class Hold(dynamic_proxy(jclass("android.view.View$OnLongClickListener"))):
+            def onLongClick(inner, view):
+                if self.save_hold is not None:
+                    self.save_hold()
+                return True
+
+        button.setOnLongClickListener(Hold())
+        params = jclass("android.widget.FrameLayout$LayoutParams")(int(utils.dp(40)), int(utils.dp(36)))
+        params.gravity = 0x50 | 0x800005  # BOTTOM | END, right over the bar's last button
+        params.bottomMargin = int(utils.dp(bottom_dp + 36 + 6))
+        params.setMarginEnd(int(utils.dp(10)))
+        button.setVisibility(8)
+        host.addView(button, params)
+        return host, button, plate, bool(icon)
+
+    def offer_save(self, on, tap, hold):
+        """The save button shows while the playing song's text can be written into it (PaneLink.offer_save)."""
+        self.save_on, self.save_tap, self.save_hold = bool(on), tap, hold
+        for host, button, _, _ in self.saves.values():
+            bar = self.bars.get(host.hashCode())
+            shown = bar is not None and bar[1].getVisibility() == 0
+            button.setVisibility(0 if on and shown else 8)
+
     def views(self):
         """The bars shown now, for the player to fade while the lyrics are read."""
-        return [entry[1] for entry in self.bars.values() if entry[1].getVisibility() == 0]
+        shown = [entry[1] for entry in self.bars.values() if entry[1].getVisibility() == 0]
+        return shown + [entry[1] for entry in self.saves.values() if entry[1].getVisibility() == 0]
 
     def update_heart(self):
         query = _playing_query()
@@ -1099,25 +1159,29 @@ class ChoiceBar:
             self.api.log("toast: %s" % e)
 
     def hide(self, host):
-        entry = self.bars.get(host.hashCode())
-        if entry is not None and entry[0] is host:
-            entry[1].setVisibility(8)
+        for entries in (self.bars, self.saves):
+            entry = entries.get(host.hashCode())
+            if entry is not None and entry[0] is host:
+                entry[1].setVisibility(8)
 
     def remove(self, host):
-        entry = self.bars.pop(host.hashCode(), None)
-        if entry is not None:
-            try:
-                entry[0].removeView(entry[1])
-            except Exception:
-                pass
+        for entries in (self.bars, self.saves):
+            entry = entries.pop(host.hashCode(), None)
+            if entry is not None:
+                try:
+                    entry[0].removeView(entry[1])
+                except Exception:
+                    pass
 
     def remove_all(self):
-        for host, bar, _, _, _ in list(self.bars.values()):
-            try:
-                host.removeView(bar)
-            except Exception:
-                pass
+        for entries in (self.bars, self.saves):
+            for entry in list(entries.values()):
+                try:
+                    entry[0].removeView(entry[1])
+                except Exception:
+                    pass
         self.bars = {}
+        self.saves = {}
 
 
 VIEWER_TEXT_DP = SYNCED_TEXT_DP * 1.3

@@ -159,6 +159,21 @@ public final class Pane extends View {
         }
     }
 
+    /** Whether the first line between songs is out of sight above: the player's endless text then lets the last
+     *  song's lines go (Succubus Player's lyrics_next.py). */
+    public static boolean dividerGone(ViewGroup host) {
+        final Pane pane = find(host);
+        if (pane == null) {
+            return false;
+        }
+        for (Row row : pane.rows) {
+            if (row.divider) {
+                return row.y + row.height * row.scale - pane.scrollPx <= 0;
+            }
+        }
+        return false;
+    }
+
     public static boolean showing(ViewGroup host) {
         final Pane pane = find(host);
         return pane != null && pane.getVisibility() == VISIBLE && pane.rows.size() > 0;
@@ -233,15 +248,6 @@ public final class Pane extends View {
 
     /** New settings for every pane; null or short arrays keep the defaults for what they leave out. */
     /** LyricFy's own cuts of one line (start, end, word; three ints a sound), used by Predict for that text. */
-    /** The line under the lyrics that saves them into the song (hold: what a long press does); an empty text hides it. */
-    public static void saving(String text, Runnable action, Runnable hold) {
-        saveText = text == null || text.isEmpty() ? null : text;
-        saveAction = action;
-        saveHold = hold;
-        for (Pane pane : new ArrayList<>(LIVE)) {
-            pane.rebuild();
-        }
-    }
 
     public static void syllables(String text, int[] spans) {
         Predict.give(text, spans);
@@ -269,6 +275,7 @@ public final class Pane extends View {
     private static final class Row {
         String text;
         boolean blank;
+        boolean divider;   // the line between two songs of an endless text (Succubus Player's lyrics_next.py)
         double start;      // seconds
         double end;        // when the line ends (next line's start, or later if words/TTML overlap)
         double ownEnd;     // explicit end from TTML/extras when available
@@ -313,13 +320,6 @@ public final class Pane extends View {
     private String credit;
     private StaticLayout creditLayout;
     // "Save the lyrics into the song" under the last line (BroNik 2026-12-11): the label and what a tap on it runs
-    private static String saveText;
-    private static Runnable saveAction;
-    private static Runnable saveHold;
-    private boolean saveHeld;  // the finger down now has already done the long press
-    private StaticLayout saveLayout;
-    private float saveTop = -1f;  // in the content, unscrolled; -1 while it is not drawn
-    private final Paint saveFrame = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Typeface face;
     private float textPx;
     private int color = 0xFFFFFFFF;
@@ -337,6 +337,11 @@ public final class Pane extends View {
     // scrolling
     private float scrollPx;
     private int active = -1;
+    // a line of the player's endless text that starts with this marks where the next song begins; the client's own
+    // lyrics screen shows the same line as plain text ("──── Title · Artist ────"), so the marker is invisible
+    private static final String DIVIDER = "\u2063";
+    private static final float DIVIDER_RULE_DP = 40;  // the least each rule beside the song's name is long
+    private static final float DIVIDER_PAD_DP = 18;   // room above and below it
     private float glideFrom;
     private long glideAt = -1;
     private long userUntil;
@@ -391,6 +396,15 @@ public final class Pane extends View {
 
     private void set(Lyrics lyrics, String credit, Typeface face, float textPx, int color) {
         final boolean same = lyrics == this.lyrics;
+        // the player's endless text drops the oldest song at the top when the song changes: the lines under it stay
+        // where they are on the screen (the scroll moves up by what went), instead of gliding through them
+        float dropped = 0;
+        if (!same && lyrics != null && lyrics.lines != null && laidWidth > 0) {
+            final int k = droppedAbove(lyrics.lines);
+            if (k > 0) {
+                dropped = rows.get(k).y;
+            }
+        }
         this.lyrics = lyrics;
         this.credit = credit;
         this.face = face;
@@ -404,6 +418,37 @@ public final class Pane extends View {
             wheelVelocity = 0;
         }
         rebuild();
+        if (dropped > 0) {
+            scrollPx = Math.max(0, scrollPx - dropped);
+        }
+    }
+
+    /** How many lines at the top of the shown text the new one starts without (it goes on with the rest), else 0. */
+    private int droppedAbove(ArrayList<Lyrics.Line> lines) {
+        if (lines.isEmpty() || rows.size() < 2) {
+            return 0;
+        }
+        final int window = Math.min(4, lines.size());
+        for (int k = 1; k + window <= rows.size(); k++) {
+            boolean match = true;
+            boolean words = false;
+            for (int m = 0; m < window && match; m++) {
+                final String text = shownText(lines.get(m).text);
+                match = text.equals(rows.get(k + m).text);
+                words |= !text.trim().isEmpty();
+            }
+            if (match && words) {
+                return k;
+            }
+        }
+        return 0;
+    }
+
+    private static String shownText(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.startsWith(DIVIDER) ? text.substring(DIVIDER.length()).replace("\u2500", "").trim() : text;
     }
 
     /** Voices, backing line, translation and word timings: lyrics lines of exteraGram 13.2 on. */
@@ -548,8 +593,9 @@ public final class Pane extends View {
         for (int i = 0; i < lines.size(); i++) {
             final Lyrics.Line line = lines.get(i);
             final Row row = new Row();
-            row.text = line.text != null ? line.text : "";
-            row.blank = row.text.trim().isEmpty();
+            row.text = shownText(line.text);
+            row.divider = line.text != null && line.text.startsWith(DIVIDER);
+            row.blank = !row.divider && row.text.trim().isEmpty();
             row.start = line.time / 1000.0;
             if (RICH) {
                 rich(row, line);  // exteraGram 13.1 (AyuGram) has text and time only
@@ -568,6 +614,9 @@ public final class Pane extends View {
                 if (rows.get(j).start > row.start + 1e-6) {
                     next = rows.get(j).start;
                     break;
+                }
+                if (rows.get(j).divider) {
+                    break;  // the next song's lines may start before this one ends: they do not end it
                 }
             }
             double end = next > 0 ? next : row.start + 5.0;
@@ -638,7 +687,7 @@ public final class Pane extends View {
         final ArrayList<Double> trackRates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             final Row row = rows.get(i);
-            if (row.blank) {
+            if (row.blank || row.divider) {
                 continue;
             }
             keys[i] = Predict.repeatKey(row.text);
@@ -656,7 +705,7 @@ public final class Pane extends View {
         final double[] minSound = new double[count];
         int blockStart = 0;
         for (int i = 0; i <= count; i++) {
-            final boolean cut = i == count || rows.get(i).blank
+            final boolean cut = i == count || rows.get(i).blank || rows.get(i).divider
                     || i > blockStart && rows.get(i).start - rows.get(i - 1).start > Predict.BLOCK_GAP;
             if (!cut) {
                 continue;
@@ -912,7 +961,7 @@ public final class Pane extends View {
         int first = 0;
         int second = 0;
         for (Row row : rows) {
-            if (!row.blank) {
+            if (!row.blank && !row.divider) {
                 if (row.voice == Lyrics.VOICE_SECOND) {
                     second++;
                 } else {
@@ -934,7 +983,19 @@ public final class Pane extends View {
                     : align == 2 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
             row.x = pad;
             row.pivot = align == 1 ? inner / 2f : align == 2 ? inner : 0;
-            if (row.blank) {
+            if (row.divider) {
+                final TextPaint p = new TextPaint(paint);
+                p.setTypeface(Typeface.create(face, Typeface.NORMAL));
+                p.setTextSize(size * 0.5f);
+                final int room = Math.max(1, inner - Math.round(2 * DIVIDER_RULE_DP * density));
+                final int wanted = (int) Math.ceil(Layout.getDesiredWidth(row.text, p));
+                row.align = 1;
+                row.pivot = inner / 2f;
+                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), p, Math.max(1, Math.min(wanted, room)))
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setMaxLines(1)
+                        .setEllipsize(android.text.TextUtils.TruncateAt.END).build();
+                row.height = row.layout.getHeight() + 2 * DIVIDER_PAD_DP * density;
+            } else if (row.blank) {
                 row.layout = null;
                 row.height = 24 * density;
             } else {
@@ -970,16 +1031,6 @@ public final class Pane extends View {
         } else {
             creditLayout = null;
         }
-        if (saveText != null) {
-            final TextPaint p = new TextPaint(smallPaint);
-            p.setTextSize(14 * density);
-            final int wanted = (int) Math.ceil(Layout.getDesiredWidth(saveText, p));
-            saveLayout = StaticLayout.Builder.obtain(saveText, 0, saveText.length(), p, Math.max(1, Math.min(wanted, inner)))
-                    .setIncludePad(false).build();
-        } else {
-            saveLayout = null;
-        }
-        saveTop = -1f;
     }
 
     private void record(Row row) {
@@ -1000,6 +1051,10 @@ public final class Pane extends View {
 
     /** The parts of a line that do not change while it plays: the text, the backing vocals, the translation. */
     private void drawStill(Canvas canvas, Row row) {
+        if (row.divider) {
+            drawDivider(canvas, row);
+            return;
+        }
         canvas.save();
         canvas.translate(row.x, 0);
         float y = 0;
@@ -1032,6 +1087,28 @@ public final class Pane extends View {
             row.subLayout.draw(canvas);
             canvas.restore();
         }
+        canvas.restore();
+    }
+
+    /** The line between two songs: their names in the middle of a thin rule across the lines' width. */
+    private void drawDivider(Canvas canvas, Row row) {
+        final int width = Math.max(1, laidWidth);
+        final int pad = Math.round(24 * density);
+        final float inner = width - pad * 2f;
+        final float textWidth = row.layout.getWidth();
+        final float left = pad + (inner - textWidth) / 2f;
+        final float mid = row.height / 2f;
+        final float gap = 10 * density;
+        final Paint rule = new Paint(Paint.ANTI_ALIAS_FLAG);
+        rule.setColor(withAlpha(color, 0.45f));
+        rule.setStrokeWidth(Math.max(1f, density));
+        canvas.drawLine(pad, mid, left - gap, mid, rule);
+        canvas.drawLine(left + textWidth + gap, mid, pad + inner, mid, rule);
+        canvas.save();
+        canvas.translate(left, mid - row.layout.getHeight() / 2f);
+        row.layout.getPaint().setShader(null);
+        row.layout.getPaint().setColor(withAlpha(color, 0.75f));
+        row.layout.draw(canvas);
         canvas.restore();
     }
 
@@ -1250,20 +1327,15 @@ public final class Pane extends View {
         return rise * (1f - fall);
     }
 
+    /** The last line in the list that has started. Not a binary search: in the player's endless text the next song's
+     *  lines may start before the old song's last ones end, and the list scrolls on to the next song once it sings. */
     private int indexAt(double p) {
-        int lo = 0;
-        int hi = rows.size() - 1;
-        int found = -1;
-        while (lo <= hi) {
-            final int mid = (lo + hi) >>> 1;
-            if (rows.get(mid).start <= p) {
-                found = mid;
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            if (rows.get(i).start <= p) {
+                return i;
             }
         }
-        return found;
+        return -1;
     }
 
     // -- drawing
@@ -1345,36 +1417,15 @@ public final class Pane extends View {
                 drawLit(canvas, row, top, p);
             }
         }
-        if ((creditLayout != null || saveLayout != null) && !rows.isEmpty()) {
+        if (creditLayout != null && !rows.isEmpty()) {
             final Row last = rows.get(rows.size() - 1);
-            float top = last.y + last.height * last.scale + 28 * density - scrollPx;
-            if (creditLayout != null) {
-                if (top < height) {
-                    canvas.save();
-                    canvas.translate(24 * density, top);
-                    creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
-                    creditLayout.draw(canvas);
-                    canvas.restore();
-                }
-                top += creditLayout.getHeight() + 18 * density;
-            }
-            if (saveLayout != null) {
-                saveTop = top + scrollPx;
-                if (top < height) {
-                    final float padX = 14 * density;
-                    final float padY = 8 * density;
-                    final float w = saveLayout.getWidth() + padX * 2;
-                    final float h = saveLayout.getHeight() + padY * 2;
-                    final float left = s(P_ALIGN) == 1 ? (getWidth() - w) / 2f : 24 * density - padX / 2f;
-                    saveFrame.setStyle(Paint.Style.FILL);
-                    saveFrame.setColor(withAlpha(color, 0.10f));
-                    canvas.drawRoundRect(left, top, left + w, top + h, h / 2f, h / 2f, saveFrame);
-                    canvas.save();
-                    canvas.translate(left + padX, top + padY);
-                    saveLayout.getPaint().setColor(withAlpha(color, 0.80f));
-                    saveLayout.draw(canvas);
-                    canvas.restore();
-                }
+            final float top = last.y + last.height * last.scale + 28 * density - scrollPx;
+            if (top < height) {
+                canvas.save();
+                canvas.translate(24 * density, top);
+                creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
+                creditLayout.draw(canvas);
+                canvas.restore();
             }
         }
         canvas.restore();
@@ -1409,6 +1460,9 @@ public final class Pane extends View {
     };
 
     private float alphaOf(Row row, int index) {
+        if (row.divider) {
+            return 1f;  // drawn dim by itself, and never lit
+        }
         final float inactive = s(P_INACTIVE_ALPHA);
         if (!synced) {
             return row.v;
@@ -1434,8 +1488,8 @@ public final class Pane extends View {
         float weighted = 0;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
-            row.v = i >= from && i < to ? morph(i, p) : 0f;
-            row.scale = scrubbing && on(P_SCRUB_FLAT) ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
+            row.v = i >= from && i < to && !row.divider ? morph(i, p) : 0f;
+            row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
             row.scaleX = row.scale;
             row.y = y;
             y += row.height * row.scale + gap;
@@ -2093,16 +2147,6 @@ public final class Pane extends View {
                     dragging = true;
                 }
                 final int generation = ++holdGeneration;
-                saveHeld = false;
-                if (saveHold != null && !dragging && onSave(y)) {
-                    postDelayed(() -> {
-                        if (generation == holdGeneration && !dragging && !horizontal && saveHold != null) {
-                            saveHeld = true;
-                            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-                            saveHold.run();
-                        }
-                    }, ViewConfiguration.getLongPressTimeout());
-                }
                 if (synced && on(P_SCRUB) && !dragging) {
                     final int i = rowAt(y, false);
                     if (i >= 0 && current(i)) {
@@ -2157,9 +2201,7 @@ public final class Pane extends View {
                 final long held = SystemClock.elapsedRealtime() - downAt;
                 final float dx = event.getX() - downX;
                 final float dy = y - downY;
-                if (saveHeld) {
-                    saveHeld = false;
-                } else if (scrubbing) {
+                if (scrubbing) {
                     exitScrub();
                 } else if (horizontal) {
                     if (held <= SWIPE_MAX_MS && Math.abs(dx) >= SWIPE_DP * density && Math.abs(dx) > Math.abs(dy) * 1.5f) {
@@ -2171,9 +2213,7 @@ public final class Pane extends View {
                     userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
                     invalidate();
                 } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * density) {
-                    if (!tapSave(y)) {
-                        tap(y);
-                    }
+                    tap(y);
                 }
                 dragging = false;
                 horizontal = false;
@@ -2196,28 +2236,6 @@ public final class Pane extends View {
             default:
                 return true;
         }
-    }
-
-    private boolean onSave(float y) {
-        if (saveLayout == null || saveTop < 0 || saveAction == null) {
-            return false;
-        }
-        final float top = saveTop - scrollPx - 6 * density;
-        final float bottom = saveTop - scrollPx + saveLayout.getHeight() + 22 * density;
-        return y >= top && y <= bottom;
-    }
-
-    /** A tap on the "save into the song" line: runs it, true. */
-    private boolean tapSave(float y) {
-        if (!onSave(y)) {
-            return false;
-        }
-        try {
-            saveAction.run();
-        } catch (Throwable ignored) {
-            // the module's own handler logs; a failure there must not break the lyrics
-        }
-        return true;
     }
 
     private void tap(float y) {
