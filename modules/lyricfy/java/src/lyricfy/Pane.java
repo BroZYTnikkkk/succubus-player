@@ -108,6 +108,7 @@ public final class Pane extends View {
 
     private static final int TAG = 0x4c794679;  // "LyFy": the pane on a host view
     private static final long USER_SCROLL_MS = 3000;
+    private static final long PAST_BACK_MS = 900;  // the last song's lines glide back after the finger
     private static final long SAMPLE_MS = 40;
     private static final int WINDOW_BACK = 8;
     private static final int WINDOW_FORWARD = 14;
@@ -199,6 +200,29 @@ public final class Pane extends View {
     }
 
     /** No lines, the backdrop stays: the viewer while the player says there is no text. */
+    /**
+     * The last song's lines are all the pane shows (the playing song has none of its own): a finger holds them, and
+     * stops their leave; let go, they go back to their place at once, with no fling or wait, and the player lets them
+     * leave again (BroNik 2026-12-13).
+     */
+    public static void past(ViewGroup host, boolean on) {
+        final Pane pane = find(host);
+        if (pane == null || pane.past == on) {
+            return;
+        }
+        pane.past = on;
+        if (!on) {
+            pane.fingerDown = false;
+            pane.backUntil = 0;
+        }
+    }
+
+    /** A finger is on the lines, or they are going back to their place after it. */
+    public static boolean busy(ViewGroup host) {
+        final Pane pane = find(host);
+        return pane != null && (pane.fingerDown || SystemClock.elapsedRealtime() < pane.backUntil);
+    }
+
     public static void quiet(ViewGroup host) {
         final Pane pane = find(host);
         if (pane == null || pane.leaving != null) {
@@ -210,6 +234,9 @@ public final class Pane extends View {
     }
 
     private android.animation.ValueAnimator leaving;
+    private boolean past;           // the last song's lines only (past())
+    private boolean fingerDown;
+    private long backUntil;         // the lines go back to their place after the finger till then
     private float lift;             // px the lines stand higher (a leaving text)
     private float textFade = 1f;    // the lines' opacity over the backdrop
 
@@ -220,19 +247,24 @@ public final class Pane extends View {
         if (was != null) {
             was.cancel();
         }
-        lift = 0f;
-        if (textFade >= 0.999f) {
+        if (textFade >= 0.999f && lift == 0f) {
             return;
         }
         if (!soft) {
+            lift = 0f;
             textFade = 1f;
             return;
         }
-        final android.animation.ValueAnimator in = android.animation.ValueAnimator.ofFloat(textFade, 1f);
+        final float liftFrom = lift;
+        final float fadeFrom = textFade;
+        final android.animation.ValueAnimator in = android.animation.ValueAnimator.ofFloat(0f, 1f);
         in.setDuration(COME_IN_MS);
+        in.setInterpolator(new android.view.animation.DecelerateInterpolator());
         in.addUpdateListener(a -> {
             if (leaving == null) {
-                textFade = (float) a.getAnimatedValue();
+                final float f = (float) a.getAnimatedValue();
+                lift = liftFrom * (1f - f);
+                textFade = fadeFrom + (1f - fadeFrom) * f;
                 invalidate();
             }
         });
@@ -2447,6 +2479,16 @@ public final class Pane extends View {
         if (rows.isEmpty()) {
             return false;
         }
+        if (past) {
+            final int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                fingerDown = true;
+                stopLeaving(true);  // held: the leaving lines come back
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                fingerDown = false;
+                backUntil = SystemClock.elapsedRealtime() + PAST_BACK_MS;
+            }
+        }
         if (tracker == null) {
             tracker = VelocityTracker.obtain();
         }
@@ -2524,6 +2566,10 @@ public final class Pane extends View {
                     if (held <= SWIPE_MAX_MS && Math.abs(dx) >= SWIPE_DP * density && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                         swipe(dx < 0);
                     }
+                } else if (past) {
+                    flinger.forceFinished(true);
+                    userUntil = 0;  // the last song's lines: back to their place now, then they leave
+                    invalidate();
                 } else if (dragging) {
                     tracker.computeCurrentVelocity(1000);
                     flinger.fling(0, Math.round(scrollPx), 0, -Math.round(tracker.getYVelocity()), 0, 0, 0, Integer.MAX_VALUE);

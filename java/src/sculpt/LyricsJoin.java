@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 
 import java.lang.reflect.Array;
@@ -36,7 +37,8 @@ public final class LyricsJoin {
     /**
      * The last song's lines drift up and away (the new song has no text, and their last line has ended): the text
      * rises slowly, evenly, and fades, the buttons over it (full screen, LyricFy's) only fade where they stand; then
-     * done runs (the client shows its own state) and the views get their place back.
+     * done runs (the client shows its own state) and the views get their place back. A finger on the text stops it
+     * (past(), stop()): the views come back softly and done does not run.
      */
     public static void leave(final ViewGroup host, final Runnable done) {
         final List<View> moved = new ArrayList<>();
@@ -68,8 +70,25 @@ public final class LyricsJoin {
             }
         });
         animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
             @Override
             public void onAnimationEnd(Animator animation) {
+                if (leaving == animation) {
+                    leaving = null;
+                }
+                if (cancelled) {  // held: the text comes back, the last song's lines stay
+                    for (int i = 0; i < moved.size(); i++) {
+                        moved.get(i).animate().translationY(was.get(i)[0]).alpha(was.get(i)[1]).setDuration(COME_BACK_MS)
+                                .setInterpolator(new DecelerateInterpolator()).start();
+                    }
+                    return;
+                }
                 try {
                     done.run();
                 } finally {
@@ -80,7 +99,62 @@ public final class LyricsJoin {
                 }
             }
         });
+        leaving = animator;
         animator.start();
+    }
+
+    private static final long COME_BACK_MS = 400;
+    private static final long BACK_MS = 900;  // a let-go text glides back to its line (LyricFy's pane: as long)
+    private static ValueAnimator leaving;
+    private static boolean fingerDown;
+    private static long backUntil;
+
+    private static final View.OnTouchListener WATCH = (view, event) -> {
+        final int action = event.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            fingerDown = true;
+            stop();
+        } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+            fingerDown = false;
+            backUntil = android.os.SystemClock.elapsedRealtime() + BACK_MS;
+        }
+        return false;  // the text scrolls as always
+    };
+
+    /**
+     * The last song's lines are all the screen shows (the playing song has no text of its own, or not yet): a finger
+     * on them holds them (BroNik 2026-12-13): the leave stops, and busy() says so till they are back on their line.
+     */
+    public static void past(final ViewGroup host, final boolean on) {
+        for (int i = 0; i < host.getChildCount(); i++) {
+            final View child = host.getChildAt(i);
+            if (child.getHeight() >= host.getHeight() * 0.5f) {  // the text; a button is small
+                child.setOnTouchListener(on ? WATCH : null);
+            }
+        }
+        if (!on) {
+            fingerDown = false;
+            backUntil = 0;
+        }
+    }
+
+    /** A finger is on the last song's lines, or they glide back after it. */
+    public static boolean busy() {
+        return fingerDown || android.os.SystemClock.elapsedRealtime() < backUntil;
+    }
+
+    /** The last song's lines are leaving (leave()). */
+    public static boolean leaving() {
+        return leaving != null;
+    }
+
+    /** The leave stops: the text comes back, done does not run. */
+    public static void stop() {
+        final ValueAnimator was = leaving;
+        leaving = null;
+        if (was != null) {
+            was.cancel();
+        }
     }
 
     private static final long BEFORE_FIRST_MS = 400;  // the name line comes at least this long before the next song sings

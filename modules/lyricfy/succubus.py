@@ -71,6 +71,10 @@ def setup(api):
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
     api.provide("lyrics_viewer_leave", lambda ms, rise: viewer_leave(lyricfy, ms, rise))  # players 0.93 on
+    api.provide("lyrics_past", lambda view, on: lyricfy.pane.past(view, bool(on)))  # the last song's lines only
+    api.provide("lyrics_busy", lambda view: bool(lyricfy.pane.busy(view)))
+    api.provide("lyrics_viewer_past", lambda on: viewer_past(lyricfy, on))
+    api.provide("lyrics_viewer_busy", lambda: viewer_busy(lyricfy))
     api.provide("lyrics_viewer_root", viewer_root)  # players 0.93 on: the endless text follows the full screen too
     api.provide("lyrics_controls", lyricfy.bar.views)  # the player fades them with its immersive lyrics
     api.provide("lyrics_closed", lyricfy.lyrics_closed)  # players 0.91 on: the lyrics screen closed
@@ -129,6 +133,8 @@ class Pane:
         "dividerGone": ("android.view.ViewGroup",),
         "leave": ("android.view.ViewGroup", "int", "float"),
         "quiet": ("android.view.ViewGroup",),
+        "past": ("android.view.ViewGroup", "boolean"),
+        "busy": ("android.view.ViewGroup",),
     }
 
     def __init__(self, api):
@@ -138,10 +144,12 @@ class Pane:
     def method(self, name):
         found = self.methods.get(name)
         if found is None:
-            from java.lang import Float, Integer
+            from java.lang import Boolean, Float, Integer
             types = []
             for type_name in self.SIGNATURES[name]:
-                if type_name == "float":
+                if type_name == "boolean":
+                    types.append(Boolean.TYPE)
+                elif type_name == "float":
                     types.append(Float.TYPE)
                 elif type_name == "int":
                     types.append(Integer.TYPE)
@@ -159,7 +167,7 @@ class Pane:
         through Python's import machinery, a look at the disk, each time."""
         if name not in self.SIGNATURES:
             raise AttributeError(name)
-        from java.lang import Float, Integer
+        from java.lang import Boolean, Float, Integer
         signature = self.SIGNATURES[name]
         method = self.method(name)
 
@@ -167,7 +175,8 @@ class Pane:
             boxed = []
             for type_name, value in zip(signature, args):
                 boxed.append(Float(float(value)) if type_name == "float" else
-                             Integer(int(value)) if type_name == "int" else value)
+                             Integer(int(value)) if type_name == "int" else
+                             Boolean(bool(value)) if type_name == "boolean" else value)
             return method.invoke(None, *boxed)
 
         self.__dict__[name] = call
@@ -1402,6 +1411,23 @@ def viewer_root():
     if viewer is None or not viewer["dialog"].isShowing():
         return None
     return viewer["root"]
+
+
+def viewer_past(lyricfy, on):
+    """The open viewer shows only the last song's lines (the playing song has no text of its own): a finger holds them,
+    let go they go back to their place."""
+    viewer = _state.get("viewer")
+    if viewer is None or not viewer["dialog"].isShowing():
+        return
+    lyricfy.pane.past(viewer["root"], bool(on))
+
+
+def viewer_busy(lyricfy):
+    """A finger is on the open viewer's lines, or they go back to their place after it."""
+    viewer = _state.get("viewer")
+    if viewer is None or not viewer["dialog"].isShowing():
+        return False
+    return bool(lyricfy.pane.busy(viewer["root"]))
 
 
 def viewer_leave(lyricfy, ms, rise):

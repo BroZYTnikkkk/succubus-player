@@ -154,6 +154,8 @@ class LyricsNext:
         self.state_method = None
         self.view_fields = None
         self.watching = False
+        self.past_only = False  # the screen shows the last song's lines and nothing of the playing song's
+        self.past_held = False  # a finger may hold those lines (keep_past)
         self.client_state = STATE_READY  # what the client last wanted to show for the playing song
 
     # -- settings
@@ -192,6 +194,7 @@ class LyricsNext:
         song = _identity(_playing())
         if self.carry is not None and self.carry.song != song:
             self.carry = None  # another song than the change's: its text is its own
+            self.keep_past(False)
         if self.own is not None and self.own[0] != song:
             self.own = None
         self.made_key = None
@@ -292,11 +295,13 @@ class LyricsNext:
         playing = _playing()
         mine = text_of(self.plugin, playing, own) if playing is not None else None
         base = mine
+        self.past_only = False
         if carry is not None:
             c = carry.change
             after = ((c.new_at, c.switch_at, c.rate), (0, 0, 1.0), c.new_at, c.new_at + c.rate * c.fade_ms)
             base = self.join(carry.lyrics, mine, carry.divider, *after, mark=PAST_MARK)
             if mine is None:
+                self.past_only = base is not None
                 return base  # no text of its own: the old lines stay until they drift away (past_sung)
         if base is None or not self.endless_on():
             return base if carry is not None else None
@@ -373,19 +378,61 @@ class LyricsNext:
     def look_at_past(self):
         if self.carry is None:
             self.watching = False
+            self.keep_past(False)
             return
         try:
+            self.keep_past(self.past_only)
             if not self.past_in_sight():
                 self.watching = False
                 self.drop_past()
                 return
-            if self.past_sung():
-                self.watching = False
+            if self.past_only and self.held():
+                self.join_call("stop")  # a finger holds the lines: they stay; let go, they leave again
+            elif self.past_sung() and not self.join_call("leaving"):
                 self.leave_up()
-                return
         except Exception as e:
             _log("lyrics endless: %s" % e)
         run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
+
+    def keep_past(self, on):
+        """While the last song's lines are all the screen shows, a finger holds them: they stay while it scrolls them,
+        let go they go back to their line and leave (BroNik 2026-12-13). Also on LyricFy's full screen. UI thread."""
+        if not on and not self.past_held:
+            return
+        self.past_held = bool(on)
+        try:
+            player = self.plugin.player
+            sheet = player.sheet if player is not None else None
+            view = self.plugin.sheet_fields.get(sheet, "lyricsView") if sheet is not None else None
+            method = sculpt_method("sculpt.LyricsJoin", "past")
+            if view is not None and method is not None:
+                method.invoke(None, view, JBoolean(self.past_held))
+            modules = self.plugin.modules
+            pane_past = modules.get("lyrics_past") if modules is not None else None
+            if pane_past is not None and view is not None:
+                pane_past(view, self.past_held)
+            viewer_past = modules.get("lyrics_viewer_past") if modules is not None else None
+            if viewer_past is not None:
+                viewer_past(self.past_held)
+        except Exception as e:
+            _log("lyrics endless: %s" % e)
+
+    def held(self):
+        """A finger is on the last song's lines (the player's screen or LyricFy's), or they glide back after it."""
+        if self.join_call("busy"):
+            return True
+        modules = self.plugin.modules
+        pane_busy = modules.get("lyrics_busy") if modules is not None else None
+        view = self.lyrics_on_screen()
+        if pane_busy is not None and view is not None and pane_busy(view):
+            return True
+        viewer_busy = modules.get("lyrics_viewer_busy") if modules is not None else None
+        return bool(viewer_busy()) if viewer_busy is not None else False
+
+    def join_call(self, name):
+        """sculpt.LyricsJoin.<name>() with no arguments: busy, leaving, stop."""
+        method = sculpt_method("sculpt.LyricsJoin", name)
+        return method.invoke(None) if method is not None else None
 
     def lyrics_on_screen(self):
         """The lyrics view, when the lyrics are open on the player's tab and the player is shown (or LyricFy's full
@@ -473,6 +520,8 @@ class LyricsNext:
         drifted away on the screen, what comes after them shows in softly."""
         self.carry = None
         self.made_key = None
+        self.past_only = False
+        self.keep_past(False)
         player = self.plugin.player
         sheet = player.sheet if player is not None else None
         if sheet is None:
@@ -552,6 +601,7 @@ class LyricsNext:
         if self.carry is None and not self.endless_on():
             return
         joined = self.feed(song, lyrics)
+        self.keep_past(self.past_only)
         if joined is not None:
             self.made = joined
             param.args[0] = joined
@@ -575,4 +625,5 @@ class LyricsNext:
         self.made = joined
         param.setResult(None)
         self.show(param.thisObject, joined)
+        self.keep_past(self.past_only)
         self.watch_past()
