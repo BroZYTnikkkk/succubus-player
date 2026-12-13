@@ -137,15 +137,15 @@ public final class Pane extends View {
             host.setTag(TAG, pane);
             host.addView(pane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        pane.stopLeaving(true);
         final boolean comesIn = pane.getVisibility() != VISIBLE && host.isShown();
         pane.setVisibility(VISIBLE);
-        // over the client's own lines, but under the buttons laid over the text after it (the player's full screen
-        // button and the like): a tap on such a button is the button's, not a seek to the line under it
-        final int at = host.indexOfChild(pane);
+        // over the client's own lines, but under the buttons laid over the text (the player's full screen button and
+        // the like), whenever they came: a tap on such a button is the button's, not a seek to the line under it
         final java.util.List<View> above = new java.util.ArrayList<>();
-        for (int i = at + 1; i < host.getChildCount(); i++) {
+        for (int i = 0; i < host.getChildCount(); i++) {
             final View view = host.getChildAt(i);
-            if (view.isClickable()) {
+            if (view != pane && view.isClickable()) {
                 above.add(view);
             }
         }
@@ -162,9 +162,87 @@ public final class Pane extends View {
         }
     }
 
+    /**
+     * The lines drift up by rise of the host's height and fade over ms, then the pane stands quiet: the full screen
+     * viewer does what the player's endless text does on its own screen when the next song has no text (Succubus
+     * Player's sculpt.LyricsJoin.leave). Only the lines move: the backdrop the pane draws stays. New lyrics shown
+     * meanwhile stop it and come in softly.
+     */
+    public static void leave(ViewGroup host, int ms, float rise) {
+        final Pane pane = find(host);
+        if (pane == null || pane.getVisibility() != VISIBLE || pane.leaving != null) {
+            return;
+        }
+        final float way = host.getHeight() * rise;
+        final android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(ms);
+        animator.setInterpolator(new android.view.animation.LinearInterpolator());
+        animator.addUpdateListener(a -> {
+            final float f = (float) a.getAnimatedValue();
+            pane.lift = way * f;
+            pane.textFade = 1f - f * f;  // clear at first, gone at the end
+            pane.invalidate();
+        });
+        animator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (pane.leaving == animation) {
+                    pane.leaving = null;
+                    pane.lift = 0f;
+                    pane.textFade = 0f;  // quiet: the backdrop without lines, until a text comes
+                    pane.invalidate();
+                }
+            }
+        });
+        pane.leaving = animator;
+        animator.start();
+    }
+
+    /** No lines, the backdrop stays: the viewer while the player says there is no text. */
+    public static void quiet(ViewGroup host) {
+        final Pane pane = find(host);
+        if (pane == null || pane.leaving != null) {
+            return;  // a leaving text ends quiet by itself
+        }
+        pane.lift = 0f;
+        pane.textFade = 0f;
+        pane.invalidate();
+    }
+
+    private android.animation.ValueAnimator leaving;
+    private float lift;             // px the lines stand higher (a leaving text)
+    private float textFade = 1f;    // the lines' opacity over the backdrop
+
+    /** Lines shown again after a leave or a quiet spell: they come in softly where they belong. */
+    private void stopLeaving(boolean soft) {
+        final android.animation.ValueAnimator was = leaving;
+        leaving = null;
+        if (was != null) {
+            was.cancel();
+        }
+        lift = 0f;
+        if (textFade >= 0.999f) {
+            return;
+        }
+        if (!soft) {
+            textFade = 1f;
+            return;
+        }
+        final android.animation.ValueAnimator in = android.animation.ValueAnimator.ofFloat(textFade, 1f);
+        in.setDuration(COME_IN_MS);
+        in.addUpdateListener(a -> {
+            if (leaving == null) {
+                textFade = (float) a.getAnimatedValue();
+                invalidate();
+            }
+        });
+        in.start();
+    }
+
     public static void hide(ViewGroup host) {
         final Pane pane = find(host);
         if (pane != null) {
+            pane.stopLeaving(false);
             pane.animate().cancel();
             pane.setAlpha(1f);
             pane.setVisibility(GONE);
@@ -1502,8 +1580,13 @@ public final class Pane extends View {
         if (full) {
             drawBackdrop(canvas);
         }
-        canvas.save();
-        canvas.translate(0, getPaddingTop());
+        if (textFade < 0.999f) {
+            // a leaving or quiet text: the lines fade over the backdrop, which stays
+            canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(Math.max(0f, textFade) * 255));
+        } else {
+            canvas.save();
+        }
+        canvas.translate(0, getPaddingTop() - lift);
         drawPill(canvas);
         final float height = area();
         final float focusY = s(P_FOCUS) * height;

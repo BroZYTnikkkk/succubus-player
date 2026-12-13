@@ -70,6 +70,8 @@ def setup(api):
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
+    api.provide("lyrics_viewer_leave", lambda ms, rise: viewer_leave(lyricfy, ms, rise))  # players 0.93 on
+    api.provide("lyrics_viewer_root", viewer_root)  # players 0.93 on: the endless text follows the full screen too
     api.provide("lyrics_controls", lyricfy.bar.views)  # the player fades them with its immersive lyrics
     api.provide("lyrics_closed", lyricfy.lyrics_closed)  # players 0.91 on: the lyrics screen closed
     try:
@@ -125,6 +127,8 @@ class Pane:
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
         "dividerGone": ("android.view.ViewGroup",),
+        "leave": ("android.view.ViewGroup", "int", "float"),
+        "quiet": ("android.view.ViewGroup",),
     }
 
     def __init__(self, api):
@@ -795,6 +799,7 @@ class PaneLink:
         taken (the sheet opened on a song whose lyrics were already loaded) it takes now."""
         if int(self.field("state").getInt(view)) != STATE_READY:
             self.pane().hide(view)
+            viewer_state(self, view)
         elif not self.showing(view) and self.field("lyrics").get(view) is not None:
             self.show(view)
 
@@ -1391,6 +1396,71 @@ def _close_button(root, dialog, utils):
     return button
 
 
+def viewer_root():
+    """The open viewer's view, which shows the lyrics instead of the player's screen under it, or None."""
+    viewer = _state.get("viewer")
+    if viewer is None or not viewer["dialog"].isShowing():
+        return None
+    return viewer["root"]
+
+
+def viewer_leave(lyricfy, ms, rise):
+    """The player's endless text lets the last song's lines drift away (the next song has no text): the open viewer's
+    lines go the same way."""
+    viewer = _state.get("viewer")
+    if viewer is None or not viewer["dialog"].isShowing():
+        return
+    lyricfy.pane.leave(viewer["root"], int(ms), float(rise))
+
+
+VIEWER_NOTE_MS = 600  # as the player's lyrics screen shows its state after the leaving lines
+
+
+def viewer_state(link, view):
+    """The player's lyrics screen shows the client's state instead of a text ("not found", loading): the open viewer
+    drops the old lines too and says the same, softly; a spinner's wait shows nothing."""
+    viewer = _state.get("viewer")
+    if viewer is None or not viewer["dialog"].isShowing():
+        return
+    from java import jclass
+    lines = []
+    for name in ("emptyTitleView", "emptySubtitleView"):
+        try:
+            label = link.field(name).get(view)
+        except Exception:
+            label = None
+        if label is not None and label.isShown() and str(label.getText() or "").strip():
+            lines.append(str(label.getText()))
+    root = viewer["root"]
+    link.lyricfy.pane.quiet(root)  # the lines go, the backdrop the pane draws stays
+    link.lyricfy.bar.hide(root)
+    note = viewer.get("note")
+    if note is None:
+        utils = jclass("org.telegram.messenger.AndroidUtilities")
+        note = jclass("android.widget.TextView")(root.getContext())
+        note.setTextColor(WHITE)
+        note.setTypeface(utils.bold())
+        note.setTextSize(1, 20.0)
+        note.setGravity(17)
+        pad = int(utils.dp(32))
+        note.setPadding(pad, 0, pad, 0)
+        root.addView(note, jclass("android.widget.FrameLayout$LayoutParams")(-1, -2, 17))
+        viewer["note"] = note
+    note.animate().cancel()
+    if not lines:
+        note.setVisibility(8)
+        return
+    note.setText("\n".join(lines))
+    note.setVisibility(0)
+    note.bringToFront()  # over the pane, which a text brought to the front
+    note.setAlpha(0.0)
+    note.animate().alpha(1.0).setDuration(VIEWER_NOTE_MS).start()
+    if viewer.get("close") is not None:
+        viewer["close"].bringToFront()
+    if viewer.get("fade") is not None:
+        viewer["fade"].front()
+
+
 def _viewer_cover(effects):
     viewer = _state.get("viewer")
     if viewer is None or effects is None:
@@ -1418,6 +1488,10 @@ def follow_viewer(api, lyricfy, lyrics):
     from java import jclass
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(viewer["root"], lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    note = viewer.get("note")
+    if note is not None:
+        note.animate().cancel()
+        note.setVisibility(8)
     if viewer.get("close") is not None:
         viewer["close"].bringToFront()  # above a pane put in again
     lyricfy.bar.put(viewer["root"], WHITE, 44)

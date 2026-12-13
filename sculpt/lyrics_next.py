@@ -28,6 +28,7 @@ PAST_WATCH_MS = 500  # how often the last song's lines are looked at while they 
 STATE_LOADING = 2  # LyricsView.STATE_LOADING
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
+LEAVE_MS, LEAVE_RISE = 8000, 0.6  # as sculpt.LyricsJoin.leave
 SHOW_IN_MS = 600  # the client's own state ("not found") comes in after the last song's lines drifted away
 SHEET = "com.exteragram.messenger.player.MusicPlayerSheet"
 LYRICS = "com.exteragram.messenger.player.lyrics.Lyrics"
@@ -387,14 +388,26 @@ class LyricsNext:
         run_on_ui_thread(self.look_at_past, PAST_WATCH_MS)
 
     def lyrics_on_screen(self):
-        """The lyrics view, when the lyrics are open on the player's tab and the player is shown; else None."""
+        """The lyrics view, when the lyrics are open on the player's tab and the player is shown (or LyricFy's full
+        screen shows them over it: the view sleeps under it, but its text is what the full screen shows); else None."""
         player = self.plugin.player
         sheet = player.sheet if player is not None else None
         gestures = player.gestures if player is not None else None
         view = self.plugin.sheet_fields.get(sheet, "lyricsView") if sheet is not None else None
-        if view is None or not view.isShown() or gestures is None or not gestures.lyrics_open():
+        if view is None or gestures is None or not gestures.lyrics_open():
+            return None
+        if not view.isShown() and self.viewer_root() is None:
             return None
         return view
+
+    def viewer_root(self):
+        """LyricFy's full screen, while it is open, or None."""
+        player = self.plugin.player
+        if player is None or not getattr(player, "viewer_open", False):
+            return None
+        modules = self.plugin.modules
+        root = modules.get("lyrics_viewer_root") if modules is not None else None
+        return root() if root is not None else None
 
     def past_in_sight(self):
         view = self.lyrics_on_screen()
@@ -402,8 +415,9 @@ class LyricsNext:
             return False
         modules = self.plugin.modules
         pane = modules.get("lyrics_pane") if modules is not None else None
-        if pane is not None and hasattr(pane, "divider_gone") and pane.showing(view):
-            return not pane.divider_gone(view)
+        host = self.viewer_root() or view  # the full screen scrolls on its own
+        if pane is not None and hasattr(pane, "divider_gone") and pane.showing(host):
+            return not pane.divider_gone(host)
         fields = self.lyrics_view()
         lyrics, lines = fields.get(view, "lyrics"), fields.get(view, "lineViews")
         if lyrics is None or lines is None:
@@ -449,6 +463,10 @@ class LyricsNext:
                     _log("lyrics endless: %s" % e)
 
         method.invoke(None, view, Done())
+        modules = self.plugin.modules
+        viewer_leave = modules.get("lyrics_viewer_leave") if modules is not None else None
+        if viewer_leave is not None:
+            viewer_leave(LEAVE_MS, LEAVE_RISE)  # LyricFy's full screen, if open, lets them go the same way
 
     def drop_past(self, fade_in=False):
         """The screen shows the playing song's text again, without the last song's lines. UI thread. fade_in: the lines
