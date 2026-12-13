@@ -276,6 +276,7 @@ public final class Pane extends View {
         String text;
         boolean blank;
         boolean divider;   // the line between two songs of an endless text (Succubus Player's lyrics_next.py)
+        boolean plain;     // a line of a text without timings in an endless text: spread over its song, never lit
         double start;      // seconds
         double end;        // when the line ends (next line's start, or later if words/TTML overlap)
         double ownEnd;     // explicit end from TTML/extras when available
@@ -340,6 +341,7 @@ public final class Pane extends View {
     // a line of the player's endless text that starts with this marks where the next song begins; the client's own
     // lyrics screen shows the same line as plain text ("──── Title · Artist ────"), so the marker is invisible
     private static final String DIVIDER = "\u2063";
+    private static final String PLAIN = "\u2064";
     private static final float DIVIDER_RULE_DP = 40;  // the least each rule beside the song's name is long
     private static final float DIVIDER_PAD_DP = 18;   // room above and below it
     private float glideFrom;
@@ -447,6 +449,9 @@ public final class Pane extends View {
     private static String shownText(String text) {
         if (text == null) {
             return "";
+        }
+        if (text.startsWith(PLAIN)) {
+            return text.substring(PLAIN.length());
         }
         return text.startsWith(DIVIDER) ? text.substring(DIVIDER.length()).replace("\u2500", "").trim() : text;
     }
@@ -595,6 +600,7 @@ public final class Pane extends View {
             final Row row = new Row();
             row.text = shownText(line.text);
             row.divider = line.text != null && line.text.startsWith(DIVIDER);
+            row.plain = line.text != null && line.text.startsWith(PLAIN);
             row.blank = !row.divider && row.text.trim().isEmpty();
             row.start = line.time / 1000.0;
             if (RICH) {
@@ -609,7 +615,7 @@ public final class Pane extends View {
         // so overlapping lines (duets, sustained notes, JOIN chains) can play simultaneously
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
-            double next = -1;
+            double next = Double.NaN;  // times may be below 0: the last song's lines in an endless text
             for (int j = i + 1; j < rows.size(); j++) {
                 if (rows.get(j).start > row.start + 1e-6) {
                     next = rows.get(j).start;
@@ -619,7 +625,7 @@ public final class Pane extends View {
                     break;  // the next song's lines may start before this one ends: they do not end it
                 }
             }
-            double end = next > 0 ? next : row.start + 5.0;
+            double end = !Double.isNaN(next) ? next : row.start + 5.0;
             if (row.ownEnd > end) {
                 end = row.ownEnd;
             }
@@ -687,7 +693,7 @@ public final class Pane extends View {
         final ArrayList<Double> trackRates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             final Row row = rows.get(i);
-            if (row.blank || row.divider) {
+            if (row.blank || row.divider || row.plain) {
                 continue;
             }
             keys[i] = Predict.repeatKey(row.text);
@@ -1460,8 +1466,8 @@ public final class Pane extends View {
     };
 
     private float alphaOf(Row row, int index) {
-        if (row.divider) {
-            return 1f;  // drawn dim by itself, and never lit
+        if (row.divider || row.plain) {
+            return 1f;  // the divider is drawn dim by itself; a line without timings reads as a page. Neither is lit
         }
         final float inactive = s(P_INACTIVE_ALPHA);
         if (!synced) {
@@ -1488,8 +1494,8 @@ public final class Pane extends View {
         float weighted = 0;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
-            row.v = i >= from && i < to && !row.divider ? morph(i, p) : 0f;
-            row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
+            row.v = i >= from && i < to && !row.divider && !row.plain ? morph(i, p) : 0f;
+            row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider || row.plain ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
             row.scaleX = row.scale;
             row.y = y;
             y += row.height * row.scale + gap;

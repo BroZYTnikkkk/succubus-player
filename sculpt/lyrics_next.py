@@ -10,9 +10,11 @@ Endless text (P-83, setting lyrics_endless; for now only in developer mode): onc
 is added under this one's, after a line with its name, on this song's clock (where it will be heard: after the
 crossfade's start, or after the end). When the song changes the same lines stay, on the new song's clock, so the
 list does not jump. Through a crossfade both songs' lines may sing at once: LyricFy's pane lights both (sculpt.
-LyricsJoin, overlap). The last song's lines go as soon as they are out of sight: scrolled away above, the lyrics
-closed, another tab, the player hidden (BroNik 2026-12-13: a queue changed meanwhile is not worth following). When
-the new song has no text of its own, the last song's lines go up and away once their last line has been sung."""
+LyricsJoin, overlap). A text without timings joins too, its lines spread over its song (LyricsJoin.spread: LyricFy's
+pane scrolls through them unlit, as it scrolls such a text). The last song's lines go as soon as they are out of
+sight: scrolled away above, the lyrics closed, another tab, the player hidden (BroNik 2026-12-13: a queue changed
+meanwhile is not worth following). When the new song has no text at all, the last song's lines drift slowly up and
+away from the moment their last line ends."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
@@ -23,7 +25,6 @@ from . import devmode
 from .lyrics_more import REPOSITORY, TRACK_QUERY, _flag
 
 PAST_WATCH_MS = 500  # how often the last song's lines are looked at while they are on the list
-LAST_LINE_MS = 4000  # how long the last song's last line stays before its lines leave (the new song has no text)
 STATE_LOADING = 2  # LyricsView.STATE_LOADING
 AHEAD_MS = 15000  # how long into a song the next one's text is looked for: the playing song's own search goes first
 STATE_READY = 3  # LyricsView.STATE_READY
@@ -37,9 +38,11 @@ ENDLESS_OFF, ENDLESS_AUTOMIX, ENDLESS_MIXES, ENDLESS_ALWAYS = 0, 1, 2, 3
 ENDLESS_DEFAULT = ENDLESS_AUTOMIX  # BroNik 2026-12-13
 # LyricFy's pane takes the marker for the line between songs; the client's own screen shows the rest as it is
 DIVIDER_MARK = "⁣"
+PLAIN_MARK = "⁤"  # a line of a text without timings: LyricFy's pane shows it unlit
 RULE = "─" * 4
 
 _callback_class = []
+_spread = {}  # (text's hash, length) -> the spread text: the same object each time, so the screen is not shown again
 
 
 def _callback(action):
@@ -78,6 +81,41 @@ def divider_text(message):
     artist = str(query.artist() or "") if query is not None else ""
     name = "%s · %s" % (title, artist) if title and artist else (title or artist or "...")
     return "%s%s %s %s" % (DIVIDER_MARK, RULE, name, RULE)
+
+
+def _duration_ms(plugin, message):
+    """The song's length: the player's own for the playing one, else the message's."""
+    controller = jclass(MEDIA_CONTROLLER).getInstance()
+    if message is not None and _identity(message) == _identity(_playing()):
+        try:
+            player = plugin.media_fields.get(controller, "audioPlayer")
+            duration = int(player.getDuration()) if player is not None else 0
+            if duration > 0:
+                return duration
+        except Exception:
+            pass
+    return int(message.getDuration() or 0) * 1000 if message is not None else 0
+
+
+def text_of(plugin, message, lyrics):
+    """The song's text as the endless text takes it: timed as it is, a text without timings spread over the song;
+    None for no text (or an instrumental)."""
+    if lyrics is None or _flag(lyrics, "instrumental"):
+        return None
+    if _timed(lyrics):
+        return lyrics
+    duration = _duration_ms(plugin, message)
+    key = (int(lyrics.hashCode()), duration // 1000)
+    if key in _spread:
+        return _spread[key]
+    method = sculpt_method("sculpt.LyricsJoin", "spread")
+    if method is None or duration <= 0 or int(lyrics.lines.size()) == 0:
+        return None
+    spread = method.invoke(None, lyrics, JLong(duration), PLAIN_MARK)
+    if len(_spread) >= 8:
+        _spread.clear()
+    _spread[key] = spread
+    return spread
 
 
 class Change:
@@ -211,19 +249,12 @@ class LyricsNext:
         if lyrics is None:
             query = jclass(TRACK_QUERY).forMessage(following)
             lyrics = repository.getCached(query) if query is not None else None
-        return (following, lyrics) if _timed(lyrics) else None
+        text = text_of(self.plugin, following, lyrics)
+        return (following, text) if text is not None else None
 
     def change_ahead(self, playing, following):
         """Where this song will hand over to the next one, as the transitions plan it now."""
-        controller = jclass(MEDIA_CONTROLLER).getInstance()
-        duration = 0
-        try:
-            player = self.plugin.media_fields.get(controller, "audioPlayer")
-            duration = int(player.getDuration()) if player is not None else 0
-        except Exception:
-            pass
-        if duration <= 0:
-            duration = int(playing.getDuration() or 0) * 1000
+        duration = _duration_ms(self.plugin, playing)
         if duration <= 0:
             return None
         transitions = self.plugin.transitions
@@ -254,16 +285,17 @@ class LyricsNext:
         """The text to show for the playing song: the last song's lines and this one's on this clock (after a
         change), then the next song's (ahead). None: the client's own text as it is."""
         carry = self.carry if self.carry is not None and self.carry.song == song else None
-        base = own if _timed(own) else None
+        playing = _playing()
+        mine = text_of(self.plugin, playing, own) if playing is not None else None
+        base = mine
         if carry is not None:
             c = carry.change
             after = ((c.new_at, c.switch_at, c.rate), (0, 0, 1.0), c.new_at, c.new_at + c.rate * c.fade_ms)
-            base = self.join(carry.lyrics, base, carry.divider, *after)
-            if not _timed(own):
-                return base  # no text of its own: the old lines stay, the last one to the end
+            base = self.join(carry.lyrics, mine, carry.divider, *after)
+            if mine is None:
+                return base  # no text of its own: the old lines stay until they drift away (past_sung)
         if base is None or not self.endless_on():
             return base if carry is not None else None
-        playing = _playing()
         found = self.next_text(playing) if playing is not None else None
         change = self.change_ahead(playing, found[0]) if found is not None else None
         if change is None:
@@ -381,25 +413,21 @@ class LyricsNext:
     def past_sung(self):
         """The playing song has no timed text of its own and the last song's last line has been sung."""
         own = self.own
-        if own is not None and own[0] == _identity(_playing()):
-            if _timed(own[1]):
+        playing = _playing()
+        if own is not None and own[0] == _identity(playing):
+            if text_of(self.plugin, playing, own[1]) is not None:
                 return False
         elif self.client_state == STATE_LOADING:
             return False  # its own text may still come
-        made = self.made
-        lines = made.lines if made is not None else None
-        last = None
-        for i in range(int(lines.size()) if lines is not None else 0):
-            line = lines.get(i)
-            if not str(line.text or "").startswith(DIVIDER_MARK):
-                last = int(line.time)
-        if last is None:
+        method = sculpt_method("sculpt.LyricsJoin", "endOf")
+        if self.made is None or method is None:
             return True
+        end = int(method.invoke(None, self.made, DIVIDER_MARK))
         player = self.plugin.media_fields.get(jclass(MEDIA_CONTROLLER).getInstance(), "audioPlayer")
-        return player is not None and int(player.getCurrentPosition()) > last + LAST_LINE_MS
+        return player is not None and int(player.getCurrentPosition()) >= end
 
     def leave_up(self):
-        """The last song's lines rise and fade (sculpt.LyricsJoin.leave), then the client's own state shows."""
+        """The last song's lines drift slowly up and fade (sculpt.LyricsJoin.leave), then the client's own state shows."""
         view = self.lyrics_on_screen()
         method = sculpt_method("sculpt.LyricsJoin", "leave")
         if view is None or method is None:
@@ -425,8 +453,8 @@ class LyricsNext:
         if sheet is None:
             return
         own = self.own
-        if own is not None and own[0] == _identity(_playing()) and _timed(own[1]):
-            self.show(sheet, own[1])
+        if own is not None and own[0] == _identity(_playing()) and own[1] is not None:
+            self.show(sheet, own[1])  # through the hook: the endless text goes on from it, or the client shows it
             return
         if self.load_method is None:  # no text of its own on the screen: the client shows its own state again
             method = _java_class(SHEET).getDeclaredMethod("loadLyrics", JBoolean.TYPE)
@@ -442,7 +470,8 @@ class LyricsNext:
         if following is None or not self.endless_on() or self.lyrics_on_screen() is None:
             return  # nobody sees the lyrics: the next song's text shows on its own
         own = self.own[1] if self.own is not None and self.own[0] == _identity(message) else self.client_text(message)
-        if not _timed(own):
+        own = text_of(self.plugin, message, own)
+        if own is None:
             return
         new_at = int(plan.incoming_start * 1000) if plan is not None else 0
         rate = float(plan.rate) if plan is not None else 1.0

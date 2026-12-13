@@ -6,7 +6,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.AccelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
@@ -30,12 +30,13 @@ import java.util.List;
  */
 public final class LyricsJoin {
 
-    private static final long LEAVE_MS = 520;
+    private static final long LEAVE_MS = 8000;  // slow, as LyricFy scrolls a text without timings (BroNik 2026-12-13)
+    private static final float LEAVE_RISE = 0.6f;  // of the lyrics view's height
 
     /**
-     * The last song's lines go up and away (the next song has no text, and the last line has been sung): what the
-     * lyrics view shows now rises a third of its height and fades; then done runs (the client shows its own state)
-     * and the moved views get their place back.
+     * The last song's lines drift up and away (the new song has no text, and their last line has ended): what the
+     * lyrics view shows now rises slowly, evenly, and fades; then done runs (the client shows its own state) and the
+     * moved views get their place back.
      */
     public static void leave(final ViewGroup host, final Runnable done) {
         final List<View> moved = new ArrayList<>();
@@ -51,15 +52,15 @@ public final class LyricsJoin {
             done.run();
             return;
         }
-        final float rise = host.getHeight() / 3f;
+        final float rise = host.getHeight() * LEAVE_RISE;
         final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(LEAVE_MS);
-        animator.setInterpolator(new AccelerateInterpolator(1.4f));
+        animator.setInterpolator(new LinearInterpolator());
         animator.addUpdateListener(a -> {
             final float f = (float) a.getAnimatedValue();
             for (int i = 0; i < moved.size(); i++) {
                 moved.get(i).setTranslationY(was.get(i)[0] - rise * f);
-                moved.get(i).setAlpha(was.get(i)[1] * (1f - f));
+                moved.get(i).setAlpha(was.get(i)[1] * (1f - f * f));  // clear at first, gone at the end
             }
         });
         animator.addListener(new AnimatorListenerAdapter() {
@@ -81,6 +82,83 @@ public final class LyricsJoin {
     private static final long BEFORE_FIRST_MS = 400;  // the name line comes at least this long before the next song sings
 
     private LyricsJoin() {
+    }
+
+    /**
+     * A text without timings as a timed one for the endless text, or null: its lines spread evenly over the song
+     * (as LyricFy scrolls such a text with the song's progress), each marked so LyricFy's pane never lights it.
+     */
+    public static Object spread(Object plain, long durationMs, String mark) {
+        try {
+            Class<?> lyricsClass = plain.getClass();
+            Class<?> lineClass = Class.forName(lyricsClass.getName() + "$Line", false, lyricsClass.getClassLoader());
+            Field textField = lineClass.getField("text");
+            Constructor<?> make = lineClass.getDeclaredConstructor(long.class, String.class);
+            make.setAccessible(true);
+            List<?> lines = (List<?>) lyricsClass.getField("lines").get(plain);
+            int count = lines.size();
+            if (count == 0 || durationMs <= 0) {
+                return null;
+            }
+            ArrayList<Object> out = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                String text = (String) textField.get(lines.get(i));
+                text = text == null ? "" : text;
+                out.add(make.newInstance(durationMs * i / count, text.trim().isEmpty() ? text : mark + text));
+            }
+            return build(lyricsClass, out, plain);
+        } catch (Throwable error) {
+            android.util.Log.w("SculptPlayer", "lyrics spread: " + error);
+            return null;
+        }
+    }
+
+    /**
+     * Where the last line not starting with skip ends, ms on the text's clock: its last word's end where words are
+     * timed, else its start and the text's usual gap between lines (at most 4 s). Long.MIN_VALUE: no such line.
+     */
+    public static long endOf(Object lyrics, String skip) {
+        try {
+            Class<?> lyricsClass = lyrics.getClass();
+            Class<?> lineClass = Class.forName(lyricsClass.getName() + "$Line", false, lyricsClass.getClassLoader());
+            Field timeField = lineClass.getField("time");
+            Field textField = lineClass.getField("text");
+            Field wordsField = null;
+            try {
+                wordsField = lineClass.getField("words");
+            } catch (Throwable ignored) {
+                // 13.1: no words
+            }
+            List<?> lines = (List<?>) lyricsClass.getField("lines").get(lyrics);
+            Object last = null;
+            long firstTime = Long.MIN_VALUE;
+            int spoken = 0;
+            for (Object line : lines) {
+                String text = (String) textField.get(line);
+                if (text == null || text.trim().isEmpty() || text.startsWith(skip)) {
+                    continue;
+                }
+                if (firstTime == Long.MIN_VALUE) {
+                    firstTime = timeField.getLong(line);
+                }
+                spoken++;
+                last = line;
+            }
+            if (last == null) {
+                return Long.MIN_VALUE;
+            }
+            long start = timeField.getLong(last);
+            Object words = wordsField != null ? wordsField.get(last) : null;
+            if (words != null && Array.getLength(words) > 0) {
+                Object word = Array.get(words, Array.getLength(words) - 1);
+                return word.getClass().getField("end").getLong(word);
+            }
+            long gap = spoken > 1 ? (start - firstTime) / (spoken - 1) : 4000;
+            return start + Math.max(1000, Math.min(4000, gap));
+        } catch (Throwable error) {
+            android.util.Log.w("SculptPlayer", "lyrics end: " + error);
+            return Long.MIN_VALUE;
+        }
     }
 
     /**
@@ -132,17 +210,16 @@ public final class LyricsJoin {
             }
 
             ArrayList<Object> out = new ArrayList<>();
-            long last = 0;
+            long last = Long.MIN_VALUE;
             for (Object line : (List<?>) linesField.get(first)) {
                 long time = timeField.getLong(line);
                 long mapped = firstBase + (long) (a * (time - firstFrom));
                 if (mapped >= limit && !out.isEmpty()) {
                     break;
                 }
-                // lines long before the switch fold onto the start, in their order: only the one sung at the switch
-                // is ever current there, and its words are heard after the switch
+                // lines long before the switch keep their times, below 0: sung already. Folded onto 0 they all sang
+                // at once in the new song's first moment, a flash down the old lines (BroNik 2026-12-13)
                 // (with overlap a list joined before keeps its own order of times: the earlier change's overlap stays)
-                mapped = Math.max(0, mapped);
                 if (!overlap) {
                     mapped = Math.max(last, mapped);
                 }
@@ -267,7 +344,7 @@ public final class LyricsJoin {
         }
 
         /** The line at the new time; its words and backing line on the mapped clock: base + speed * (t - from).
-         *  A line folded forward keeps its words where they are heard, the first ones before the line itself. */
+         *  A line moved forward keeps its words where they are heard, the first ones before the line itself. */
         Object moved(Object line, long at, long base, long from, float speed) throws Exception {
             if (base == from && speed == 1f && at == time.getLong(line)) {
                 return line;  // on its own clock already
