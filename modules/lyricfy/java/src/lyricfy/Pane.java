@@ -137,14 +137,23 @@ public final class Pane extends View {
             host.setTag(TAG, pane);
             host.addView(pane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        final boolean comesIn = pane.getVisibility() != VISIBLE && host.isShown();
         pane.setVisibility(VISIBLE);
         pane.bringToFront();
         pane.set((Lyrics) lyrics, credit, face, textPx, color);
+        if (comesIn) {
+            // the text takes the place of the client's state on the open screen ("not found", a spinner): it shows in
+            // softly, not at once
+            pane.setAlpha(0f);
+            pane.animate().alpha(1f).setDuration(COME_IN_MS).start();
+        }
     }
 
     public static void hide(ViewGroup host) {
         final Pane pane = find(host);
         if (pane != null) {
+            pane.animate().cancel();
+            pane.setAlpha(1f);
             pane.setVisibility(GONE);
             pane.clear();
         }
@@ -358,6 +367,7 @@ public final class Pane extends View {
     private long textSong = Long.MIN_VALUE;  // the playing message (id) the text was given for
     // a frame-by-frame log of the scroll for tuning, off unless asked: adb shell setprop log.tag.LyricFyPane DEBUG
     private static long traceCheckedAt;
+    private static final long COME_IN_MS = 400;
     private static boolean tracing;
 
     private static boolean tracing() {
