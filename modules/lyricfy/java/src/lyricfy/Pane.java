@@ -362,6 +362,7 @@ public final class Pane extends View {
     private long glideAt = -1;
     private float glideMs;          // how long the running glide takes: longer for a longer way
     private boolean glideSoft;
+    private boolean placed;         // the lines of this text stood at the sung one once: until then they go there at once
     private float topSlack;         // how far above the top the scroll may stand after the past song went (it shrinks)      // the running glide starts slowly too (a long way: several lines at once)
     private float blurMix = 1f;  // the depth blur, eased: none while a text without timings plays
     private long textSong = Long.MIN_VALUE;  // the playing message (id) the text was given for
@@ -429,6 +430,7 @@ public final class Pane extends View {
         rows.clear();
         lyrics = null;
         active = -1;
+        placed = false;
     }
 
     private void set(Lyrics lyrics, String credit, Typeface face, float textPx, int color) {
@@ -461,6 +463,7 @@ public final class Pane extends View {
             active = -1;
             glideAt = -1;
             topSlack = 0;
+            placed = false;
             userUntil = 0;
             clockBase = -1;
             wheelVelocity = 0;
@@ -478,6 +481,7 @@ public final class Pane extends View {
             active = keptActive;
             glideAt = keptGlideAt;
             glideFrom = keptGlideFrom;
+            placed = true;
         }
         if (tracing()) {
             android.util.Log.d("LyricFyPane", "set rebuild " + rebuildUs / 1000 + " ms same=" + same + " rows " + before + "->" + rows.size() + " dropped=" + dropped
@@ -1675,6 +1679,7 @@ public final class Pane extends View {
         }
         if (dragging || now < userUntil) {
             active = current;
+            placed = true;
             return true;
         }
         final int style = (int) s(P_SCROLL);
@@ -1688,6 +1693,14 @@ public final class Pane extends View {
                 scrollPx = clamp(weighted / weight - focusY, 0, maxScroll);
             }
             active = current;
+            return false;
+        }
+        if (!placed) {
+            // a text just opened stands at the sung line at once, not gliding down from its top
+            placed = true;
+            active = current;
+            glideAt = -1;
+            scrollPx = kineticTarget;
             return false;
         }
         if (current != active) {
