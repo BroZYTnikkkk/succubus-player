@@ -605,7 +605,7 @@ class PaneLink:
         self.offer_save(self.own_text(lyrics))
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
-        self.lyricfy.bar.put(view, color, 6)
+        self.lyricfy.bar.put(view, color, 6 + 36)  # a button higher: the player's visualizer lies over the lowest dp (BroNik 2026-12-13)
         follow_viewer(self.api, self.lyricfy, lyrics)
 
     def own_text(self, lyrics):
