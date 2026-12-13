@@ -354,6 +354,13 @@ class Transitions:
                 ", " + plan.reason if plan.reason else ""))
         else:
             _log("crossfade: %.1f s into the next song" % (self.mixing / 1000.0))
+        lyrics_next = getattr(self.plugin, "lyrics_next", None)
+        if lyrics_next is not None:
+            try:
+                lyrics_next.mix_starting(message, next_song(self.plugin, controller, message), plan, self.mixing,
+                                         int(position * 1000))
+            except Exception as e:
+                _log("lyrics mix: %s" % e)
         try:
             controller.playNextMessage()
         finally:

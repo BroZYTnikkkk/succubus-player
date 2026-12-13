@@ -53,7 +53,8 @@
   (`plugin.create_settings`). Приёмы описаны в навыке etg-dev (`references/patterns-ui.md`).
   Нажатия в окнах проверять, открыв их настоящим путём (тап, ссылка на настройку): окно, открытое пробой
   через dev-сервер, не отвечает на кнопки — колбэки `android_utils` умирают вместе с пробой.
-- Тексты песен: `lyrics_fx.py` (экран текста клиента), `lyrics_more.py` (LyricFy перед поиском клиента).
+- Тексты песен: `lyrics_fx.py` (экран текста клиента), `lyrics_more.py` (LyricFy перед поиском клиента),
+  `lyrics_next.py` (текст следующей песни заранее; лента через переход — `sculpt.LyricsJoin`, режим разработчика).
 - Модули: `sculpt/modules/host.py` (установка, обновление, каталог `modules/index.json` на GitHub raw, файлы `.sbm`
   из чата), `compat.py` (запуск обычных `.plugin` внутри модуля), `modules_ui.py`. Как писать модуль — `MODULES.md`.
 - LyricFy — `modules/lyricfy/`: `succubus.py` (вход), `lyricfy_py/` (поиск: гонка сервисов в `search.py`, кэш,

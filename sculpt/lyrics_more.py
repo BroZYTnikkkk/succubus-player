@@ -220,6 +220,12 @@ class Upgrade:
         query = jclass(TRACK_QUERY).forMessage(playing) if playing is not None else None
         if query is None:
             return
+        self.step_aside(query)
+
+    def step_aside(self, query):
+        """A song LyricFy has not looked for yet loses the client's "no lyrics" mark and anything short of word timing
+        in its memory (UI thread): the next load or fetch of it asks LyricFy first. Also for the next song's text
+        looked for ahead (lyrics_next.py)."""
         key = self.key_of(query)
         if key in self.tried_keys() or key in self.unsure:
             return

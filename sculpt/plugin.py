@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -70,6 +70,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
+        self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
         self.sleep_timer = SleepTimer(self)
@@ -325,6 +326,17 @@ class SculptPlayerPlugin(BasePlugin):
                 repository = _java_class("com.exteragram.messenger.player.lyrics.LyricsRepository")
                 upgrade = Upgrade(self)
                 self.lyrics_upgrade = upgrade  # modules ask it to show a better text found later (refresh)
+                try:
+                    from .lyrics_next import LyricsNext
+                    lyrics_next = LyricsNext(self)
+                    sheet_cls = _java_class("com.exteragram.messenger.player.MusicPlayerSheet")
+                    self.install(sheet_cls, "showLyrics", (_java_class("com.exteragram.messenger.player.lyrics.Lyrics"),),
+                                 LyricsShowHook(self, "showLyrics", lyrics_next.before_show))
+                    self.install(sheet_cls, "showLyricsState", (i,), LyricsShowHook(self, "showLyricsState", lyrics_next.before_state))
+                    self.lyrics_next = lyrics_next
+                    run_on_ui_thread(lyrics_next.song_started, 1500)  # a song already playing (the plugin was updated)
+                except Exception as e:
+                    _log("lyrics next hooks: %s" % e)  # the next song's text is then looked for when it starts, as before
                 self.remember(self.hook_all_methods(repository, "request", LyricsRequestHook(self, "lyricsRequest", upgrade)))
                 self.install(repository, "readDisk", (_java_class("java.lang.String"),),
                              LyricsCacheHook(self, "readDisk", upgrade.after_read_disk))
@@ -1022,6 +1034,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.endless.song_started()
         if self.transitions is not None:
             self.transitions.song_started()
+        if self.lyrics_next is not None:
+            self.lyrics_next.song_started()
         if self.stats is not None:
             self.stats.new_run()  # the next seconds of playing are a new run, toward one more play
         controller = jclass(MEDIA_CONTROLLER).getInstance()

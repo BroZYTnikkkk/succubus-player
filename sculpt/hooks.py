@@ -818,6 +818,21 @@ class LyricsRequestHook(_Hook):
             _log("lyricfy lookup: %s" % e)
 
 
+class LyricsShowHook(_Hook):
+    """MusicPlayerSheet.showLyrics and showLyricsState, before: the old song's text plays on through a crossfade
+    (lyrics_next.LyricsNext)."""
+
+    def __init__(self, plugin, name, action):
+        super().__init__(plugin, name)
+        self.action = action
+
+    def before_hooked_method(self, param):
+        try:
+            self.action(param)
+        except Exception as e:
+            self.fail(e)
+
+
 class LyricsCacheHook(_Hook):
     """MusicPlayerSheet.loadLyrics (before) and LyricsRepository.readDisk (after): the client's caches step aside for a
     song LyricFy has not looked for yet (lyrics_more.Upgrade)."""
