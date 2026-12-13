@@ -34,18 +34,20 @@ public final class LyricsJoin {
     private static final float LEAVE_RISE = 0.6f;  // of the lyrics view's height
 
     /**
-     * The last song's lines drift up and away (the new song has no text, and their last line has ended): what the
-     * lyrics view shows now rises slowly, evenly, and fades; then done runs (the client shows its own state) and the
-     * moved views get their place back.
+     * The last song's lines drift up and away (the new song has no text, and their last line has ended): the text
+     * rises slowly, evenly, and fades, the buttons over it (full screen, LyricFy's) only fade where they stand; then
+     * done runs (the client shows its own state) and the views get their place back.
      */
     public static void leave(final ViewGroup host, final Runnable done) {
         final List<View> moved = new ArrayList<>();
         final List<float[]> was = new ArrayList<>();
+        final List<Boolean> rises = new ArrayList<>();
         for (int i = 0; i < host.getChildCount(); i++) {
             final View child = host.getChildAt(i);
             if (child.getVisibility() == View.VISIBLE && child.getAlpha() > 0.01f && child.getHeight() > 0) {
                 moved.add(child);
                 was.add(new float[]{child.getTranslationY(), child.getAlpha()});
+                rises.add(child.getHeight() >= host.getHeight() * 0.5f);  // the text; a button is small
             }
         }
         if (moved.isEmpty()) {
@@ -59,7 +61,9 @@ public final class LyricsJoin {
         animator.addUpdateListener(a -> {
             final float f = (float) a.getAnimatedValue();
             for (int i = 0; i < moved.size(); i++) {
-                moved.get(i).setTranslationY(was.get(i)[0] - rise * f);
+                if (rises.get(i)) {
+                    moved.get(i).setTranslationY(was.get(i)[0] - rise * f);
+                }
                 moved.get(i).setAlpha(was.get(i)[1] * (1f - f * f));  // clear at first, gone at the end
             }
         });

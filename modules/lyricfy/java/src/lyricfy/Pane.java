@@ -1705,15 +1705,16 @@ public final class Pane extends View {
         }
         if (current != active) {
             final boolean flowing = anchorRow.plain && active >= 0 && active < rows.size() && rows.get(active).plain;
+            final int was = active;
             active = current;
             if (!flowing) {
                 glideFrom = scrollPx;
                 glideAt = now;
-                // a way of several lines at once (into the next song's text) takes longer and starts softly, so the
-                // lines do not fly
+                // a way of several lines at once into the next song's text (over its name line) takes longer and
+                // starts softly, so the lines do not fly; a seek within the song glides as always
                 final float line = textPx * 1.6f + gap;
                 final float lines = Math.abs(kineticTarget - glideFrom) / Math.max(1f, line);
-                glideSoft = lines > 1.6f;
+                glideSoft = lines > 1.6f && overDivider(was, current);
                 glideMs = s(P_SLIDE_MS) * (glideSoft ? Math.min(3f, (float) Math.sqrt(lines)) : 1f);
             }
         }
@@ -1732,6 +1733,19 @@ public final class Pane extends View {
                 : 1f - (float) Math.pow(1f - u, 2 * s(P_DECELERATE));  // DecelerateInterpolator(factor)
         scrollPx = glideFrom + (kineticTarget - glideFrom) * eased;
         return true;
+    }
+
+    /** Whether the way between two lines passes the name line of the next song (an endless text). */
+    private boolean overDivider(int a, int b) {
+        if (a < 0 || b < 0) {
+            return false;
+        }
+        for (int i = Math.min(a, b); i <= Math.max(a, b) && i < rows.size(); i++) {
+            if (rows.get(i).divider) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The plain lines of an endless text (a text without timings, spread over its song) turn on the drum as in
