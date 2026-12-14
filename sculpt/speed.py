@@ -486,6 +486,7 @@ class SpeedController:
 
         if is_music(playing) and (target is None or song_key(playing) == key):
             self.active_per_song = bool(per_song and key)
+            self.frame_dot()
             epitch = effective_pitch(speed, pitch_link, pitch)
             self.apply_to_audio(controller, speed, epitch, force=True)
             self._last_applied = (speed, epitch, self.active_per_song)
@@ -513,11 +514,18 @@ class SpeedController:
         self.plugin.set_setting(SETTING_PITCH_LINK, False)
         self.plugin.set_setting(SETTING_PITCH, 1.0)
         self.active_per_song = False
+        self.frame_dot()
         if is_music(playing):
             self.apply_to_audio(controller, 1.0, 1.0, force=True)
             self._last_applied = (1.0, 1.0, False)
         self.sync_client(controller, 1.0, write_global=True, notify=True)
         return 1.0, False, 1.0, False
+
+    def frame_dot(self):
+        """The dot under the speed button is drawn by sculpt.Frame (applySpeedColors): it learns at once."""
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.push(main=False)
 
     def on_song_started(self):
         controller = jclass(MEDIA_CONTROLLER).getInstance()

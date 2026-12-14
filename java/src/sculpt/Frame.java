@@ -138,43 +138,88 @@ public final class Frame {
         why = "";
     }
 
-    public static final int DRAW = 0, VISIBLE = 1, POSITION = 2;
+    public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
+            PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[11];
 
-    /** Hooks PlayerLayout.onDraw (DRAW), RhythmBackground.isVisible (VISIBLE) or LyricsView.setPosition (POSITION);
-     *  "" when it went in, else why. */
+    /** Hooks one of the player's methods the frame takes over (DRAW: PlayerLayout.onDraw, VISIBLE:
+     *  RhythmBackground.isVisible, POSITION: LyricsView.setPosition, COVER_DRAW: PlayerCoverView.onDraw, COVER_RECT:
+     *  its setCoverRect, NO_CANVAS: its setCurrentCanvas, PLAY / SKIP: PlayerControlsView.drawPlay / drawSkip,
+     *  MODE_SEGMENT: MusicPlayerSheet.applyModeSegment, SPEED_COLORS: its applySpeedColors, TRANSITIONS: its
+     *  applyTransitions); "" when it went in, else why. */
     public static String hook(int which, Member target) {
         try {
-            if (which == DRAW) {
-                drawHook = XposedBridge.hookMethod(target, new XC_MethodHook() {
-                    @Override
-                    public void afterHookedMethod(MethodHookParam param) {
-                        if (current()) {
-                            draw(param.thisObject, (Canvas) param.args[0]);
-                        }
+            HOOKS[which] = XposedBridge.hookMethod(target, new XC_MethodHook() {
+                @Override
+                public void beforeHookedMethod(MethodHookParam param) {
+                    if (current()) {
+                        before(which, param);
                     }
-                });
-            } else if (which == VISIBLE) {
-                visibleHook = XposedBridge.hookMethod(target, new XC_MethodHook() {
-                    @Override
-                    public void beforeHookedMethod(MethodHookParam param) {
-                        if (current() && !glowVisible()) {
-                            param.setResult(Boolean.FALSE);
-                        }
+                }
+
+                @Override
+                public void afterHookedMethod(MethodHookParam param) {
+                    if (current()) {
+                        after(which, param);
                     }
-                });
-            } else {
-                positionHook = XposedBridge.hookMethod(target, new XC_MethodHook() {
-                    @Override
-                    public void afterHookedMethod(MethodHookParam param) {
-                        if (current()) {
-                            position(param.thisObject);
-                        }
-                    }
-                });
-            }
+                }
+            });
             return "";
         } catch (Throwable e) {
             return String.valueOf(e);
+        }
+    }
+
+    private static void before(int which, XC_MethodHook.MethodHookParam param) {
+        switch (which) {
+            case VISIBLE:
+                if (!glowVisible()) {
+                    param.setResult(Boolean.FALSE);
+                }
+                break;
+            case COVER_DRAW:
+                coverDrawBefore(param.thisObject);
+                break;
+            case COVER_RECT:
+                coverRect(param);
+                break;
+            case NO_CANVAS:
+                param.args[0] = 0f;  // the cover view never turns into the Canvas thumbnail (NoCanvasHook)
+                break;
+            case PLAY:
+            case SKIP:
+                roundPlay(which, param);
+                break;
+            case MODE_SEGMENT:
+                modeSegment(param);
+                break;
+            case TRANSITIONS:
+                transitionsBefore(param.thisObject);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void after(int which, XC_MethodHook.MethodHookParam param) {
+        switch (which) {
+            case DRAW:
+                draw(param.thisObject, (Canvas) param.args[0]);
+                break;
+            case POSITION:
+                position(param.thisObject);
+                break;
+            case COVER_DRAW:
+                coverDrawAfter(param.thisObject, (Canvas) param.args[0]);
+                break;
+            case SPEED_COLORS:
+                speedColors(param);
+                break;
+            case TRANSITIONS:
+                transitionsAfter(param.thisObject);
+                break;
+            default:
+                break;
         }
     }
 
@@ -183,20 +228,20 @@ public final class Frame {
     }
 
     public static void uninstall() {
-        for (XC_MethodHook.Unhook hook : new XC_MethodHook.Unhook[]{drawHook, visibleHook, positionHook}) {
-            if (hook != null) {
+        for (int i = 0; i < HOOKS.length; i++) {
+            if (HOOKS[i] != null) {
                 try {
-                    hook.unhook();
+                    HOOKS[i].unhook();
                 } catch (Throwable ignored) {
                 }
+                HOOKS[i] = null;
             }
         }
-        drawHook = visibleHook = positionHook = null;
         callback = null;
     }
 
     public static boolean drawing() {
-        return drawHook != null && !broken;
+        return HOOKS[DRAW] != null && !broken;
     }
 
     public static boolean broken() {
@@ -622,6 +667,263 @@ public final class Frame {
         } catch (Throwable e) {
             fail("setPosition", e);
         }
+    }
+
+    // -- the cover, the buttons, the mode change (state2, attachViews)
+
+    public static final int ROUND_PLAY = 1;  // the design's round play with skips on fixed places (RoundPlayHook)
+    public static final int CONTAINERS = 2;  // the design keeps the player's own toggle containers
+    public static final int SPEED_DOT = 4;  // the playing song has its own speed or tone: a dot under the button
+
+    private static volatile int flags2;
+    private static volatile int canvasBlurMode;
+    private static volatile float canvasCoverAlpha = 0.75f, dp14 = 14f, dotDp = 15f;
+    private static View titleView, artistView, profileButton;
+    private static volatile Runnable follow;
+    private static volatile int transitionsEpoch;
+    private static long transitionsKey = Long.MIN_VALUE;
+    private static float titleCanvas;
+    private static boolean titleCanvasHeld;
+
+    public static void state2(int bits, int blurMode, float coverAlpha, float dp14px, float dotDpValue) {
+        canvasBlurMode = blurMode;
+        canvasCoverAlpha = coverAlpha;
+        dp14 = dp14px;
+        dotDp = dotDpValue;
+        flags2 = bits;
+    }
+
+    /** The views the mode change moves (TransitionsHook) and what Python does when they moved (follow). */
+    public static void attachViews(View title, View artist, View profile, Runnable onTransitions) {
+        titleView = title;
+        artistView = artist;
+        profileButton = profile;
+        follow = onTransitions;
+        transitionsKey = Long.MIN_VALUE;
+    }
+
+    /** Something the mode change's Python part depends on changed: it runs on the next applyTransitions. */
+    public static void transitionsDirty() {
+        transitionsEpoch++;
+    }
+
+    private static boolean attached() {
+        return layoutRef.get() != null && cover != null;
+    }
+
+    private static void coverDrawBefore(Object owner) {
+        View coverView = cover;
+        View layout = layoutRef.get();
+        if (owner != coverView || layout == null) {
+            return;
+        }
+        try {
+            int f = flags;
+            // the cover's springs (pause shrink, swipes) redraw only the cover view: the player draws the shadow and
+            // the blurred video in its square, so it draws again when they moved (CoverDrawHook)
+            if ((f & BACKDROP) != 0 && (f & COVER_SHADOW) != 0 && Backdrop.shadowMoved(coverView)) {
+                layout.invalidate();
+                return;
+            }
+            if (canvasBlurMode != 1 || (f & IN_COVER) != 0) {
+                return;
+            }
+            if (canvasAmount(f) > 0.01f && tabAmount(layout, coverView) < 1f && CanvasFx.coverSquareMoved(coverView)) {
+                layout.invalidate();
+            }
+        } catch (Throwable e) {
+            fail("cover onDraw", e);
+        }
+    }
+
+    private static void coverDrawAfter(Object owner, Canvas canvas) {
+        int f = flags;
+        if ((f & IN_COVER) == 0 || (f & VIDEO_CUT) != 0 || owner != cover || !attached()) {
+            return;
+        }
+        try {
+            CanvasFx.inCover(sheet, cover, canvas);  // the Canvas video in the cover's square
+        } catch (Throwable e) {
+            fail("cover onDraw", e);
+        }
+    }
+
+    private static float canvasAmount(int f) throws Exception {
+        if ((f & VIDEO_CUT) != 0) {
+            return 0f;
+        }
+        if (swipeOn) {
+            return swipeShown;
+        }
+        Object owner = sheet;
+        if (owner == null) {
+            return 0f;
+        }
+        float amount = field(owner, "canvasProgress").getFloat(owner);
+        return amount < 0f ? 0f : Math.min(1f, amount);
+    }
+
+    private static float tabAmount(View layout, View coverView) {
+        if (coverView.getTransitionAlpha() < 0.5f) {
+            return 1f;  // the player's views stepped aside for a tab
+        }
+        float width = layout.getWidth();
+        return width > 0f ? Math.min(1f, Math.abs(shift) / width) : 0f;
+    }
+
+    /** PlayerCoverView.setCoverRect(left, top, size, radius, compact): the big cover's corners; toward the lyrics it
+     *  grows and dissolves into the backdrop instead of shrinking away (CoverRectHook). */
+    private static void coverRect(XC_MethodHook.MethodHookParam param) {
+        try {
+            View view = (View) param.thisObject;
+            float compact = (Float) param.args[4];
+            View layout = layoutRef.get();
+            boolean attached = layout != null && cover != null;
+            int f = flags;
+            if (compact > 0f && attached && (f & EFFECTS) != 0) {
+                float size = field(layout, "coverSize").getFloat(layout);
+                float grown = size * (1f + 0.6f * compact);
+                param.args[0] = field(layout, "coverLeft").getFloat(layout) - (grown - size) / 2f;
+                param.args[1] = field(layout, "coverTop").getFloat(layout) - (grown - size) / 2f;
+                param.args[2] = grown;
+                param.args[3] = radius;
+                param.args[4] = 0f;
+                view.setAlpha(Math.max(0f, 1f - compact * 1.6f));
+                return;
+            }
+            if (attached) {
+                coverAlpha(f, compact);
+            } else {
+                view.setAlpha(1f);
+            }
+            param.args[3] = compact <= 0f ? radius : radius * (1f - compact) + dp14 * compact;
+        } catch (Throwable e) {
+            fail("setCoverRect", e);
+        }
+    }
+
+    /** Over a Canvas video the big cover is see-through at the chosen alpha (Player.apply_cover_alpha). */
+    private static void coverAlpha(int f, float mode) throws Exception {
+        if (mode > 0f) {
+            return;
+        }
+        float alpha = (f & IN_COVER) != 0 ? 1f : 1f - canvasAmount(f) * (1f - canvasCoverAlpha);
+        if (Math.abs(cover.getAlpha() - alpha) > 0.004f) {
+            cover.setAlpha(alpha);
+        }
+    }
+
+    private static final float GAP = 14f, SKIP_BOX = 48f;  // dp: hooks.Remote
+
+    /** drawPlay / drawSkip: the round play morphs, the skips stay on fixed places around it (hooks.Remote). */
+    private static void roundPlay(int which, XC_MethodHook.MethodHookParam param) {
+        if ((flags2 & ROUND_PLAY) == 0 || !attached()) {
+            return;
+        }
+        View view = (View) param.thisObject;
+        float dp = density;
+        float cx = view.getWidth() / 2f, cy = view.getHeight() / 2f;
+        android.graphics.RectF rect = (android.graphics.RectF) param.args[1];
+        if (which == SKIP) {
+            float reach = view.getHeight() / 2f + GAP * dp + SKIP_BOX * dp / 2f;
+            float center = Boolean.TRUE.equals(param.args[4]) ? cx + reach : cx - reach;
+            float half = SKIP_BOX * dp / 2f;
+            rect.set(center - half, cy - half, center + half, cy + half);
+            return;
+        }
+        // the client animates the radius (36 dp paused, 24 dp playing, down to 16 dp pressed): only the press counts
+        float r = (Float) param.args[2];
+        float press = r >= 24f * dp ? 1f : Math.max(0f, (r - 16f * dp) / (8f * dp));
+        float size = view.getHeight() * (0.92f + 0.08f * press);
+        rect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f);
+        param.args[2] = size / 2f;
+    }
+
+    /** applyModeSegment(ImageView, ExpressiveStateDrawable, PlayerColors): plain icon, accent when selected. */
+    private static void modeSegment(XC_MethodHook.MethodHookParam param) {
+        if ((flags2 & CONTAINERS) != 0 && attached()) {
+            return;  // the design keeps the player's own toggle containers
+        }
+        try {
+            if (Backdrop.applyModeSegment((android.widget.ImageView) param.args[0], param.args[1], param.args[2])) {
+                param.setResult(null);
+            }
+        } catch (Throwable e) {
+            fail("applyModeSegment", e);
+        }
+    }
+
+    /** applySpeedColors: a plain label like its neighbours, a dot under it for the song's own speed. */
+    private static void speedColors(XC_MethodHook.MethodHookParam param) {
+        int f2 = flags2;
+        boolean clearOutline = !((f2 & CONTAINERS) != 0 && attached());
+        try {
+            if (!Backdrop.applySpeedColors(param.thisObject, param.args[0], (f2 & SPEED_DOT) != 0, dotDp, clearOutline)) {
+                fail("applySpeedColors", new IllegalStateException("no fields"));
+            }
+        } catch (Throwable e) {
+            fail("applySpeedColors", e);
+        }
+    }
+
+    /** applyTransitions, every frame of a mode change: the title keeps its place over a Canvas (its share of the
+     *  Canvas is 0 while it runs), then Python moves the album line, the heart and the title, but only when what they
+     *  depend on changed (TransitionsHook). */
+    private static void transitionsBefore(Object owner) {
+        titleCanvasHeld = false;
+        try {
+            Field field = field(owner, "canvasTitleProgress");
+            float value = field.getFloat(owner);
+            if (value != 0f) {
+                titleCanvas = value;
+                titleCanvasHeld = true;
+                field.setFloat(owner, 0f);
+            }
+        } catch (Throwable e) {
+            fail("applyTransitions", e);
+        }
+    }
+
+    private static void transitionsAfter(Object owner) {
+        try {
+            if (titleCanvasHeld) {
+                titleCanvasHeld = false;
+                field(owner, "canvasTitleProgress").setFloat(owner, titleCanvas);
+            }
+            Runnable run = follow;
+            View layout = layoutRef.get();
+            if (run == null || owner != sheet || layout == null) {
+                return;
+            }
+            long key = transitionsEpoch;
+            key = key * 31 + Float.floatToIntBits(field(owner, "modeProgress").getFloat(owner));
+            key = key * 31 + (field(layout, "keyboardLayout").getBoolean(layout) ? 1 : 0);
+            key = key * 31 + ((flags & LANDSCAPE) != 0 ? 1 : 0);
+            key = key * 31 + placeOf(titleView);
+            key = key * 31 + placeOf(artistView);
+            key = key * 31 + (profileButton != null ? Float.floatToIntBits(profileButton.getAlpha()) : 0);
+            if (key == transitionsKey) {
+                return;
+            }
+            transitionsKey = key;
+            run.run();
+        } catch (Throwable e) {
+            fail("applyTransitions", e);
+        }
+    }
+
+    /** Where a title switcher's label stands: it moves with the text's width. */
+    private static long placeOf(View switcher) throws Exception {
+        if (switcher == null) {
+            return 0;
+        }
+        Object label = method(switcher, "getTextView").invoke(switcher);
+        long place = switcher.getLeft() * 8191L + switcher.getWidth();
+        if (label instanceof View) {
+            View v = (View) label;
+            place = place * 8191L + v.getLeft() * 127L + v.getWidth();
+        }
+        return place;
     }
 
     // -- reflection, cached: one slot per name, no key strings built on a frame (garbage wakes the collector)

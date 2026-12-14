@@ -319,6 +319,11 @@ class TransitionsHook(_Hook):
             except Exception as e:
                 self.fail(e)
             self.title_canvas = None
+        self.follow()
+
+    def follow(self):
+        """The album line, the heart and the title follow the mode change (sculpt.Frame asks for it only when what
+        they depend on moved)."""
         try:
             player = self.plugin.player
             if player is not None and player.album is not None:

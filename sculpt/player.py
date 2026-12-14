@@ -103,6 +103,18 @@ class Player:
             link.soon()
 
     @property
+    def _lyrics_at_zero(self):
+        return self._lyrics_zero
+
+    @_lyrics_at_zero.setter
+    def _lyrics_at_zero(self, value):
+        """Reset from outside the mode change: sculpt.Frame lets its Python part run again."""
+        self._lyrics_zero = value
+        link = getattr(self.plugin, "frame", None)
+        if not value and link is not None:
+            link.transitions_dirty()
+
+    @property
     def viewer_open(self):
         """LyricFy's full-screen viewer stands over the player (the module sets it)."""
         return getattr(self, "_viewer_open", False)

@@ -147,14 +147,18 @@ class SculptPlayerPlugin(BasePlugin):
             i, f, b = JInteger.TYPE, JFloat.TYPE, JBoolean.TYPE
 
             self.remember(self.hook_all_constructors(sheet, ConstructorHook(self, "constructor")))
+            from .frame import FrameLink
+            self.frame = FrameLink(self)
+            self.frame.begin()  # the hooks of the player's frames go in through it, in Java where it can
             self.install(layout, "computeGeometry", (i,), LayoutHook(self, "computeGeometry", lambda p, a: p.geometry(int(a.args[0]))))
             self.install(layout, "onMeasure", (i, i), LayoutHook(self, "onMeasure", lambda p, a: p.measure()))
             self.install(layout, "onLayout", (b, i, i, i, i), LayoutHook(self, "onLayout", lambda p, a: p.place()))
             self.install(layout, "layoutModeSegments", (), ModeSegmentsHook(self, "layoutModeSegments"))
-            self.install(sheet, "applyModeSegment", (view, drawable, colors), ModeSegmentColorsHook(self, "applyModeSegment"))
+            self.frame.hook("mode_segment", sheet, "applyModeSegment", (view, drawable, colors), ModeSegmentColorsHook(self, "applyModeSegment"))
             self.install(sheet, "applyColors", (colors,), ColorsHook(self, "applyColors"))
-            self.install(sheet, "applySpeedColors", (colors,), SpeedColorsHook(self, "applySpeedColors"))
-            self.install(sheet, "applyTransitions", (), TransitionsHook(self, "applyTransitions"))
+            self.frame.hook("speed_colors", sheet, "applySpeedColors", (colors,), SpeedColorsHook(self, "applySpeedColors"))
+            self.transitions_hook = TransitionsHook(self, "applyTransitions")
+            self.frame.hook("transitions", sheet, "applyTransitions", (), self.transitions_hook)
             self.install(sheet, "showMenu", (), ShowMenuHook(self, "showMenu"))
             self.install(sheet, "bindMessage", (b, b), BindHook(self, "bindMessage"))
             try:
@@ -178,9 +182,6 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("immersive hook: %s" % e)  # a tap on the cover over a Canvas may then hide the buttons
             self.install(sheet, "updateRhythm", (), RhythmHook(self, "updateRhythm"))
-            from .frame import FrameLink
-            self.frame = FrameLink(self)
-            self.frame.begin()
             self.frame.hook("draw", layout, "onDraw", (_java_class("android.graphics.Canvas"),), DrawHook(self, "onDraw"))
             try:
                 self.frame.hook("visible", _java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "isVisible", (),
@@ -189,19 +190,19 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("rhythm hook: %s" % type(e).__name__)  # the glow then goes on under a blurred backdrop
             self.install(controls, "setColors", (i, i, i, i), ControlsColorsHook(self, "setColors"))
             try:
-                self.install(controls, "drawPlay", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f),
-                             RoundPlayHook(self, "drawPlay"))
+                self.frame.hook("play", controls, "drawPlay", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f),
+                                RoundPlayHook(self, "drawPlay"))
             except Exception as e:
                 _log("round play hook: %s" % type(e).__name__)  # Succubus then keeps the client's pill
             try:
-                self.install(controls, "drawSkip", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f,
+                self.frame.hook("skip", controls, "drawSkip", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f,
                                                      _java_class("org.telegram.ui.Components.RLottieDrawable"), b),
                              RoundPlayHook(self, "drawSkip"))
             except Exception as e:
                 _log("remote hook: %s" % type(e).__name__)  # Succubus's skips then move with the play
-            self.install(cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
-            self.install(cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
-            self.install(cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
+            self.frame.hook("cover_rect", cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
+            self.frame.hook("no_canvas", cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
+            self.frame.hook("cover_draw", cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
             try:
                 self.remember(self.hook_all_methods(first_class(CANVAS_BACKGROUNDS), "draw",
                                                     CanvasBackgroundHook(self, "canvasBackground")))

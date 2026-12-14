@@ -157,6 +157,8 @@ class CoverSwipes:
             if value != self.value:
                 self.plugin.canvas_alpha_live = value
                 self.plugin.sync_canvas_alpha()
+                if getattr(self.plugin, "frame", None) is not None:
+                    self.plugin.frame.push()  # the cover's alpha over the video, drawn by sculpt.Frame
                 self.player.apply_cover_alpha()
         else:
             value = max(0.02, value)

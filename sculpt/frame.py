@@ -27,7 +27,11 @@ PANEL_HIDDEN, GLASS, EFFECTS, LYRICS_BACKDROP, CUT_BLUR, GRAIN, PLATES = 256, 51
 BARS, CUT_VIS, PEEKS, LANDSCAPE, LANDING, CUT_GLOW, GLOW_KIND, OFF = (
     1 << 15, 1 << 16, 1 << 17, 1 << 18, 1 << 19, 1 << 20, 1 << 21, 1 << 22)
 
-WHICH = {"draw": 0, "visible": 1, "position": 2}  # Frame.DRAW, VISIBLE, POSITION
+# Frame.DRAW, VISIBLE, POSITION, COVER_DRAW, COVER_RECT, NO_CANVAS, PLAY, SKIP, MODE_SEGMENT, SPEED_COLORS, TRANSITIONS
+WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 4, "no_canvas": 5, "play": 6, "skip": 7,
+         "mode_segment": 8, "speed_colors": 9, "transitions": 10}
+# Frame's second state bits (state2)
+ROUND_PLAY, CONTAINERS, SPEED_DOT = 1, 2, 4
 EVERY = 0.25  # seconds between two looks of the thread
 ALBUM_EVERY = 4  # looks between two of the album line (once a second: the file's tags come with nothing to tell)
 
@@ -39,6 +43,23 @@ class Request(dynamic_proxy(jclass("java.lang.Runnable"))):
 
     def run(self):
         self.link.on_request()
+
+
+class Follow(dynamic_proxy(jclass("java.lang.Runnable"))):
+    """applyTransitions: the Java hook runs the Python part only when what it depends on moved."""
+
+    def __init__(self, link):
+        super().__init__()
+        self.link = link
+
+    def run(self):
+        hook = getattr(self.link.plugin, "transitions_hook", None)
+        if hook is not None:
+            self.link.in_follow = True
+            try:
+                hook.follow()
+            finally:
+                self.link.in_follow = False
 
 
 class FrameLink:
@@ -59,6 +80,9 @@ class FrameLink:
         self.ready = False
         self.soon_posted = False
         self.sent_swipe = None
+        self.sent2 = None
+        self.in_follow = False
+        self.follow = None
 
     # -- install
 
@@ -150,7 +174,10 @@ class FrameLink:
             self.method("attach").invoke(None, player.layout, player.sheet, player.coverView,
                                          vis.paint if vis is not None else None,
                                          peeks.text if peeks is not None else None)
-            self.sent = self.sent_box = self.sent_peek = self.sent_pane = self.sent_swipe = None
+            self.sent = self.sent_box = self.sent_peek = self.sent_pane = self.sent_swipe = self.sent2 = None
+            if self.follow is None:
+                self.follow = Follow(self)
+            self.method("attachViews").invoke(None, player.titleView, player.artistView, player.profileButton, self.follow)
             self.attached = player
             self.push()
             self.start_thread()
@@ -293,9 +320,32 @@ class FrameLink:
             self.sent = state
             self.method("state").invoke(None, JInteger(bits), JInteger(kind), JFloat(strength), JFloat(radius),
                                         JFloat(density), JFloat(shift))
+        self._push2(player)
         self._push_box(player, backdrop)
         self._push_peek(player, vis)
         self._push_pane(player)
+
+    def _push2(self, player):
+        plugin = self.plugin
+        style = player.style
+        speed = plugin.speed
+        bits = ((ROUND_PLAY if style.round_play else 0) | (CONTAINERS if style.containers else 0)
+                | (SPEED_DOT if speed is not None and speed._dot_ok and speed.active_per_song else 0))
+        from .speed import TOGGLE_DOT_DP
+        state = (bits, int(getattr(plugin, "canvas_blur_mode", 0)), float(plugin.canvas_cover_alpha()),
+                 float(plugin.dp14_jfloat().floatValue()), float(TOGGLE_DOT_DP))
+        if state != self.sent2:
+            self.sent2 = state
+            self.method("state2").invoke(None, JInteger(state[0]), JInteger(state[1]), JFloat(state[2]), JFloat(state[3]),
+                                         JFloat(state[4]))
+
+    def transitions_dirty(self):
+        """Something the mode change's Python part keeps (its "done at zero") was reset from outside."""
+        if self.on and not self.in_follow:
+            try:
+                self.method("transitionsDirty").invoke(None)
+            except Exception:
+                pass
 
     def _push_box(self, player, backdrop):
         box = None
