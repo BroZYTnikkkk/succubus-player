@@ -9,6 +9,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -65,6 +66,51 @@ public final class Words {
         anchorMode = mode;
         anchorAt = x;
         anchorMax = maxWidth;
+    }
+
+    /** Before a change of a title or author switcher's TextView (new words, GONE to VISIBLE): the player and the
+     *  switcher are marked as asked for a layout already, so the TextView's request stops at the switcher instead of
+     *  laying out the whole player (Python's layout, 15+ ms in a song change). Returns the switcher to give to
+     *  release, or null when a layout is on its way anyway. The switcher's size and place do not depend on its words. */
+    static View hold(View inner) {
+        Object parent = inner == null ? null : inner.getParent();
+        if (!(parent instanceof ViewGroup) || !(((View) parent).getParent() instanceof View)) {
+            return null;
+        }
+        View switcher = (View) parent;
+        View layout = (View) switcher.getParent();
+        if (!layout.isLaidOut() || layout.isLayoutRequested() || layout.isInLayout() || !switcher.isLaidOut()
+                || switcher.isLayoutRequested() || switcher.getWidth() <= 0 || switcher.getHeight() <= 0) {
+            return null;
+        }
+        layout.forceLayout();
+        switcher.forceLayout();
+        return switcher;
+    }
+
+    /** After hold's change: the switcher alone is measured and laid out again, its TextViews too (new words need
+     *  their width even where the TextView did not ask), and the player's mark is taken back (a layout() of the same
+     *  bounds with no measure clears it without laying anything out). */
+    static void release(View switcher) {
+        if (switcher == null) {
+            return;
+        }
+        View layout = (View) switcher.getParent();
+        try {
+            if (switcher instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) switcher;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    group.getChildAt(i).forceLayout();
+                }
+            }
+            switcher.measure(View.MeasureSpec.makeMeasureSpec(switcher.getWidth(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(switcher.getHeight(), View.MeasureSpec.EXACTLY));
+            switcher.layout(switcher.getLeft(), switcher.getTop(), switcher.getRight(), switcher.getBottom());
+        } finally {
+            if (layout != null) {
+                layout.layout(layout.getLeft(), layout.getTop(), layout.getRight(), layout.getBottom());
+            }
+        }
     }
 
     /** New words in a view whose width follows them: the anchored pill is measured and placed again on its own.
@@ -387,8 +433,13 @@ public final class Words {
                 // inView already holds newText from bindMessage; outView holds oldText during fade-out
                 showWhole(it.outView);
                 if (!it.oldText.isEmpty()) {
-                    it.outView.setText(it.oldText);
-                    it.outView.setVisibility(View.VISIBLE);
+                    View held = hold(it.outView);
+                    try {
+                        it.outView.setText(it.oldText);
+                        it.outView.setVisibility(View.VISIBLE);
+                    } finally {
+                        release(held);
+                    }
                     it.outView.setAlpha(1f);
                     it.outView.setTranslationX(0f);
                     clearBlur(it.outView);

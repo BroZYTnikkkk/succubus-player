@@ -175,6 +175,8 @@ class SculptPlayerPlugin(BasePlugin):
                 if sw_method is not None:
                     sw_method.setAccessible(True)
                     self.remember(self.hook_method(sw_method, SwitcherTextHook(self, "switcherSetText")))
+                    if self.frame is not None:
+                        self.frame.hook_only("switcher", sw_method)  # new words lay out the switcher alone
             except Exception as e:
                 _log("switcher hook: %s" % type(e).__name__)  # title/artist then keep the client's own switcher animation
             try:

@@ -30,7 +30,7 @@ BARS, CUT_VIS, PEEKS, LANDSCAPE, LANDING, CUT_GLOW, GLOW_KIND, OFF = (
 # Frame.DRAW, VISIBLE, POSITION, COVER_DRAW, COVER_RECT, NO_CANVAS, PLAY, SKIP, MODE_SEGMENT, SPEED_COLORS, TRANSITIONS,
 # MODE_SEGMENTS, COLORS
 WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 4, "no_canvas": 5, "play": 6, "skip": 7,
-         "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12}
+         "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12, "switcher": 13}
 # Frame's second state bits (state2)
 ROUND_PLAY, CONTAINERS, SPEED_DOT = 1, 2, 4
 EVERY = 0.25  # seconds between two looks of the thread
@@ -169,6 +169,17 @@ class FrameLink:
                 _log("frame: %s not hooked in Java (%s), Python does it" % (which, e))
         self.plugin.install(cls, name, types, python_hook)
         return False
+
+    def hook_only(self, which, method):
+        """A Java hook with no Python one in its place: without it the player only does more work."""
+        if not getattr(self, "ready", False):
+            return
+        try:
+            why = str(self.method("hook").invoke(None, JInteger(WHICH[which]), method))
+            if why:
+                _log("frame: %s not hooked in Java (%s)" % (which, why))
+        except Exception as e:
+            _log("frame: %s not hooked in Java (%s)" % (which, e))
 
     def stop(self):
         """The plugin unloads: the Java hooks go with it."""

@@ -139,15 +139,16 @@ public final class Frame {
     }
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
-            PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[13];
+            PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12,
+            SWITCHER = 13;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[14];
 
     /** Hooks one of the player's methods the frame takes over (DRAW: PlayerLayout.onDraw, VISIBLE:
      *  RhythmBackground.isVisible, POSITION: LyricsView.setPosition, COVER_DRAW: PlayerCoverView.onDraw, COVER_RECT:
      *  its setCoverRect, NO_CANVAS: its setCurrentCanvas, PLAY / SKIP: PlayerControlsView.drawPlay / drawSkip,
      *  MODE_SEGMENT: MusicPlayerSheet.applyModeSegment, SPEED_COLORS: its applySpeedColors, TRANSITIONS: its
-     *  applyTransitions, MODE_SEGMENTS: PlayerLayout.layoutModeSegments, COLORS: the sheet's applyColors); "" when it
-     *  went in, else why. */
+     *  applyTransitions, MODE_SEGMENTS: PlayerLayout.layoutModeSegments, COLORS: the sheet's applyColors, SWITCHER:
+     *  ClippingTextViewSwitcher.setText); "" when it went in, else why. */
     public static String hook(int which, Member target) {
         try {
             HOOKS[which] = XposedBridge.hookMethod(target, new XC_MethodHook() {
@@ -203,6 +204,9 @@ public final class Frame {
             case COLORS:
                 colorsBefore(param);
                 break;
+            case SWITCHER:
+                switcherBefore(param.thisObject);
+                break;
             default:
                 break;
         }
@@ -227,6 +231,9 @@ public final class Frame {
                 break;
             case COLORS:
                 colorsAfter(param);
+                break;
+            case SWITCHER:
+                switcherAfter();
                 break;
             default:
                 break;
@@ -1059,6 +1066,38 @@ public final class Frame {
         } finally {
             colorsNow = null;
         }
+    }
+
+    // -- the title and the author: new words lay out their switcher alone (SWITCHER)
+
+    private static View switcherHeld;
+
+    /** A new song's title or author in its switcher. Its TextView asks for a layout (new words, bringToFront, GONE to
+     *  VISIBLE), which would go up to the whole player: Python's layout, 15+ ms right in a song change. The switcher's
+     *  size and place do not depend on its words (PlayerLayout measures it EXACTLY), so the player and the switcher are
+     *  marked as asked already (a request stops at a parent that is), and afterwards the switcher alone is laid out
+     *  again and the player's mark taken back (a layout() of the same bounds, with no measure, clears it). */
+    private static void switcherBefore(Object owner) {
+        switcherHeld = null;
+        View layout = layoutRef.get();
+        if (layout == null || (owner != titleView && owner != artistView)) {
+            return;
+        }
+        View switcher = (View) owner;
+        if (switcher.getParent() != layout || !(switcher instanceof android.view.ViewGroup)
+                || ((android.view.ViewGroup) switcher).getChildCount() == 0) {
+            return;
+        }
+        switcherHeld = Words.hold(((android.view.ViewGroup) switcher).getChildAt(0));
+    }
+
+    private static void switcherAfter() {
+        View switcher = switcherHeld;
+        if (switcher == null) {
+            return;
+        }
+        switcherHeld = null;
+        Words.release(switcher);
     }
 
     // -- reflection, cached: one slot per name, no key strings built on a frame (garbage wakes the collector)
