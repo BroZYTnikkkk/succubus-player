@@ -2053,6 +2053,9 @@ class SeekHook(_Hook):
             resume = self.plugin.resume
             if resume is not None:
                 resume.on_seek()
+            next_info = self.plugin.next_info
+            if next_info is not None:
+                next_info.on_seek()  # a seek near the end: the next song is read ahead now, not at the next look
         except Exception as e:
             self.fail(e)
 

@@ -70,6 +70,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.song_ended = False  # inside MediaController's move to the next song after one played to its end
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
+        self.next_info = None  # preload.NextInfo: the next song's tags and cover read ahead
         self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
@@ -254,6 +255,12 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 self.transitions = None
                 _log("transitions hook: %s" % type(e).__name__)  # songs then change the client's way, without a crossfade
+            try:
+                from .preload import NextInfo
+                self.next_info = NextInfo(self)
+                run_on_ui_thread(self.next_info.song_started, 1500)  # a song already playing (the plugin was updated)
+            except Exception as e:
+                _log("preload: %s" % type(e).__name__)  # the client then reads the next song's tags when it starts
             try:
                 self.install(sheet, "updateOrderButtons", (b,), OrderButtonsHook(self, "orderButtons"))
             except Exception as e:
@@ -738,6 +745,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
         if self.speed is not None:
             self.speed.on_unload()
+        if self.next_info is not None:
+            self.next_info.stop()
         if self.transitions is not None:
             self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
         if self._canvas_video is not None and not self._canvas_video[1]:
@@ -1034,6 +1043,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.endless.song_started()
         if self.transitions is not None:
             self.transitions.song_started()
+        if self.next_info is not None:
+            self.next_info.song_started()
         if self.lyrics_next is not None:
             self.lyrics_next.song_started()
         if self.stats is not None:
