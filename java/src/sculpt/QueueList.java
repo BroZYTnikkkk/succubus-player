@@ -128,7 +128,10 @@ public class QueueList extends RecyclerView {
     public static void attach(Context context, Handler.Callback events, ViewGroup holder, String drag, String menu) {
         dragLabel = drag;
         menuLabel = menu;
-        holder.addView(new QueueList(context, events), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // in a Fence.Box: the list's own layout requests (new colors, rows, the current song) stop there
+        Fence.Box box = new Fence.Box(context);
+        box.addView(new QueueList(context, events), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        holder.addView(box, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
     private static QueueList in(ViewGroup holder) {
@@ -136,6 +139,10 @@ public class QueueList extends RecyclerView {
             View child = holder.getChildAt(i);
             if (child instanceof QueueList) {
                 return (QueueList) child;
+            }
+            if (child instanceof Fence.Box && ((Fence.Box) child).getChildCount() > 0
+                    && ((Fence.Box) child).getChildAt(0) instanceof QueueList) {
+                return (QueueList) ((Fence.Box) child).getChildAt(0);
             }
         }
         return null;

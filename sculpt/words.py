@@ -153,7 +153,10 @@ def before_bind(plugin, sheet, animated, playing=None, last=None):
     # Snap any in-flight animation first so old_* reflects the real previous song cleanly.
     finish()
     if player.active_tab != PANEL_ACTIVE:
-        return  # a tab covers these words: nobody would see them move
+        # a tab covers these words: nobody would see them move. The client's own clip animation would end by hiding
+        # its old TextView (GONE), a layout of the whole player; without it the new words go in at once.
+        plugin._suppress_switcher = True
+        return
 
     direction = _direction(plugin, player, sheet)
     album_view = player.album

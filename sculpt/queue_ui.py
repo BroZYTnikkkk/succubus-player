@@ -377,10 +377,14 @@ class QueueScreen:
         look = self.look
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         # the search: a plate like the library's, at the bottom of the tab
+        # only a real change: setLayoutParams lays out the whole player, and new colors come a few times a song change
         params = self.search_row.getLayoutParams()
-        if params is not None:
+        height = _dp(min(48, look.field_h))
+        if params is not None and (int(params.height) != height or int(params.leftMargin) != _dp(16)
+                                   or int(params.topMargin) != _dp(6) or int(params.rightMargin) != _dp(16)
+                                   or int(params.bottomMargin) != _dp(8)):
             params.setMargins(_dp(16), _dp(6), _dp(16), _dp(8))
-            params.height = _dp(min(48, look.field_h))
+            params.height = height
             self.search_row.setLayoutParams(params)
         if look.field_line:  # Succubus: one line, as the library's
             self.search_row.setBackground(line_plate(colors.text))

@@ -4,6 +4,7 @@ package sculpt;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ScrollView;
 
 /**
@@ -72,5 +73,42 @@ public class Fence extends ScrollView {
         forceLayout();
         posted = true;
         postOnAnimation(relayout);
+    }
+
+    /**
+     * The same stop for a view that scrolls by itself (QueueList's RecyclerView): a plain frame around it. A new
+     * cover color redraws the queue's rows (notifyDataSetChanged, a layout request) a few times in a song change;
+     * each one laid out the whole player.
+     */
+    public static final class Box extends FrameLayout {
+        private boolean posted;
+
+        private final Runnable relayout = () -> {
+            posted = false;
+            if (getWidth() > 0 && getHeight() > 0) {
+                measure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(getHeight(), MeasureSpec.EXACTLY));
+                layout(getLeft(), getTop(), getRight(), getBottom());
+            }
+        };
+
+        public Box(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void requestLayout() {
+            if (posted) {
+                forceLayout();
+                return;
+            }
+            if (getWidth() == 0 || getHeight() == 0 || getParent() == null || !isLaidOut() || isInLayout()) {
+                super.requestLayout();
+                return;
+            }
+            forceLayout();
+            posted = true;
+            postOnAnimation(relayout);
+        }
     }
 }
