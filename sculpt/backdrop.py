@@ -14,6 +14,26 @@ TAB_GLASS = "tabbar"  # the live glass under the tab bar (sculpt.Glass); more su
 
 
 class Backdrop:
+    # whether the live glass is attached: the Java frame draws the plate with it or without (frame.py)
+    @property
+    def glass(self):
+        return self._glass
+
+    @glass.setter
+    def glass(self, value):
+        changed = value != getattr(self, "_glass", None)
+        self._glass = value
+        link = getattr(self.plugin, "frame", None)
+        if changed and link is not None:
+            link.soon()
+
+    def invalidate_box(self):
+        self._plate_box = None
+        self._plate_box_java = None
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.soon()  # the plate's new box, worked out between frames
+
     def __init__(self, plugin, player):
         self.plugin = plugin
         self.player = player
@@ -48,10 +68,6 @@ class Backdrop:
         self._pending_plate = False
         self._has_bitmap = False
         self._has_canvas = False
-
-    def invalidate_box(self):
-        self._plate_box = None
-        self._plate_box_java = None
 
     def settings_changed(self):
         self.kind_value = None
@@ -253,6 +269,9 @@ class Backdrop:
                 refresh.invoke(None)
 
     def hide_glass(self):
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.glass_hidden()
         if self.glass_shown:
             _log("glass hidden: kind %s, failed %s, panel hidden %s" % (self.kind(), self.failed, self.player.panel_hidden))
             self.glass_shown = False

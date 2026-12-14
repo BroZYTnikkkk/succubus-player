@@ -85,6 +85,8 @@ class LyricsEffects:
     def lyrics_set(self, view):
         """New lines were made: they take the alignment, and the blur is worked out again."""
         self.last = None
+        if getattr(self.plugin, "frame", None) is not None:
+            self.plugin.frame.lyrics_set()
         self.align(view)
         pane = self.pane()
         if pane is not None:

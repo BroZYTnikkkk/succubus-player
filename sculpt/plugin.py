@@ -71,6 +71,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.listen = None
         self.transitions = None  # transitions.Transitions: crossfades between songs
         self.next_info = None  # preload.NextInfo: the next song's tags and cover read ahead
+        self.frame = None  # frame.FrameLink: the player's frame drawn in Java, with no Python on the way
         self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
@@ -177,10 +178,13 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("immersive hook: %s" % e)  # a tap on the cover over a Canvas may then hide the buttons
             self.install(sheet, "updateRhythm", (), RhythmHook(self, "updateRhythm"))
-            self.install(layout, "onDraw", (_java_class("android.graphics.Canvas"),), DrawHook(self, "onDraw"))
+            from .frame import FrameLink
+            self.frame = FrameLink(self)
+            self.frame.begin()
+            self.frame.hook("draw", layout, "onDraw", (_java_class("android.graphics.Canvas"),), DrawHook(self, "onDraw"))
             try:
-                self.install(_java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "isVisible", (),
-                             RhythmVisibleHook(self, "rhythmVisible"))
+                self.frame.hook("visible", _java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "isVisible", (),
+                                RhythmVisibleHook(self, "rhythmVisible"))
             except Exception as e:
                 _log("rhythm hook: %s" % type(e).__name__)  # the glow then goes on under a blurred backdrop
             self.install(controls, "setColors", (i, i, i, i), ControlsColorsHook(self, "setColors"))
@@ -323,7 +327,7 @@ class SculptPlayerPlugin(BasePlugin):
             lyrics_view = _java_class("com.exteragram.messenger.player.ui.LyricsView")
             self.install(lyrics_view, "setState", (i, _java_class("java.lang.CharSequence"), _java_class("java.lang.CharSequence"),
                                                    _java_class("java.lang.CharSequence")), LyricsStateHook(self, "setState"))
-            self.install(lyrics_view, "setPosition", (JLong.TYPE, b), LyricsPositionHook(self, "lyricsPosition"))
+            self.frame.hook("position", lyrics_view, "setPosition", (JLong.TYPE, b), LyricsPositionHook(self, "lyricsPosition"))
             # (Lyrics, CharSequence) in 13.1, (Lyrics, CharSequence, int subtitle) in 13.2: every overload
             self.remember(self.hook_all_methods(lyrics_view, "setLyrics", profiler.wrap_hook("setLyrics", LyricsSetHook(self, "setLyrics"))))
             self.install(_java_class("com.exteragram.messenger.player.lyrics.LyricsRepository"), "requestLrclib",
@@ -747,6 +751,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.speed.on_unload()
         if self.next_info is not None:
             self.next_info.stop()
+        if self.frame is not None:
+            self.frame.stop()
         if self.transitions is not None:
             self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
         if self._canvas_video is not None and not self._canvas_video[1]:
@@ -1300,6 +1306,8 @@ class SculptPlayerPlugin(BasePlugin):
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        if self.frame is not None:
+            self.frame.attach(player)
         self.sync_canvas_fx()
         self.reopen_tab(player)
         try:

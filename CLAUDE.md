@@ -70,6 +70,10 @@
   `plugin.extensions` = None: каждое обращение плеера проверяет это. Кто ставил расширения, того плеер один раз спросит про модуль.
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
+  С 2026-12-14 сами хуки кадра (`PlayerLayout.onDraw`, `RhythmBackground.isVisible`, `LyricsView.setPosition`) ставит Java
+  (`sculpt.Frame`, `XposedBridge.hookMethod`, заглушки в `java/stubs/de/`). Что рисовать, Python сообщает через
+  `sculpt/frame.py`: новое состояние, от которого зависит кадр, — сразу (`frame.soon()`/`push()` или свойство с
+  сеттером, как `Player.player_shift`), иначе кадр увидит его только через 0,25 с.
 - Строки: русский текст в коде — ключ, `tr("…")` из `sculpt/i18n.py`; перевод в `sculpt/texts.py` в оба словаря
   `UK` и `EN` (с теми же `%s`/`%d`). Числа — `plural(n, one, few, many)`. Модули Mornye
   берут `tr` плеера, у LyricFy свой словарь (`lyricfy_py/words.py`), имя и описание модуля — `translations` в `module.json`.

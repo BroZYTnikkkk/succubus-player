@@ -2003,6 +2003,18 @@ class LibraryView:
     The Mornye tab is the same kind of stack: it overrides the first screen and what showing it starts.
     """
 
+    # whether it covers the player: the Java frame stops drawing the bars under it (frame.py)
+    @property
+    def visible(self):
+        return self._visible
+
+    @visible.setter
+    def visible(self, value):
+        changed = value != getattr(self, "_visible", None)
+        self._visible = value
+        link = getattr(getattr(self, "plugin", None), "frame", None)
+        if changed and link is not None:
+            link.soon()
 
     def __init__(self, player, context):
         self.player = player

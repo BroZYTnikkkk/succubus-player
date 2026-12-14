@@ -68,6 +68,63 @@ def _media_inst():
 
 
 class Player:
+    # what sculpt.Frame draws from, sent to it the moment it changes (frame.py)
+    @property
+    def player_shift(self):
+        return self._player_shift
+
+    @player_shift.setter
+    def player_shift(self, value):
+        self._player_shift = value
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.shift(value)
+
+    @property
+    def canvas_swipe(self):
+        return self._canvas_swipe_now
+
+    @canvas_swipe.setter
+    def canvas_swipe(self, value):
+        self._canvas_swipe_now = value
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.swipe(value)
+
+    @property
+    def landing(self):
+        return self._landing
+
+    @landing.setter
+    def landing(self, value):
+        self._landing = value
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.soon()
+
+    @property
+    def viewer_open(self):
+        """LyricFy's full-screen viewer stands over the player (the module sets it)."""
+        return getattr(self, "_viewer_open", False)
+
+    @viewer_open.setter
+    def viewer_open(self, value):
+        self._viewer_open = value
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.push()  # at once: the viewer opens over a player that must stop drawing now
+
+    @property
+    def panel_hidden(self):
+        return self._panel_hidden
+
+    @panel_hidden.setter
+    def panel_hidden(self, value):
+        self._panel_hidden = value
+        link = getattr(self.plugin, "frame", None)
+        if link is not None:
+            link.soon()
+
     """One open MusicPlayerSheet: its views and the ones this plugin adds to it."""
 
     NAMES = ("titleView", "artistView", "seekBar", "timeView", "durationView", "controlsView", "profileButton",
@@ -1378,6 +1435,8 @@ class Player:
     def dispose(self):
         from . import words
         words.release()
+        if getattr(self.plugin, "frame", None) is not None:
+            self.plugin.frame.detach(self)
         self.lyrics_closed()
         self.unwatch_downloads()
         self.badge_listener = None
