@@ -7,7 +7,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
@@ -92,14 +92,11 @@ class SettingsRoot(Screen):
         page = LinearLayout(owner.context)
         page.setOrientation(1)
         page.addView(self.header(True))
-        scroll = jclass("android.widget.ScrollView")(owner.context)
-        scroll.setVerticalScrollBarEnabled(False)
-        scroll.setOverScrollMode(2)
         self.column = LinearLayout(owner.context)
         self.column.setOrientation(1)
         self.column.setPadding(0, 0, 0, _dp(16))
-        scroll.addView(self.column)
-        page.addView(scroll, Params(-1, 0, 1.0))
+        self.scroll = fenced_scroll(owner.context, self.column)  # a row rebuilt lays out the page, not the player
+        page.addView(self.scroll, Params(-1, 0, 1.0))
         self.view = page
         self.marks = (len(self.tints), len(self.backs), len(self.lines))
         self.build()

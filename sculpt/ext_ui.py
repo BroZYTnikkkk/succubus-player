@@ -9,7 +9,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
 
 from .i18n import tr
-from .common import _dp, _log, advanced
+from .common import _dp, _log, advanced, fence_scroll_to, fenced_scroll
 from .library_ui import Screen, TextChanged, card_plate, chip_plate, mark_words
 
 SAVE_DELAY_MS = 800  # a typed setting is saved this long after the last letter
@@ -86,14 +86,11 @@ class ExtScreen(Screen):
         page = LinearLayout(owner.context)
         page.setOrientation(1)
         page.addView(self.header(large, trailing))
-        scroll = jclass("android.widget.ScrollView")(owner.context)
-        scroll.setVerticalScrollBarEnabled(False)
-        scroll.setOverScrollMode(2)
         self.content = LinearLayout(owner.context)
         self.content.setOrientation(1)
         self.content.setPadding(0, 0, 0, _dp(24))
-        scroll.addView(self.content)
-        page.addView(scroll, Params(-1, 0, 1.0))
+        self.scroll = fenced_scroll(owner.context, self.content)  # a row rebuilt lays out the page, not the player
+        page.addView(self.scroll, Params(-1, 0, 1.0))
         self.view = page
 
     def start_body(self):
@@ -203,8 +200,14 @@ class ExtScreen(Screen):
         view, y = row, 0
         for _ in range(12):
             y += view.getTop()
-            parent = view.getParent()
+            try:
+                parent = view.getParent()
+            except Exception:
+                parent = None  # the page's sculpt.Fence: Python cannot hold it, y is already inside it
             if parent is None:
+                scroll = getattr(self, "scroll", None)
+                if scroll is not None:
+                    fence_scroll_to(scroll, max(0, y - _dp(96)), True)
                 break
             if scroll_class.isInstance(parent):
                 cast(jclass("android.widget.ScrollView"), parent).smoothScrollTo(0, max(0, y - _dp(96)))

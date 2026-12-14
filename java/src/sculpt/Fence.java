@@ -30,6 +30,7 @@ public class Fence extends ScrollView {
     public static void attach(ViewGroup holder, View content) {
         Fence fence = new Fence(holder.getContext());
         fence.setVerticalScrollBarEnabled(false);
+        fence.setOverScrollMode(View.OVER_SCROLL_NEVER);  // as the player's other lists
         fence.addView(content, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         holder.addView(fence, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -43,6 +44,20 @@ public class Fence extends ScrollView {
             }
         }
         return null;
+    }
+
+    /** Scrolls the fence in holder to y (smooth: animated), as ScrollView.scrollTo / smoothScrollTo would. */
+    public static void scrollTo(ViewGroup holder, int y, boolean smooth) {
+        for (int i = 0; i < holder.getChildCount(); i++) {
+            View child = holder.getChildAt(i);
+            if (child instanceof Fence) {
+                if (smooth) {
+                    ((Fence) child).smoothScrollTo(0, y);
+                } else {
+                    child.scrollTo(0, y);
+                }
+            }
+        }
     }
 
     /** Room under the content (the mini player's card over the bottom of the screen). */

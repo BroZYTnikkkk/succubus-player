@@ -9,13 +9,14 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass, jint
 
 from .i18n import tr
-from .common import text_grow, _dp
+from .common import fence_scroll_to, fenced_scroll, text_grow, _dp
 from .music import format_time, songs_label, sort_text
-from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, chip_plate, field_plate, field_radius, field_roles
+from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
 from .looks import current as look_now
 from .rows import EditorAction
 
 FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
+MIXES_AT_ONCE = 3  # new mix cards made in one frame (about two fit on the screen)
 MIX_TILE = 156  # a mix card's side in dp: a little larger than the song tiles, it stands for many songs
 HERO_H = 300  # dp of a mix's picture across its screen's top
 HERO_FADE = 150  # dp at its bottom that fade out into the screen
@@ -288,6 +289,7 @@ class HomeScreen(Screen):
 
     preview = RootScreen.preview
     fill = RootScreen.fill
+    fill_rest = RootScreen.fill_rest
     grid_size = RootScreen.grid_size
 
     def __init__(self, owner):
@@ -309,13 +311,10 @@ class HomeScreen(Screen):
         page.setOrientation(1)
         page.addView(self.header(True))
         page.addView(self.search_field(), self.field_place())
-        self.scroll = jclass("android.widget.ScrollView")(context)
-        self.scroll.setVerticalScrollBarEnabled(False)
-        self.scroll.setOverScrollMode(2)
         holder = LinearLayout(context)
         holder.setOrientation(1)
         holder.setPadding(0, 0, 0, _dp(16))
-        self.scroll.addView(holder)
+        self.scroll = fenced_scroll(context, holder)  # covers added frame by frame lay out the page alone
         page.addView(self.scroll, Params(-1, 0, 1.0))
         self.view = page
 
@@ -331,6 +330,9 @@ class HomeScreen(Screen):
         self.mixes_scroller, self.mixes_row = self.sideways()
         self.content.addView(self.mixes_scroller, Params(-1, -2))
         self.mixes_shown = None
+        self.mixes_partial = None  # a shelf whose cards are still being made, frame by frame
+        self.mixes_done = 0
+        self.mixes_later = False
         self.mix_cards = []
         self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
         self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
@@ -497,17 +499,37 @@ class HomeScreen(Screen):
             shelf = []
         if shelf is self.mixes_shown:
             return
+        # a shelf half drawn (see below) goes on from where it stopped, without drawing the first cards again
+        done = self.mixes_done if shelf is self.mixes_partial else 0
         self.mixes_shown = shelf
+        self.mixes_partial = None
+        made = 0
+        budget = 0 if self.mixes_later else 1 if done else MIXES_AT_ONCE  # one batch a frame, later ones smaller
         for index, mix in enumerate(shelf):
+            if index < done:
+                continue
             if index == len(self.mix_cards):
+                if made == budget:
+                    # a card and its picture cost ~5 ms: the ones on screen now, the rest on the next frames
+                    self.mixes_shown = None
+                    self.mixes_partial, self.mixes_done = shelf, index
+                    if not self.mixes_later:
+                        self.mixes_later = True
+                        later_batch(self.owner, self.fill_mixes_rest)
+                    break
+                made += 1
                 self.mix_cards.append(self.mix_card(index))
             self.bind_mix(self.mix_cards[index], mix)
         for card in self.mix_cards[len(shelf):]:
             card["view"].setVisibility(8)
         self.mixes_title.setVisibility(0 if shelf else 8)
         self.mixes_scroller.setVisibility(0 if shelf else 8)
-        if shelf:
+        if shelf and not done:
             self.mixes_scroller.scrollTo(0, 0)
+
+    def fill_mixes_rest(self):
+        self.mixes_later = False
+        self.fill_mixes()
 
     def mix_card(self, index):
         """A square with the mix's own picture (mix_art.py: its name is in it) and a round play button on it. The
@@ -599,7 +621,7 @@ class HomeScreen(Screen):
         if online:
             self.draw_online(not more)
         if scroll:
-            self.scroll.scrollTo(0, 0)
+            fence_scroll_to(self.scroll, 0)
 
     def bind_rows(self, tracks):
         owner = self.owner

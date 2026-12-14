@@ -10,7 +10,7 @@ from java import dynamic_proxy, jarray, jclass, jfloat
 
 from .i18n import tr
 from . import profiler
-from .common import text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, _dp, tab_scrim
+from .common import fenced_scroll, text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -192,6 +192,33 @@ class ListScrolled(dynamic_proxy(jclass("android.widget.AbsListView$OnScrollList
 
     def onScroll(self, view, first, visible, total):
         self.screen.list_scrolled(first, visible, total)
+
+
+def later_batch(owner, job):
+    """Queues a batch of new views (a row's next tiles) for a later frame: one batch a frame for all rows together,
+    so three rows going on at once do not stack up into one long frame. The first waits out the sheet's opening
+    (its animation and the library's scan make a tile three times dearer then)."""
+    jobs = getattr(owner, "view_jobs", None)
+    if jobs is None:
+        jobs = owner.view_jobs = []
+    jobs.append(job)
+    if not getattr(owner, "view_jobs_busy", False):
+        owner.view_jobs_busy = True
+        run_on_ui_thread(lambda: _next_batch(owner), BATCH_WAIT_MS)
+
+
+def _next_batch(owner):
+    jobs = owner.view_jobs
+    if jobs:
+        job = jobs.pop(0)
+        try:
+            job()
+        except Exception as e:
+            owner.plugin.report("tiles", e)
+    if jobs:
+        run_on_ui_thread(lambda: _next_batch(owner), 16)
+    else:
+        owner.view_jobs_busy = False
 
 
 class Screen:
@@ -1521,13 +1548,10 @@ class RootScreen(Screen):
         page = LinearLayout(context)
         page.setOrientation(1)
         page.addView(self.header(True))
-        self.scroll = jclass("android.widget.ScrollView")(context)
-        self.scroll.setVerticalScrollBarEnabled(False)
-        self.scroll.setOverScrollMode(2)
         self.content = LinearLayout(context)
         self.content.setOrientation(1)
         self.content.setPadding(0, 0, 0, _dp(16))
-        self.scroll.addView(self.content)
+        self.scroll = fenced_scroll(context, self.content)  # covers added frame by frame lay out the page alone
         page.addView(self.scroll, Params(-1, 0, 1.0))
 
         self.message = self.label(15, "textSecondary")
@@ -1791,13 +1815,30 @@ class RootScreen(Screen):
         most = self.look.grid_max if grid else PREVIEW_MAX
         shown = [t["path"] for t in tracks[:most]]
         if shown != block["shown"]:
+            # a new tile costs ~4 ms: a screenful now, the rest on the next frames, one batch a frame (Home opened
+            # 0.3 s late building forty of them at once). A row half made goes on from where it stopped.
+            done = block.get("done", 0) if shown == block.get("partial") else 0
             block["shown"] = shown
+            block["partial"] = None
+            # later batches are smaller: right after the opening, other Python threads (covers, the scan) slow a tile
+            budget = 0 if block.get("later") else TILES_LATER if done else TILES_AT_ONCE
             owner = self.owner
             tiles = block["tiles"]
             Params = jclass("android.widget.LinearLayout$LayoutParams")
             size = self.grid_size() if grid else self.look.tile_size
+            made = 0
             for index, track in enumerate(tracks[:most]):
+                if index < done:
+                    continue
                 if index == len(tiles):
+                    if made == budget:
+                        block["shown"] = None
+                        block["partial"], block["done"] = shown, index
+                        if not block.get("later"):
+                            block["later"] = True
+                            later_batch(self.owner, lambda: self.fill_rest(block, empty))
+                        break
+                    made += 1
                     tiles.append(self.tile(None, "", "",
                                            lambda i=index: owner.play(block["tracks"], i, block["title"]),
                                            lambda view, i=index: owner.song_menu(view, block["tracks"][i]), size))
@@ -1827,6 +1868,10 @@ class RootScreen(Screen):
         block["scroller"].setVisibility(0 if tracks else 8)
         block["hint"].setVisibility(8 if tracks else 0)
         block["hint"].setText(empty)
+
+    def fill_rest(self, block, empty):
+        block["later"] = False
+        self.fill(block, block["tracks"], empty)
 
     def grid_size(self):
         """A grid tile's side in dp: half the screen's width between the margins."""

@@ -7,7 +7,7 @@ import re
 import traceback
 
 from android_utils import copy_to_clipboard, run_on_ui_thread
-from java import jclass
+from java import jboolean, jclass, jint
 from ui.bulletin import BulletinHelper
 from .i18n import tr
 
@@ -213,6 +213,9 @@ BIG_COVERS_KEPT = 40  # big covers kept on disk: the playing song, its neighbors
 TILE_SIZE = 112  # dp of a cover in a row that scrolls sideways
 TILE_RADIUS = 12
 PREVIEW_MAX = 20  # covers in such a row
+TILES_AT_ONCE = 4  # new cover tiles made in one frame (a screenful); the rest of a row follows on the next frames
+TILES_LATER = 2  # and in each of the later frames
+BATCH_WAIT_MS = 350  # the first of those later batches: after the sheet has opened
 THUMB_AREA = 28  # dp the slider at the list's edge catches a finger in
 THUMB_H = 48
 THUMB_MIN_ROWS = 30  # a shorter list has no need for a slider
@@ -420,6 +423,41 @@ def fenced(view):
         return method.invoke(None, view) if method is not None else None
     except Exception:
         return None
+
+
+def fenced_scroll(context, content):
+    """A vertical scroll around content whose layout stops at it (sculpt.Fence): a tile or row added inside lays out
+    the scroll alone, not the whole player (its layout is Python's, 15+ ms). Returns the view to place in the page;
+    without the DEX a plain ScrollView. Python never holds the fence itself: scroll it with fence_scroll_to."""
+    attach = sculpt_method("sculpt.Fence", "attach")
+    if attach is not None:
+        try:
+            holder = jclass("android.widget.FrameLayout")(context)
+            holder.setTag(FENCE_TAG)
+            attach.invoke(None, holder, content)
+            return holder
+        except Exception as e:
+            _log("fence: %s" % e)
+    scroll = jclass("android.widget.ScrollView")(context)
+    scroll.setVerticalScrollBarEnabled(False)
+    scroll.setOverScrollMode(2)
+    scroll.addView(content)
+    return scroll
+
+
+def fence_scroll_to(view, y, smooth=False):
+    """Scrolls what fenced_scroll returned."""
+    if str(view.getTag() or "") == FENCE_TAG:
+        method = sculpt_method("sculpt.Fence", "scrollTo")
+        if method is not None:
+            method.invoke(None, view, jint(int(y)), jboolean(bool(smooth)))
+        return
+    from java import cast
+    scroll = cast(jclass("android.widget.ScrollView"), view)
+    if smooth:
+        scroll.smoothScrollTo(0, int(y))
+    else:
+        scroll.scrollTo(0, int(y))
 
 
 def sculpt_class(class_name):
