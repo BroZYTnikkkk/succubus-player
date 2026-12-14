@@ -1902,15 +1902,30 @@ class SettingLinkHook(_Hook):
 
 
 class PauseHook(_Hook):
-    """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause) and
-    PlayerResume saves the paused position."""
+    """MediaController.pauseMessage: the Canvas video stands still with the song (setting canvas_pause),
+    PlayerResume saves the paused position, and a pause by the listener clears the client's marks to play it again."""
 
     def after_hooked_method(self, param):
         try:
+            marks = self.plugin.media_marks
+            if marks is not None:
+                marks.paused(param.thisObject)
             self.plugin.canvas_pause_sync()
             resume = self.plugin.resume
             if resume is not None:
                 resume.on_pause()
+        except Exception as e:
+            self.fail(e)
+
+
+class MarksResumeHook(_Hook):
+    """MediaController.resumeAudio: the song plays again, the client's old marks to bring it back go (media_marks)."""
+
+    def after_hooked_method(self, param):
+        try:
+            marks = self.plugin.media_marks
+            if marks is not None and param.getResult():
+                marks.resumed(param.thisObject)
         except Exception as e:
             self.fail(e)
 
