@@ -2291,6 +2291,9 @@ class Player:
 
     def place_mode_buttons(self):
         self.style.place_mode_buttons()
+        frame = getattr(self.plugin, "frame", None)
+        if frame is not None:
+            frame.mode_slot(self)  # the frames of a press keep them there in Java
 
     def place(self):
         f = self.plugin.layout_fields
@@ -2394,6 +2397,7 @@ class Player:
             pill = self.quality.view
             if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
                 put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too
+                self.quality.pin(0, self.style.text_start())  # Words.ANCHOR_START
         tab_left = self.tab_frame()[0]
         for _, stack in self.stacks():
             if stack is not None:

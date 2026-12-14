@@ -60,6 +60,7 @@ class ClassicStyle:
     key = DESIGN_CLASSIC
     margin = MARGIN
     lyrics_shift = LYRICS_SHIFT  # how far the title drops with the lyrics open, into the place of the icon row
+    lyrics_follows = False  # whether place_mode_buttons moves the lyrics button with the mode change
     lyrics_edges = None  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut
     centered = True
     title_sp = 20.0  # exteraGram's own sizes
@@ -561,19 +562,23 @@ class ClassicStyle:
     def lyrics_button(self, progress):
         """The lyrics button's offset from its slot in the icon row toward lyrics_back_spot. Alone, so a layout pass
         can set it again without the rest of lyrics_layout (which works on the values applyTransitions has just set)."""
+        dx, dy = self.lyrics_offset()
+        lyrics = self.p.lyricsButton
+        lyrics.setTranslationX(dx * progress)
+        lyrics.setTranslationY(dy * progress)
+
+    def lyrics_offset(self):
+        """How far the lyrics button goes from its slot with the lyrics open; lying down it stays."""
         p = self.p
-        lyrics = p.lyricsButton
         if p.landscape:
-            lyrics.setTranslationX(0.0)
-            lyrics.setTranslationY(0.0)
-            return
+            return 0.0, 0.0
+        lyrics = p.lyricsButton
         shift = _dp(self.lyrics_shift)
         # counted from the places worked out here, not read from the views: on the first opening the player's own
         # layout still holds the ⋯ in the header, and the button would follow it there
         x, top = getattr(p, "lyrics_slot", (lyrics.getLeft(), lyrics.getTop()))
         back_x, back_top = self.lyrics_back_spot()
-        lyrics.setTranslationX((back_x - x) * progress)
-        lyrics.setTranslationY((back_top + shift - top) * progress)
+        return float(back_x - x), float(back_top + shift - top)
 
 
 class SculptStyle(ClassicStyle):
@@ -896,6 +901,7 @@ class SuccubusStyle(MornyeStyle):
     NAME_H = 14.0  # a name under its button
     DROP = BUTTON + NAME_H - 6.0  # dp: with the lyrics open the line and the transport go down into the tools' row
     lyrics_shift = ALBUM_H + DROP  # and the title and the author into the album's line, as far again
+    lyrics_follows = True  # place_mode_buttons moves the lyrics button with the mode change (lyrics_button)
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
     lyrics_edges = (44.0, 56.0)  # the top one as tall as the lyrics' corner button: a line at rest stays clear of it

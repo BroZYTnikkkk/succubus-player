@@ -262,11 +262,11 @@ def after_bind(plugin, sheet, new_album):
             slot += 1
         else:
             if not new_pill:
-                q_view.setVisibility(8)
+                quality.hide()
             else:
                 q_view.setText(new_pill)
                 q_view.setVisibility(4 if quality.faded else 0)
-                q_view.requestLayout()
+                quality.resize()
 
     # 5. Header subtitle (e.g. "3 из 93", modest fade-only when it changes)
     sub_view = player.headerSubtitle

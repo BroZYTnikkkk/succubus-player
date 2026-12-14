@@ -7,15 +7,25 @@ The numbers are exteraGram's own (TrackQuality): the format from the document, t
 the phone, which comes back later through a callback."""
 
 from java import dynamic_proxy, jclass
+from java.lang import Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import _dp
+from .common import _dp, sculpt_method
 
 TRACK_QUALITY = "com.exteragram.messenger.player.TrackQuality"
 OFF, UNDER, CORNER = 0, 1, 2
 HEIGHT = 24
+ANCHOR_START, ANCHOR_CENTER, ANCHOR_END = 0, 1, 2  # sculpt.Words
 
 _loaded = {}
+
+
+def _words_method(name):
+    """sculpt.Words.anchor / resize, or None without the DEX."""
+    key = "words_" + name
+    if key not in _loaded:
+        _loaded[key] = sculpt_method("sculpt.Words", name)
+    return _loaded[key]
 
 
 def _callback_class():
@@ -164,11 +174,15 @@ class QualityPill:
         self.plate = jclass("android.graphics.drawable.GradientDrawable")()
         self.plate.setCornerRadius(float(_dp(HEIGHT // 2)))
         view.setBackground(self.plate)
-        view.setVisibility(8)
+        view.setMinWidth(_dp(24))  # with no words its text still has room: new words then need no layout pass
+        view.setVisibility(4)
         from android_utils import OnClickListener
         self.listener = OnClickListener(lambda _: self.tapped())
         view.setOnClickListener(self.listener)
         layout.addOwnView(view)
+        # A fixed size: new words, made invisible, made visible again lay out the pill alone (Words.resize), not the
+        # whole player around it, whose layout is Python's (10+ ms right in a song change). quality.measure sizes it.
+        view.setLayoutParams(jclass("android.widget.FrameLayout$LayoutParams")(_dp(220), _dp(HEIGHT)))  # PlayerLayout is a FrameLayout
         self.view = view
 
     def measure(self, measure):
@@ -197,6 +211,31 @@ class QualityPill:
                 x = (start + end - width) / 2 if centered else start
             y = title_top - _dp(HEIGHT) - _dp(4)
         put(self.view, int(x), int(y))
+        if corner:
+            self.pin(ANCHOR_END, cover_left + size - _dp(10))
+        elif over is not None and not over[2]:
+            self.pin(ANCHOR_START, over[0])
+        else:
+            self.pin(ANCHOR_CENTER, (over[0] + over[1]) / 2 if over is not None else cover_left + size / 2)
+
+    def pin(self, mode, x):
+        """Where the pill stands, for Words.resize: its start, middle or end at x."""
+        method = _words_method("anchor")
+        if method is not None and self.view is not None:
+            method.invoke(None, self.view, JInteger(mode), JFloat(float(x)), JInteger(_dp(220)))
+
+    def resize(self):
+        """New words: the pill takes their width where it stands."""
+        method = _words_method("resize")
+        if method is None:
+            self.view.requestLayout()
+        else:
+            method.invoke(None, self.view)
+
+    def hide(self):
+        """Nothing to say: no words and out of sight. INVISIBLE, not GONE: that lays out the whole player."""
+        self.view.setText("")
+        self.view.setVisibility(4)
 
     def colors(self, colors):
         if self.view is None or colors is None:
@@ -228,7 +267,7 @@ class QualityPill:
             return
         message = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
         if self.where() == OFF or message is None:
-            self.view.setVisibility(8)
+            self.hide()
             return
         identity = (message.getDialogId(), message.getId())
         from .music import local_path
@@ -241,7 +280,7 @@ class QualityPill:
                 return
             from . import words
             if not words.capture_pill(self.plugin, "") and not words.moving(self.player):
-                self.view.setVisibility(8)
+                self.hide()
 
             def read():
                 try:
@@ -289,7 +328,7 @@ class QualityPill:
             if not words.capture_pill(self.plugin, ""):
                 old = str(self.view.getText() or "") if self.view.getVisibility() == 0 else ""
                 if not words.animate_pill(self.plugin, self.player, self.view, old, "", self.faded):
-                    self.view.setVisibility(8)
+                    self.hide()
             return
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
         self.view.setContentDescription(tr("Качество: %s") % long_text(info))
@@ -300,7 +339,7 @@ class QualityPill:
             return
         self.view.setText(text)
         self.view.setVisibility(4 if self.faded else 0)
-        self.view.requestLayout()
+        self.resize()
 
     def mode(self, progress):
         """Toward the lyrics the pill leaves with the big cover. Gone from sight, it is gone from touch too: an
@@ -316,7 +355,7 @@ class QualityPill:
         faded = progress > 0.5
         if faded != self.faded:
             self.faded = faded
-            if self.view.getVisibility() != 8:  # a pill with nothing to say stays gone
+            if str(self.view.getText() or ""):  # a pill with nothing to say stays out of sight
                 self.view.setVisibility(4 if faded else 0)
 
     def touch(self, cover, event):

@@ -27,9 +27,10 @@ PANEL_HIDDEN, GLASS, EFFECTS, LYRICS_BACKDROP, CUT_BLUR, GRAIN, PLATES = 256, 51
 BARS, CUT_VIS, PEEKS, LANDSCAPE, LANDING, CUT_GLOW, GLOW_KIND, OFF = (
     1 << 15, 1 << 16, 1 << 17, 1 << 18, 1 << 19, 1 << 20, 1 << 21, 1 << 22)
 
-# Frame.DRAW, VISIBLE, POSITION, COVER_DRAW, COVER_RECT, NO_CANVAS, PLAY, SKIP, MODE_SEGMENT, SPEED_COLORS, TRANSITIONS
+# Frame.DRAW, VISIBLE, POSITION, COVER_DRAW, COVER_RECT, NO_CANVAS, PLAY, SKIP, MODE_SEGMENT, SPEED_COLORS, TRANSITIONS,
+# MODE_SEGMENTS, COLORS
 WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 4, "no_canvas": 5, "play": 6, "skip": 7,
-         "mode_segment": 8, "speed_colors": 9, "transitions": 10}
+         "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12}
 # Frame's second state bits (state2)
 ROUND_PLAY, CONTAINERS, SPEED_DOT = 1, 2, 4
 EVERY = 0.25  # seconds between two looks of the thread
@@ -62,6 +63,45 @@ class Follow(dynamic_proxy(jclass("java.lang.Runnable"))):
                 self.link.in_follow = False
 
 
+class Colors(dynamic_proxy(jclass("java.lang.Runnable"))):
+    """applyColors: the Java hook leaves out the steps of a change of colors that come too soon, and runs this for
+    the others (moving) and for the last one."""
+
+    def __init__(self, link, moving):
+        super().__init__()
+        self.link = link
+        self.moving = moving
+
+    def run(self):
+        plugin = self.link.plugin
+        player = plugin.player
+        if player is None:
+            return
+        try:
+            player.apply_colors(self.link.method("colors").invoke(None), self.moving)
+        except Exception as e:
+            plugin.report("applyColors", e)
+
+
+class ModeButtons(dynamic_proxy(jclass("java.lang.Runnable"))):
+    """layoutModeSegments in a layout pass (or before the design's place of the buttons is known): Python places
+    them and sends the place; the frames of a press move them in Java."""
+
+    def __init__(self, link):
+        super().__init__()
+        self.link = link
+
+    def run(self):
+        plugin = self.link.plugin
+        player = plugin.player
+        if player is None:
+            return
+        try:
+            player.place_mode_buttons()
+        except Exception as e:
+            plugin.report("layoutModeSegments", e)
+
+
 class FrameLink:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -83,6 +123,7 @@ class FrameLink:
         self.sent2 = None
         self.in_follow = False
         self.follow = None
+        self.colors = None  # (step, last, mode buttons) Runnables for attachColors
 
     # -- install
 
@@ -178,11 +219,29 @@ class FrameLink:
             if self.follow is None:
                 self.follow = Follow(self)
             self.method("attachViews").invoke(None, player.titleView, player.artistView, player.profileButton, self.follow)
+            if self.colors is None:
+                self.colors = (Colors(self, True), Colors(self, False), ModeButtons(self))
+            self.method("attachColors").invoke(None, *self.colors)
             self.attached = player
             self.push()
             self.start_thread()
         except Exception as e:
             self.fallback("attach: %s" % e)
+
+    def mode_slot(self, player):
+        """The design placed the mode buttons (a layout pass): the frames of a press put them there in Java."""
+        if not self.on or self.attached is not player:
+            return
+        try:
+            lyrics = player.lyricsButton
+            style = player.style
+            follows = bool(getattr(style, "lyrics_follows", False))
+            dx, dy = style.lyrics_offset() if follows else (0.0, 0.0)
+            self.method("modeSlot").invoke(None, lyrics, player.queueButton, JInteger(lyrics.getLeft()),
+                                           JInteger(lyrics.getTop()), JInteger(lyrics.getRight()),
+                                           JInteger(lyrics.getBottom()), JBoolean(follows), JFloat(dx), JFloat(dy))
+        except Exception as e:
+            self.fallback("mode slot: %s" % e)
 
     def detach(self, player):
         if self.attached is player:

@@ -139,14 +139,15 @@ public final class Frame {
     }
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
-            PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[11];
+            PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[13];
 
     /** Hooks one of the player's methods the frame takes over (DRAW: PlayerLayout.onDraw, VISIBLE:
      *  RhythmBackground.isVisible, POSITION: LyricsView.setPosition, COVER_DRAW: PlayerCoverView.onDraw, COVER_RECT:
      *  its setCoverRect, NO_CANVAS: its setCurrentCanvas, PLAY / SKIP: PlayerControlsView.drawPlay / drawSkip,
      *  MODE_SEGMENT: MusicPlayerSheet.applyModeSegment, SPEED_COLORS: its applySpeedColors, TRANSITIONS: its
-     *  applyTransitions); "" when it went in, else why. */
+     *  applyTransitions, MODE_SEGMENTS: PlayerLayout.layoutModeSegments, COLORS: the sheet's applyColors); "" when it
+     *  went in, else why. */
     public static String hook(int which, Member target) {
         try {
             HOOKS[which] = XposedBridge.hookMethod(target, new XC_MethodHook() {
@@ -196,6 +197,12 @@ public final class Frame {
             case TRANSITIONS:
                 transitionsBefore(param.thisObject);
                 break;
+            case MODE_SEGMENTS:
+                modeSegments(param);
+                break;
+            case COLORS:
+                colorsBefore(param);
+                break;
             default:
                 break;
         }
@@ -217,6 +224,9 @@ public final class Frame {
                 break;
             case TRANSITIONS:
                 transitionsAfter(param.thisObject);
+                break;
+            case COLORS:
+                colorsAfter(param);
                 break;
             default:
                 break;
@@ -316,6 +326,7 @@ public final class Frame {
     }
 
     public static void detach() {
+        modeLyrics = modeQueue = null;
         layoutRef = new WeakReference<>(null);
         sheet = null;
         cover = null;
@@ -924,6 +935,130 @@ public final class Frame {
             place = place * 8191L + v.getLeft() * 127L + v.getWidth();
         }
         return place;
+    }
+
+    // -- the mode buttons and the colors (attachColors, modeSlot)
+
+    private static final long COLOR_STEP_MS = 32;  // the shortest time between two steps of a change of colors
+
+    private static volatile Runnable colorsStep, colorsLast, modeButtons;
+    private static Object colorsNow;
+    private static boolean colorsGo, colorsMoving, noAnimator;
+    private static long colorsAt;
+    private static View modeLyrics, modeQueue;
+    private static int modeLeft, modeTop, modeRight, modeBottom;
+    private static boolean modeFollows;
+    private static float modeDx, modeDy;
+
+    /** What Python does with new colors (ColorsHook: a step of a change, its last one) and with the mode buttons
+     *  before it has sent their place (ModeSegmentsHook). */
+    public static void attachColors(Runnable step, Runnable last, Runnable buttons) {
+        colorsStep = step;
+        colorsLast = last;
+        modeButtons = buttons;
+        modeLyrics = modeQueue = null;
+    }
+
+    /** The colors applyColors got, while Python's part of it runs. */
+    public static Object colors() {
+        return colorsNow;
+    }
+
+    /** Where the design put the lyrics button (the queue button is off the row), and, when it follows the mode
+     *  change, how far it goes at the lyrics' end (dx, dy). */
+    public static void modeSlot(View lyrics, View queue, int left, int top, int right, int bottom, boolean follows,
+                                float dx, float dy) {
+        modeLeft = left;
+        modeTop = top;
+        modeRight = right;
+        modeBottom = bottom;
+        modeFollows = follows;
+        modeDx = dx;
+        modeDy = dy;
+        modeQueue = queue;
+        modeLyrics = lyrics;
+    }
+
+    /** layoutModeSegments, every frame of a press or a selection of the lyrics or the queue button: the buttons go
+     *  where Python put them last. In a layout pass, or before Python sent their place, Python places them. */
+    private static void modeSegments(XC_MethodHook.MethodHookParam param) {
+        View layout = layoutRef.get();
+        if (layout == null || param.thisObject != layout) {
+            return;
+        }
+        try {
+            View lyrics = modeLyrics;
+            if (lyrics == null || layout.isInLayout()) {
+                Runnable run = modeButtons;
+                if (run == null) {
+                    return;
+                }
+                run.run();
+            } else {
+                if (lyrics.getLeft() != modeLeft || lyrics.getTop() != modeTop || lyrics.getRight() != modeRight
+                        || lyrics.getBottom() != modeBottom) {
+                    lyrics.layout(modeLeft, modeTop, modeRight, modeBottom);
+                }
+                View queue = modeQueue;
+                if (queue != null && (queue.getRight() != 0 || queue.getBottom() != 0)) {
+                    queue.layout(0, 0, 0, 0);
+                }
+                if (modeFollows) {
+                    float progress = Math.max(0f, Math.min(1f, field(sheet, "modeProgress").getFloat(sheet)));
+                    lyrics.setTranslationX(modeDx * progress);
+                    lyrics.setTranslationY(modeDy * progress);
+                }
+            }
+            param.setResult(null);
+        } catch (Throwable e) {
+            fail("layoutModeSegments", e);
+        }
+    }
+
+    /** applyColors, every frame of a change of colors: a step sooner than COLOR_STEP_MS after the last one is left
+     *  out (the last step never is), and Python follows the others (ColorsHook). */
+    private static void colorsBefore(XC_MethodHook.MethodHookParam param) {
+        colorsGo = false;
+        Object owner = param.thisObject;
+        if (owner != sheet || owner == null || colorsStep == null) {
+            return;
+        }
+        boolean moving = false;
+        if (!noAnimator) {
+            try {
+                moving = field(owner, "colorAnimator").get(owner) != null;
+            } catch (Throwable e) {
+                noAnimator = true;
+                Log.w(TAG, "frame: no colorAnimator: " + e);
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        if (moving && now - colorsAt < COLOR_STEP_MS) {
+            param.setResult(null);
+            return;
+        }
+        colorsAt = now;
+        colorsMoving = moving;
+        colorsGo = true;
+    }
+
+    private static void colorsAfter(XC_MethodHook.MethodHookParam param) {
+        if (!colorsGo) {
+            return;
+        }
+        colorsGo = false;
+        Runnable run = colorsMoving ? colorsStep : colorsLast;
+        if (run == null) {
+            return;
+        }
+        colorsNow = param.args[0];
+        try {
+            run.run();
+        } catch (Throwable e) {
+            fail("applyColors", e);
+        } finally {
+            colorsNow = null;
+        }
     }
 
     // -- reflection, cached: one slot per name, no key strings built on a frame (garbage wakes the collector)

@@ -11,6 +11,7 @@ import android.view.Choreographer;
 import android.view.View;
 import android.widget.TextView;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,8 +27,11 @@ import java.util.Arrays;
 public final class Words {
     // flags for addText / pill
     public static final int FLAG_NO_SHIFT = 1;
-    public static final int FLAG_REQUEST_LAYOUT = 2;
-    public static final int FLAG_HIDE_IF_EMPTY = 4;
+    public static final int FLAG_REQUEST_LAYOUT = 2;  // the view's width follows its words (resize)
+    public static final int FLAG_HIDE_IF_EMPTY = 4;  // no words: invisible (not GONE, that lays the player out)
+
+    // how a view resized in place keeps its place (anchor)
+    public static final int ANCHOR_START = 0, ANCHOR_CENTER = 1, ANCHOR_END = 2;
 
     // DESIGN: timing and curve tuning (BroNik / Claude can adjust on the phone)
     private static final float ITEM_MS = 260f;        // total duration of one line's transition
@@ -47,7 +51,41 @@ public final class Words {
     private static Runner solo;
     private static Runner pending;
 
+    private static WeakReference<View> anchored = new WeakReference<>(null);
+    private static int anchorMode, anchorMax;
+    private static float anchorAt;
+
     private Words() {
+    }
+
+    /** Where the quality pill stands, as the player's layout pass put it: its start, middle or end at x, its width
+     *  up to maxWidth. Its new words then resize it in place (resize). */
+    public static void anchor(View view, int mode, float x, int maxWidth) {
+        anchored = new WeakReference<>(view);
+        anchorMode = mode;
+        anchorAt = x;
+        anchorMax = maxWidth;
+    }
+
+    /** New words in a view whose width follows them: the anchored pill is measured and placed again on its own.
+     *  A requestLayout would lay out the whole player, its Python part (10+ ms) right in the song change. */
+    public static void resize(View view) {
+        if (view == null) {
+            return;
+        }
+        int height = view.getHeight();
+        if (view != anchored.get() || view.getParent() == null || !view.isLaidOut() || height <= 0
+                || view.isInLayout()) {
+            view.requestLayout();
+            return;
+        }
+        view.forceLayout();  // the same measure specs: without it the old width comes back from the cache
+        view.measure(View.MeasureSpec.makeMeasureSpec(anchorMax, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        int width = view.getMeasuredWidth();
+        int left = anchorMode == ANCHOR_START ? (int) anchorAt
+                : anchorMode == ANCHOR_END ? (int) anchorAt - width : (int) (anchorAt - width / 2f);
+        view.layout(left, view.getTop(), left + width, view.getTop() + height);
     }
 
     /** Immediately finishes all running animations and leaves every view in its clean final state. */
@@ -202,7 +240,7 @@ public final class Words {
             if (newStr.isEmpty()) { // its words left with the swipe, and there are no others
                 ((TextView) view).setText("");
                 if ((flags & FLAG_HIDE_IF_EMPTY) != 0) {
-                    view.setVisibility(View.GONE);
+                    view.setVisibility(View.INVISIBLE);
                 }
             }
             return;
@@ -370,7 +408,7 @@ public final class Words {
                         it.inView.setText(it.newText);
                     }
                     if (it.requestLayoutOnSwap()) {
-                        it.inView.requestLayout();
+                        resize(it.inView);
                     }
                     setSingleAlpha(it, 0f);
                     it.inView.setTranslationX(shift);
@@ -472,10 +510,10 @@ public final class Words {
                         it.swapped = true;
                         it.inView.setText("");
                         if (it.hideIfEmpty()) {
-                            it.inView.setVisibility(View.GONE);
+                            it.inView.setVisibility(View.INVISIBLE);
                         }
                         if (it.requestLayoutOnSwap()) {
-                            it.inView.requestLayout();
+                            resize(it.inView);
                         }
                         setSingleAlpha(it, 1f);
                         it.inView.setTranslationX(0f);
@@ -493,7 +531,7 @@ public final class Words {
                             it.swapped = true;
                             it.inView.setText(it.newText);
                             if (it.requestLayoutOnSwap()) {
-                                it.inView.requestLayout();
+                                resize(it.inView);
                             }
                         }
                         float v = Math.min(1f, (p - SINGLE_MID) / (1f - SINGLE_MID));
@@ -558,10 +596,10 @@ public final class Words {
                         it.inView.setText(it.newText);
                     }
                     if (it.newText.isEmpty() && it.hideIfEmpty()) {
-                        it.inView.setVisibility(View.GONE);
+                        it.inView.setVisibility(View.INVISIBLE);
                     }
                     if (it.requestLayoutOnSwap()) {
-                        it.inView.requestLayout();
+                        resize(it.inView);
                     }
                 }
                 setSingleAlpha(it, 1f);
