@@ -860,7 +860,7 @@ class SoundScreen(LookScreen):
 
     def show(self):
         from .common import advanced
-        from .transitions import LENGTH_AUTO, LENGTH_OWN, LENGTH_SECONDS, MIX_AUTOMIX, OWN_DEFAULT, MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT
+        from .transitions import LENGTH_AUTO, LENGTH_OWN, LENGTH_SECONDS, MIX_AUTOMIX, OWN_DEFAULT, MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT, PAUSE_SECONDS, PAUSE_DEFAULT
         self.clear_body()
         self.section(self.body, tr("Переходы между песнями"))
         self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
@@ -889,6 +889,10 @@ class SoundScreen(LookScreen):
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in SKIP_SECONDS],
                     SKIP_DEFAULT)
         self.note(self.body, tr("Когда ты сам переключаешь песню, прошлая затихает за это время, а новая нарастает."))
+        self.choice("pause_fade", tr("Плавно при паузе и запуске"),
+                    [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in PAUSE_SECONDS],
+                    PAUSE_DEFAULT)
+        self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
         # DESIGN: decide whether queue settings (resume + endless) stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Очередь"))
         from .resume import SETTING_KEY as RESUME_KEY

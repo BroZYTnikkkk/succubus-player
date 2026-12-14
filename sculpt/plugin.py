@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -257,6 +257,13 @@ class SculptPlayerPlugin(BasePlugin):
                     self.install(self.media_fields.cls, "setPlayerVolume", (), VolumeHoldHook(self, "volumeHold"))
                 except Exception as e:
                     _log("fade-in volume hooks: %s" % type(e).__name__)  # a song may then be heard at full volume for a moment
+                try:
+                    self.media_fields.field("audioVolumeAnimator")
+                    self.remember(self.hook_all_methods(self.media_fields.cls, "pauseMessage",
+                                                        PauseFadeHook(self, "pauseFade", True)))
+                    self.install(self.media_fields.cls, "resumeAudio", (message,), PauseFadeHook(self, "playFade", False))
+                except Exception as e:
+                    _log("pause fade hooks: %s" % type(e).__name__)  # pause and play then fade the client's 0.3 s
                 # a song already playing (the plugin was updated mid-song) gets its crossfade too
                 run_on_ui_thread(self.transitions.song_started, 1500)
             except Exception as e:

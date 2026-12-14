@@ -1842,6 +1842,43 @@ class VolumeHoldHook(_Hook):
             self.fail(e)
 
 
+class PauseFadeHook(_Hook):
+    """MediaController.pauseMessage (both overloads) and resumeAudio: the client's 300 ms volume fade gets the length
+    of the setting pause_fade. One pauseMessage overload calls the other: the work is done once, after the outer one."""
+
+    def __init__(self, plugin, name, pausing):
+        super().__init__(plugin, name)
+        self.pausing = pausing
+        self.depth = 0
+        self.before = None
+
+    def before_hooked_method(self, param):
+        self.depth += 1
+        if self.depth > 1:
+            return
+        self.before = None
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                self.before = transitions.volume_animator()
+                if not self.pausing:
+                    transitions.before_resume()
+        except Exception as e:
+            self.fail(e)
+
+    def after_hooked_method(self, param):
+        self.depth = max(0, self.depth - 1)
+        if self.depth:
+            return
+        before, self.before = self.before, None
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None and param.getResult():
+                transitions.pause_fade(before, self.pausing)
+        except Exception as e:
+            self.fail(e)
+
+
 class SettingLinkHook(_Hook):
     """PluginsController.openPluginSettings(pluginId, alias): exteraGram opens a t.me/exteraSettings?p=..&s=.. link
     here. A link to this plugin (ext_ui.setting_link) opens the player on that setting instead of the SDK page."""

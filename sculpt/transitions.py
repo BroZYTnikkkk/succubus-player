@@ -28,6 +28,8 @@ SECONDS = (3, 5, 6, 8, 10, 12, 15)  # crossfade lengths offered
 SECONDS_DEFAULT = 2  # 6 s
 SKIP_SECONDS = (0.0, 0.5, 1.0, 2.0)  # the fade when the listener switches songs
 SKIP_DEFAULT = 0
+PAUSE_SECONDS = (0.0, 0.3, 0.5, 1.0, 2.0, 3.0)  # the fade on pause and play; 0.3 s is the client's own
+PAUSE_DEFAULT = 3  # 1 s
 NEAR = 12.0  # seconds before the fade: from here the check is posted for the exact moment
 LATE = 1.0  # a fade shorter than this is no fade: the song ends its own way
 
@@ -209,6 +211,51 @@ class Transitions:
     def skip_seconds(self):
         index = int(self.plugin.get_setting("skip_fade", SKIP_DEFAULT))
         return SKIP_SECONDS[max(0, min(len(SKIP_SECONDS) - 1, index))]
+
+    def pause_seconds(self):
+        index = int(self.plugin.get_setting("pause_fade", PAUSE_DEFAULT))
+        return PAUSE_SECONDS[max(0, min(len(PAUSE_SECONDS) - 1, index))]
+
+    # -- the fade on pause and play: the client's own volume animator (300 ms), made as long as the listener chose
+
+    def volume_animator(self):
+        """MediaController.audioVolumeAnimator now, or None."""
+        return self.plugin.media_fields.get(_controller(), "audioVolumeAnimator")
+
+    def before_resume(self):
+        """Before resumeAudio: a pause without the fade (in the background, the player bringing a song back) left the
+        volume up, and the client fades in from where it is. The song fades in from silence then too. Only with
+        Telegram on screen, as the client's own pause fade: an animator may not run with the screen off."""
+        if self.pause_seconds() <= 0:
+            return
+        controller = _controller()
+        playing = controller.getPlayingMessageObject()
+        if playing is None or not playing.isMusic() or not controller.isMessagePaused():
+            return
+        if not bool(jclass("org.telegram.ui.LaunchActivity").isResumed):
+            return
+        animator = self.volume_animator()
+        if animator is not None and animator.isRunning():
+            return  # the pause is still fading: the play goes back up from there
+        fields = self.plugin.media_fields
+        fields.set_float(controller, "audioVolume", 0.0)
+        player = fields.get(controller, "audioPlayer")
+        if player is not None:
+            player.setVolume(0.0)
+
+    def pause_fade(self, before, pausing):
+        """After pauseMessage / resumeAudio: the animator they just started (not `before`) gets the chosen length.
+        The client fades only when it can (a pause in the background is at once): this changes nothing then."""
+        animator = self.volume_animator()
+        if animator is None or (before is not None and animator.equals(before)) or not animator.isStarted():
+            return
+        ms = int(self.pause_seconds() * 1000)
+        if pausing and ms > 0:
+            playing = _controller().getPlayingMessageObject()
+            if playing is not None:
+                left = int(playing.getDuration() * (1.0 - float(playing.audioProgress)) * 1000) - 300
+                ms = max(0, min(ms, left))  # the pause lands before the song ends by itself
+        animator.setDuration(ms)
 
     @staticmethod
     def _method(name):
