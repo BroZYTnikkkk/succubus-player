@@ -15,6 +15,8 @@ import base64
 KEYS = (
     ("BroNik", None,
      "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/2H12PzQ1bGRUf7ZLDvmQpHwfkh4QXNZrqCmvJqHPfvkXBlDzJ3FfciYywSXKViujGoTbl+I0D2g/toHH6PJHg=="),
+    ("Twentis", None,
+     "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKVSVz+r65DLQpqy0KtD/i+DXuDyU2JfwYBrdT27EXrHrglCn2PIyphiyWlm29eOlHmPRYTCADJjVh2A3ul4tCg=="),
 )
 
 # releases made before the signatures (up to 0.92.0), by the sha256 of their succubus_player.elyx
