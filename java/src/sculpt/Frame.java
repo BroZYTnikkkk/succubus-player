@@ -885,8 +885,8 @@ public final class Frame {
     }
 
     /** applyTransitions, every frame of a mode change: the title keeps its place over a Canvas (its share of the
-     *  Canvas is 0 while it runs), then Python moves the album line, the heart and the title, but only when what they
-     *  depend on changed (TransitionsHook). */
+     *  Canvas is 0 while it runs), then Python moves the album line, the heart and the title (TransitionsHook); on the
+     *  cover, only when what they depend on changed. */
     private static void transitionsBefore(Object owner) {
         titleCanvasHeld = false;
         try {
@@ -913,14 +913,21 @@ public final class Frame {
             if (run == null || owner != sheet || layout == null) {
                 return;
             }
+            float mode = field(owner, "modeProgress").getFloat(owner);
+            boolean keyboard = field(layout, "keyboardLayout").getBoolean(layout);
+            boolean landscape = (flags & LANDSCAPE) != 0;
             long key = transitionsEpoch;
-            key = key * 31 + Float.floatToIntBits(field(owner, "modeProgress").getFloat(owner));
-            key = key * 31 + (field(layout, "keyboardLayout").getBoolean(layout) ? 1 : 0);
-            key = key * 31 + ((flags & LANDSCAPE) != 0 ? 1 : 0);
+            key = key * 31 + Float.floatToIntBits(mode);
+            key = key * 31 + (keyboard ? 1 : 0);
+            key = key * 31 + (landscape ? 1 : 0);
             key = key * 31 + placeOf(titleView);
             key = key * 31 + placeOf(artistView);
             key = key * 31 + (profileButton != null ? Float.floatToIntBits(profileButton.getAlpha()) : 0);
-            if (key == transitionsKey) {
+            // Python's part is skipped only on the cover: there it changes nothing the client sets. Out of it, the client
+            // has just set the title's place and the buttons' alpha again (the lyrics and Canvas springs call this with
+            // the same modeProgress), and Python's moves on top of them must follow, or the title and buttons fall back
+            // half-way (2026-12-14: the title over the lyrics, buttons blinking).
+            if (key == transitionsKey && mode <= 0f && !keyboard && !landscape) {
                 return;
             }
             transitionsKey = key;
