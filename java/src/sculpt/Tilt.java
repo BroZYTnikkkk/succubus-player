@@ -508,7 +508,7 @@ public final class Tilt {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(1.2f * density);
             paint.setShader(new android.graphics.LinearGradient(cx + l[0] * reach, cy + l[1] * reach,
-                    cx - l[0] * reach, cy - l[1] * reach, new int[]{0x8cffffff, 0x14ffffff, 0x47000000},
+                    cx - l[0] * reach, cy - l[1] * reach, new int[]{(int) (0x50 + 0x30 * strength) << 24 | 0xffffff, 0x0affffff, 0x40000000},
                     new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
             float out = 0.8f * density;
             canvas.drawRoundRect(left - out, top - out, right + out, bottom + out, radius + out, radius + out, paint);
@@ -520,9 +520,13 @@ public final class Tilt {
         private void edge(Canvas canvas, float l0, float t0, float r0, float b0, int nx, int ny, float[] light,
                 boolean across) {
             float facing = nx * light[0] + ny * light[1];
-            int shadow = (int) (40 + 150 * Math.max(0, facing)), lit = (int) (110 * Math.max(0, -facing));
+            int shadow = (int) (40 + 150 * Math.max(0, facing));
+            // the lit far wall only shows while a finger brings the light (BroNik 2026-12-15: a glare sat at the
+            // cover's bottom all the time), and only near the rim
+            int lit = (int) ((18 + 62 * strength) * Math.max(0, -facing));
             int peak = shadow > lit ? shadow : lit;
             int rgb = shadow > lit ? 0x000000 : 0xffffff;
+            float reachOf = shadow > lit ? 1f : 0.55f;
             float x0 = nx > 0 ? r0 : l0, y0 = ny > 0 ? b0 : t0;
             float x1 = nx > 0 ? l0 : nx < 0 ? r0 : l0, y1 = ny > 0 ? t0 : ny < 0 ? b0 : t0;
             if (across) {
@@ -534,7 +538,8 @@ public final class Tilt {
             float[] at = new float[6];
             for (int i = 0; i < 6; i++) {
                 float t = i / 5f;
-                double ease = Math.pow(Math.cos(t * Math.PI / 2), 2.2);  // a quarter round: steep at the rim, flat below
+                float r = Math.min(1f, t / reachOf);
+                double ease = Math.pow(Math.cos(r * Math.PI / 2), 2.2);  // a quarter round: steep at the rim, flat below
                 at[i] = t;
                 colors[i] = ((int) (peak * ease) << 24) | rgb;
             }
