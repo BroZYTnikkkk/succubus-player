@@ -453,6 +453,26 @@ class StatsStore:
                     days.append(day)
         return plays, seconds, days
 
+    def plays_within(self, seconds, days):
+        """{song: plays} for a stretch shorter than its days (an hour, the strip on its way): plays are kept per day,
+        so each day's plays go to the stretch by its share of the song's time that day (BroNik 2026-12-15: the hours
+        showed no plays at all)."""
+        self._recount()
+        day_seconds, day_plays = {}, {}
+        for d in days:
+            for number, (s, p) in self.days.get(d, {}).items():
+                if number in seconds:
+                    day_seconds[number] = day_seconds.get(number, 0.0) + s
+                    day_plays[number] = day_plays.get(number, 0) + p
+        plays = {}
+        for number, amount in seconds.items():
+            whole, count = day_seconds.get(number, 0.0), day_plays.get(number, 0)
+            if count and whole > 0:
+                share = int(round(count * min(1.0, amount / whole)))
+                if share:
+                    plays[number] = share
+        return plays
+
     def first_heard(self, number):
         """The first day any of the same songs was heard."""
         self.canon(number)
@@ -1311,6 +1331,7 @@ class StatsScreen(Screen):
                 overlap = min(end, begin + length) - max(start, begin)
                 if overlap > 0:
                     seconds[number] = seconds.get(number, 0.0) + overlap
+            plays = store.plays_within(seconds, keys)
         else:
             seconds, plays = store.summary(keys)
         seconds, plays = store.merged(seconds, plays)
@@ -1483,8 +1504,9 @@ class StatsScreen(Screen):
         return row
 
     def song_card(self, number, count, seconds):
-        """All about one song, kept off the list (BroNik 2026-12-15): its cover, its plays and time all along, how
-        many days it played, when it was first and last heard, and this stretch of time's share."""
+        """All about one song, kept off the list (BroNik 2026-12-15): a card in the cover's color that leans under the
+        finger (sculpt.Tilt), as Telegram's wallet card does, with its cover, its plays, time and days all along; when
+        it was first and last heard and this stretch's share under it. It can be shared as a picture."""
         from .sheets import Sheet, rounded
         store = self.store
         title, artist, path = store.songs[number][1:4]
@@ -1494,54 +1516,100 @@ class StatsScreen(Screen):
         sheet = Sheet(owner.context, owner=owner, center=True)
         colors = sheet.colors
         context = owner.context
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        base = store.color(number) or colors.accent
+        top_color = ColorUtils.blendARGB(_signed(base), _signed(0xff000000), 0.25)
+        low_color = ColorUtils.blendARGB(_signed(base), _signed(0xff000000), 0.62)
+        white = _signed(0xffffffff)
+        soft = _signed(0xb8ffffff)
+
+        card = LinearLayout(context)
+        card.setOrientation(1)
+        card.setPadding(_dp(18), _dp(18), _dp(18), _dp(14))
+        Gradient = jclass("android.graphics.drawable.GradientDrawable")
+        plate = Gradient(jclass("android.graphics.drawable.GradientDrawable$Orientation").TL_BR,
+                         jarray(jint)([top_color, low_color]))
+        plate.setCornerRadius(float(_dp(24)))
+        plate.setStroke(_dp(1), _signed(0x30ffffff))
+        card.setBackground(plate)
+        card.setClipToOutline(True)
+
+        head = LinearLayout(context)
+        head.setOrientation(0)
+        head.setGravity(16)
         ImageView = jclass("android.widget.ImageView")
         cover = ImageView(context)
         cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-        cover.setBackground(rounded(colors.plate, _dp(18)))
+        cover.setBackground(rounded(_signed(0x26ffffff), _dp(14)))
         cover.setClipToOutline(True)
-        at = sheet.params(_dp(120), _dp(120))
-        at.gravity = 1
-        sheet.column.addView(cover, at)
-        sheet.title(title)
+        head.addView(cover, Params(_dp(72), _dp(72)))
+        names = LinearLayout(context)
+        names.setOrientation(1)
+        name = sheet.label(18, white, bold=True)
+        name.setText(title)
+        name.setMaxLines(2)
+        name.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+        names.addView(name)
         if artist:
-            sheet.text(artist, top=2)
-        LinearLayout = jclass("android.widget.LinearLayout")
-        tiles = LinearLayout(context)
-        tiles.setOrientation(0)
-        figures = ((str(plays), plays_word(plays), True), (duration_text(heard), tr("всего"), False),
-                   (str(len(days)), plural(len(days), tr("день"), tr("дня"), tr("дней")), False))
-        for i, (value, word, main) in enumerate(figures):
-            tile = LinearLayout(context)
-            tile.setOrientation(1)
-            tile.setGravity(1)
-            tile.setPadding(_dp(6), _dp(10), _dp(6), _dp(10))
-            tile.setBackground(rounded(colors.plate, _dp(16), _dp(1), colors.edge))
-            big = sheet.label(22 if main else 17, colors.accent if main else colors.text, bold=True, center=True)
+            who = sheet.label(14, soft)
+            who.setText(artist)
+            who.setSingleLine(True)
+            who.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+            names.addView(who)
+        at = Params(0, -2, 1.0)
+        at.leftMargin = _dp(14)
+        head.addView(names, at)
+        card.addView(head, Params(-1, -2))
+
+        figures = LinearLayout(context)
+        figures.setOrientation(0)
+        for i, (value, word) in enumerate(((str(plays), plays_word(plays)), (duration_text(heard), tr("всего")),
+                                           (str(len(days)), plural(len(days), tr("день"), tr("дня"), tr("дней"))))):
+            column = LinearLayout(context)
+            column.setOrientation(1)
+            big = sheet.label(30 if i == 0 else 18, white, bold=True)
             big.setText(value)
             big.setSingleLine(True)
-            tile.addView(big)
-            small = sheet.label(12, colors.gray, center=True)
+            column.addView(big)
+            small = sheet.label(12, soft)
             small.setText(word)
-            small.setSingleLine(True)
-            tile.addView(small)
-            place = jclass("android.widget.LinearLayout$LayoutParams")(0, -1, 1.0)
-            if i:
-                place.leftMargin = _dp(6)
-            tiles.addView(tile, place)
-        sheet.view(tiles, top=16)
-        lines = []
+            column.addView(small)
+            place = Params(0, -2, 1.3 if i == 0 else 1.0)
+            place.gravity = 80  # bottom: the small numbers stand on the big one's line
+            figures.addView(column, place)
+        at = Params(-1, -2)
+        at.topMargin = _dp(18)
+        card.addView(figures, at)
+
+        foot = LinearLayout(context)
+        foot.setOrientation(0)
+        foot.setGravity(16)
+        mark = sheet.label(11, soft, bold=True)
+        mark.setText("SUCCUBUS PLAYER")
+        mark.setLetterSpacing(0.18)
+        foot.addView(mark, Params(0, -2, 1.0))
         if days:
-            first, last = min(days), max(days)
-            lines.append(tr("Впервые: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(first))))
-            if last != first:
-                lines.append(tr("Последний раз: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(last))))
+            since = sheet.label(11, soft)
+            since.setText(tr("с %s") % _format("d MMM yyyy", midnight(datetime.date.fromisoformat(min(days)))))
+            foot.addView(since)
+        at = Params(-1, -2)
+        at.topMargin = _dp(16)
+        card.addView(foot, at)
+        sheet.view(card, top=0)
+        sculpt_method("sculpt.Tilt", "attach").invoke(None, card)
+
+        lines = []
+        if days and max(days) != min(days):
+            lines.append(tr("Последний раз: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(max(days)))))
         lines.append(tr("За это время: %s, %s") % (times_text(count) if count else tr("не дослушана"),
                                                    duration_text(seconds)))
-        sheet.plate("\n".join(lines))
+        sheet.text("\n".join(lines), top=14)
         track = owner.plugin.music.by_path.get(path) if path else None
+        sheet.button(tr("Поделиться"), lambda: self.share_card(card, title), kind="tonal", close=False)
         if track is not None:
             sheet.button(tr("Играть"), lambda: owner.play([track], 0, title))
-        sheet.button(tr("Закрыть"), kind="tonal")
         sheet.show()
         music = owner.plugin.music
         lookup = path if path and (path in music.by_path or not music.loaded) else (
@@ -1560,6 +1628,46 @@ class StatsScreen(Screen):
             if bitmap is not None:
                 on_ui(lambda: cover.setImageBitmap(bitmap))
         run_on_work(work)
+
+    def share_card(self, card, title):
+        """The card as a picture, flat, to the Android share sheet: the plugin sends nothing by itself."""
+        from .storage import cache_dir
+        Bitmap = jclass("android.graphics.Bitmap")
+        width, height = card.getWidth(), card.getHeight()
+        if width <= 0 or height <= 0:
+            return
+        bitmap = Bitmap.createBitmap(width, height, jclass("android.graphics.Bitmap$Config").ARGB_8888)
+        card.draw(jclass("android.graphics.Canvas")(bitmap))  # draw() leaves out the lean: it is the parent's
+        path = os.path.join(cache_dir(), "song_card.png")
+
+        def work():
+            try:
+                stream = jclass("java.io.FileOutputStream")(path)
+                try:
+                    bitmap.compress(jclass("android.graphics.Bitmap$CompressFormat").PNG, 100, stream)
+                finally:
+                    stream.close()
+            except Exception as e:
+                _log("stats: card picture: %s" % e)
+                on_ui(lambda: self.owner.plugin.bulletin(self.owner.player.sheet, "info",
+                                                         tr("Не получилось сохранить картинку.")))
+                return
+            on_ui(lambda: self.send_picture(path, title))
+        run_on_work(work)
+
+    def send_picture(self, path, title):
+        context = self.owner.context
+        Intent = jclass("android.content.Intent")
+        application = jclass("org.telegram.messenger.ApplicationLoader").getApplicationId()
+        uri = jclass("androidx.core.content.FileProvider").getUriForFile(
+            context, application + ".provider", jclass("java.io.File")(path))
+        intent = Intent(Intent.ACTION_SEND)
+        intent.setType("image/png")
+        intent.putExtra(Intent.EXTRA_STREAM, uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        chooser = Intent.createChooser(intent, title)
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
 
     def set_amount(self, row, text):
         self.row_methods["amount"].invoke(None, row, text)
