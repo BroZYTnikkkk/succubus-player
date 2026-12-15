@@ -30,8 +30,9 @@ import java.util.HashSet;
  * pinched wide opens into the stretches of songs it was made of, each as long as the song played and in its
  * cover's color. One finger moves through time, two pinch around the point between them, a double tap goes one
  * step closer (year, month, week, day), a tap picks a bar or a song and holding the finger down drags the choice.
- * Pinched near a year, a month, a week or a day, it settles exactly on one; flung, it flies as far as the swipe throws
- * it and lands on a bar's edge (flingTo); dragged and let go slowly, it stays where the finger left it.
+ * Flung, it flies as far as the swipe throws it and lands on a bar's edge (flingTo); pinched and let go while
+ * pinching, it zooms on as fast and lands on a day, a week, a month or a year (pinchEnd); let go slowly after either,
+ * it stays where the fingers left it.
  *
  * Every bar and stretch is in the theme's accent (BroNik 2026-12-11: the covers' colors looked off), the picked one
  * brighter; next to each other two songs differ by shade.
@@ -123,6 +124,8 @@ public class StatsChart extends View {
     private float downY;
     private float lastFocus;
     private double flingT0;
+    private double zoomSpeed;  // how fast the pinch changed the span at the end: log of the span per second
+    private long zoomAt;
     private ValueAnimator settler;
 
     private final Runnable sendSelection = this::sendSelection;
@@ -257,6 +260,8 @@ public class StatsChart extends View {
                 scaling = true;
                 stopMoving();
                 lastFocus = detector.getFocusX();
+                zoomSpeed = 0;
+                zoomAt = detector.getEventTime();
                 claim(true);
                 return true;
             }
@@ -267,6 +272,13 @@ public class StatsChart extends View {
                 double width = Math.max(1, getWidth());
                 double at = t0 + focus / width * span;
                 double next = clampSpan(span / Math.max(0.2f, detector.getScaleFactor()));
+                long now = detector.getEventTime();
+                long dt = now - zoomAt;
+                if (dt > 0) {
+                    double speed = Math.log(next / span) * 1000.0 / dt;  // in e-folds of the span per second
+                    zoomSpeed = zoomSpeed * 0.5 + speed * 0.5;
+                }
+                zoomAt = now;
                 t0 = at - focus / width * next - (focus - lastFocus) / width * next;
                 span = next;
                 lastFocus = focus;
@@ -407,7 +419,7 @@ public class StatsChart extends View {
             // only a fling settles, once it runs out (computeScroll)
             boolean flinging = !scroller.isFinished() || settler != null;
             if (scaling && !flinging) {
-                settle();
+                pinchEnd();
             } else if (dragging && !flinging) {
                 sendView();
             }
@@ -539,6 +551,43 @@ public class StatsChart extends View {
         // a decelerate curve of factor 1 starts at twice distance / duration: at the finger's speed
         long duration = speed > 0 ? (long) (2000 * distance / speed) : 300;
         animateTo(target, length, Math.max(220, Math.min(900, duration)), 1f);
+    }
+
+    /**
+     * A pinch let go (BroNik 2026-12-15, as the fling): held still at the end, the strip stays as it is; let go
+     * while still pinching, it goes on as fast as the fingers went and lands on the nearest of a day, a week, a month
+     * and a year from where the pinch would carry it, around the period under the fingers. Closer than a day it only
+     * glides on.
+     */
+    private void pinchEnd() {
+        long idle = android.os.SystemClock.uptimeMillis() - zoomAt;
+        double speed = idle > 90 ? 0 : zoomSpeed;
+        if (Math.abs(speed) < 0.8) {
+            sendView();
+            return;
+        }
+        double travel = Math.max(-Math.log(6), Math.min(Math.log(6), speed * 0.28));
+        double wanted = clampSpan(span * Math.exp(travel));
+        double width = Math.max(1, getWidth());
+        long at = (long) (t0 + lastFocus / width * span);
+        long duration = (long) (2000 * Math.abs(Math.log(wanted / span)) / Math.abs(speed));
+        duration = Math.max(220, Math.min(700, duration));
+        if (wanted < 0.7 * DAY) {
+            animateTo(at - wanted * lastFocus / width, wanted, duration, 1f);
+            return;
+        }
+        int best = 1;
+        double closest = Double.MAX_VALUE;
+        for (int level : new int[]{1, 7, 30, 365}) {
+            long length = endOf(level, at) - startOf(level, at);
+            double off = Math.abs(Math.log(wanted / length));
+            if (off < closest) {
+                closest = off;
+                best = level;
+            }
+        }
+        long start = startOf(best, at);
+        animateTo(start, endOf(best, at) - start, duration, 1f);
     }
 
     /** A double tap: one step closer, onto the month, week or day under the finger; past a day, three times closer. */
