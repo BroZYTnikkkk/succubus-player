@@ -6,10 +6,11 @@ A queue from the media library is known by the list it came from ("Все пес
 saved with the plugin's files. A queue from a chat is known by the chat; its songs are Telegram messages, kept as
 references and asked of Telegram again after a restart.
 
-A chat's music is a guest first (BroNik 2026-12-15, after Player Resume's playlist protection by Rooni): a friend's
-song heard for a moment must not leave a queue behind. The guest shows among the queues but is not saved and pushes
-nothing out; after GUEST_SECONDS of listening it becomes a queue of its own. Stopped before that (Telegram's cross,
-or the chat's music over), it goes, and the queue it broke into comes back paused where it was (PlayerResume).
+Under queue_guard (default on), a chat's music is a guest first (BroNik 2026-12-15, after Player Resume's playlist
+protection by Rooni): a friend's song heard for a moment must not leave a queue behind. The guest shows among the
+queues but is not saved and pushes nothing out; after queue_guard_seconds (default GUEST_SECONDS) of listening it
+becomes a queue of its own. Stopped before that (Telegram's cross, or the chat's music over), it goes, and the queue
+it broke into comes back paused where it was (PlayerResume).
 Chats' queues are kept apart from the library's: at most CHAT_QUEUES_MAX of them, pushing out only each other.
 """
 
@@ -27,7 +28,10 @@ from .common import CHAT_QUEUES_MAX, MEDIA_CONTROLLER, QUEUES_MAX, _log, sculpt_
 from .music import local_path
 
 LIBRARY_TITLE = tr("Медиатека")
-GUEST_SECONDS = 60.0  # listening that makes a chat's music a queue of its own (BroNik: a minute)
+GUARD_KEY = "queue_guard"
+GUARD_SECONDS_KEY = "queue_guard_seconds"
+GUARD_SECONDS_VALUES = (30, 60, 120, 300)
+GUEST_SECONDS = 60.0  # default listening time that makes a chat's music a queue of its own (BroNik: a minute)
 GUEST_STEP_MS = 5000
 
 
@@ -359,7 +363,7 @@ class QueueStore:
         entry = {"key": key, "kind": "telegram", "title": self.chat_title(message), "dialog": dialog,
                  "current": message.getId(), "progress": 0.0, "java": jclass("java.util.ArrayList")(controller.getPlaylist())}
         old = self.find(key)
-        if old is None or old.get("guest"):
+        if self.guard_enabled() and (old is None or old.get("guest")):
             entry["guest"] = True
             if old is None:
                 self.guest_played = 0.0  # another song of the same guest chat goes on counting
@@ -373,6 +377,16 @@ class QueueStore:
         self.put(entry)
 
     # -- a chat's music as a guest ------------------------------------------------------
+
+    def guard_enabled(self):
+        return bool(self.plugin.get_setting(GUARD_KEY, True))
+
+    def guard_seconds(self):
+        try:
+            value = int(self.plugin.get_setting(GUARD_SECONDS_KEY, int(GUEST_SECONDS)))
+        except (TypeError, ValueError):
+            return GUEST_SECONDS
+        return float(value) if value in GUARD_SECONDS_VALUES else GUEST_SECONDS
 
     def guest_on(self):
         entry = self.find(self.active)
@@ -388,6 +402,9 @@ class QueueStore:
         """Counts the seconds the guest really plays (not paused, its own chat's song)."""
         if token != self.guest_token or not self.guest_on():
             return
+        if not self.guard_enabled():
+            self.keep_guest()
+            return
         entry = self.find(self.active)
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         playing = controller.getPlayingMessageObject()
@@ -396,7 +413,7 @@ class QueueStore:
                 and playing.getDialogId() == entry["dialog"]:
             self.guest_played += now - self.guest_seen
         self.guest_seen = now
-        if self.guest_played >= GUEST_SECONDS:
+        if self.guest_played >= self.guard_seconds():
             self.keep_guest()
             return
         run_on_ui_thread(lambda: self.guest_tick(token), GUEST_STEP_MS)
