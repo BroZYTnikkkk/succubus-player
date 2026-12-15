@@ -26,19 +26,43 @@ public final class Tilt {
         card.setCameraDistance(9000 * density);
         final Shine shine = new Shine(card);
         card.getOverlay().add(shine);
+        final float[] origin = new float[2];  // the card's place on screen, flat, taken as the finger lands
         card.setOnTouchListener((view, event) -> {
             int action = event.getActionMasked();
             float w = Math.max(1, view.getWidth());
             float h = Math.max(1, view.getHeight());
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                float nx = Math.max(-1f, Math.min(1f, (event.getX() / w - 0.5f) * 2f));
-                float ny = Math.max(-1f, Math.min(1f, (event.getY() / h - 0.5f) * 2f));
+            if (action == MotionEvent.ACTION_DOWN) {
+                // the scroll or the sheet around would take the finger as soon as it moves: the card keeps it
+                if (view.getParent() != null) {
+                    view.getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 view.animate().cancel();
-                long duration = action == MotionEvent.ACTION_DOWN ? 120 : 0;
-                // the pressed side goes away from the eye
-                view.animate().rotationY(-nx * MAX_DEGREES).rotationX(ny * MAX_DEGREES)
-                        .scaleX(0.97f).scaleY(0.97f).setDuration(duration).setInterpolator(null).start();
-                shine.at(event.getX(), event.getY(), 1f);
+                int[] at = new int[2];
+                view.getLocationOnScreen(at);
+                // the card is flat when a finger lands (the spring back is over): its corner is where it is drawn
+                origin[0] = at[0];
+                origin[1] = at[1];
+            }
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                // where the finger is on the flat card: the raw point, not getX, which turns with the card
+                float x = event.getRawX() - origin[0];
+                float y = event.getRawY() - origin[1];
+                float nx = Math.max(-1f, Math.min(1f, (x / w - 0.5f) * 2f));
+                float ny = Math.max(-1f, Math.min(1f, (y / h - 0.5f) * 2f));
+                // the pressed side sinks away from the eye (BroNik 2026-12-15: it came toward the finger before)
+                float rx = -ny * MAX_DEGREES;
+                float ry = nx * MAX_DEGREES;
+                if (action == MotionEvent.ACTION_DOWN) {
+                    view.animate().rotationX(rx).rotationY(ry).scaleX(0.97f).scaleY(0.97f).setDuration(110)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                } else {
+                    view.animate().cancel();
+                    view.setRotationX(rx);
+                    view.setRotationY(ry);
+                    view.setScaleX(0.97f);
+                    view.setScaleY(0.97f);
+                }
+                shine.at(Math.max(0, Math.min(w, x)), Math.max(0, Math.min(h, y)), 1f);
                 return true;
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

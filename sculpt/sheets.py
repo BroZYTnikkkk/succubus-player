@@ -399,8 +399,9 @@ class Sheet:
     before its action, unless close=False. on_close runs once, however the sheet goes (a button, a swipe, back).
     center: a card in the middle of the screen, its buttons side by side, instead of a panel from the bottom."""
 
-    def __init__(self, context, owner=None, focus=False, on_close=None, center=False):
+    def __init__(self, context, owner=None, focus=False, on_close=None, center=False, bare=False):
         self.context = context
+        self.bare = bare  # center only: no card of its own, what is in it floats over the blur (the song's card)
         self.colors = Palette(owner)
         self.focus = focus  # a field in it: the keyboard may open
         self.on_close = on_close
@@ -644,9 +645,10 @@ class Sheet:
         frame = FrameLayout(context)
         root.addView(frame, Params(-1, -1))
         page, _ = self.build()
-        page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
-        page.setElevation(float(_dp(16)))
-        page.setClickable(True)  # a tap on the card stays on it
+        if not self.bare:
+            page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
+            page.setElevation(float(_dp(16)))
+            page.setClickable(True)  # a tap on the card stays on it
         from . import landscape
         width = landscape.sheet_width(int(context.getResources().getDisplayMetrics().widthPixels),
                                       margin_dp=20.0, cap_dp=400.0, dp=_dp)

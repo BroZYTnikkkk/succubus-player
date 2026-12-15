@@ -438,6 +438,26 @@ class StatsStore:
             out_p[n] = out_p.get(n, 0) + count
         return out_s, out_p
 
+    def song_details(self, number):
+        """A shown song all along: plays, seconds, the days heard, the best day (day, plays) and the time of day it
+        plays most, from its stretches."""
+        plays, seconds, days = self.song_totals(number)
+        best = None
+        with self.lock:
+            for day in days:
+                count = sum(p for n, (s, p) in self.days.get(day, {}).items() if self.canon(n) == number)
+                if best is None or count > best[1]:
+                    best = (day, count)
+        hours = [0.0] * 4  # night, morning, afternoon, evening
+        for name in sorted(set(d[:7] for d in days)):
+            for start, length, n in self.month(name):
+                if self.canon(n) == number:
+                    hours[datetime.datetime.fromtimestamp(start).hour // 6] += length
+        daytime = None
+        if sum(hours) > 0:
+            daytime = (tr("ночью"), tr("утром"), tr("днём"), tr("вечером"))[hours.index(max(hours))]
+        return {"plays": plays, "seconds": seconds, "days": days, "best": best, "daytime": daytime}
+
     def song_totals(self, number):
         """(plays, seconds, days heard) of a shown song and all its copies, all along."""
         self._recount()
@@ -1546,37 +1566,52 @@ class StatsScreen(Screen):
         return row
 
     def song_card(self, number, count, seconds):
-        """All about one song, kept off the list (BroNik 2026-12-15): a card in the cover's color that leans under the
-        finger (sculpt.Tilt), as Telegram's wallet card does, with its cover, its plays, time and days all along; when
-        it was first and last heard and this stretch's share under it. It can be shared as a picture."""
-        from .sheets import Sheet, rounded
+        """All about one song (BroNik 2026-12-15, variant C): a polaroid alone over the blur, leaning under the finger
+        (sculpt.Tilt). A small cover and the names, then big how many times it was heard, then its days: first, last,
+        the best one, the time of day it plays most, this stretch's share. Under it, apart, a pill to share it as a
+        picture and one to play it."""
+        from .sheets import Sheet, pressable, rounded, with_alpha
         store = self.store
         title, artist, path = store.songs[number][1:4]
         title = title or tr("Без названия")
-        plays, heard, days = store.song_totals(number)
+        info = store.song_details(number)
+        plays, heard, days = info["plays"], info["seconds"], info["days"]
         owner = self.owner
-        sheet = Sheet(owner.context, owner=owner, center=True)
-        colors = sheet.colors
+        sheet = Sheet(owner.context, owner=owner, center=True, bare=True)
         context = owner.context
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        base = store.color(number) or colors.accent
-        top_color = ColorUtils.blendARGB(_signed(base), _signed(0xff000000), 0.25)
-        low_color = ColorUtils.blendARGB(_signed(base), _signed(0xff000000), 0.62)
-        white = _signed(0xffffffff)
-        soft = _signed(0xb8ffffff)
+        Ellipsize = jclass("android.text.TextUtils$TruncateAt").END
+        paper = _signed(0xfff5f0ea)
+        ink = _signed(0xff2b2226)
+        muted = _signed(0xff7a6b72)
+        base = store.color(number) or sheet.colors.accent
+        hsl = jarray(jfloat)([0.0, 0.0, 0.0])
+        ColorUtils.colorToHSL(_signed(base), hsl)
+        hue, saturation = hsl[0], max(0.45, min(0.85, hsl[1]))
+
+        def tone(lightness, more=0.0):
+            return ColorUtils.HSLToColor(jarray(jfloat)([hue, min(1.0, saturation + more), lightness]))
+
+        accent = tone(0.34, 0.1)  # the cover's hue, dark enough on the pale paper
+
+        def words(size, color, text, bold=False):
+            view = sheet.label(size, color, bold=bold)
+            view.setText(text)
+            return view
 
         card = LinearLayout(context)
         card.setOrientation(1)
-        card.setPadding(_dp(18), _dp(18), _dp(18), _dp(14))
-        Gradient = jclass("android.graphics.drawable.GradientDrawable")
-        plate = Gradient(jclass("android.graphics.drawable.GradientDrawable$Orientation").TL_BR,
-                         jarray(jint)([top_color, low_color]))
-        plate.setCornerRadius(float(_dp(24)))
-        plate.setStroke(_dp(1), _signed(0x30ffffff))
-        card.setBackground(plate)
-        card.setClipToOutline(True)
+        card.setPadding(_dp(18), _dp(18), _dp(18), _dp(16))
+        # colored paper: the cover's hue, pale at the foot, a little deeper at the top (BroNik: a colored card)
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
+        back = GradientDrawable(Orientation.TOP_BOTTOM, jarray(jint)([tone(0.72, 0.1), tone(0.84), tone(0.92, -0.15)]))
+        back.setCornerRadius(float(_dp(6)))
+        card.setBackground(back)
+        card.setElevation(float(_dp(14)))
+        card.setRotation(-1.5)  # laid down by hand
 
         head = LinearLayout(context)
         head.setOrientation(0)
@@ -1584,74 +1619,133 @@ class StatsScreen(Screen):
         ImageView = jclass("android.widget.ImageView")
         cover = ImageView(context)
         cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-        cover.setBackground(rounded(_signed(0x26ffffff), _dp(14)))
+        cover.setBackground(rounded(with_alpha(accent, 40), _dp(4)))
         cover.setClipToOutline(True)
         head.addView(cover, Params(_dp(72), _dp(72)))
         names = LinearLayout(context)
         names.setOrientation(1)
-        name = sheet.label(18, white, bold=True)
-        name.setText(title)
-        name.setMaxLines(2)
-        name.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+        name = words(18, ink, title, bold=True)
+        name.setMaxLines(3)
+        name.setEllipsize(Ellipsize)
         names.addView(name)
         if artist:
-            who = sheet.label(14, soft)
-            who.setText(artist)
-            who.setSingleLine(True)
-            who.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+            who = words(14, muted, artist)
+            who.setMaxLines(2)
+            who.setEllipsize(Ellipsize)
             names.addView(who)
         at = Params(0, -2, 1.0)
         at.leftMargin = _dp(14)
         head.addView(names, at)
         card.addView(head, Params(-1, -2))
 
-        figures = LinearLayout(context)
-        figures.setOrientation(0)
-        for i, (value, word) in enumerate(((str(plays), plays_word(plays)), (duration_text(heard), tr("всего")),
-                                           (str(len(days)), plural(len(days), tr("день"), tr("дня"), tr("дней"))))):
-            column = LinearLayout(context)
-            column.setOrientation(1)
-            big = sheet.label(30 if i == 0 else 18, white, bold=True)
-            big.setText(value)
-            big.setSingleLine(True)
-            column.addView(big)
-            small = sheet.label(12, soft)
-            small.setText(word)
-            column.addView(small)
-            place = Params(0, -2, 1.3 if i == 0 else 1.0)
-            place.gravity = 80  # bottom: the small numbers stand on the big one's line
-            figures.addView(column, place)
+        def dashes(top):
+            line = jclass("android.view.View")(context)
+            drawn = jclass("android.graphics.drawable.GradientDrawable")()
+            drawn.setShape(2)  # LINE
+            drawn.setStroke(_dp(1), with_alpha(muted, 110), float(_dp(4)), float(_dp(4)))
+            line.setBackground(drawn)
+            line.setLayerType(1, None)  # software: dashes
+            place = Params(-1, _dp(3))
+            place.topMargin = _dp(top)
+            card.addView(line, place)
+
+        dashes(16)
+        big = LinearLayout(context)
+        big.setOrientation(0)
+        big.setGravity(80)
+        number_view = words(46, accent, str(plays), bold=True)
+        number_view.setIncludeFontPadding(False)
+        big.addView(number_view)
+        rest = words(14, muted, "%s · %s · %s" % (plays_word(plays), duration_text(heard),
+                                                  plural(len(days), tr("%d день"), tr("%d дня"), tr("%d дней")) % len(days)))
+        rest.setPadding(_dp(8), 0, 0, _dp(6))
+        big.addView(rest)
         at = Params(-1, -2)
-        at.topMargin = _dp(18)
-        card.addView(figures, at)
+        at.topMargin = _dp(8)
+        card.addView(big, at)
+
+        rows = []
+        if days:
+            rows.append((tr("Впервые"), _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(min(days))))))
+            if max(days) != min(days):
+                rows.append((tr("Последний раз"), _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(max(days))))))
+        best = info.get("best")
+        if best is not None and best[1] > 1:
+            rows.append((tr("Лучший день"), "%s, %s" % (_format("d MMM", midnight(datetime.date.fromisoformat(best[0]))),
+                                                        times_text(best[1]))))
+        if info.get("daytime"):
+            rows.append((tr("Чаще всего"), info["daytime"]))
+        rows.append((tr("В этот период"), "%s, %s" % (times_text(count) if count else tr("не дослушана"),
+                                                     duration_text(seconds))))
+        dashes(10)
+        for label, value in rows:
+            row = LinearLayout(context)
+            row.setOrientation(0)
+            row.addView(words(13, muted, label), Params(0, -2, 1.0))
+            row.addView(words(13, ink, value))
+            at = Params(-1, -2)
+            at.topMargin = _dp(7)
+            card.addView(row, at)
 
         foot = LinearLayout(context)
         foot.setOrientation(0)
-        foot.setGravity(16)
-        mark = sheet.label(11, soft, bold=True)
-        mark.setText("SUCCUBUS PLAYER")
-        mark.setLetterSpacing(0.18)
+        mark = words(10, muted, "SUCCUBUS PLAYER", bold=True)
+        mark.setLetterSpacing(0.2)
         foot.addView(mark, Params(0, -2, 1.0))
-        if days:
-            since = sheet.label(11, soft)
-            since.setText(tr("с %s") % _format("d MMM yyyy", midnight(datetime.date.fromisoformat(min(days)))))
-            foot.addView(since)
+        foot.addView(words(10, muted, _format("d.MM.yyyy", time.time())))
         at = Params(-1, -2)
-        at.topMargin = _dp(16)
+        at.topMargin = _dp(18)
         card.addView(foot, at)
-        sheet.view(card, top=0)
+
+        width = min(_dp(320), owner.context.getResources().getDisplayMetrics().widthPixels - _dp(56))
+        holder = LinearLayout(context)
+        holder.setOrientation(1)
+        holder.setGravity(1)
+        holder.setClipChildren(False)
+        holder.setPadding(0, _dp(12), 0, _dp(4))
+        holder.addView(card, Params(width, -2))
         sculpt_method("sculpt.Tilt", "attach").invoke(None, card)
 
-        lines = []
-        if days and max(days) != min(days):
-            lines.append(tr("Последний раз: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(max(days)))))
-        lines.append(tr("За это время: %s, %s") % (times_text(count) if count else tr("не дослушана"),
-                                                   duration_text(seconds)))
-        sheet.text("\n".join(lines), top=14)
+        # apart from the card: share it, play it
+        actions = LinearLayout(context)
+        actions.setOrientation(0)
+        actions.setGravity(17)
+        tint = sheet.colors.text
+
+        def pill(icon_names, text, action):
+            from .sheets import drawable
+            view = LinearLayout(context)
+            view.setOrientation(0)
+            view.setGravity(16)
+            view.setPadding(_dp(16), 0, _dp(18) if text else _dp(16), 0)
+            icon = ImageView(context)
+            picture = drawable(context, icon_names)
+            if picture is not None:
+                picture.setTint(tint)
+                icon.setImageDrawable(picture)
+            view.addView(icon, Params(_dp(22), _dp(22)))
+            if text:
+                label = words(14, tint, text, bold=True)
+                label.setPadding(_dp(8), 0, 0, 0)
+                view.addView(label)
+            pressable(view, with_alpha(tint, 34), _dp(22), with_alpha(tint, 60))
+            sheet.click(view, action)
+            place = Params(-2, _dp(44))
+            place.leftMargin = place.rightMargin = _dp(5)
+            actions.addView(view, place)
+
+        pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), lambda: self.share_card(card, title))
         track = owner.plugin.music.by_path.get(path) if path else None
-        sheet.button(tr("Поделиться"), lambda: self.share_card(card, title), kind="tonal", close=False)
         if track is not None:
-            sheet.button(tr("Играть"), lambda: owner.play([track], 0, title))
+            def play():
+                sheet.close()
+                owner.play([track], 0, title)
+            pill(("pip_play_large", "msg_play", "player_new_play"), None, play)
+        at = Params(-1, -2)
+        at.topMargin = _dp(22)
+        holder.addView(actions, at)
+        sheet.view(holder, top=0)
+        sheet.column.setClipChildren(False)
         sheet.show()
         music = owner.plugin.music
         lookup = path if path and (path in music.by_path or not music.loaded) else (
