@@ -1687,7 +1687,7 @@ class StatsScreen(Screen):
         light = ColorUtils.calculateContrast(_signed(0xff1e1a1c), middle) > ColorUtils.calculateContrast(
             _signed(0xffffffff), middle)
         ink = _signed(0xff1e1a1c) if light else _signed(0xffffffff)
-        muted = with_alpha(ink, 170)
+        muted = with_alpha(ink, 205)  # on metal the quiet words were hard to read (BroNik 2026-12-15)
         hsl = jarray(jfloat)([0.0, 0.0, 0.0])
         ColorUtils.colorToHSL(middle, hsl)
         if hsl[1] < 0.12:
@@ -1719,12 +1719,12 @@ class StatsScreen(Screen):
         head.addView(cover, Params(_dp(96), _dp(96)))
         names = LinearLayout(context)
         names.setOrientation(1)
-        name = words(20, ink, title, bold=True)
+        name = words(21, ink, title, bold=True)
         name.setMaxLines(3)
         name.setEllipsize(Ellipsize)
         names.addView(name)
         if artist:
-            who = words(14, muted, artist)
+            who = words(15, muted, artist)
             who.setMaxLines(2)
             who.setEllipsize(Ellipsize)
             names.addView(who)
@@ -1752,7 +1752,7 @@ class StatsScreen(Screen):
         number_view = words(58, accent, str(plays), bold=True)
         number_view.setIncludeFontPadding(False)
         big.addView(number_view)
-        rest = words(14, muted, "%s · %s · %s" % (plays_word(plays), duration_text(heard),
+        rest = words(15, muted, "%s · %s · %s" % (plays_word(plays), duration_text(heard),
                                                   plural(len(days), tr("%d день"), tr("%d дня"), tr("%d дней")) % len(days)))
         rest.setPadding(_dp(8), 0, 0, _dp(6))
         big.addView(rest)
@@ -1777,18 +1777,18 @@ class StatsScreen(Screen):
         for label, value in rows:
             row = LinearLayout(context)
             row.setOrientation(0)
-            row.addView(words(13, muted, label), Params(0, -2, 1.0))
-            row.addView(words(13, ink, value))
+            row.addView(words(15, muted, label), Params(0, -2, 1.0))
+            row.addView(words(15, ink, value))
             at = Params(-1, -2)
             at.topMargin = _dp(7)
             card.addView(row, at)
 
         foot = LinearLayout(context)
         foot.setOrientation(0)
-        mark = words(10, muted, "SUCCUBUS PLAYER", bold=True)
+        mark = words(11, muted, "SUCCUBUS PLAYER", bold=True)
         mark.setLetterSpacing(0.2)
         foot.addView(mark, Params(0, -2, 1.0))
-        foot.addView(words(10, muted, _format("d.MM.yyyy", time.time())))
+        foot.addView(words(11, muted, _format("d.MM.yyyy", time.time())))
         at = Params(-1, -2)
         at.topMargin = _dp(18)
         card.addView(foot, at)

@@ -49,63 +49,9 @@ public final class Tilt {
         shine.refresh();
     }
 
-    private static final java.util.HashMap<Integer, android.graphics.Bitmap> INKS = new java.util.HashMap<>();
-    private static float[] streakField;  // a small brushed field, -1..1, for the words' ink
-    private static final int INK_W = 512, INK_H = 128;
-
     /**
-     * The ink of words on metal, brushed with the sheet (BroNik 2026-12-15: the metal did not show on the words):
-     * light ink gets darker streaks, dark ink lighter ones, the same long pull as the sheet's.
-     */
-    private static android.graphics.Bitmap brushedInk(int ink) {
-        android.graphics.Bitmap made = INKS.get(ink);
-        if (made != null) {
-            return made;
-        }
-        if (streakField == null) {
-            java.util.Random random = new java.util.Random(29);
-            float[] coarse = new float[INK_W * INK_H];
-            for (int i = 0; i < coarse.length; i++) {
-                coarse[i] = random.nextFloat() * 2 - 1;
-            }
-            float[] fine = coarse.clone();
-            blurRows(coarse, INK_W, INK_H, INK_W / 10);
-            blurRows(coarse, INK_W, INK_H, INK_W / 20);
-            blurRows(fine, INK_W, INK_H, Math.max(2, INK_W / 60));
-            normalize(coarse);
-            normalize(fine);
-            streakField = new float[coarse.length];
-            for (int i = 0; i < coarse.length; i++) {
-                streakField[i] = Math.max(-1f, Math.min(1f, (coarse[i] * 0.45f + fine[i] * 0.55f) / 2f));
-            }
-        }
-        int r = (ink >> 16) & 255, g = (ink >> 8) & 255, b = ink & 255, a = ink >>> 24;
-        boolean light = android.graphics.Color.luminance(ink | 0xff000000) >= 0.4f;
-        int[] pixels = new int[INK_W * INK_H];
-        for (int i = 0; i < pixels.length; i++) {
-            float t = (streakField[i] + 1f) / 2f;  // 0..1
-            int rr, gg, bb;
-            if (light) {  // brushed light ink: down to 72% in the darkest streaks
-                float k = 0.72f + 0.28f * t;
-                rr = (int) (r * k);
-                gg = (int) (g * k);
-                bb = (int) (b * k);
-            } else {  // brushed dark ink: up a third of the way to white in the lightest
-                float k = 0.34f * t;
-                rr = (int) (r + (255 - r) * k);
-                gg = (int) (g + (255 - g) * k);
-                bb = (int) (b + (255 - b) * k);
-            }
-            pixels[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
-        }
-        made = android.graphics.Bitmap.createBitmap(pixels, INK_W, INK_H, android.graphics.Bitmap.Config.ARGB_8888);
-        INKS.put(ink, made);
-        return made;
-    }
-
-    /**
-     * Words on metal: brushed ink (see brushedInk), and pressed into the sheet: an edge the light sets (Shine.shadeWords).
-     * Off for the other finishes.
+     * Words on metal are pressed into the sheet (Shine.drawPressedWords); their ink stays clean (BroNik 2026-12-15: no
+     * metal noise on the words). Off for the other finishes.
      */
     private static void engrave(View view, boolean on, float density, java.util.List<android.widget.TextView> words) {
         if (view instanceof android.widget.TextView) {
@@ -113,17 +59,13 @@ public final class Tilt {
             int ink = text.getCurrentTextColor();
             boolean dark = android.graphics.Color.luminance(ink | 0xff000000) < 0.4f;
             if (on) {
-                words.add(text);  // its edge is set by the light (Shine.shadeWords)
-                android.graphics.BitmapShader brushed = new android.graphics.BitmapShader(brushedInk(ink),
-                        Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
-                android.graphics.Matrix m = new android.graphics.Matrix();
-                m.setScale(1.5f, 0.5f * density);  // streaks as long and thin as the sheet's
-                brushed.setLocalMatrix(m);
-                text.getPaint().setShader(brushed);
-            } else {
-                text.setShadowLayer(0, 0, 0, 0);
-                text.getPaint().setShader(null);
+                words.add(text);
             }
+            text.setShadowLayer(0, 0, 0, 0);
+            text.getPaint().setShader(null);
+            // a hair heavier on metal, to read through the inset (BroNik 2026-12-15)
+            text.getPaint().setStyle(on ? Paint.Style.FILL_AND_STROKE : Paint.Style.FILL);
+            text.getPaint().setStrokeWidth(on ? 0.35f * density : 0f);
             text.invalidate();
         } else if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) view;
@@ -378,7 +320,6 @@ public final class Tilt {
         private android.graphics.Bitmap sheet, colors, glitter;  // made on first need, for this size
         private int madeW, madeH;
         final java.util.ArrayList<android.widget.TextView> words = new java.util.ArrayList<>();
-        private int shadedDx = Integer.MIN_VALUE, shadedDy;
         private final android.graphics.Rect coverBox = new android.graphics.Rect();
         private final android.graphics.Path coverPath = new android.graphics.Path();
         /** The material, a layer of the card's background (under the text). */
@@ -407,9 +348,6 @@ public final class Tilt {
         }
 
         void refresh() {
-            if (style == METAL) {
-                shadeWords();
-            }
             setBounds(0, 0, card.getWidth(), card.getHeight());
             invalidateSelf();
             under.invalidateSelf();
@@ -464,31 +402,75 @@ public final class Tilt {
         }
 
         /**
-         * Words pressed into the metal (BroNik 2026-12-15): the classic inset edge, set by the light. Dark letters get a
-         * light edge on the side away from the light (the lit far wall of the groove), light letters a dark one toward
-         * it (the near rim's shadow). Moves as the light moves.
+         * Words pressed into the metal (BroNik 2026-12-15), from the letters' own shapes, so any font works, square or
+         * round: inside each letter a shade along the edge toward the light (the rim's shadow) and a glint along the
+         * far edge (the lit wall), both soft, as a groove with a rounded floor. Each is the letters less the letters
+         * moved a little: toward the light's opposite for the shade, toward the light for the glint.
          */
-        void shadeWords() {
-            if (words.isEmpty()) {
+        private void drawPressedWords(Canvas canvas, int w, int h) {
+            if (words.isEmpty() || !(card instanceof android.view.ViewGroup)) {
                 return;
             }
             float density = card.getResources().getDisplayMetrics().density;
             float[] l = lightFrom();
-            int dx = Math.round(-l[0] * 1.2f * density * 4), dy = Math.round(-l[1] * 1.2f * density * 4);
-            if (dx == shadedDx && dy == shadedDy) {
-                return;  // a quarter-pixel step: only then the words are redrawn
+            android.graphics.PorterDuffXfermode cutter = new android.graphics.PorterDuffXfermode(
+                    android.graphics.PorterDuff.Mode.DST_OUT);
+            for (int pass = 0; pass < 2; pass++) {
+                boolean shade = pass == 0;
+                int layer = canvas.saveLayer(0, 0, w, h, null);
+                for (android.widget.TextView text : words) {
+                    // as deep as the letters are thick: small words got a rim wider than their strokes, washed out
+                    float size = text.getTextSize();
+                    float shift = Math.max(0.5f * density, Math.min(1.4f * density, size * 0.045f));
+                    float dx = (shade ? -l[0] : l[0]) * shift, dy = (shade ? -l[1] : l[1]) * shift;
+                    float weight = Math.min(1f, size / (30f * density));  // small words: a lighter touch
+                    boolean darkInk = android.graphics.Color.luminance(text.getCurrentTextColor() | 0xff000000) < 0.4f;
+                    // a dark shade shows on light letters, a glint on dark ones; each still a little on the other
+                    int alpha = shade ? (darkInk ? 0x55 : 0xa6) : (darkInk ? 0x80 : 0x38);
+                    alpha = (int) (alpha * (0.55f + 0.45f * weight));
+                    glyphs(canvas, text, alpha << 24 | (shade ? 0x000000 : 0xffffff), 0, 0, null, null);
+                    glyphs(canvas, text, 0xff000000, dx, dy, cutter, new android.graphics.BlurMaskFilter(
+                            shift * 0.6f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+                }
+                canvas.restoreToCount(layer);
             }
-            shadedDx = dx;
-            shadedDy = dy;
-            for (android.widget.TextView text : words) {
-                boolean dark = android.graphics.Color.luminance(text.getCurrentTextColor() | 0xff000000) < 0.4f;
-                float sx = dx / 4f, sy = dy / 4f;
-                if (dark) {
-                    text.setShadowLayer(0.5f * density, sx, sy, 0x73ffffff);
-                } else {
-                    text.setShadowLayer(0.5f * density, -sx, -sy, 0x8c000000);
+        }
+
+        private final android.graphics.Rect wordBox = new android.graphics.Rect();
+
+        /** Draws a word's letters (its own layout and paint) where it stands on the card, moved by dx, dy. */
+        private void glyphs(Canvas canvas, android.widget.TextView text, int color, float dx, float dy,
+                android.graphics.Xfermode mode, android.graphics.MaskFilter filter) {
+            android.text.Layout layout = text.getLayout();
+            if (layout == null || text.getVisibility() != View.VISIBLE || text.getWidth() <= 0) {
+                return;
+            }
+            wordBox.set(0, 0, text.getWidth(), text.getHeight());
+            ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(text, wordBox);
+            int top = text.getExtendedPaddingTop();
+            int gravity = text.getGravity() & android.view.Gravity.VERTICAL_GRAVITY_MASK;
+            if (gravity != android.view.Gravity.TOP) {
+                int box = text.getHeight() - top - text.getExtendedPaddingBottom();
+                int room = box - layout.getHeight();
+                if (room > 0) {
+                    top += gravity == android.view.Gravity.BOTTOM ? room : room / 2;
                 }
             }
+            android.text.TextPaint ink = text.getPaint();
+            int oldColor = ink.getColor();
+            android.graphics.Xfermode oldMode = ink.getXfermode();
+            android.graphics.MaskFilter oldFilter = ink.getMaskFilter();
+            ink.setColor(color);
+            ink.setXfermode(mode);
+            ink.setMaskFilter(filter);
+            canvas.save();
+            canvas.translate(wordBox.left + text.getCompoundPaddingLeft() - text.getScrollX() + dx,
+                    wordBox.top + top - text.getScrollY() + dy);
+            layout.draw(canvas);
+            canvas.restore();
+            ink.setColor(oldColor);
+            ink.setXfermode(oldMode);
+            ink.setMaskFilter(oldFilter);
         }
 
         /** The cover on the card: its first picture. */
@@ -497,8 +479,9 @@ public final class Tilt {
         }
 
         /**
-         * The cover set into the metal (BroNik 2026-12-15): a shallow well with its rim's shadow inside along the side
-         * toward the light, the far wall lit, a fine dark cut round its mouth.
+         * The cover set into the metal in a cove (BroNik 2026-12-15: a rounded hollow): along each side a soft shade or
+         * glint that eases off as the rounded wall flattens into the floor, the shade on the sides toward the light
+         * (the rim hides them), the glint on the far ones; round the mouth the rim's own lit lip on the light's side.
          */
         private void drawRecess(Canvas canvas) {
             View picture = cover();
@@ -508,34 +491,38 @@ public final class Tilt {
             coverBox.set(0, 0, picture.getWidth(), picture.getHeight());
             ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(picture, coverBox);
             float density = card.getResources().getDisplayMetrics().density;
-            float radius = 8 * density, depth = 7 * density;
+            float radius = 8 * density, depth = 11 * density;
             float left = coverBox.left, top = coverBox.top, right = coverBox.right, bottom = coverBox.bottom;
             coverPath.reset();
             coverPath.addRoundRect(left, top, right, bottom, radius, radius, android.graphics.Path.Direction.CW);
             float[] l = lightFrom();
             canvas.save();
             canvas.clipPath(coverPath);
-            // each side: its outward normal; toward the light it is in the rim's shadow, away from it lit
             edge(canvas, left, top, right, top + depth, 0, -1, l, true);
             edge(canvas, left, bottom - depth, right, bottom, 0, 1, l, true);
             edge(canvas, left, top, left + depth, bottom, -1, 0, l, false);
             edge(canvas, right - depth, top, right, bottom, 1, 0, l, false);
             canvas.restore();
-            paint.setShader(null);
+            // the lip: bright on the light's side of the mouth, dark on the far side, a hairline just outside it
+            float cx = (left + right) / 2f, cy = (top + bottom) / 2f, reach = Math.max(right - left, bottom - top) / 2f;
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(density);
-            paint.setColor(0x59000000);
-            canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint);
+            paint.setStrokeWidth(1.2f * density);
+            paint.setShader(new android.graphics.LinearGradient(cx + l[0] * reach, cy + l[1] * reach,
+                    cx - l[0] * reach, cy - l[1] * reach, new int[]{0x8cffffff, 0x14ffffff, 0x47000000},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            float out = 0.8f * density;
+            canvas.drawRoundRect(left - out, top - out, right + out, bottom + out, radius + out, radius + out, paint);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xff000000);
+            paint.setShader(null);
         }
 
+        /** One side of the cove: full at the rim, eased off (the wall's curve) to nothing at the floor. */
         private void edge(Canvas canvas, float l0, float t0, float r0, float b0, int nx, int ny, float[] light,
                 boolean across) {
             float facing = nx * light[0] + ny * light[1];
-            int shadow = (int) (34 + 130 * Math.max(0, facing)), lit = (int) (90 * Math.max(0, -facing));
-            int color = shadow > lit ? (shadow << 24) : (lit << 24) | 0xffffff;
-            // from the edge (full) inward (none)
+            int shadow = (int) (40 + 150 * Math.max(0, facing)), lit = (int) (110 * Math.max(0, -facing));
+            int peak = shadow > lit ? shadow : lit;
+            int rgb = shadow > lit ? 0x000000 : 0xffffff;
             float x0 = nx > 0 ? r0 : l0, y0 = ny > 0 ? b0 : t0;
             float x1 = nx > 0 ? l0 : nx < 0 ? r0 : l0, y1 = ny > 0 ? t0 : ny < 0 ? b0 : t0;
             if (across) {
@@ -543,8 +530,15 @@ public final class Tilt {
             } else {
                 y1 = y0;
             }
-            paint.setShader(new android.graphics.LinearGradient(x0, y0, x1, y1, color, color & 0x00ffffff,
-                    Shader.TileMode.CLAMP));
+            int[] colors = new int[6];
+            float[] at = new float[6];
+            for (int i = 0; i < 6; i++) {
+                float t = i / 5f;
+                double ease = Math.pow(Math.cos(t * Math.PI / 2), 2.2);  // a quarter round: steep at the rim, flat below
+                at[i] = t;
+                colors[i] = ((int) (peak * ease) << 24) | rgb;
+            }
+            paint.setShader(new android.graphics.LinearGradient(x0, y0, x1, y1, colors, at, Shader.TileMode.CLAMP));
             canvas.drawRect(l0, t0, r0, b0, paint);
         }
 
@@ -635,6 +629,8 @@ public final class Tilt {
             if (style == METAL) {
                 reset();
                 drawRecess(canvas);
+                reset();
+                drawPressedWords(canvas, w, h);
             }
             reset();
         }
@@ -647,10 +643,7 @@ public final class Tilt {
         @android.annotation.TargetApi(29)
         private void printed(Canvas canvas, int w, int h, float u, float v) {
             if (style == METAL && sheet != null) {
-                paint.setBlendMode(android.graphics.BlendMode.OVERLAY);
-                paint.setAlpha(110);
-                fill(canvas, stretched(sheet, w, h, Shader.TileMode.REPEAT), w, h);
-                paint.setBlendMode(null);
+                // only the sheen goes over the cover and the words, not the streaks (BroNik 2026-12-15)
                 paint.setXfermode(screen);
                 paint.setAlpha(255);
                 fill(canvas, metalBand(w, u, 0.25f), w, h);
