@@ -423,7 +423,41 @@ class PlayerResume:
         self._attempted = True
         self._restore_active()
 
-    def _restore_active(self, check=None):
+    def switch_paused(self, key):
+        """Switches to another queue paused at its saved song and place (e.g. after removing the active queue)."""
+        if self._disposed:
+            return
+        queues = getattr(self.plugin, "queues", None)
+        if queues is None:
+            return
+        entry = queues.find(key)
+        if entry is None:
+            return
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        playing = controller.getPlayingMessageObject()
+        if playing is not None and not controller.isMessagePaused():
+            self.restoring = True
+            try:
+                controller.pauseMessage(playing, False)
+            except Exception as e:
+                _log("resume switch pause: %s" % type(e).__name__)
+            finally:
+                self.restoring = False
+        self._held = None
+        self._crossed = False
+        self._pause_when_loaded = None
+        music = getattr(self.plugin, "music", None)
+        if music is not None:
+            music.queue_settling = False
+            music.queue_generation += 1
+        if not entry.get("guest"):
+            queues.guest_back = None
+            queues.guest_token += 1
+        queues.active = key
+        queues.changed()
+        self._restore_active(check=self._can_switch, replace=True)
+
+    def _restore_active(self, check=None, replace=False):
         queues = self.plugin.queues
         entry = queues.find(queues.active)
         if entry is None:
@@ -434,9 +468,9 @@ class PlayerResume:
             if music is None:
                 return
             if music.loaded:
-                self._restore_library(key, check=check)
+                self._restore_library(key, check=check, replace=replace)
             else:
-                music.scan(then=lambda: self._restore_library(key, check=check))
+                music.scan(then=lambda: self._restore_library(key, check=check, replace=replace))
         else:
             self._restore_telegram(key, check=check)
 
@@ -465,7 +499,15 @@ class PlayerResume:
             return False
         return self._ready_to_restore(expected_key)
 
-    def _restore_library(self, key, check=None):
+    def _can_switch(self, expected_key=None):
+        if self._disposed:
+            return False
+        queues = getattr(self.plugin, "queues", None)
+        if queues is None or queues.active is None:
+            return False
+        return expected_key is None or queues.active == expected_key
+
+    def _restore_library(self, key, check=None, replace=False):
         gate = self._can_restore_now if check is None else check
         if not gate(key):
             return
@@ -500,14 +542,14 @@ class PlayerResume:
                     if len(ordered) == len(kept):
                         order = ordered
                 pruned = len(kept_paths) != len(paths)
-                run_on_ui_thread(lambda: self._start_library(key, kept, index, title, restored_progress, order, pruned, check=gate))
+                run_on_ui_thread(lambda: self._start_library(key, kept, index, title, restored_progress, order, pruned, check=gate, replace=replace))
             except Exception as e:
                 failure = e
                 run_on_ui_thread(lambda: self.plugin.report("resume", failure))
 
         run_on_work(filter_files)
 
-    def _start_library(self, key, tracks, index, title, progress, order, pruned, check=None):
+    def _start_library(self, key, tracks, index, title, progress, order, pruned, check=None, replace=False):
         gate = self._can_restore_now if check is None else check
         if not gate(key):
             return
@@ -520,7 +562,7 @@ class PlayerResume:
             entry["progress"] = progress
             entry.pop("played", None)
             self.plugin.queues.save()
-        self.plugin.music.play_in_place(tracks, index, title, progress, order=order, paused=True)
+        self.plugin.music.play_in_place(tracks, index, title, progress, order=order, paused=True, replace=replace)
 
     def _restore_telegram(self, key, check=None):
         gate = self._can_restore_now if check is None else check

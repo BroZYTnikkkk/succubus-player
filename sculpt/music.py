@@ -1259,7 +1259,7 @@ class MusicData:
             items.add(self.message_for(track))
         return items, "python"
 
-    def play_in_place(self, tracks, index, title="", progress=0.0, order=None, paused=False):
+    def play_in_place(self, tracks, index, title="", progress=0.0, order=None, paused=False, replace=False):
         """A saved queue from one of its songs: its order stays, with the songs before that one built after it.
 
         order: the same songs in the order they play with shuffle on. MediaController would mix a queue anew
@@ -1298,7 +1298,7 @@ class MusicData:
                 first = items.get(0)
                 timing = {"songs": items.size(), "way": way, "waited": 0.0, "built": 0.0}
                 first_id = first.getId()
-                run_on_ui_thread(lambda: self._start(generation, items, first, title, len(queue), timing, progress, ids is not None, paused=paused))
+                run_on_ui_thread(lambda: self._start(generation, items, first, title, len(queue), timing, progress, ids is not None, paused=paused, replace=replace))
                 run_on_work(lambda: self._build_around(generation, queue, base, parts, first_id, ids))
             except Exception as e:
                 failure = e
@@ -1365,14 +1365,14 @@ class MusicData:
 
         run_on_work(head)
 
-    def _start(self, generation, items, first, title, total, timing, progress=0.0, kept=False, paused=False):
+    def _start(self, generation, items, first, title, total, timing, progress=0.0, kept=False, paused=False, replace=False):
         if generation != self.queue_generation:
             return
         queues = getattr(self.plugin, "queues", None)
         resume = getattr(self.plugin, "resume", None) if paused else None
         try:
             controller = jclass(MEDIA_CONTROLLER).getInstance()
-            if paused and controller.getPlayingMessageObject() is not None:
+            if paused and not replace and controller.getPlayingMessageObject() is not None:
                 # something started playing while the first songs were being built: drop the restore
                 self.queue_settling = False
                 self.queue_generation += 1

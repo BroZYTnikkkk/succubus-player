@@ -158,6 +158,10 @@ class QueueScreen:
         bar.setPadding(_dp(8), 0, _dp(8), 0)
         self.sort_button = self.icon(("msg_sort", "msg2_sort", "msg_list"), tr("Упорядочить"), self.sort_menu)
         bar.addView(self.sort_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
+        # DESIGN: play/pause icon state and bar balance next to sort
+        self.play_button = self.icon(("player_new_play", "player_play", "msg_play"), tr("Играть очередь"), self.play_queue)
+        self.play_button.setVisibility(8)
+        bar.addView(self.play_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         counts = LinearLayout(context)
         counts.setOrientation(1)
         counts.setGravity(17)
@@ -322,7 +326,7 @@ class QueueScreen:
         self.root.setBackgroundColor(tab_scrim(colors))
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for view in (self.collapse, self.chevron, self.close, self.sort_button, self.more_button, self.search_icon):
+        for view in (self.collapse, self.chevron, self.close, self.sort_button, self.play_button, self.more_button, self.search_icon):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_picker(colors)
         self.picker_text.setTextColor(colors.text)
@@ -515,6 +519,7 @@ class QueueScreen:
             self.picker_text.setText(tr("Очередь"))
         self.close.setAlpha(1.0 if entry is not None else 0.3)
         self.rows = self.build_rows()
+        self.play_button.setVisibility(0 if self.rows else 8)
         self.apply_filter()
         current = self.current_index()
         self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
@@ -761,16 +766,43 @@ class QueueScreen:
         self.search.setText("")
         self.refresh(scroll=True)
 
+    def play_queue(self):
+        if not self.rows:
+            return
+        self.hide_keyboard()
+        entry = self.shown_entry()
+        controller = self.controller()
+        playing = controller.getPlayingMessageObject()
+        if entry is None or (self.shown_key == self.store.active and playing is not None):
+            if playing is None:
+                return
+            if controller.isMessagePaused():
+                controller.playMessage(playing)
+            else:
+                controller.pauseMessage(playing)
+            return
+        self.store.switch(entry["key"])
+
     def remove_queue(self):
         entry = self.shown_entry()
         if entry is None:
             return
+        if entry["key"] == self.store.active:
+            self.store.snapshot()
         removed = self.store.remove(entry["key"])
+        was_active = bool(removed and removed[2])
+        if was_active:
+            previous = next((e for e in reversed(self.store.entries) if not e.get("guest")), None)
+            if previous is not None and self.plugin.resume is not None:
+                self.plugin.resume.switch_paused(previous["key"])
         self.shown_key = self.store.active or (self.store.entries[-1]["key"] if self.store.entries else None)
         self.refresh(scroll=True)
 
         def undo():
             self.store.restore(removed)
+            if was_active and self.plugin.resume is not None:
+                # restore() made it active again, but the queue put back after the removal still sits in the player
+                self.plugin.resume.switch_paused(entry["key"])
             self.shown_key = entry["key"]
             self.refresh(scroll=True)
 
