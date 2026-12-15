@@ -212,7 +212,29 @@ public class StatsChart extends View {
             chart.hourUnit = hour;
             chart.minuteUnit = minute;
             chart.secondUnit = second;
+            chart.fitGutter();
             chart.invalidate();
+        }
+    }
+
+    /**
+     * The strip for the scale's words as wide as the widest of them in this language, measured with the paint they
+     * are drawn with; set once, when the words are known (a layout pass reaches the player's sheet).
+     */
+    private void fitGutter() {
+        float widest = 0;
+        for (int value : GRID_STEPS) {
+            String label = value >= 3600 ? (value / 3600) + " " + hourUnit : (value / 60) + " " + minuteUnit;
+            widest = Math.max(widest, words.measureText(label));
+        }
+        int wanted = Math.round(widest + dp(GUTTER_GAP_DP + 2));
+        ViewGroup.LayoutParams params = getLayoutParams();
+        if (params instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
+            if (Math.abs(margins.leftMargin - wanted) > 1) {
+                margins.leftMargin = wanted;
+                setLayoutParams(margins);
+            }
         }
     }
 
@@ -965,7 +987,8 @@ public class StatsChart extends View {
     }
 
     // the time scale (BroNik 2026-12-15): two or three faint lines with how long they stand for, on the bars' scale
-    private static final float GUTTER_DP = 30;
+    private static final float GUTTER_DP = 30;  // until fitGutter measures the words
+    private static final float GUTTER_GAP_DP = 5;  // between a word and the chart
     private static final int[] GRID_STEPS = {60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400};
 
     private int gridStep(float open) {
@@ -1008,7 +1031,7 @@ public class StatsChart extends View {
             float y = bottom - (float) (k * step / shownMax) * lane;
             int value = k * step;
             String label = value >= 3600 ? (value / 3600) + " " + hourUnit : (value / 60) + " " + minuteUnit;
-            canvas.drawText(label, -dp(5), y + middle, words);
+            canvas.drawText(label, -dp(GUTTER_GAP_DP), y + middle, words);
         }
     }
 
