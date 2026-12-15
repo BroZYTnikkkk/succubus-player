@@ -3,8 +3,9 @@
     python release.py            check, build, then create release v<version> with succubus_player.elyx
     python release.py --dry-run  only check and print the notes
 
-A version with a dash (0.68.0-beta.1) becomes a pre-release: the Beta channel. The notes are its section of
-CHANGELOG.md. Dev builds are not made here: GitHub Actions builds every push to main (.github/workflows/dev.yml).
+The title starts with the release's number in order (#27 · Succubus Player 0.93.1): every stable release and beta
+counts, the dev build does not. A version with a dash (0.68.0-beta.1) becomes a pre-release: the Beta channel.
+The notes are its section of CHANGELOG.md. Dev builds are not made here: GitHub Actions builds every push to main (.github/workflows/dev.yml).
 Needs the GitHub CLI (gh), signed in with write access to the repository, and an author's key (sign.py): the player
 installs only a signed update.
 """
@@ -34,6 +35,16 @@ def git(*args):
     return subprocess.run(["git"] + list(args), cwd=HERE, capture_output=True, text=True).stdout.strip()
 
 
+def number(version):
+    """The new release's number in order: the repository's releases before it, without the dev build, plus one."""
+    found = subprocess.run(["gh", "release", "list", "-R", REPO, "-L", "1000", "--json", "tagName", "-q", ".[].tagName"],
+                           capture_output=True, text=True)
+    if found.returncode:
+        fail("gh release list failed: " + found.stderr.strip())
+    tags = [tag for tag in found.stdout.split() if tag not in ("dev", "v" + version)]
+    return len(tags) + 1
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # the notes are Russian; a Windows console is not UTF-8
@@ -49,7 +60,8 @@ def main():
         fail("CHANGELOG.md has no section for %s" % version)
     notes = section.group(1).strip()
     prerelease = "-" in version
-    print("version %s (%s)\n\n%s\n" % (version, "pre-release, Beta channel" if prerelease else "release", notes))
+    title = "#%d \u00b7 Succubus Player %s" % (number(version), version)
+    print("%s (%s)\n\n%s\n" % (title, "pre-release, Beta channel" if prerelease else "release", notes))
     if dry:
         return
     if not sign.can_sign("player"):
@@ -69,7 +81,7 @@ def main():
     with open(built + ".sig", "w", encoding="ascii") as f:
         f.write(sign.sign(text))
     command = ["gh", "release", "create", "v" + version, built, built + ".sig", "-R", REPO,
-               "--target", head, "--title", "Succubus Player " + version, "--notes", notes]
+               "--target", head, "--title", title, "--notes", notes]
     if prerelease:
         command.append("--prerelease")
     subprocess.run(command, check=True)
