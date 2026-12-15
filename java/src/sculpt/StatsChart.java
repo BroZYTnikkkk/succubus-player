@@ -135,7 +135,12 @@ public class StatsChart extends View {
     // Python never holds a StatsChart (see QueueList): it lives inside a FrameLayout Python owns.
 
     public static void attach(Context context, Handler.Callback events, ViewGroup holder) {
-        holder.addView(new StatsChart(context, events), new ViewGroup.LayoutParams(-1, -1));
+        // a strip on the left for the time scale's words (drawGrid): the chart starts after it and draws them into it
+        android.widget.FrameLayout.LayoutParams at = new android.widget.FrameLayout.LayoutParams(-1, -1);
+        at.leftMargin = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, GUTTER_DP,
+                context.getResources().getDisplayMetrics()));
+        holder.setClipChildren(false);
+        holder.addView(new StatsChart(context, events), at);
     }
 
     private static StatsChart in(ViewGroup holder) {
@@ -914,6 +919,8 @@ public class StatsChart extends View {
         float w = weekShare();
         float m = Math.max(0, 1 - d - w);
         float open = openness();
+        canvas.save();
+        canvas.clipRect(0, 0, width, getHeight());  // the parent lets the scale's words out on the left, not the bars
 
         // the tallest bar of the main kind in sight sets the scale; it follows smoothly as the strip moves
         Units main = mainUnits();
@@ -953,34 +960,55 @@ public class StatsChart extends View {
         }
         drawFinger(canvas, top, bottom);
         drawBubble(canvas, top, bottom, open);
+        canvas.restore();
+        drawGridWords(canvas, top, bottom, open);
     }
 
     // the time scale (BroNik 2026-12-15): two or three faint lines with how long they stand for, on the bars' scale
+    private static final float GUTTER_DP = 30;
     private static final int[] GRID_STEPS = {60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400};
 
-    private void drawGrid(Canvas canvas, float top, float bottom, float open) {
-        float fade = 1 - open;  // a day opened into its songs has its own scale
-        if (fade < 0.02f || shownMax <= 60) {
-            return;
+    private int gridStep(float open) {
+        if (1 - open < 0.02f || shownMax <= 60) {
+            return 0;  // a day opened into its songs has its own scale
         }
-        int step = GRID_STEPS[GRID_STEPS.length - 1];
         for (int candidate : GRID_STEPS) {
             if (shownMax / candidate <= 3) {
-                step = candidate;
-                break;
+                return candidate;
             }
         }
+        return GRID_STEPS[GRID_STEPS.length - 1];
+    }
+
+    private void drawGrid(Canvas canvas, float top, float bottom, float open) {
+        int step = gridStep(open);
+        if (step == 0) {
+            return;
+        }
         float lane = bottom - top;
-        line.setColor(withAlpha(mutedColor, (int) (30 * fade)));
-        words.setColor(withAlpha(mutedColor, (int) (Color.alpha(mutedColor) * fade)));
-        words.setTextAlign(Paint.Align.LEFT);
+        line.setColor(withAlpha(mutedColor, (int) (30 * (1 - open))));
         for (int k = 1; k * step <= shownMax; k++) {
             float y = bottom - (float) (k * step / shownMax) * lane;
             canvas.drawLine(0, y, getWidth(), y, line);
+        }
+    }
+
+    /** The scale's words, in the strip left of the chart (outside its clip): never over a bar. */
+    private void drawGridWords(Canvas canvas, float top, float bottom, float open) {
+        int step = gridStep(open);
+        if (step == 0) {
+            return;
+        }
+        float lane = bottom - top;
+        words.setColor(withAlpha(mutedColor, (int) (Color.alpha(mutedColor) * (1 - open))));
+        words.setTextAlign(Paint.Align.RIGHT);
+        Paint.FontMetrics metrics = words.getFontMetrics();
+        float middle = -(metrics.ascent + metrics.descent) / 2;
+        for (int k = 1; k * step <= shownMax; k++) {
+            float y = bottom - (float) (k * step / shownMax) * lane;
             int value = k * step;
-            String label = value >= 3600 ? (value / 3600) + " " + hourUnit
-                    : (value / 60) + " " + minuteUnit;
-            canvas.drawText(label, dp(2), y - dp(4), words);
+            String label = value >= 3600 ? (value / 3600) + " " + hourUnit : (value / 60) + " " + minuteUnit;
+            canvas.drawText(label, -dp(5), y + middle, words);
         }
     }
 
