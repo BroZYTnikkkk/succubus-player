@@ -15,7 +15,7 @@ import android.view.animation.OvershootInterpolator;
  * Every frame is here, in Java: Python only calls attach once with the card's view.
  */
 public final class Tilt {
-    private static final float MAX_DEGREES = 9f;
+    private static final float MAX_DEGREES = 13f;  // BroNik 2026-12-15: a stronger lean
 
     private Tilt() {
     }
