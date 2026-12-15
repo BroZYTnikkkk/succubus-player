@@ -214,6 +214,7 @@ python build.py                        # всегда перед установ�
   видно и RenderThread (загрузку текстур), и второе окно; `gfxinfo` этого не покажет.
 - `LyricsRepository.key` встроен ART — хук на него не срабатывает.
 - `Paint.setShadowLayer` на скруглённом прямоугольнике рисует жёсткую рамку; тень — слоями с затуханием.
+- Вид с текстом, который наклоняется в 3D (`setRotationX/Y`), — только в `LAYER_TYPE_HARDWARE`: в перспективе буквы не берутся из атласа и пересоздаются каждый кадр (карточка статистики: 81 мс на кадр → 15 мс). `BlurMaskFilter` на тексте под пальцем — тоже каждый кадр. Картинка для отправки (`View.draw` в Bitmap) не знает `clipToOutline`: скругление — своим рисованием (`Tilt.snapshot`, `CoverDrawable`).
   Свечение текста через `setShadowLayer` внутри `clipRect` рисует коробку.
 - Свои `RenderNode` теряют display list — проверять `hasDisplayList`.
 - В Java `long` + `float` даёт `float` (эпоха как float — шаг 128 с): `start + (long) length`, не `(long)(start + length)`.
