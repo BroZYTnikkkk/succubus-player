@@ -1083,15 +1083,17 @@ public final class Bars {
             }
             // the bars start under the cover to fill its rounded corners: where it is see-through they would show
             // through it, so its shape is cut out of them
-            boolean hole = !strip && ((View) cover).getAlpha() < 0.999f && size > 0f;
+            // The client also makes the cover see-through on its own: a sliding cover fades to 55%, and a song
+            // changed by a button cross-fades two covers shifted sideways
+            boolean swapping = !strip && offset == 0f && crossfading(cover);
+            boolean hole = !strip && size > 0f && (((View) cover).getAlpha() < 0.999f || offset != 0f || swapping);
             if (hole) {
-                float small = size * scale;
-                float x = left + (size - small) / 2f;
-                float y = top + (size - small) / 2f;
-                float r = coverRadius * scale;
                 HOLE.reset();
-                HOLE_RECT.set(x, y, x + small, y + small);
-                HOLE.addRoundRect(HOLE_RECT, r, r, Path.Direction.CW);
+                if (swapping) {
+                    swapHoles(cover, left, size, top);
+                } else {
+                    addHole(left, size, top, 0f, scale);
+                }
                 canvas.save();
                 canvas.clipOutPath(HOLE);
             }
@@ -1103,7 +1105,7 @@ public final class Bars {
                 canvas.restore();
             }
             // the cover redraws only itself while it slides: the layer under it is asked for each frame here
-            if (offset != 0f || (scale > 0.941f && scale < 0.999f)) {
+            if (offset != 0f || swapping || (scale > 0.941f && scale < 0.999f)) {
                 ((View) layout).postInvalidateOnAnimation();
             } else if (!pausedNow || moving) {
                 // the bars are laid out 40 times a second: a 120 Hz screen redrew the whole player, and every
@@ -1113,6 +1115,51 @@ public final class Bars {
             return flags;
         } catch (Throwable error) {
             return BUILD | 8;  // 8: this way failed, Python draws by itself
+        }
+    }
+
+    /** One cover's rounded square, shifted by dx and shrunk to scale around its center, added to HOLE. */
+    private static void addHole(float left, float size, float top, float dx, float scale) {
+        float small = size * scale;
+        float x = left + dx + (size - small) / 2f;
+        float y = top + (size - small) / 2f;
+        float r = Math.min(coverRadius * scale, small / 2f);
+        HOLE_RECT.set(x, y, x + small, y + small);
+        HOLE.addRoundRect(HOLE_RECT, r, r, Path.Direction.CW);
+    }
+
+    private static boolean noSwapFields;  // a client whose cover view has no cross-fade fields
+
+    /** True while the cover view cross-fades the old cover into the new one (PlayerCoverView.onDraw). */
+    private static boolean crossfading(Object cover) {
+        if (noSwapFields) {
+            return false;
+        }
+        try {
+            return field(cover, "crossfade").getBoolean(cover) && getInt(cover, "outgoing") >= 0;
+        } catch (Throwable error) {
+            noSwapFields = true;
+            return false;
+        }
+    }
+
+    /** Both cross-fading covers, laid out as PlayerCoverView.drawLayer places them (shift 28 dp, scale 0.94). */
+    private static void swapHoles(Object cover, float left, float size, float top) {
+        try {
+            float swap = Math.max(0f, Math.min(1f, getFloat(cover, "swap")));
+            float shift = 28f * cfgDensity * getFloat(cover, "swapShift");
+            float direction = getInt(cover, "outgoingDirection");
+            float compact = getFloat(cover, "compact");
+            float pause = getFloat(cover, "pauseScale");
+            float play = pause + (1f - pause) * compact;
+            float[] slots = (float[]) field(cover, "slotScales").get(cover);
+            int outgoing = getInt(cover, "outgoing");
+            float out = slots != null && outgoing < slots.length ? slots[outgoing] : play;
+            out = out + (1f - out) * compact;
+            addHole(left, size, top, -direction * shift * swap, out);
+            addHole(left, size, top, direction * shift * (1f - swap), play * (0.94f + 0.06f * swap));
+        } catch (Throwable error) {
+            addHole(left, size, top, 0f, 1f);
         }
     }
 
