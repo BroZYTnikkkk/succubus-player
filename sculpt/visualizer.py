@@ -318,12 +318,20 @@ class Visualizer:
             bars = get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1]
             height_dp = get("vis_height_dp", None) or VIS_HEIGHT_DP[height if 0 <= height < len(VIS_HEIGHT_DP) else 1]
             cut = self.plugin.power.cut_vis
-            self.settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
-                             int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
-                             self.plugin.cover_radius())
+            # the cover's corners as this player's design draws them: plugin.cover_radius() gives the slider's value
+            # while the player is still being built (plugin.player not set yet), and a hole cut with that radius
+            # left the bars square-cut around a rounder cover over Canvas (BroNik 2026-12-15)
+            style = getattr(self.player, "style", None)
+            radius = float(style.cover_radius(self.plugin.chosen_cover_radius())) if style is not None else None
+            settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
+                        int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
+                        radius if radius is not None else self.plugin.cover_radius())
             self.strip_on_top = int(get("lyrics_vis", 0)) == 1
-            self.settings_at = now
             self._config_dirty = True
+            if radius is None:
+                return settings  # no design yet: asked again next time instead of kept
+            self.settings = settings
+            self.settings_at = now
         return self.settings
 
     def wanted_rows(self):
@@ -342,7 +350,7 @@ class Visualizer:
 
     def _shader(self, left, size, top, height_top, height_bottom):
         """The paint for the bars: solid colors per layer in the three-layer mode, a gradient in the others."""
-        mode = self.settings[3]
+        mode = (self.settings or self._config(time.monotonic()))[3]
         key = (round(left), round(size), round(top), round(height_top), round(height_bottom), mode)
         if key == self.shader_key or self.colors is None:
             return

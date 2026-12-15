@@ -14,7 +14,6 @@ from .i18n import tr
 from .common import MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
-from .sleep_timer import CUSTOM_MAX, PRESETS
 
 SHARE_LINK = False  # BroNik 2026-12-15: the service link (search online, then send) is cut for now; True brings it back
 
@@ -467,69 +466,25 @@ class PlayerSongMenu(SongMenu):
         super().__init__(PlayerMenuScreen(player), row, player.moreButton)
 
     def sleep_items(self, menu, later):
-        """The sleep timer: minutes to choose (the last minute fades out), the end of the song, or any minutes typed."""
+        """The sleep timer: one row that opens its card (sleep_ui), titled with what runs now."""
         timer = self.plugin.sleep_timer
         left = timer.minutes_left()
-        song_end = left is None and timer.at_song_end()
-        submenu = menu.makeSwipeback()
-        submenu.add(self.icon("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
-        submenu.addGap()
-        if left is not None or song_end:
-            submenu.add(self.icon("msg_cancel", "msg_close"), tr("Выключить таймер"), later(self.sleep_off))
-        submenu.add(0, tr("До конца песни"), later(self.sleep_song_end))
-        for minutes in PRESETS:
-            submenu.add(0, tr("%d минут") % minutes, later(lambda m=minutes: self.sleep_in(m)))
-        submenu.add(0, tr("Своё время…"), later(self.sleep_custom))
-        if song_end:
-            title = tr("Таймер сна: до конца песни")
-        elif left is not None:
+        if left is not None:
             title = tr("Таймер сна: %d мин.") % left
+        elif timer.at_song_end():
+            title = tr("Таймер сна: до конца песни")
         else:
             title = tr("Таймер сна")
-        menu.add(self.icon("msg_mute_period", "msg_timer", "msg_clear_recent"), title, later(lambda: menu.openSwipeback(submenu)))
-        last = menu.getLast()
-        if last is not None:
-            last.setRightIcon(self.icon("msg_arrowright"))
+        menu.add(self.icon("msg_mute_period", "msg_timer", "msg_clear_recent"), title,
+                 later(lambda: (menu.dismiss(), self.sleep_open())))
 
     def save_lyrics(self):
         from .lyrics_save import open_save
         open_save(self.player, self.row.message, self.row.path)
 
-    def sleep_in(self, minutes):
-        self.plugin.sleep_timer.start(minutes)
-        self.screen.say(tr("Музыка затихнет и остановится через %d мин.") % minutes)
-
-    def sleep_song_end(self):
-        if self.plugin.sleep_timer.until_song_end():
-            self.screen.say(tr("Музыка остановится в конце этой песни."))
-
-    def sleep_custom(self):
-        """Any whole number of minutes, 1 to CUSTOM_MAX, typed on a card; the buttons under it step by five."""
-        from .sheets import ask_text
-
-        def number(text):
-            try:
-                return int(str(text).strip())
-            except ValueError:
-                return None
-
-        def check(text):
-            value = number(text)
-            if value is None or not 1 <= value <= CUSTOM_MAX:
-                return tr("Число минут от 1 до %d") % CUSTOM_MAX
-            return None
-
-        def step(delta):
-            return lambda text: str(max(1, min(CUSTOM_MAX, (number(text) or 0) + delta)))
-
-        left = self.plugin.sleep_timer.minutes_left()
-        ask_text(self.screen.context, tr("Таймер сна"), str(left or 20), tr("Включить"),
-                 lambda text: self.sleep_in(number(text)), owner=self.player, hint=tr("Минуты"), max_length=3,
-                 steps=[("−5", step(-5)), ("+5", step(5)), ("+30", step(30))], check=check)
-
-    def sleep_off(self):
-        self.plugin.sleep_timer.cancel()
-        self.screen.say(tr("Таймер сна выключен."))
+    def sleep_open(self):
+        from .sleep_ui import open_sheet
+        open_sheet(self.player, self.screen.say)
 
     def stock(self, name, menu, message):
         """One of the player's own builders, for what only Telegram knows how to do with a song in a chat."""
