@@ -134,6 +134,67 @@ def _write(path, data):
         _log("stats: save %s: %s" % (os.path.basename(path), e))
 
 
+_GRAIN = []
+
+
+def _grain(context):
+    """A tile of soft noise, made once: the card's surface, like paper or film."""
+    if not _GRAIN:
+        import random
+        size = 96
+        rng = random.Random(7)
+        pixels = [((rng.randint(0, 40)) << 24) | (0xffffff if rng.random() < 0.5 else 0) for _ in range(size * size)]
+        Bitmap = jclass("android.graphics.Bitmap")
+        tile = Bitmap.createBitmap(jarray(jint)([p - (1 << 32) if p >= (1 << 31) else p for p in pixels]), size, size,
+                                   jclass("android.graphics.Bitmap$Config").ARGB_8888)
+        _GRAIN.append(tile)
+    drawn = jclass("android.graphics.drawable.BitmapDrawable")(context.getResources(), _GRAIN[0])
+    Tile = jclass("android.graphics.Shader$TileMode")
+    drawn.setTileModeXY(Tile.REPEAT, Tile.REPEAT)
+    return drawn
+
+
+def soft_copy(bitmap):
+    """The cover smeared to its colors: shrunk to a few pixels and grown back with filtering (work thread)."""
+    Bitmap = jclass("android.graphics.Bitmap")
+    w, h = max(1, bitmap.getWidth()), max(1, bitmap.getHeight())
+    small = Bitmap.createScaledBitmap(bitmap, 12, max(1, 12 * h // w), True)
+    middle = Bitmap.createScaledBitmap(small, 48, max(1, 48 * h // w), True)
+    return Bitmap.createScaledBitmap(middle, 240, max(1, 240 * h // w), True)
+
+
+def card_material(context, top, bottom, blurred=None):
+    """The song card's surface (BroNik 2026-12-15): the cover blurred, its color over it, a sheen from the top
+    corner, grain, a thin light edge. The first layer gives the rounded outline the card clips to."""
+    GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+    Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
+    radius = float(_dp(10))
+    layers = []
+    base = GradientDrawable(Orientation.TL_BR, jarray(jint)([top, bottom]))
+    base.setCornerRadius(radius)
+    layers.append(base)
+    if blurred is not None:
+        picture = jclass("android.graphics.drawable.BitmapDrawable")(context.getResources(), blurred)
+        layers.append(picture)
+        tint = GradientDrawable(Orientation.TL_BR, jarray(jint)([_alpha_of(top, 150), _alpha_of(bottom, 215)]))
+        layers.append(tint)  # the cover's colors show through its own tint
+    sheen = GradientDrawable(Orientation.TL_BR, jarray(jint)([_signed(0x30ffffff), 0, 0]))
+    layers.append(sheen)
+    layers.append(_grain(context))
+    edge = GradientDrawable()
+    edge.setCornerRadius(radius)
+    edge.setColor(0)
+    edge.setStroke(_dp(1), _signed(0x33ffffff))
+    layers.append(edge)
+    return jclass("android.graphics.drawable.LayerDrawable")(
+        jarray(jclass("android.graphics.drawable.Drawable"))(layers))
+
+
+def _alpha_of(color, alpha):
+    color = (int(color) & 0xffffff) | (alpha << 24)
+    return color - (1 << 32) if color >= (1 << 31) else color
+
+
 class StatsStore:
     """Songs by number: [key, title, artist, path, first day, cover color (None not known yet, 0 none)]."""
 
@@ -1607,13 +1668,10 @@ class StatsScreen(Screen):
 
         card = LinearLayout(context)
         card.setOrientation(1)
-        card.setPadding(_dp(18), _dp(18), _dp(18), _dp(16))
+        card.setPadding(_dp(22), _dp(22), _dp(22), _dp(18))
         GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
         Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
-        back = GradientDrawable(Orientation.TL_BR, jarray(jint)([top, bottom]))
-        back.setCornerRadius(float(_dp(6)))
-        back.setStroke(_dp(1), with_alpha(_signed(0xffffffff), 40))
-        card.setBackground(back)
+        card.setBackground(card_material(context, top, bottom))
         card.setElevation(float(_dp(14)))
         card.setRotation(-1.5)  # laid down by hand
 
@@ -1623,12 +1681,12 @@ class StatsScreen(Screen):
         ImageView = jclass("android.widget.ImageView")
         cover = ImageView(context)
         cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-        cover.setBackground(rounded(with_alpha(accent, 40), _dp(4)))
+        cover.setBackground(rounded(with_alpha(accent, 40), _dp(8)))
         cover.setClipToOutline(True)
-        head.addView(cover, Params(_dp(72), _dp(72)))
+        head.addView(cover, Params(_dp(96), _dp(96)))
         names = LinearLayout(context)
         names.setOrientation(1)
-        name = words(18, ink, title, bold=True)
+        name = words(20, ink, title, bold=True)
         name.setMaxLines(3)
         name.setEllipsize(Ellipsize)
         names.addView(name)
@@ -1657,7 +1715,7 @@ class StatsScreen(Screen):
         big = LinearLayout(context)
         big.setOrientation(0)
         big.setGravity(80)
-        number_view = words(46, accent, str(plays), bold=True)
+        number_view = words(58, accent, str(plays), bold=True)
         number_view.setIncludeFontPadding(False)
         big.addView(number_view)
         rest = words(14, muted, "%s · %s · %s" % (plays_word(plays), duration_text(heard),
@@ -1701,7 +1759,7 @@ class StatsScreen(Screen):
         at.topMargin = _dp(18)
         card.addView(foot, at)
 
-        width = min(_dp(320), owner.context.getResources().getDisplayMetrics().widthPixels - _dp(56))
+        width = min(_dp(380), owner.context.getResources().getDisplayMetrics().widthPixels - _dp(40))
         holder = LinearLayout(context)
         holder.setOrientation(1)
         holder.setGravity(1)
@@ -1762,11 +1820,15 @@ class StatsScreen(Screen):
                 music.covers.ensure(lookup)
                 jpg = music.covers.cached(lookup)[1]
                 bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
+                blurred = soft_copy(bitmap) if bitmap is not None else None
             except Exception as e:
                 _log("stats: card cover: %s" % e)
                 return
             if bitmap is not None:
-                on_ui(lambda: cover.setImageBitmap(bitmap))
+                def show():
+                    cover.setImageBitmap(bitmap)
+                    card.setBackground(card_material(context, top, bottom, blurred))
+                on_ui(show)
         run_on_work(work)
 
     def share_card(self, card, title):

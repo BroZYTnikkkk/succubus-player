@@ -24,6 +24,7 @@ public final class Tilt {
     public static void attach(final View card) {
         final float density = card.getResources().getDisplayMetrics().density;
         card.setCameraDistance(9000 * density);
+        card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
         final Shine shine = new Shine(card);
         card.getOverlay().add(shine);
         final float[] origin = new float[2];  // the card's place on screen, flat, taken as the finger lands
