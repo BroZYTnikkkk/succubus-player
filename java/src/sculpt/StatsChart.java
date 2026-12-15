@@ -855,7 +855,9 @@ public class StatsChart extends View {
     }
 
     private float weekShare() {
-        return clamp01((dayPx() - dp(1.0f)) / dp(1.0f)) * (1 - dayShare());
+        // from 1.6 dp a day: a year on a wide screen (540 dp, BroNik's) is 1.4 dp a day and must be months only,
+        // weeks showed through them faintly (2026-12-15)
+        return clamp01((dayPx() - dp(1.6f)) / dp(1.0f)) * (1 - dayShare());
     }
 
     private Units mainUnits() {

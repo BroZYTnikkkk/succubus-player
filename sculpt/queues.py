@@ -8,7 +8,9 @@ references and asked of Telegram again after a restart.
 
 Under queue_guard (default on), a chat's music is a guest first (BroNik 2026-12-15, after Player Resume's playlist
 protection by Rooni): a friend's song heard for a moment must not leave a queue behind. The guest shows among the
-queues but is not saved and pushes nothing out; after queue_guard_seconds (default GUEST_SECONDS) of listening it
+queues but is not saved and pushes nothing out. It becomes a queue of its own once ONE of its songs plays on for
+queue_guard_seconds (default GUEST_SECONDS) or is heard to its end (BroNik 2026-12-15: seconds of songs only peeked at
+are not added up), or once the listener picks or moves a song of it in the Queue tab; until then
 becomes a queue of its own. Stopped before that (Telegram's cross, or the chat's music over), it goes, and the queue
 it broke into comes back paused where it was (PlayerResume).
 Chats' queues are kept apart from the library's: at most CHAT_QUEUES_MAX of them, pushing out only each other.
@@ -31,6 +33,7 @@ LIBRARY_TITLE = tr("Медиатека")
 GUARD_KEY = "queue_guard"
 GUARD_SECONDS_KEY = "queue_guard_seconds"
 GUARD_SECONDS_VALUES = (30, 60, 120, 300)
+HEARD_OUT = 0.9  # a song's share that counts as heard to its end (as a play in the statistics)
 GUEST_SECONDS = 60.0  # default listening time that makes a chat's music a queue of its own (BroNik: a minute)
 GUEST_STEP_MS = 5000
 
@@ -46,8 +49,11 @@ class QueueStore:
         # set while this plugin itself hands a queue to MediaController, so the hook does not count it twice
         self.starting = False
         self.guest_back = None  # the key of the queue a guest broke into: it comes back if the guest goes soon
-        self.guest_played = 0.0  # seconds the guest has played
+        self.guest_played = 0.0  # seconds the guest's current song has played
         self.guest_seen = 0.0
+        self.guest_song = None  # that song's message id, its last seen place and its length (guest_heard_out)
+        self.guest_progress = 0.0
+        self.guest_length = 0.0
         self.guest_token = 0
         self._apply(plugin.music._load("queues.json", {}))
 
@@ -422,10 +428,11 @@ class QueueStore:
         entry = {"key": key, "kind": "telegram", "title": self.chat_title(message), "dialog": dialog,
                  "current": message.getId(), "progress": 0.0, "java": jclass("java.util.ArrayList")(controller.getPlaylist())}
         old = self.find(key)
-        if self.guard_enabled() and (old is None or old.get("guest")):
+        if self.guard_enabled() and old is not None and old.get("guest") and self.guest_heard_out():
+            entry.pop("guest", None)  # another song of the guest chat started after one was heard to its end
+            _log("queues: %s kept, a song was heard to its end" % key)
+        elif self.guard_enabled() and (old is None or old.get("guest")):
             entry["guest"] = True
-            if old is None:
-                self.guest_played = 0.0  # another song of the same guest chat goes on counting
             current = self.find(self.active)
             if current is not None and not current.get("guest"):
                 self.guest_back = self.active
@@ -452,6 +459,9 @@ class QueueStore:
         return entry is not None and bool(entry.get("guest"))
 
     def watch_guest(self):
+        self.guest_song = None  # the guest's song being listened to, its seconds, how far it got
+        self.guest_progress = 0.0
+        self.guest_length = 0.0
         self.guest_token += 1
         token = self.guest_token
         self.guest_seen = time.monotonic()
@@ -468,14 +478,36 @@ class QueueStore:
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         playing = controller.getPlayingMessageObject()
         now = time.monotonic()
-        if playing is not None and not controller.isMessagePaused() and local_path(playing) is None \
-                and playing.getDialogId() == entry["dialog"]:
-            self.guest_played += now - self.guest_seen
+        if playing is not None and local_path(playing) is None and playing.getDialogId() == entry["dialog"]:
+            song = int(playing.getId())
+            if song != self.guest_song:
+                # the song before went: heard to its end, it keeps the queue; else this one counts from zero
+                if self.guest_heard_out(now):
+                    self.keep_guest()
+                    return
+                self.guest_song, self.guest_played = song, 0.0
+                try:
+                    self.guest_length = float(playing.getDuration() or 0.0)
+                except Exception:
+                    self.guest_length = 0.0
+            elif not controller.isMessagePaused():
+                self.guest_played += now - self.guest_seen
+            try:
+                self.guest_progress = float(playing.audioProgress or 0.0)
+            except Exception:
+                pass
         self.guest_seen = now
-        if self.guest_played >= self.guard_seconds():
+        if self.guest_played >= self.guard_seconds() or self.guest_progress >= HEARD_OUT:
             self.keep_guest()
             return
         run_on_ui_thread(lambda: self.guest_tick(token), GUEST_STEP_MS)
+
+    def guest_heard_out(self, now=None):
+        """The guest's last song reached its end: its last seen place plus what played since the last look."""
+        if self.guest_song is None or self.guest_length <= 0:
+            return False
+        since = (now if now is not None else time.monotonic()) - self.guest_seen
+        return self.guest_progress + since / self.guest_length >= HEARD_OUT
 
     def keep_guest(self):
         """Listened to long enough: the chat's music is a queue of its own now."""
@@ -493,6 +525,9 @@ class QueueStore:
         """After Telegram stopped the music for good (cleanupPlayer): a guest goes, and the queue it broke into is
         active again. True when there is one to bring back."""
         if not self.guest_on():
+            return False
+        if self.guest_heard_out():
+            self.keep_guest()  # the chat's last song was heard to its end: that was no peek
             return False
         back = self.guest_back
         self.entries = [e for e in self.entries if not e.get("guest")]

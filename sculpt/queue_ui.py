@@ -708,6 +708,7 @@ class QueueScreen:
             playlist.remove(message)
             playlist.add(target, message)
             self.keep_position()
+            self.store.keep_guest()  # a guest queue put in order by hand is wanted
         elif entry["kind"] == "library":
             if self.store.play_order(entry) is not None:
                 entry["played"].insert(second, entry["played"].pop(first))  # the order it plays in, not the list
@@ -731,6 +732,7 @@ class QueueScreen:
             self.plugin.media_fields.set_int(controller, "currentPlaylistNum", index)
         controller.playMessage(message)
         self.keep_position()
+        self.store.keep_guest()  # a song picked from a chat's guest queue: it is wanted, it stays
 
     def keep_position(self):
         """After a change to the list that plays, MediaController's position points at the playing song again."""
