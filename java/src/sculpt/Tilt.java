@@ -483,10 +483,39 @@ public final class Tilt {
             card.invalidate();
         }
 
+        private android.animation.ValueAnimator riser;
+        private float goalX, goalY, goal;
+
+        /**
+         * The light under the finger. On a touch it glides there and comes up over a quarter of a second, then
+         * follows the finger directly (it jumped to the finger at full strength before).
+         */
         void at(float x, float y, float strength) {
             if (fader != null) {
                 fader.cancel();
                 fader = null;
+            }
+            goalX = x;
+            goalY = y;
+            goal = strength;
+            if (riser != null && riser.isRunning()) {
+                return;  // the glide reads the goal as it goes
+            }
+            if (this.strength < strength - 0.05f) {
+                place();
+                final float fromX = this.x, fromY = this.y, from = this.strength;
+                riser = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                riser.setDuration(260);
+                riser.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+                riser.addUpdateListener(a -> {
+                    float t = (float) a.getAnimatedValue();
+                    this.x = fromX + (goalX - fromX) * t;
+                    this.y = fromY + (goalY - fromY) * t;
+                    this.strength = from + (goal - from) * t;
+                    refresh();
+                });
+                riser.start();
+                return;
             }
             this.x = x;
             this.y = y;
@@ -496,6 +525,10 @@ public final class Tilt {
 
         /** Let go: the light dies down and slides back to where it rests. */
         void fade() {
+            if (riser != null) {
+                riser.cancel();
+                riser = null;
+            }
             final float fromX = x, fromY = y, from = strength;
             fader = android.animation.ValueAnimator.ofFloat(1f, 0f);
             fader.setDuration(620);
@@ -692,14 +725,12 @@ public final class Tilt {
         /** One side of the cove: full at the rim, eased off (the wall's curve) to nothing at the floor. */
         private void edge(Canvas canvas, float l0, float t0, float r0, float b0, int nx, int ny, float[] light,
                 boolean across) {
+            // both the rim's shade and the far wall's light on every side, each growing smoothly with how much the
+            // side faces the light: a side no longer flips from shade to light (BroNik 2026-12-15: the light came on
+            // at once there)
             float facing = nx * light[0] + ny * light[1];
-            int shadow = (int) (40 + 150 * Math.max(0, facing));
-            // the lit far wall only shows while a finger brings the light (BroNik 2026-12-15: a glare sat at the
-            // cover's bottom all the time), and only near the rim
-            int lit = (int) ((10 + 36 * strength) * Math.max(0, -facing));
-            int peak = shadow > lit ? shadow : lit;
-            int rgb = shadow > lit ? 0x000000 : 0xffffff;
-            float reachOf = shadow > lit ? 1f : 0.55f;
+            int shadow = (int) (26 + 124 * smooth((facing + 0.35f) / 1.35f));
+            int lit = (int) ((8 + 36 * strength) * smooth(-facing));
             float x0 = nx > 0 ? r0 : l0, y0 = ny > 0 ? b0 : t0;
             float x1 = nx > 0 ? l0 : nx < 0 ? r0 : l0, y1 = ny > 0 ? t0 : ny < 0 ? b0 : t0;
             if (across) {
@@ -707,11 +738,25 @@ public final class Tilt {
             } else {
                 y1 = y0;
             }
+            wall(canvas, l0, t0, r0, b0, x0, y0, x1, y1, shadow, 0x000000, 1f);
+            if (lit > 0) {
+                wall(canvas, l0, t0, r0, b0, x0, y0, x1, y1, lit, 0xffffff, 0.55f);
+            }
+        }
+
+        private static float smooth(float t) {
+            t = Math.max(0f, Math.min(1f, t));
+            return t * t * (3 - 2 * t);
+        }
+
+        /** One wall of the cove: peak at the rim, eased off (the wall's curve) to nothing `reach` of the way in. */
+        private void wall(Canvas canvas, float l0, float t0, float r0, float b0, float x0, float y0, float x1, float y1,
+                int peak, int rgb, float reach) {
             int[] colors = new int[6];
             float[] at = new float[6];
             for (int i = 0; i < 6; i++) {
                 float t = i / 5f;
-                float r = Math.min(1f, t / reachOf);
+                float r = Math.min(1f, t / reach);
                 double ease = Math.pow(Math.cos(r * Math.PI / 2), 2.2);  // a quarter round: steep at the rim, flat below
                 at[i] = t;
                 colors[i] = ((int) (peak * ease) << 24) | rgb;
