@@ -575,9 +575,11 @@ class Player:
         if index == self.active_tab:
             return
         self.active_tab = index
-        if index in (PANEL_MORNYE, PANEL_SETTINGS) and self.notice_counts[index == PANEL_SETTINGS]:
+        if index == PANEL_MORNYE and self.notice_counts[0]:
             from . import notices  # the tab opened: its updates are looked at, the count goes
-            (notices.player_seen if index == PANEL_SETTINGS else notices.modules_seen)(self.plugin)
+            notices.modules_seen(self.plugin)
+        # a newer player stays counted over Settings until Settings -> Updates is opened (SettingsView.open_updates):
+        # the Updates row and a button down to it show where it is
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         for panel, stack in self.stacks():
             if index != panel and stack is not None and stack.visible:

@@ -71,6 +71,79 @@ public class Fence extends ScrollView {
         }
     }
 
+    /**
+     * A button over the page that leads down to a row far below (Settings: the way to an update not looked at yet):
+     * shown while on and the row is off the screen, lifted over the room under the content. Followed here on every
+     * scroll step, so Python is not called per frame; the button's tap is Python's.
+     */
+    public static void jump(ViewGroup holder, View row, View button, boolean on) {
+        for (int i = 0; i < holder.getChildCount(); i++) {
+            View child = holder.getChildAt(i);
+            if (child instanceof Fence) {
+                Fence fence = (Fence) child;
+                fence.jumpRow = row;
+                fence.jumpButton = button;
+                fence.jumpOn = on;
+                fence.checkJump();
+            }
+        }
+    }
+
+    private View jumpRow;
+    private View jumpButton;
+    private boolean jumpOn;
+    private boolean jumpShown;
+
+    private void checkJump() {
+        View button = jumpButton;
+        if (button == null) {
+            return;
+        }
+        boolean want = false;
+        View row = jumpRow;
+        if (jumpOn && row != null && row.getHeight() > 0 && getHeight() > 0) {
+            int top = 0;
+            for (View v = row; v != null && v != this; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+                top += v.getTop();
+            }
+            int bottom = getScrollY() + getHeight() - getPaddingBottom();
+            want = top + row.getHeight() * 0.6f > bottom || top + row.getHeight() * 0.4f < getScrollY();
+        }
+        button.setTranslationY(-getPaddingBottom());
+        if (want == jumpShown) {
+            return;
+        }
+        jumpShown = want;
+        button.animate().cancel();
+        if (want) {
+            button.setVisibility(View.VISIBLE);
+            button.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).withEndAction(null).start();
+        } else {
+            button.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(140)
+                    .withEndAction(() -> {
+                        if (!jumpShown) {
+                            button.setVisibility(View.INVISIBLE);
+                        }
+                    }).start();
+        }
+    }
+
+    @Override
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        super.onScrollChanged(l, t, oldl, oldt);
+        if (jumpButton != null) {
+            checkJump();
+        }
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (jumpButton != null) {
+            checkJump();
+        }
+    }
+
     public Fence(Context context) {
         super(context);
     }

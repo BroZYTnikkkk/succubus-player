@@ -4,10 +4,10 @@
 (0.75.0), each row a screen of its own. Sizes are sliders, like exteraGram's own settings."""
 
 from android_utils import run_on_ui_thread
-from java import dynamic_proxy, jclass
+from java import cast, dynamic_proxy, jboolean, jclass
 
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
@@ -97,9 +97,18 @@ class SettingsRoot(Screen):
         self.column.setPadding(0, 0, 0, _dp(16))
         self.scroll = fenced_scroll(owner.context, self.column)  # a row rebuilt lays out the page, not the player
         page.addView(self.scroll, Params(-1, 0, 1.0))
-        self.view = page
+        frame = jclass("android.widget.FrameLayout")(owner.context)
+        frame.addView(page, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        self.view = frame
+        self.updates_row = None
+        self.updates_badge = None
+        self.jump = None
+        self.make_jump(frame)
         self.marks = (len(self.tints), len(self.backs), len(self.lines))
         self.build()
+        from . import notices  # a newer player found or looked at: the marks follow
+        self.notice_listener = lambda: self.alive_screen() and self.show_counts()
+        notices.listeners(self.plugin).append(self.notice_listener)
 
     def build(self):
         column = self.column
@@ -122,32 +131,20 @@ class SettingsRoot(Screen):
             else:
                 for icons, title, action in entries:
                     self.nav_row(column, icons, title, action)
-        self.section_title(column, tr("Где открывать плеер"))
-        for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
-                                 ("entry_main", tr("Нижняя панель"),
-                                  tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
-                                 # the chat search pill is an experiment now: its switch is on the developer screen
-                                 ("entry_message", tr("Меню песни в чате"),
-                                  tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
-            self.switch_row(column, title, hint, self.plugin.get_setting(key, True),
-                            lambda on, k=key: self.entry_changed(k, on))
-        self.section_title(column, tr("Модули и сервисы"))
+        # the rare things one row deeper (BroNik 2026-12-15: the screen was too long): where the player opens,
+        # Mornye's services, the preset and the backup each have a screen of their own
+        self.section_title(column, tr("Ещё"))
         self.modules_count = self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
-        if self.with_search:
-            self.nav_row(column, ("msg_download",), tr("Скачивание"), owner.open_download_settings)
-            self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Расширения"), owner.open_extensions)
-        else:  # search through the services and downloads are the module mornye_search: its row in the catalog
-            self.nav_row(column, ("msg_download",), tr("Поиск и загрузки"),
-                         lambda *_: self.plugin.open_setting_link("module.mornye_search"))
-        self.nav_row(column, ("msg2_devices", "menu_devices", "msg_link"), tr("Mornye Link (бета)"), owner.open_mornye_link)
-        self.section_title(column, tr("Пресет"))
-        self.nav_row(column, ("msg_copy", "msg_link"), tr("Скопировать код пресета"), lambda *_: self.guarded(self.copy_preset))
-        self.nav_row(column, ("su_paste", "msg_customize", "msg_download"), tr("Вставить пресет из буфера"),
-                     lambda *_: self.guarded(self.paste_preset))
-        # DESIGN: keep under "Пресет" (or rename section to "Пресет и бэкап") and pick final icon
-        self.nav_row(column, ("msg_archive", "msg_download"), tr("Резервная копия"), owner.open_backup)
+        self.nav_row(column, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services)
+        self.nav_row(column, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries)
+        self.nav_row(column, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset)
         self.section_title(column, tr("О плеере"))
         self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates)
+        self.updates_row = cast(jclass("android.widget.LinearLayout"), self.updates_count.getParent())
+        self.updates_badge = self.make_badge()
+        badge_at = jclass("android.widget.LinearLayout$LayoutParams")(-2, _dp(20))
+        badge_at.setMarginEnd(_dp(8))
+        self.updates_row.addView(self.updates_badge, self.updates_row.indexOfChild(self.updates_count), badge_at)
         self.nav_row(column, ("msg_info", "msg_help"), tr("О плеере и авторах"),
                      lambda *_: self.guarded(owner.open_about_player))
         self.nav_row(column, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about)
@@ -181,6 +178,72 @@ class SettingsRoot(Screen):
         self.count(self.modules_count, str(count) if count else "")
         self.count(self.updates_count, "%s · %s" % (VERSION, updater.CHANNELS[updater.channel(self.plugin)]))
         self.count(self.dev_count, tr("Вкл.") if devmode.is_on(self.plugin) else "")
+        from . import notices
+        unread = notices.player_count(self.plugin)
+        if self.updates_badge is not None:
+            self.updates_badge.setVisibility(0 if unread else 8)
+        self.place_jump(bool(unread))
+
+    # -- an update not looked at yet: a count on its row and, while the row is off the screen, a way down to it
+
+    def alive_screen(self):
+        return self.jump is not None
+
+    def make_badge(self):
+        """The count the tab bar shows over a tab (Player.update_badge): a small accent pill with the number."""
+        badge = self.label(11, "onAccent", True)
+        badge.setText("1")
+        badge.setGravity(17)
+        badge.setMinWidth(_dp(20))
+        badge.setPadding(_dp(6), 0, _dp(6), 0)
+        badge.setImportantForAccessibility(2)
+        self.back(badge, "accent", _dp(10))
+        badge.setVisibility(8)
+        return badge
+
+    def make_jump(self, frame):
+        """A round button low in the middle with an arrow down and the badge: a tap scrolls to Updates."""
+        owner = self.owner
+        FrameLayout = jclass("android.widget.FrameLayout")
+        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+        look = self.look
+        role = look.nav_plate if look.nav_plate in ("tonal", "card") else "tonal"
+        jump = FrameLayout(owner.context)
+        circle = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(circle, ("msg_go_down", "msg_arrow_more"))
+        circle.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+        circle.setPadding(_dp(12), _dp(12), _dp(12), _dp(12))
+        self.back(circle, role, _dp(24))
+        self.tint_icon(circle, "onTonal" if role == "tonal" else "icon")
+        circle.setElevation(float(_dp(3)))
+        at = FrameParams(_dp(48), _dp(48), 81)  # bottom, centered
+        jump.addView(circle, at)
+        badge = self.make_badge()
+        badge.setVisibility(0)
+        badge.setElevation(float(_dp(4)))
+        jump.addView(badge, FrameParams(-2, _dp(20), 53))  # its top right corner
+        jump.setContentDescription(tr("К обновлениям"))
+        jump.setAlpha(0.0)
+        jump.setScaleX(0.6)
+        jump.setScaleY(0.6)
+        jump.setVisibility(4)
+        self.click(jump, self.jump_down)
+        place = FrameParams(_dp(58), _dp(58), 81)
+        place.bottomMargin = _dp(16)
+        frame.addView(jump, place)
+        self.jump = jump
+
+    def place_jump(self, on):
+        """sculpt.Fence follows the scroll and shows the button only while the Updates row is off the screen."""
+        if self.jump is None or self.updates_row is None:
+            return
+        from .common import FENCE_TAG, sculpt_method
+        method = sculpt_method("sculpt.Fence", "jump") if str(self.scroll.getTag() or "") == FENCE_TAG else None
+        if method is not None:
+            method.invoke(None, self.scroll, self.updates_row, self.jump, jboolean(bool(on)))
+
+    def jump_down(self):
+        fence_scroll_to(self.scroll, self.column.getHeight(), smooth=True)  # Updates is in the last section
 
     def power_updated(self):
         self.show_counts()
@@ -199,65 +262,6 @@ class SettingsRoot(Screen):
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
 
-    # -- the preset (sculpt/presets.py)
-
-    def notice(self, text):
-        try:
-            self.plugin.bulletin(self.owner.player.sheet, "info", text)
-        except Exception:
-            from ui.bulletin import BulletinHelper
-            BulletinHelper.show_info(text)
-
-    def copy_preset(self):
-        from . import presets
-        from .common import VERSION
-        preset = presets.collect(self.plugin)
-        jclass("org.telegram.messenger.AndroidUtilities").addToClipboard(presets.encode(preset, VERSION))
-        self.notice(tr("Код пресета скопирован: настроек %d. Отправь его или вставь в другом клиенте.") % presets.count(preset))
-
-    def paste_preset(self):
-        from . import presets
-        clip = None
-        try:
-            manager = self.owner.context.getSystemService("clipboard")
-            data = manager.getPrimaryClip() if manager is not None else None
-            if data is not None and data.getItemCount() > 0:
-                clip = data.getItemAt(0).coerceToText(self.owner.context)
-        except Exception:
-            clip = None
-        preset = presets.decode(str(clip) if clip is not None else "")
-        if preset is None:
-            self.notice(tr("В буфере нет кода пресета: скопируй код целиком, он начинается с SUCCUBUS-PRESET."))
-            return
-        from .sheets import confirm
-        confirm(self.owner.context, tr("Применить пресет?"),
-                tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
-                   "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
-                   "модули останутся как есть.") % presets.count(preset),
-                tr("Применить"), lambda: self.guarded(self.apply_preset, preset), owner=self.owner,
-                icons=("msg_customize", "msg_palette", "msg_theme"), long_text=True)
-
-    def apply_preset(self, preset):
-        from . import presets
-        presets.apply(preset)
-        plugin = self.plugin
-        plugin.power.refresh(notify=False)
-        plugin.settings_changed()
-        try:
-            plugin.register_entries()
-        except Exception as e:
-            plugin.report("preset entries", e)
-        player = getattr(self.owner, "player", None)
-        if player is not None:
-            try:
-                player.dock_changed()
-            except Exception as e:
-                plugin.report("preset tabs", e)
-        self.notice(tr("Пресет применён. Если что-то не поменялось, закрой и открой плеер."))
-
-    def entry_changed(self, key, on):
-        self.plugin.set_setting(key, bool(on))
-        self.plugin.register_entries()
 
     def switch_row(self, container, title, hint, value, changed):
         owner = self.owner
@@ -288,6 +292,11 @@ class SettingsRoot(Screen):
         container.addView(row, Params(-1, -2))
 
     def dispose(self):
+        from . import notices
+        listener = getattr(self, "notice_listener", None)
+        if listener is not None and listener in notices.listeners(self.plugin):
+            notices.listeners(self.plugin).remove(listener)
+        self.jump = None
         switch = getattr(self, "switch_listener", None)
         if switch is not None:
             switch[0].setOnCheckedChangeListener(None)
@@ -1217,6 +1226,121 @@ class LibrarySettingsScreen(LookScreen):
         self.linked(row, "hidden")
 
 
+class EntriesScreen(LookScreen):
+    """Where the player opens: the drawer, the chats' bottom bar, the song's menu in a chat."""
+
+    TITLE = "Где открывать плеер"
+    LINK = "entries"
+    KEYS = ("entry_drawer", "entry_main", "entry_message")
+
+    def show(self):
+        self.clear_body()
+        for key, title, hint in (("entry_drawer", tr("Боковое меню"), tr("Пункт «Суккуб плеер» в боковом меню Telegram.")),
+                                 ("entry_main", tr("Нижняя панель"),
+                                  tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
+                                 # the chat search pill is an experiment now: its switch is on the developer screen
+                                 ("entry_message", tr("Меню песни в чате"),
+                                  tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
+            switch = self.switch(bool(self.plugin.get_setting(key, True)), lambda on, k=key: self.entry_changed(k, on), title)
+            row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
+            self.linked(row, key)
+
+    def entry_changed(self, key, on):
+        self.plugin.set_setting(key, bool(on))
+        self.plugin.register_entries()
+
+
+class ServicesScreen(LookScreen):
+    """Mornye's services: downloads and extensions (the module mornye_search), Mornye Link."""
+
+    TITLE = "Сервисы"
+    LINK = "services"
+    KEYS = ()
+
+    def show(self):
+        self.clear_body()
+        owner = self.owner
+        if owner.mornye_search() is not None:
+            self.item_row(self.body, tr("Скачивание"), None, owner.open_download_settings, icons=("msg_download",))
+            self.item_row(self.body, tr("Расширения"), None, owner.open_extensions, icons=("msg_plugins", "msg_bots"))
+        else:  # search through the services and downloads are the module mornye_search: its row in the catalog
+            self.item_row(self.body, tr("Поиск и загрузки"), None,
+                          lambda: self.plugin.open_setting_link("module.mornye_search"), icons=("msg_download",))
+        self.item_row(self.body, tr("Mornye Link (бета)"), None, owner.open_mornye_link,
+                      icons=("msg2_devices", "menu_devices", "msg_link"))
+
+    def refresh(self):
+        self.show()  # back from a module's screen: mornye_search may have come or gone
+
+
+class PresetScreen(LookScreen):
+    """The preset (a code with the look, sculpt/presets.py) and the backup of everything (backup_ui.py)."""
+
+    TITLE = "Пресет и резервная копия"
+    LINK = "preset"
+    KEYS = ()
+
+    def show(self):
+        self.clear_body()
+        self.item_row(self.body, tr("Скопировать код пресета"), None, lambda: self.guarded(self.copy_preset),
+                      icons=("msg_copy", "msg_link"))
+        self.item_row(self.body, tr("Вставить пресет из буфера"), None, lambda: self.guarded(self.paste_preset),
+                      icons=("su_paste", "msg_customize", "msg_download"))
+        self.item_row(self.body, tr("Резервная копия"), None, self.owner.open_backup, icons=("msg_archive", "msg_download"))
+
+    # -- the preset (sculpt/presets.py)
+
+    def notice(self, text):
+        self.say(text, "info")
+
+    def copy_preset(self):
+        from . import presets
+        from .common import VERSION
+        preset = presets.collect(self.plugin)
+        jclass("org.telegram.messenger.AndroidUtilities").addToClipboard(presets.encode(preset, VERSION))
+        self.notice(tr("Код пресета скопирован: настроек %d. Отправь его или вставь в другом клиенте.") % presets.count(preset))
+
+    def paste_preset(self):
+        from . import presets
+        clip = None
+        try:
+            manager = self.owner.context.getSystemService("clipboard")
+            data = manager.getPrimaryClip() if manager is not None else None
+            if data is not None and data.getItemCount() > 0:
+                clip = data.getItemAt(0).coerceToText(self.owner.context)
+        except Exception:
+            clip = None
+        preset = presets.decode(str(clip) if clip is not None else "")
+        if preset is None:
+            self.notice(tr("В буфере нет кода пресета: скопируй код целиком, он начинается с SUCCUBUS-PRESET."))
+            return
+        from .sheets import confirm
+        confirm(self.owner.context, tr("Применить пресет?"),
+                tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
+                   "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
+                   "модули останутся как есть.") % presets.count(preset),
+                tr("Применить"), lambda: self.guarded(self.apply_preset, preset), owner=self.owner,
+                icons=("msg_customize", "msg_palette", "msg_theme"), long_text=True)
+
+    def apply_preset(self, preset):
+        from . import presets
+        presets.apply(preset)
+        plugin = self.plugin
+        plugin.power.refresh(notify=False)
+        plugin.settings_changed()
+        try:
+            plugin.register_entries()
+        except Exception as e:
+            plugin.report("preset entries", e)
+        player = getattr(self.owner, "player", None)
+        if player is not None:
+            try:
+                player.dock_changed()
+            except Exception as e:
+                plugin.report("preset tabs", e)
+        self.notice(tr("Пресет применён. Если что-то не поменялось, закрой и открой плеер."))
+
+
 class SettingsView(MornyeView):
     """The settings tab: Mornye's own screens (downloads, extensions, about) under one root with the player's."""
 
@@ -1236,7 +1360,18 @@ class SettingsView(MornyeView):
         self.push(CanvasScreen(self))
 
     def open_updates(self):
+        from . import notices
+        notices.player_seen(self.plugin)  # the update is looked at: the counts go
         self.push(UpdatesScreen(self))
+
+    def open_entries(self):
+        self.push(EntriesScreen(self))
+
+    def open_services(self):
+        self.push(ServicesScreen(self))
+
+    def open_preset(self):
+        self.push(PresetScreen(self))
 
     def open_lyrics_settings(self):
         self.push(LyricsScreen(self))
@@ -1292,7 +1427,8 @@ class SettingsView(MornyeView):
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "power": self.open_power, "about": self.open_about_player, "updates": self.open_updates,
-                  "backup": self.open_backup}.get(screen)
+                  "backup": self.open_backup, "entries": self.open_entries, "services": self.open_services,
+                  "preset": self.open_preset}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))
             return

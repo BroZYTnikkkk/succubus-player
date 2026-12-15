@@ -1,8 +1,9 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """Updates not looked at yet (BroNik 2026-12-11): a count over the Modules tab while a module has a newer version on
-the server, and over Settings while a newer player is out. Opening the tab counts as looking; a still newer
-version brings the count back. Found versions and seen ones are kept in the settings, so a restart keeps them."""
+the server, and over Settings while a newer player is out. Opening the Modules tab, or Settings -> Updates for the
+player (BroNik 2026-12-15: its row and a button down to it show the way), counts as looking; a still newer version
+brings the count back. Found versions and seen ones are kept in the settings, so a restart keeps them."""
 
 import json
 import threading
