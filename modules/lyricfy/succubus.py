@@ -754,7 +754,7 @@ class PaneLink:
             if song is not None:
                 lines = lyrics.lines
                 client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
-                matched = extras_for(song, client)
+                matched = extras_for(song, client, own_part([text for _, text in client]))
                 if matched is not None:
                     json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
                     self.extras = matched
@@ -901,9 +901,25 @@ def _identity_of(obj):
     return int(jclass("java.lang.System").identityHashCode(obj))
 
 
-def extras_for(song, client):
+ENDLESS_DIVIDER = "⁣"  # the player's endless text (sculpt/lyrics_next.py): the line with the next song's name
+ENDLESS_PAST = "⁢"  # a line of the song that went
+
+
+def own_part(texts):
+    """Indexes of the playing song's own lines among the client's: in the player's endless text they lie after the
+    last song's lines and the line with this song's name, up to the next song's name; in a plain text, all."""
+    start = 0
+    if any(text.startswith(ENDLESS_PAST) for text in texts):
+        start = next((i + 1 for i, text in enumerate(texts) if text.startswith(ENDLESS_DIVIDER)), len(texts))
+    end = next((i for i in range(start, len(texts)) if texts[i].startswith(ENDLESS_DIVIDER)), len(texts))
+    return range(start, end)
+
+
+def extras_for(song, client, part=None):
     """Per client line (start ms, text): [voice, words, backing text, backing words] or None; None when the client's
-    lines are not this song's."""
+    lines are not this song's. part: the indexes of the song's own lines (own_part), the rest get None: in the
+    player's endless text the other songs' lines outnumbered its own after a change and no line got its words."""
+    part = range(len(client)) if part is None else part
     mains = {}
     backing = {}
     last = None
@@ -918,7 +934,10 @@ def extras_for(song, client):
         last = line
     result = []
     hits = 0
-    for start_ms, text in client:
+    for index, (start_ms, text) in enumerate(client):
+        if index not in part:
+            result.append(None)
+            continue
         candidates = mains.get(int(round(start_ms / 10.0)), [])
         line = next((c for c in candidates if _norm(c.text) == _norm(text)), None)
         if line is None:
@@ -937,7 +956,7 @@ def extras_for(song, client):
             entry[2] = bg.text
             entry[3] = _place_words(bg.text, bg.words, bg.text, bg_end) or []
         result.append(entry)
-    return result if hits >= max(1, len(client) // 2) else None
+    return result if hits >= max(1, len(part) // 2) else None
 
 
 def _icon(context, name):

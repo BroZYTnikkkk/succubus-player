@@ -185,6 +185,7 @@ class Player:
         self._album_alpha = None
         self._like_alpha = None
         self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
+        self.tab_shifted = {}  # view's hashCode -> (translationX shift_tab set, the shift in it)
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
         self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
@@ -677,8 +678,24 @@ class Player:
         self.layout.postInvalidateOnAnimation()
 
     def shift_tab(self, index, x):
+        """Moves a tab's views x px aside (a finger paging between tabs), over their own offsets: with the lyrics open
+        the title, the artist and the lyrics button stand aside by translationX (styles.recenter, lyrics_button), and
+        a page drag let go early set them to 0, off their places (BroNik 2026-12-16)."""
+        x = float(x)
+        shifted = self.tab_shifted
         for view in self.tab_views(index):
-            view.setTranslationX(float(x))
+            key = view.hashCode()
+            now = float(view.getTranslationX())
+            was = shifted.get(key)
+            # what this method set last is still there: the view's own offset lies under it; set anew by its owner
+            # meanwhile, what it holds now is its own
+            base = now - was[1] if was is not None and abs(now - was[0]) < 0.01 else now
+            value = base + x
+            view.setTranslationX(value)
+            if x:
+                shifted[key] = (value, x)
+            else:
+                shifted.pop(key, None)
         if index == PANEL_ACTIVE:
             self.player_shift = float(x)
             self.layout.invalidate()  # the visualizer is drawn by the layout itself and moves with the views

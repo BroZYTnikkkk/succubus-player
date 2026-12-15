@@ -608,7 +608,15 @@ public final class Pane extends View {
         final int before = rows.size();
         final float scrollBefore = scrollPx;
         final long t0 = SystemClock.elapsedRealtimeNanos();
-        rebuild();
+        if (goOn && !RICH) {
+            carryFrom = new ArrayList<>(rows);
+            carryShift = k;
+        }
+        try {
+            rebuild();
+        } finally {
+            carryFrom = null;
+        }
         final long rebuildUs = (SystemClock.elapsedRealtimeNanos() - t0) / 1000;
         if (goOn) {
             // not clamped at 0: a line that stood a bit below the top stays there, the glide takes it on
@@ -689,6 +697,8 @@ public final class Pane extends View {
     private static final boolean RICH = hasField(Lyrics.Line.class, "voice");
     // exteraGram 13.1 (AyuGram): what its lines cannot hold, from LyricFy's own copy of the song (succubus.py)
     private static final java.util.WeakHashMap<Object, String> EXTRAS = new java.util.WeakHashMap<>();
+    private ArrayList<Row> carryFrom;  // the lines shown before, while a text that goes on from them is laid (set)
+    private int carryShift;            // how many of them the new text starts without
 
     /**
      * For a client without word timings: per line of these lyrics, [voice, [[start ms, end ms, from, to]...],
@@ -759,6 +769,59 @@ public final class Pane extends View {
         } catch (Throwable ignored) {
             // a malformed entry: the lines stay as the client gave them
         }
+    }
+
+    /** 13.1: the extras cover only the playing song's lines, so in the player's endless text the lines kept on the
+     *  screen when the song changes (the last song's, on the new clock) keep the words they were sung with: without
+     *  them the lines went from a sweep word by word to whole lines lit at once (BroNik 2026-12-16). */
+    private void carryWords() {
+        final ArrayList<Row> old = carryFrom;
+        if (old == null) {
+            return;
+        }
+        for (int i = 0; i < rows.size() && i + carryShift < old.size(); i++) {
+            final Row row = rows.get(i);
+            final Row was = old.get(i + carryShift);
+            if (row.divider || was.divider || row.wordStart != null || row.backing != null
+                    || (was.wordStart == null && was.backing == null) || !unpast(row.text).equals(unpast(was.text))) {
+                continue;
+            }
+            final double dt = row.start - was.start;
+            final int dc = row.text.length() - was.text.length();  // the last song's mark came before the words
+            row.voice = was.voice;
+            if (was.wordStart != null) {
+                row.wordStart = moved(was.wordStart, dt);
+                row.wordEnd = moved(was.wordEnd, dt);
+                row.wordFrom = moved(was.wordFrom, dc, row.text.length());
+                row.wordTo = moved(was.wordTo, dc, row.text.length());
+            }
+            if (was.backing != null) {
+                row.backing = was.backing;
+                row.bgStart = was.bgStart != null ? moved(was.bgStart, dt) : null;
+                row.bgEnd = was.bgEnd != null ? moved(was.bgEnd, dt) : null;
+                row.bgFrom = was.bgFrom;
+                row.bgTo = was.bgTo;
+            }
+            if (was.ownEnd > was.start) {
+                row.ownEnd = was.ownEnd + dt;
+            }
+        }
+    }
+
+    private static double[] moved(double[] times, double dt) {
+        final double[] out = new double[times.length];
+        for (int i = 0; i < times.length; i++) {
+            out[i] = times[i] + dt;
+        }
+        return out;
+    }
+
+    private static int[] moved(int[] places, int dc, int length) {
+        final int[] out = new int[places.length];
+        for (int i = 0; i < places.length; i++) {
+            out[i] = Math.max(0, Math.min(length, places[i] + dc));
+        }
+        return out;
     }
 
     private static void fill(org.json.JSONArray words, int length, double[] start, double[] end, int[] from, int[] to)
@@ -840,6 +903,7 @@ public final class Pane extends View {
         }
         if (!RICH) {
             applyExtras();
+            carryWords();
         }
         // a line lives at least until the next one that starts later, and stays alive through its own words/backing/TTML end
         // so overlapping lines (duets, sustained notes, JOIN chains) can play simultaneously
