@@ -426,12 +426,13 @@ class Screen:
         image = owner.cover_view(self.look.tile_radius, size)
         owner.bind_cover(image, image_path, size)
         tile.addView(image, owner.params(size, size))
-        name = self.label(14, "text", True)
+        look = self.look
+        name = self.label(look.tile_title_sp, "text", look.tile_title_bold)
         name.setText(title)
         top = Params(_dp(size), -2)
         top.topMargin = _dp(6)
         tile.addView(name, top)
-        second = self.label(13 if size > TILE_SIZE else 12, "textSecondary")
+        second = self.label(look.tile_sub_sp or (13 if size > TILE_SIZE else 12), "textSecondary")
         second.setText(subtitle)
         tile.addView(second, Params(_dp(size), -2))
         self.click(tile, action)
@@ -1788,7 +1789,7 @@ class RootScreen(Screen):
         head.setContentDescription(tr("%s, показать все") % title)
         self.click(head, action)
         top = Params(-1, _dp(52 if look.preview_sp > 18 else 44))
-        top.topMargin = _dp(8)
+        top.topMargin = _dp(look.section_gap)
         self.content.addView(head, top)
 
         if look.previews == "grid":
@@ -1856,7 +1857,7 @@ class RootScreen(Screen):
                         block["pairs"][index // 2].addView(tiles[index]["view"], place)
                     else:
                         place = Params(-2, -2)
-                        place.setMarginEnd(_dp(12))
+                        place.setMarginEnd(_dp(self.look.tile_gap))
                         block["row"].addView(tiles[index]["view"], place)
                 tile = tiles[index]
                 owner.bind_cover(tile["image"], track["path"], size)

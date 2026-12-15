@@ -13,7 +13,7 @@ from java import jarray, jclass, jint
 from java.lang import Integer as JInteger
 
 from .i18n import tr
-from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
+from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, MornyeWebLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
                      SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
@@ -760,11 +760,11 @@ class ExpressiveStyle(ClassicStyle):
         return (p.like, p.add, p.volume, p.equalizer, p.speedButton, p.repeatButton, p.shuffleButton)
 
 
-class MornyeStyle(ExpressiveStyle):
-    """Mornye's own player (app.html in Mornye Player): a big bold title at the start with the heart at the end of
+class MornyeWebStyle(ExpressiveStyle):
+    """Mornye's player as its web prototype drew it (app.html in Mornye Player), kept for Succubus, which grew from it: a big bold title at the start with the heart at the end of
     its row, a thin flat progress line with the times under it, shuffle and repeat at the ends of the transport
     around a solid play button, a row of tools at the bottom, the blurred cover behind it all."""
-    look = MornyeLook
+    look = MornyeWebLook
 
     key = DESIGN_MORNYE
     margin = 26.0
@@ -869,7 +869,42 @@ class MornyeStyle(ExpressiveStyle):
                 like.setVisibility(4 if hidden else 0)
 
 
-class SuccubusStyle(MornyeStyle):
+class MornyeStyle(MornyeWebStyle):
+    """Mornye's player as the Flutter app draws it (mornye_player_layout.dart, player_playback_controls.dart; ID-16):
+    a 12 dp cover, the title (20 sp) and the author (18 sp) at the start with the heart and the ⋯ at the end of
+    their row, a thick line with no handle, bare glyphs for the transport (no plate under play)."""
+    look = MornyeLook
+
+    margin = 28.0
+    title_sp = 20.0
+    artist_sp = 18.0
+    seek = 3  # "Капсула": a thick rounded line with no handle (mornye_player_slider.dart)
+    more_in_header = False
+
+    def cover_radius(self, chosen):
+        return 12.0
+
+    def text_width(self, full):
+        return full - 2 * _dp(BUTTON) - _dp(8)
+
+    def controls_colors(self, args, colors):
+        ClassicStyle.controls_colors(self, args, colors)  # bare glyphs, play too
+
+    def more_spot(self):
+        return MornyeWebStyle.like_spot(self)  # the row's end; the heart moves in front of it
+
+    def like_spot(self):
+        x, top = MornyeWebStyle.like_spot(self)
+        return x - _dp(BUTTON), top
+
+    def place_page(self, put):
+        MornyeWebStyle.place_page(self, put)
+        p = self.p
+        put(p.moreButton, *self.more_spot())
+        put(p.remote_button, *self.header_spot(0))
+
+
+class SuccubusStyle(MornyeWebStyle):
     """The player as Succubus drew it in its webview days (app.html of mornye_player), made of the native views:
     the cover's colors blurred behind under a dark shade, "Сейчас играет" in small capitals over the list's name,
     a big cover with 22 dp corners and a deep shadow, the title, the author and the album centered between the
@@ -1045,7 +1080,7 @@ class SuccubusStyle(MornyeStyle):
         return int(colors.accent)
 
     def decorate(self, colors):
-        MornyeStyle.decorate(self, colors)
+        MornyeWebStyle.decorate(self, colors)
         self.color_tool_names(colors)
         text_c = int(colors.text)
         if getattr(self, "_succ_text", None) != text_c:
@@ -1059,7 +1094,7 @@ class SuccubusStyle(MornyeStyle):
                 pass
 
     def measure_page(self, measure):
-        MornyeStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_shift
+        MornyeWebStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_shift
         p = self.p
         for label in (getattr(p, "tool_labels", None) or {}).values():
             measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
@@ -1116,7 +1151,7 @@ class SuccubusStyle(MornyeStyle):
     def recenter(self, progress=None):
         """The title and the author stay in the middle of the row. With the lyrics open the client lays their
         switchers out again, narrower and further left (room for its small cover): the text is moved back."""
-        MornyeStyle.recenter(self, progress)
+        MornyeWebStyle.recenter(self, progress)
         left, right, _ = self.edges()
         middle = (left + right) / 2.0
         for switcher in (self.p.titleView, self.p.artistView):

@@ -157,6 +157,8 @@ def mix_header(screen, mix, play_action):
     """Over the mix's songs: its picture made large across the screen's top with more covers in it (MixArt's
     hero), fading out into the screen at its bottom, the name over that edge; under it who is in the mix, how
     long it plays, shuffle and play in the cover's color and the loupe (BroNik 2026-12-09)."""
+    if screen.look.mix_style == "banner":
+        return mornye_mix_header(screen, mix, play_action)
     from .mix_art import MixArt, _alpha, _blend, BLACK, WHITE
     owner = screen.owner
     context = owner.context
@@ -271,6 +273,126 @@ def mix_header(screen, mix, play_action):
     return outer
 
 
+def mornye_mix_header(screen, mix, play_action):
+    """Mornye's header of a mix or a playlist (library_mix_screen.dart, AlbumDetailHeader; ID-16): everything
+    centered: a square of four covers at 10 dp, the name, the authors in the accent, the songs and minutes, then a
+    round shuffle, the play capsule with its word and a round loupe; the search field slides out under them."""
+    from .mix_art import pick_covers
+    owner = screen.owner
+    context = owner.context
+    Linear = jclass("android.widget.LinearLayout")
+    Params = jclass("android.widget.LinearLayout$LayoutParams")
+    Frame = jclass("android.widget.FrameLayout")
+    FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+    ImageView = jclass("android.widget.ImageView")
+    CENTER = jclass("android.widget.ImageView$ScaleType").CENTER
+    tracks = mix["tracks"]
+    outer = Linear(context)
+    outer.setOrientation(1)
+    outer.setGravity(1)  # center_horizontal
+    outer.setPadding(_dp(20), _dp(16), _dp(20), _dp(12))
+    outer.setLayoutParams(jclass("android.widget.AbsListView$LayoutParams")(-1, -2))
+
+    metrics = context.getResources().getDisplayMetrics()
+    side = int(min(owner.screen_width() / float(metrics.density) * 0.62, 260))
+    art = Frame(context)
+    art.setClipToOutline(True)
+    screen.back(art, "surfaceContainer", _dp(10))
+    paths = pick_covers(tracks, 4)
+    cells = ((0, 0), (1, 0), (0, 1), (1, 1)) if len(paths) >= 4 else ((0, 0),)
+    cell = side // 2 if len(cells) == 4 else side
+    for (column, row), path in zip(cells, paths):
+        image = owner.cover_view(0, cell)
+        owner.bind_cover(image, path, cell)
+        place = FrameParams(_dp(cell), _dp(cell))
+        place.leftMargin, place.topMargin = _dp(column * cell), _dp(row * cell)
+        art.addView(image, place)
+    art.setElevation(float(_dp(6)))
+    place = Params(_dp(side), _dp(side))
+    place.bottomMargin = _dp(16)
+    outer.addView(art, place)
+
+    name = screen.heavy_label(22, "text", False)
+    name.setText(mix["title"])
+    name.setGravity(1)
+    name.setSingleLine(False)
+    name.setMaxLines(2)
+    screen.header_name = name
+    outer.addView(name, Params(-1, -2))
+    if mix.get("subtitle"):
+        who = screen.label(18, "accent")
+        who.setText(mix["subtitle"])
+        who.setGravity(1)
+        who.setMaxLines(2)
+        place = Params(-1, -2)
+        place.topMargin = _dp(2)
+        outer.addView(who, place)
+    seconds = sum(int(t.get("duration") or 0) for t in tracks)
+    parts = [songs_label(len(tracks))] + ([length_label(seconds)] if seconds else [])
+    if mix.get("kind") != "playlist":
+        parts.append(tr("обновляется каждый день"))
+    stats = screen.label(13, "textSecondary")
+    stats.setText("  ·  ".join(parts))
+    stats.setGravity(1)
+    place = Params(-1, -2)
+    place.topMargin = _dp(6)
+    outer.addView(stats, place)
+
+    row = Linear(context)
+    row.setOrientation(0)
+    row.setGravity(17)
+
+    def circle(icons, description, action):
+        view = ImageView(context)
+        owner.set_icon(view, icons)
+        view.setScaleType(CENTER)
+        view.setContentDescription(description)
+        screen.click(view, action)
+        row.addView(view, owner.params(48, 48))
+        return view
+
+    shuffle = circle(("player_new_shuffle", "player_shuffle", "msg_shuffle"),
+                     tr("Перемешать: включить случайную песню из этого списка"), screen.shuffle)
+    play = Linear(context)
+    play.setOrientation(0)
+    play.setGravity(17)
+    play_icon = ImageView(context)
+    owner.set_icon(play_icon, ("msg_play", "player_play"))
+    play_icon.setScaleType(CENTER)
+    play.addView(play_icon, owner.params(24, 24))
+    play_word = screen.label(16, "onAccent", True)
+    play_word.setText(tr("Слушать"))
+    place = Params(-2, -2)
+    place.setMarginStart(_dp(6))
+    play.addView(play_word, place)
+    play.setContentDescription(tr("Играть микс"))
+    screen.click(play, play_action)
+    place = Params(_dp(160), _dp(48))
+    place.setMarginStart(_dp(16))
+    place.setMarginEnd(_dp(16))
+    row.addView(play, place)
+    loupe = circle(("sculpt_loupe",), tr("Искать в списке"), screen.toggle_search)
+    screen.loupe = loupe
+    place = Params(-2, -2)
+    place.topMargin = _dp(18)
+    outer.addView(row, place)
+
+    field = screen.search_field()
+    place = Params(-1, _dp(40))
+    place.topMargin = _dp(12)
+    outer.addView(field, place)
+    outer.setLayoutTransition(jclass("android.animation.LayoutTransition")())
+
+    # registered plates and tints: they follow the cover's colors like the rest of the screen
+    screen.back(play, "accent", _dp(24))
+    screen.tint_icon(play_icon, "onAccent")
+    for view in (shuffle, loupe):
+        screen.back(view, "surfaceContainer", _dp(24))
+        screen.tint_icon(view, "accent")
+    screen.paint_search()
+    return outer
+
+
 class AllMatches(SearchScreen):
     """"All matches" from Home: the library's search with the query already typed; the keyboard waits for a tap."""
 
@@ -371,7 +493,7 @@ class HomeScreen(Screen):
 
     @staticmethod
     def field_place():
-        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(44 if look_now().field_line else 52))
+        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(44 if look_now().field_line else look_now().home_field_h))
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
         return place
 
@@ -505,6 +627,10 @@ class HomeScreen(Screen):
         self.mixes_partial = None
         made = 0
         budget = 0 if self.mixes_later else 1 if done else MIXES_AT_ONCE  # one batch a frame, later ones smaller
+        banner = self.look.mix_style == "banner"
+        if banner:
+            from . import mix_banner
+            palettes = mix_banner.seeds([mix_banner.key_of(m) for m in shelf])
         for index, mix in enumerate(shelf):
             if index < done:
                 continue
@@ -518,8 +644,11 @@ class HomeScreen(Screen):
                         later_batch(self.owner, self.fill_mixes_rest)
                     break
                 made += 1
-                self.mix_cards.append(self.mix_card(index))
-            self.bind_mix(self.mix_cards[index], mix)
+                self.mix_cards.append(self.banner_card() if banner else self.mix_card(index))
+            if banner:
+                self.bind_banner(self.mix_cards[index], mix, palettes[index])
+            else:
+                self.bind_mix(self.mix_cards[index], mix)
         for card in self.mix_cards[len(shelf):]:
             card["view"].setVisibility(8)
         self.mixes_title.setVisibility(0 if shelf else 8)
@@ -563,6 +692,26 @@ class HomeScreen(Screen):
         place.setMarginEnd(_dp(12))
         self.mixes_row.addView(card, place)
         return held
+
+    def banner_card(self):
+        """Mornye's tall card (mix_banner.py): a tap opens the mix, as there; no play button on it."""
+        from .mix_banner import GAP, Banner, card_width
+        banner = Banner(self.owner, card_width(self.owner))
+        held = {"view": banner.view, "banner": banner, "mix": None}
+        self.click(banner.view, lambda: self.open_mix(held["mix"]))
+        place = jclass("android.widget.LinearLayout$LayoutParams")(_dp(banner.width), _dp(banner.height))
+        place.setMarginEnd(_dp(GAP))
+        self.mixes_row.addView(banner.view, place)
+        return held
+
+    def bind_banner(self, card, mix, palette):
+        card["mix"] = mix
+        try:
+            card["banner"].bind(mix, palette)
+        except Exception as e:
+            self.owner.plugin.report("mix banner", e)
+        card["view"].setContentDescription("%s. %s" % (mix["title"], mix["subtitle"]))
+        card["view"].setVisibility(0)
 
     def bind_mix(self, card, mix):
         card["mix"] = mix

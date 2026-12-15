@@ -53,11 +53,18 @@ class Look:
     groups = "tiles"  # authors, albums, genres: "tiles", "chips" (a row of filters), "rows" (places to go)
     tile_size = 120
     tile_radius = 12
+    tile_gap = 12  # between the covers of a row that scrolls sideways
+    tile_title_sp = 14.0  # the two lines under a cover
+    tile_title_bold = True
+    tile_sub_sp = 0.0  # 0: 13 sp, 12 under small covers
+    section_gap = 8  # over the head of each row of covers
     previews = "carousel"  # recent songs: "carousel" or "grid" (two columns)
+    mix_style = "art"  # Home's mixes: "art" squares of covers (mix_art.py), "banner" Mornye's tall cards (mix_banner.py)
     grid_max = 4
     # fields and buttons
     field_h = 48
     field_radius = 24
+    home_field_h = 52  # the search field on Home (44 with field_line)
     field_fill = "container"  # "container", or "inverse": the text's color under the background's
     shuffle = "tint"  # "tint" a pale accent pill, "filled" the accent, "inverse", "circle" an icon on a round accent, "wide" a whole row
     shuffle_radius = 22
@@ -140,8 +147,8 @@ class ExpressiveLook(Look):
     queue_field = "plate"
 
 
-class MornyeLook(Look):
-    """Mornye (Mornye-player/.../assets/app.html): .top h1 30px/800, .sec h3 19px/750 with the accent link,
+class MornyeWebLook(Look):
+    """Mornye as its web prototype drew it (Mornye-player/.../assets/app.html), kept for Succubus, which grew from it: .top h1 30px/800, .sec h3 19px/750 with the accent link,
     .item 50px art at 10px, .chip 34px pills (on = text color), .btn 44px at 12px, .row .ri 34px icons at 10px,
     .empty with a 56px icon, .qcard (the playing song) fading from the accent."""
 
@@ -188,7 +195,50 @@ class MornyeLook(Look):
     queue_field = "plate"
 
 
-class SuccubusLook(MornyeLook):
+class MornyeLook(MornyeWebLook):
+    """Mornye as the Flutter app draws it (lib/theme/mornye_theme.dart, ID-16): iOS-like large titles, shelves headed
+    by the name with a small chevron, 156 dp covers at 10 dp with two plain 13 sp lines, the library's places as
+    bare-icon rows with hairlines, flat song rows at 6 dp, the playing song marked by the accent only."""
+
+    big_sp = 34.0  # headerExpandedTitleSize
+    big_below = True
+    preview_sp = 17.0  # titleMedium, w600
+    preview_heavy = False
+    card_head_sp = 17.0
+    more = "arrow"
+    section_gap = 20
+    section_sp = 17.0
+    section_heavy = False
+    tile_size = 156
+    tile_radius = 10  # radiusCover
+    tile_gap = 16
+    tile_title_sp = 13.0
+    tile_title_bold = False
+    tile_sub_sp = 13.0
+    mix_style = "banner"
+    row_cover = 52
+    row_radius = 6  # radiusThumb
+    row_pad = 16  # rowPaddingH
+    row_gap = 12  # rowIconGap
+    row_title_sp = 16.0
+    row_title_bold = False
+    divider = True
+    groups = "rows"
+    nav_icon = "bare"
+    nav_h = 52
+    nav_sp = 17.0
+    nav_divider = True
+    home_field_h = 44
+    card_radius = 12  # radiusCard
+    button_radius = 12  # radiusControl
+    queue_cover = 52
+    queue_radius = 6
+    queue_current = "accent"
+    queue_divider = True
+    queue_bold = False
+
+
+class SuccubusLook(MornyeWebLook):
     """Succubus: Mornye's screens, but authors, albums and genres as Sculpt's three tiles under the places to go
     (P-34, BroNik), not a row of chips over them."""
 
