@@ -335,7 +335,12 @@ public class StatsChart extends View {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                closer(e.getX());
+                // on a bar one step closer; on empty space one step back out (BroNik 2026-12-15)
+                if (emptyAt(e.getX(), e.getY())) {
+                    farther(e.getX());
+                } else {
+                    closer(e.getX());
+                }
                 return true;
             }
 
@@ -621,6 +626,37 @@ public class StatsChart extends View {
         }
         long start = startOf(best, at);
         animateTo(start, endOf(best, at) - start, duration, 1f);
+    }
+
+    /** Nothing played under the point: no bar there (or above its top), no song in an opened day's slice. */
+    private boolean emptyAt(float x, float y) {
+        double at = t0 + x / Math.max(1.0, getWidth()) * span;
+        if (openness() > 0.5f) {
+            long size = bucket();
+            long day = dayStart((long) at);
+            long a = day + ((long) at - day) / size * size;
+            return playedIn(a, a + size) <= 0;
+        }
+        Units units = mainUnits();
+        int index = unitAt(units, (long) at);
+        if (index < 0 || units.seconds[index] <= 0 || shownMax <= 0) {
+            return true;
+        }
+        float top = laneTop();
+        float bottom = laneBottom();
+        float h = (float) (units.seconds[index] / shownMax) * (bottom - top);
+        return y < bottom - h - dp(12);  // a little above the bar still counts as the bar
+    }
+
+    /** A double tap on empty space: one step out, onto the week, month or year around the finger; hours go to the day. */
+    private void farther(float x) {
+        long at = (long) (t0 + x / Math.max(1.0, getWidth()) * span);
+        int level = span > 200 * DAY ? 0 : span > 20 * DAY ? 365 : span > 3 * DAY ? 30 : span > 0.7 * DAY ? 7 : 1;
+        if (level == 0) {
+            return;  // a year or more: nothing wider to go to
+        }
+        long start = startOf(level, at);
+        animateTo(start, endOf(level, at) - start);
     }
 
     /** A double tap: one step closer, onto the month, week or day under the finger; past a day, three times closer. */
