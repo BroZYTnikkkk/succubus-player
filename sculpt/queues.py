@@ -233,6 +233,8 @@ class QueueStore:
             playlist = controller.getPlaylist()
             if playlist is not None and not playlist.isEmpty():
                 entry["java"] = jclass("java.util.ArrayList")(playlist)
+            if not entry.get("mixed"):
+                self.keep_chat_order(entry, controller)
         try:
             progress = float(message.audioProgress or 0.0)
         except Exception:
@@ -267,6 +269,63 @@ class QueueStore:
                 order.append(i)
         if len(order) == len(entry["paths"]):  # not while the queue is still being built
             entry["played"] = order
+
+    def keep_chat_order(self, entry, controller):
+        """With shuffle on, a chat's queue remembers the order it plays in, as message ids (after_shuffle)."""
+        if not self.shuffle_on():
+            entry.pop("shuffled", None)
+            return
+        mixed = self.plugin.media_fields.get(controller, "shuffledPlaylist")
+        if mixed is not None and not mixed.isEmpty():
+            entry["shuffled"] = [int(mixed.get(i).getId()) for i in range(mixed.size())]
+
+    def after_shuffle(self):
+        """After MediaController.buildShuffledPlayList (BroNik 2026-12-15: "the chat's queue rebuilds itself").
+
+        Telegram mixes a chat's queue anew when it starts and every time it loads more of the chat's music, the
+        current song put last (the one playing first). A chat's queue mixed before keeps its order: the songs it knew
+        stay where they were, the ones just loaded go at random among those not played yet."""
+        if not self.shuffle_on():
+            return
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        fields = self.plugin.media_fields
+        mixed = fields.get(controller, "shuffledPlaylist")
+        if mixed is None or mixed.size() < 2:
+            return
+        at = fields.int(controller, "currentPlaylistNum")
+        if not 0 <= at < mixed.size():
+            return
+        message = mixed.get(at)  # not getPlayingMessageObject: inside setPlaylist that is still the song before
+        if message is None or local_path(message) is not None:
+            return
+        entry = self.find("tg:%d" % message.getDialogId())
+        if entry is None or entry.get("mixed"):
+            return
+        by_id = {}
+        for i in range(mixed.size()):
+            song = mixed.get(i)
+            by_id[int(song.getId())] = song
+        saved = entry.get("shuffled")
+        if not saved:
+            entry["shuffled"] = list(by_id)
+            return
+        playing = int(message.getId())
+        order = [i for i in saved if i in by_id]
+        if playing not in order:
+            order.append(playing)  # started from a song the old order did not have: it plays first, the rest after it
+        known = set(order)
+        current = order.index(playing)
+        for song_id in by_id:
+            if song_id not in known:
+                # the list is walked towards index 0: below the current song is what is still to play
+                order.insert(random.randint(0, current), song_id)
+                current += 1
+        mixed.clear()
+        for song_id in order:
+            mixed.add(by_id[song_id])
+        fields.set_int(controller, "currentPlaylistNum", current)
+        entry["shuffled"] = order
+        _log("queues: chat order kept (%d songs, %d new)" % (len(order), len(order) - len(saved)))
 
     def play_order(self, entry):
         """The paths of a library queue in the order it plays with shuffle on; None when it plays as listed.

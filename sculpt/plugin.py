@@ -401,7 +401,7 @@ class SculptPlayerPlugin(BasePlugin):
     def install_resume_hooks(self, message, b):
         """Optional hooks for Player Resume: keep audio focus untouched during paused restore, save scrubbed
         positions and app-pause snapshots, and defer restore after a background push wakeup."""
-        from .hooks import AppLifecycleHook, AudioFocusHook, CleanupHook, MusicBackHook, SeekHook
+        from .hooks import AppLifecycleHook, AudioFocusHook, CleanupHook, MusicBackHook, SeekHook, ShuffleHook
         try:
             self.remember(self.hook_all_methods(self.media_fields.cls, "cleanupPlayer", CleanupHook(self, "cleanupPlayer")))
         except Exception as e:
@@ -412,6 +412,12 @@ class SculptPlayerPlugin(BasePlugin):
                                                 MusicBackHook(self, "restoreMusicPlaylistState")))
         except Exception as e:
             _log("resume music-back hook: %s" % type(e).__name__)
+        try:
+            # Telegram mixes a chat's queue anew whenever it loads more of it: the order it had is kept
+            self.remember(self.hook_all_methods(self.media_fields.cls, "buildShuffledPlayList",
+                                                ShuffleHook(self, "buildShuffledPlayList")))
+        except Exception as e:
+            _log("queue shuffle hook: %s" % type(e).__name__)
         try:
             self.install(self.media_fields.cls, "checkAudioFocus", (message, b), AudioFocusHook(self, "checkAudioFocus"))
         except Exception as e:

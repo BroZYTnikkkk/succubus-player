@@ -1971,6 +1971,18 @@ class MusicBackHook(_Hook):
             self.fail(e)
 
 
+class ShuffleHook(_Hook):
+    """MediaController.buildShuffledPlayList: a chat's queue mixed before keeps its order (QueueStore.after_shuffle)."""
+
+    def after_hooked_method(self, param):
+        try:
+            queues = self.plugin.queues
+            if queues is not None:
+                queues.after_shuffle()
+        except Exception as e:
+            self.fail(e)
+
+
 class SheetTouchHook(_Hook):
     """MusicPlayerSheet.dispatchTouchEvent: every touch of the player, for the gestures on its empty places."""
 
