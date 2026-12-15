@@ -15,6 +15,7 @@ author and same title once "(Official Video)", "feat." and the like are taken of
 slowed version keeps its own words in the title and stays apart (BroNik 2026-12-15). Nothing is merged on disk."""
 
 import datetime
+import inspect
 import json
 import os
 import threading
@@ -143,7 +144,7 @@ def _grain(context):
         import random
         size = 96
         rng = random.Random(7)
-        pixels = [((rng.randint(0, 40)) << 24) | (0xffffff if rng.random() < 0.5 else 0) for _ in range(size * size)]
+        pixels = [((rng.randint(0, 16)) << 24) | (0xffffff if rng.random() < 0.5 else 0) for _ in range(size * size)]
         Bitmap = jclass("android.graphics.Bitmap")
         tile = Bitmap.createBitmap(jarray(jint)([p - (1 << 32) if p >= (1 << 31) else p for p in pixels]), size, size,
                                    jclass("android.graphics.Bitmap$Config").ARGB_8888)
@@ -158,9 +159,10 @@ def soft_copy(bitmap):
     """The cover smeared to its colors: shrunk to a few pixels and grown back with filtering (work thread)."""
     Bitmap = jclass("android.graphics.Bitmap")
     w, h = max(1, bitmap.getWidth()), max(1, bitmap.getHeight())
-    small = Bitmap.createScaledBitmap(bitmap, 12, max(1, 12 * h // w), True)
-    middle = Bitmap.createScaledBitmap(small, 48, max(1, 48 * h // w), True)
-    return Bitmap.createScaledBitmap(middle, 240, max(1, 240 * h // w), True)
+    small = Bitmap.createScaledBitmap(bitmap, 5, max(1, 5 * h // w), True)
+    middle = Bitmap.createScaledBitmap(small, 20, max(1, 20 * h // w), True)
+    large = Bitmap.createScaledBitmap(middle, 80, max(1, 80 * h // w), True)
+    return Bitmap.createScaledBitmap(large, 320, max(1, 320 * h // w), True)
 
 
 def card_material(context, top, bottom, blurred=None):
@@ -176,11 +178,10 @@ def card_material(context, top, bottom, blurred=None):
     if blurred is not None:
         picture = jclass("android.graphics.drawable.BitmapDrawable")(context.getResources(), blurred)
         layers.append(picture)
-        tint = GradientDrawable(Orientation.TL_BR, jarray(jint)([_alpha_of(top, 150), _alpha_of(bottom, 215)]))
+        tint = GradientDrawable(Orientation.TL_BR, jarray(jint)([_alpha_of(top, 110), _alpha_of(bottom, 190)]))
         layers.append(tint)  # the cover's colors show through its own tint
     sheen = GradientDrawable(Orientation.TL_BR, jarray(jint)([_signed(0x30ffffff), 0, 0]))
     layers.append(sheen)
-    layers.append(_grain(context))
     edge = GradientDrawable()
     edge.setCornerRadius(radius)
     edge.setColor(0)
@@ -1759,14 +1760,14 @@ class StatsScreen(Screen):
         at.topMargin = _dp(18)
         card.addView(foot, at)
 
-        width = min(_dp(380), owner.context.getResources().getDisplayMetrics().widthPixels - _dp(40))
         holder = LinearLayout(context)
         holder.setOrientation(1)
         holder.setGravity(1)
         holder.setClipChildren(False)
-        holder.setPadding(0, _dp(12), 0, _dp(4))
-        holder.addView(card, Params(width, -2))
-        sculpt_method("sculpt.Tilt", "attach").invoke(None, card)
+        # room around the card: turned and leaning, its corners reach past its box (they were cut at the sides)
+        holder.setPadding(_dp(14), _dp(22), _dp(14), _dp(6))
+        holder.addView(card, Params(-1, -2))
+        sculpt_method("sculpt.Tilt", "attachRound").invoke(None, card, JFloat(float(_dp(10))))
 
         # apart from the card: share it, play it
         actions = LinearLayout(context)
@@ -1774,7 +1775,7 @@ class StatsScreen(Screen):
         actions.setGravity(17)
         tint = sheet.colors.text
 
-        def pill(icon_names, text, action):
+        def pill(icon_names, text, action, hold=None):
             from .sheets import drawable
             view = LinearLayout(context)
             view.setOrientation(0)
@@ -1792,11 +1793,23 @@ class StatsScreen(Screen):
                 view.addView(label)
             pressable(view, with_alpha(tint, 34), _dp(22), with_alpha(tint, 60))
             sheet.click(view, action)
+            if hold is not None:
+                from .library_ui import LongClick
+                listener = LongClick(lambda _: hold())
+                view.setOnLongClickListener(listener)
+                # kept alive here, not in sheet.listeners: those are views the sheet unhooks on close
+                sheet.holds = getattr(sheet, "holds", []) + [listener]
             place = Params(-2, _dp(44))
             place.leftMargin = place.rightMargin = _dp(5)
             actions.addView(view, place)
 
-        pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), lambda: self.share_card(card, title))
+        # a tap: to a chat in Telegram itself; held: the Android share sheet, to any app (BroNik 2026-12-15)
+        def to_telegram():
+            self.share_card(card, title, inside=True)  # drawn now, while the card is still there
+            sheet.close()
+
+        pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), to_telegram,
+             hold=lambda: self.share_card(card, title))
         track = owner.plugin.music.by_path.get(path) if path else None
         if track is not None:
             def play():
@@ -1831,8 +1844,9 @@ class StatsScreen(Screen):
                 on_ui(show)
         run_on_work(work)
 
-    def share_card(self, card, title):
-        """The card as a picture, flat, to the Android share sheet: the plugin sends nothing by itself."""
+    def share_card(self, card, title, inside=False):
+        """The card as a picture, flat: inside, to chats picked in Telegram's own picker, sent as a photo once picked;
+        else to the Android share sheet. The plugin sends nothing by itself."""
         from .storage import cache_dir
         Bitmap = jclass("android.graphics.Bitmap")
         width, height = card.getWidth(), card.getHeight()
@@ -1854,8 +1868,36 @@ class StatsScreen(Screen):
                 on_ui(lambda: self.owner.plugin.bulletin(self.owner.player.sheet, "info",
                                                          tr("Не получилось сохранить картинку.")))
                 return
-            on_ui(lambda: self.send_picture(path, title))
+            on_ui(lambda: self.send_in_telegram(path) if inside else self.send_picture(path, title))
         run_on_work(work)
+
+    def send_in_telegram(self, path):
+        """Telegram's chat picker (the player closes so it shows); the card goes as a photo to the chats picked."""
+        from . import send_chat
+        plugin = self.owner.plugin
+
+        def chosen(choice):
+            try:
+                from client_utils import send_photo
+                try:
+                    takes_account = "account" in inspect.signature(send_photo).parameters
+                except Exception:
+                    takes_account = False
+                for did, topic_msg in choice.targets:
+                    extra = {"notify": bool(choice.notify)}
+                    if topic_msg is not None:
+                        extra["replyToMsg"] = topic_msg
+                        extra["replyToTopMsg"] = topic_msg
+                    if choice.schedule_date:
+                        extra["scheduleDate"] = int(choice.schedule_date)
+                    if takes_account:
+                        extra["account"] = choice.account
+                    send_photo(did, path, choice.text or "", True, **extra)
+                send_chat._show_sent_bulletin(choice.account, choice.targets, 1)
+            except Exception as e:
+                plugin.report("stats card send", e)
+
+        send_chat.pick_chats(plugin, chosen)
 
     def send_picture(self, path, title):
         context = self.owner.context

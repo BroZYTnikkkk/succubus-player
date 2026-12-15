@@ -22,6 +22,19 @@ public final class Tilt {
 
     /** card: the view that leans; it is wrapped in nothing, its parent keeps it. Returns nothing Python must hold. */
     public static void attach(final View card) {
+        attachRound(card, 0f);
+    }
+
+    /** radius: px of the rounded corners the card and its glow are cut to (0: the background's own outline). */
+    public static void attachRound(final View card, final float radius) {
+        if (radius > 0) {
+            card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                }
+            });
+        }
         final float density = card.getResources().getDisplayMetrics().density;
         card.setCameraDistance(9000 * density);
         card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
