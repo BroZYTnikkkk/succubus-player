@@ -46,6 +46,14 @@ public final class Tilt {
         card.setPadding(left, top, right, bottom);  // a new background may bring its own padding
         shine.words.clear();
         engrave(card, style == METAL, card.getResources().getDisplayMetrics().density, shine.words);
+        // each part of the card drawn once into its own layer: under the finger the card is redrawn every frame, and
+        // the words' glow must not be drawn again each time
+        if (card instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) card;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                group.getChildAt(i).setLayerType(style == METAL ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+            }
+        }
         shine.refresh();
     }
 
@@ -61,7 +69,9 @@ public final class Tilt {
             if (on) {
                 words.add(text);
             }
-            text.setShadowLayer(0, 0, 0, 0);
+            // a faint glow of the ink round the letters: their edges were hard (BroNik 2026-12-15)
+            int glowColor = (ink & 0x00ffffff) | 0x40000000;
+            text.setShadowLayer(on ? 2.2f * density : 0, 0, 0, on ? glowColor : 0);
             text.getPaint().setShader(null);
             // a hair heavier on metal, to read through the inset (BroNik 2026-12-15)
             text.getPaint().setStyle(on ? Paint.Style.FILL_AND_STROKE : Paint.Style.FILL);
@@ -97,6 +107,7 @@ public final class Tilt {
         card.setCameraDistance(9000 * density);
         card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
         final Shine shine = new Shine(card);
+        shine.radius = radius;
         card.getOverlay().add(shine);
         SHINES.put(card, shine);
         card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> shine.refresh());
@@ -150,6 +161,119 @@ public final class Tilt {
             }
             return true;
         });
+    }
+
+    /**
+     * The card's cover: drawn rounded by itself (an outline clip is lost when the card is drawn into a picture to
+     * share, its corners came out square), and its colors spread soft into a glow that lights the metal round it.
+     */
+    public static void setCover(View card, android.widget.ImageView cover, android.graphics.Bitmap picture) {
+        if (picture == null) {
+            return;
+        }
+        float density = card.getResources().getDisplayMetrics().density;
+        cover.setImageDrawable(new CoverDrawable(picture, 8 * density));
+        Shine shine = SHINES.get(card);
+        if (shine == null) {
+            return;
+        }
+        // the glow: the cover at 40 x 40 in a 64 x 64 square, blurred; stretched over the cover and 30% round it
+        android.graphics.Bitmap glow = android.graphics.Bitmap.createBitmap(64, 64,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(glow);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        android.graphics.BitmapShader shader = new android.graphics.BitmapShader(picture, Shader.TileMode.CLAMP,
+                Shader.TileMode.CLAMP);
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        float side = Math.min(picture.getWidth(), picture.getHeight());
+        m.setTranslate(-(picture.getWidth() - side) / 2f, -(picture.getHeight() - side) / 2f);
+        m.postScale(40f / side, 40f / side);
+        m.postTranslate(12, 12);
+        shader.setLocalMatrix(m);
+        paint.setShader(shader);
+        paint.setMaskFilter(new android.graphics.BlurMaskFilter(7f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+        canvas.drawRoundRect(12, 12, 52, 52, 4, 4, paint);
+        shine.glow = glow;
+        shine.refresh();
+    }
+
+    /** A picture center-cropped into a rounded square, by itself (no outline needed). */
+    private static final class CoverDrawable extends android.graphics.drawable.Drawable {
+        private final android.graphics.Bitmap picture;
+        private final float radius;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.Matrix matrix = new android.graphics.Matrix();
+
+        CoverDrawable(android.graphics.Bitmap picture, float radius) {
+            this.picture = picture;
+            this.radius = radius;
+            paint.setShader(new android.graphics.BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        protected void onBoundsChange(android.graphics.Rect bounds) {
+            float scale = Math.max(bounds.width() / (float) picture.getWidth(),
+                    bounds.height() / (float) picture.getHeight());
+            matrix.setScale(scale, scale);
+            matrix.postTranslate(bounds.left + (bounds.width() - picture.getWidth() * scale) / 2f,
+                    bounds.top + (bounds.height() - picture.getHeight() * scale) / 2f);
+            paint.getShader().setLocalMatrix(matrix);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, radius, radius, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter filter) {
+            paint.setColorFilter(filter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /**
+     * The card as a picture to share: flat, its corners round, on a backdrop of its own colors with a soft shadow
+     * under it (a photo in Telegram has no transparency: round corners alone came out with square ones round them).
+     */
+    public static android.graphics.Bitmap snapshot(View card, int backTop, int backBottom) {
+        int w = card.getWidth(), h = card.getHeight();
+        if (w <= 0 || h <= 0) {
+            return null;
+        }
+        float density = card.getResources().getDisplayMetrics().density;
+        int margin = (int) (28 * density);
+        Shine shine = SHINES.get(card);
+        float radius = shine != null && shine.radius > 0 ? shine.radius : 10 * density;
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(w + 2 * margin, h + 2 * margin,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setShader(new android.graphics.LinearGradient(0, 0, out.getWidth(), out.getHeight(), backTop,
+                backBottom, Shader.TileMode.CLAMP));
+        canvas.drawRect(0, 0, out.getWidth(), out.getHeight(), paint);
+        paint.setShader(null);
+        paint.setColor(0x73000000);
+        paint.setMaskFilter(new android.graphics.BlurMaskFilter(12 * density, android.graphics.BlurMaskFilter.Blur.NORMAL));
+        canvas.drawRoundRect(margin, margin + 6 * density, margin + w, margin + h + 6 * density, radius, radius, paint);
+        canvas.save();
+        canvas.translate(margin, margin);
+        android.graphics.Path round = new android.graphics.Path();
+        round.addRoundRect(0, 0, w, h, radius, radius, android.graphics.Path.Direction.CW);
+        canvas.clipPath(round);
+        card.draw(canvas);
+        canvas.restore();
+        return out;
     }
 
     // -- the finishes' own surfaces, made once per card size ---------------------------------------------------
@@ -315,6 +439,8 @@ public final class Tilt {
                 new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SCREEN);
         private final android.graphics.Matrix matrix = new android.graphics.Matrix();
         int style = GLASS;
+        float radius;
+        android.graphics.Bitmap glow;  // the cover's colors spread soft, to light the metal round it
         private float x = -1, y = -1, strength;
         private android.animation.ValueAnimator fader;
         private android.graphics.Bitmap sheet, colors, glitter;  // made on first need, for this size
@@ -473,6 +599,15 @@ public final class Tilt {
                 }
             }
             android.text.TextPaint ink = text.getPaint();
+            float glowRadius = 0, glowDx = 0, glowDy = 0;
+            int glowColor = 0;
+            if (android.os.Build.VERSION.SDK_INT >= 29) {  // the letters' own shape, without their glow
+                glowRadius = ink.getShadowLayerRadius();
+                glowDx = ink.getShadowLayerDx();
+                glowDy = ink.getShadowLayerDy();
+                glowColor = ink.getShadowLayerColor();
+                ink.clearShadowLayer();
+            }
             int oldColor = ink.getColor();
             android.graphics.Xfermode oldMode = ink.getXfermode();
             android.graphics.MaskFilter oldFilter = ink.getMaskFilter();
@@ -487,6 +622,9 @@ public final class Tilt {
             ink.setColor(oldColor);
             ink.setXfermode(oldMode);
             ink.setMaskFilter(oldFilter);
+            if (glowRadius > 0) {
+                ink.setShadowLayer(glowRadius, glowDx, glowDy, glowColor);
+            }
         }
 
         /** The cover on the card: its first picture. */
@@ -518,12 +656,6 @@ public final class Tilt {
             edge(canvas, left, bottom - depth, right, bottom, 0, 1, l, true);
             edge(canvas, left, top, left + depth, bottom, -1, 0, l, false);
             edge(canvas, right - depth, top, right, bottom, 1, 0, l, false);
-            // the picture fades into the hollow all round (BroNik 2026-12-15: to sit in, not on), deeper in the corners
-            float fade = 7 * density;
-            fadeSide(canvas, left, top, right, top + fade, left, top, left, top + fade);
-            fadeSide(canvas, left, bottom - fade, right, bottom, left, bottom, left, bottom - fade);
-            fadeSide(canvas, left, top, left + fade, bottom, left, top, left + fade, top);
-            fadeSide(canvas, right - fade, top, right, bottom, right, top, right - fade, top);
             canvas.restore();
             // the mouth: a fine dark cut on its edge. A bright lip round it read as a raised frame, the cover seemed to
             // stand out of the card (BroNik 2026-12-15)
@@ -536,12 +668,22 @@ public final class Tilt {
             paint.setColor(0xff000000);
         }
 
-        /** A soft dark fade from the rim (x0, y0) inward (x1, y1) over one side of the cover. */
-        private void fadeSide(Canvas canvas, float l0, float t0, float r0, float b0, float x0, float y0, float x1,
-                float y1) {
-            paint.setShader(new android.graphics.LinearGradient(x0, y0, x1, y1, new int[]{0x5c000000, 0x26000000,
-                    0x0a000000, 0x00000000}, new float[]{0f, 0.3f, 0.65f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawRect(l0, t0, r0, b0, paint);
+        /** The cover's glow on the metal round it (under the cover and the words), a little stronger under the finger. */
+        private void drawCoverGlow(Canvas canvas) {
+            View picture = cover();
+            if (glow == null || picture == null || !(card instanceof android.view.ViewGroup) || picture.getWidth() <= 0) {
+                return;
+            }
+            coverBox.set(0, 0, picture.getWidth(), picture.getHeight());
+            ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(picture, coverBox);
+            float grow = coverBox.width() * 12f / 40f;
+            paint.setShader(null);
+            paint.setXfermode(screen);
+            paint.setAlpha((int) (150 + 60 * strength));
+            canvas.drawBitmap(glow, null, new android.graphics.RectF(coverBox.left - grow, coverBox.top - grow,
+                    coverBox.right + grow, coverBox.bottom + grow), paint);
+            paint.setXfermode(null);
+            paint.setAlpha(255);
         }
 
         /** One side of the cove: full at the rim, eased off (the wall's curve) to nothing at the floor. */
@@ -634,6 +776,7 @@ public final class Tilt {
             reset();
             if (style == METAL) {
                 drawMetal(canvas, w, h, u);
+                drawCoverGlow(canvas);
             } else if (style == HOLO) {
                 drawHolo(canvas, w, h, u, v);
             } else if (style == GLOSS) {

@@ -1683,6 +1683,9 @@ class StatsScreen(Screen):
         for i, stop in enumerate(stops[1:]):
             middle = ColorUtils.blendARGB(middle, stop, 1.0 / (i + 2))
         middle = _alpha_of(middle, 255)  # contrast is only counted on an opaque color
+        # behind the card in the shared picture: its own colors, deeper
+        backdrop = (_alpha_of(ColorUtils.blendARGB(stops[0], _signed(0xff000000), 0.55), 255),
+                    _alpha_of(ColorUtils.blendARGB(stops[-1], _signed(0xff000000), 0.7), 255))
         # dark words where they stand out more than white ones (a mid blue read badly in white)
         light = ColorUtils.calculateContrast(_signed(0xff1e1a1c), middle) > ColorUtils.calculateContrast(
             _signed(0xffffffff), middle)
@@ -1842,11 +1845,11 @@ class StatsScreen(Screen):
 
         # a tap: to a chat in Telegram itself; held: the Android share sheet, to any app (BroNik 2026-12-15)
         def to_telegram():
-            self.share_card(card, title, inside=True)  # drawn now, while the card is still there
+            self.share_card(card, title, backdrop, inside=True)  # drawn now, while the card is still there
             sheet.close()
 
         pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), to_telegram,
-             hold=lambda: self.share_card(card, title))
+             hold=lambda: self.share_card(card, title, backdrop))
         track = owner.plugin.music.by_path.get(path) if path else None
         if track is not None:
             def play():
@@ -1860,8 +1863,9 @@ class StatsScreen(Screen):
         sheet.column.setClipChildren(False)
         sheet.column.setPadding(0, 0, 0, 0)  # the window is the whole screen: the card keeps its own room
         sheet.show()
+        set_cover = sculpt_method("sculpt.Tilt", "setCover")
         if picture is not None:
-            cover.setImageBitmap(picture)
+            set_cover.invoke(None, card, cover, picture)
             return
         if lookup is None:
             return
@@ -1875,19 +1879,18 @@ class StatsScreen(Screen):
                 _log("stats: card cover: %s" % e)
                 return
             if bitmap is not None:
-                on_ui(lambda: cover.setImageBitmap(bitmap))
+                on_ui(lambda: set_cover.invoke(None, card, cover, bitmap))
         run_on_work(work)
 
-    def share_card(self, card, title, inside=False):
+    def share_card(self, card, title, backdrop, inside=False):
         """The card as a picture, flat: inside, to chats picked in Telegram's own picker, sent as a photo once picked;
         else to the Android share sheet. The plugin sends nothing by itself."""
         from .storage import cache_dir
-        Bitmap = jclass("android.graphics.Bitmap")
-        width, height = card.getWidth(), card.getHeight()
-        if width <= 0 or height <= 0:
+        # flat (the lean is the parent's), round, on a backdrop of the card's own colors
+        bitmap = sculpt_method("sculpt.Tilt", "snapshot").invoke(None, card, JInteger(backdrop[0]),
+                                                                  JInteger(backdrop[1]))
+        if bitmap is None:
             return
-        bitmap = Bitmap.createBitmap(width, height, jclass("android.graphics.Bitmap$Config").ARGB_8888)
-        card.draw(jclass("android.graphics.Canvas")(bitmap))  # draw() leaves out the lean: it is the parent's
         path = os.path.join(cache_dir(), "song_card.png")
 
         def work():
