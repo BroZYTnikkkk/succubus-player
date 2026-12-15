@@ -475,6 +475,16 @@ def sculpt_class(class_name):
         return None
 
 
+def swallow_touches(screen):
+    """A tab's screen takes the touches its rows leave, so the player under it gets none (sculpt.Fence.swallow).
+    Not by being clickable: a pressed screen lit up all its rows that take no tap themselves, the switch rows."""
+    method = sculpt_method("sculpt.Fence", "swallow")
+    if method is not None:
+        method.invoke(None, screen)
+    else:
+        screen.setClickable(True)
+
+
 def _dp(value):
     return int(jclass("org.telegram.messenger.AndroidUtilities").dp(float(value)))
 

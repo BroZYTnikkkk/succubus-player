@@ -15,7 +15,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import chat_songs
 from .i18n import tr
-from .common import MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, tab_scrim
+from .common import MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
 
@@ -120,7 +120,7 @@ class QueueScreen:
         FrameLayout = jclass("android.widget.FrameLayout")
         LinearLayout = jclass("android.widget.LinearLayout")
         self.root = FrameLayout(context)
-        self.root.setClickable(True)
+        swallow_touches(self.root)
         self.root.setVisibility(8)
         column = LinearLayout(context)
         column.setOrientation(1)

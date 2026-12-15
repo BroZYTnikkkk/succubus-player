@@ -35,6 +35,16 @@ public class Fence extends ScrollView {
         holder.addView(fence, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    /**
+     * The tabs' screens take every touch their rows leave, so nothing of the player under them is pressed. Clickable,
+     * a screen went pressed on such a touch and handed that to all its rows that take no tap themselves: every switch
+     * row lit up at once (BroNik 2026-12-16). A touch listener takes the touch without any pressed state.
+     */
+    public static void swallow(View screen) {
+        screen.setClickable(false);
+        screen.setOnTouchListener((view, event) -> true);
+    }
+
     /** What the fence in holder scrolls: Python walks into it (touches, the mini player's room) without holding the fence. */
     public static View inner(ViewGroup holder) {
         for (int i = 0; i < holder.getChildCount(); i++) {
