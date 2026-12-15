@@ -1793,6 +1793,7 @@ class StatsScreen(Screen):
         holder.setOrientation(1)
         holder.setGravity(1)
         holder.setClipChildren(False)
+        holder.setClipToPadding(False)  # the turned card's corner reached into the top padding and was cut flat there
         # room around the card: turned and leaning, its corners reach past its box (they were cut at the sides)
         holder.setPadding(0, _dp(36), 0, _dp(8))
         screen = owner.context.getResources().getDisplayMetrics().widthPixels
