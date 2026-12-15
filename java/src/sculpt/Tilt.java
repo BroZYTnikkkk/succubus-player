@@ -106,6 +106,9 @@ public final class Tilt {
         final float density = card.getResources().getDisplayMetrics().density;
         card.setCameraDistance(9000 * density);
         card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
+        // drawn flat into its own layer, and that picture is what leans: drawn in perspective, every letter had to be
+        // made anew each frame (hundreds of glyph uploads, 80 ms frames under the finger, BroNik 2026-12-15)
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         final Shine shine = new Shine(card);
         shine.radius = radius;
         card.getOverlay().add(shine);
