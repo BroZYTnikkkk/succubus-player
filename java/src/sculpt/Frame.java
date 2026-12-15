@@ -346,7 +346,11 @@ public final class Frame {
                              float playerShift) {
         kind = backdropKind;
         strength = backdropStrength;
+        boolean newRadius = radius != coverRadius;
         radius = coverRadius;
+        if (newRadius) {
+            reapplyCoverRect();
+        }
         density = screenDensity;
         shift = playerShift;
         if ((bits & GLASS) == 0) {
@@ -356,6 +360,22 @@ public final class Frame {
             backdropFailed = false;  // a new backdrop
         }
         flags = bits;
+    }
+
+    /** The client hands the cover its corners only in applyTransitions (on a layout or a mode change): a radius that
+     *  comes later (the player just opened, the slider moved, another design) would wait for the next layout. */
+    private static void reapplyCoverRect() {
+        MAIN.post(() -> {
+            Object owner = sheet;
+            if (owner == null || cover == null) {
+                return;
+            }
+            try {
+                method(owner, "applyTransitions").invoke(owner);
+            } catch (Throwable e) {
+                Log.w(TAG, "frame: cover corners " + e);
+            }
+        });
     }
 
     public static void shift(float playerShift) {
