@@ -44,13 +44,13 @@ def clean(title, artist, unknown=""):
     return title, artist
 
 
-def _fold(text):
+def fold(text):
     return re.sub(r"\W+", "", (text or "").casefold().replace("ё", "е"))
 
 
 def _same(found, wanted):
     """found names the same thing as wanted: equal letters, or one inside the other when the shorter is not tiny."""
-    a, b = _fold(found), _fold(wanted)
+    a, b = fold(found), fold(wanted)
     if not a or not b:
         return False
     if a == b:
@@ -67,7 +67,7 @@ def _pick(hits, title, artist, duration):
             continue
         if artist and not _same(hit_artist, artist):
             continue
-        if not artist and _fold(hit_title) != _fold(title):
+        if not artist and fold(hit_title) != fold(title):
             continue  # nothing but a title: only the exact one
         off = abs(seconds - duration) if duration and seconds else LENGTH_SLACK
         if best is None or off < best[0]:

@@ -30,7 +30,8 @@ import java.util.HashSet;
  * pinched wide opens into the stretches of songs it was made of, each as long as the song played and in its
  * cover's color. One finger moves through time, two pinch around the point between them, a double tap goes one
  * step closer (year, month, week, day), a tap picks a bar or a song and holding the finger down drags the choice.
- * Let go near a year, a month, a week or a day and it settles exactly on one.
+ * Flung or pinched near a year, a month, a week or a day, it settles exactly on one; dragged and let go slowly, it
+ * stays where the finger left it.
  *
  * Every bar and stretch is in the theme's accent (BroNik 2026-12-11: the covers' colors looked off), the picked one
  * brighter; next to each other two songs differ by shade.
@@ -405,9 +406,13 @@ public class StatsChart extends View {
                 main.removeCallbacks(sendSelection);
                 sendSelection();
             }
+            // a pinch settles on a level; a drag let go slowly stays where the finger left it (BroNik 2026-12-15),
+            // only a fling settles, once it runs out (computeScroll)
             boolean flinging = !scroller.isFinished();
-            if ((dragging || scaling) && !flinging) {
+            if (scaling && !flinging) {
                 settle();
+            } else if (dragging && !flinging) {
+                sendView();
             }
             dragging = false;
             scaling = false;

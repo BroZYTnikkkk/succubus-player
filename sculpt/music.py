@@ -144,6 +144,14 @@ class _Runnable(dynamic_proxy(jclass("java.lang.Runnable"))):
             _log("covers: %s" % e)
 
 
+WEB_NAME = "web:"  # a "path" for a song known only by its names (a chat's song in the statistics): looked up online
+
+
+def web_name(title, artist):
+    """The cover cache's name for a song with no file here, looked up online by its title and author."""
+    return "%s%s\x1f%s" % (WEB_NAME, artist or "", title or "")
+
+
 class CoverCache:
     """Covers read from the files once and kept as small square JPEGs, so a list never decodes a whole picture."""
 
@@ -205,6 +213,10 @@ class CoverCache:
         name = self.names.get(path)
         if name is not None:
             return name
+        if path.startswith(WEB_NAME):
+            key = "%s|%d" % (path, COVER_VERSION)
+            name = self.names[path] = os.path.join(self.dir, hashlib.sha1(key.encode("utf-8")).hexdigest())
+            return name
         try:
             mtime = int(os.path.getmtime(path))
         except OSError:
@@ -248,7 +260,7 @@ class CoverCache:
             self.known[path] = base + ".jpg"
             self.checked[path] = time.monotonic()
             return True, base + ".jpg"
-        if os.path.exists(base + ".none"):
+        if os.path.exists(base + ".none") or path.startswith(WEB_NAME):
             self.known[path] = None
             self.look_online(path)
             return True, None
@@ -414,9 +426,14 @@ class CoverCache:
     def _web_one(self, path):
         """Looks the song up; True when a service was asked."""
         base = self._name(path)
-        if base is None or not CoverCache.online or not os.path.exists(base + ".none"):
+        named = path.startswith(WEB_NAME)
+        if base is None or not CoverCache.online or not (named or os.path.exists(base + ".none")):
             return False  # the file was read again meanwhile, or the setting went off
-        words = self.describe(path)
+        if named:
+            artist, _, title = path[len(WEB_NAME):].partition("\x1f")
+            words = (title, artist, 0, "")
+        else:
+            words = self.describe(path)
         if not words:
             with self.lock:
                 self.web_seen.discard(path)  # not in the library yet: asked about again when it is shown
@@ -428,10 +445,11 @@ class CoverCache:
             with self.extracting:
                 saved = self._save_scaled(data, base + ".jpg")
                 if saved:
-                    try:
-                        os.remove(base + ".none")
-                    except OSError:
-                        pass
+                    if not named:
+                        try:
+                            os.remove(base + ".none")
+                        except OSError:
+                            pass
                     self.known[path] = base + ".jpg"
         if not saved:
             if answered:

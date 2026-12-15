@@ -8,7 +8,11 @@ The screen is one strip of time (sculpt.StatsChart, drawn in Java): bars of mont
 pinched, and a day pinched wide opens into its songs, all in the theme's accent. Under it, everything about what is picked or, with nothing
 picked, about what is in sight: the time, what played when, the songs and authors heard most, the new ones.
 
-A play counts when one run of the song reaches PLAYED of its length: a song skipped halfway is time, not a play."""
+A play counts when one run of the song reaches PLAYED of its length: a song skipped halfway is time, not a play.
+
+One song kept as several (the file, the same song sent in a chat, a copy in another folder) is shown as one: same
+author and same title once "(Official Video)", "feat." and the like are taken off (identity). A remix, a live or a
+slowed version keeps its own words in the title and stays apart (BroNik 2026-12-15). Nothing is merged on disk."""
 
 import datetime
 import json
@@ -24,7 +28,7 @@ from .common import FENCE_TAG, _dp, _log, on_ui, run_on_work, sculpt_class, scul
 from .gestures import DRAG_TAG
 from .i18n import language, plural, tr
 from .library_ui import Screen, shaped
-from .music import local_path, songs_label, split_artists
+from .music import local_path, songs_label, split_artists, web_name
 
 SESSION_GAP = 20.0  # seconds of silence that end one stretch of listening and start the next
 SAVE_EVERY = 60.0
@@ -62,6 +66,14 @@ def source_of(key, path=None):
     if key.startswith("tg:"):
         return "tg:" + key.split(":")[1]
     return "dir:" + os.path.dirname(path or key)
+
+
+def identity(title, artist):
+    """What makes two kept songs one, or None when there is too little to tell (no author)."""
+    from .cover_search import clean, fold
+    title, artist = clean(title, artist)
+    title, artist = fold(title), fold(artist)
+    return "%s\n%s" % (artist, title) if title and artist else None
 
 
 def day_key(stamp):
@@ -129,6 +141,10 @@ class StatsStore:
         self.recount = False
         self.broken = False  # the kept file could not be read: it is never written over
         self.version = 0  # grows with every change: a screen that sent older data sends it again
+        self._first = {}  # shown song -> the first day any of its copies was heard
+        self._canon = []  # song -> the song it is shown as (identity); rebuilt when songs are added
+        self._canon_of = 0
+        self._canon_paths = 0
         self.cleaned = True  # old skips (runs under heard_bar, kept before 0.91.0) taken out; a v3 file says
         data = plugin.music._load(INDEX, {})
         if not isinstance(data, dict):
@@ -161,6 +177,7 @@ class StatsStore:
         """Reloads stats.json and blocked.json from disk (e.g. after restoring a backup). Call off the UI thread."""
         with self.lock:
             self.songs = []
+            self._canon_of = -1  # the same songs are found again
             self.ids = {}
             self.days = {}
             self.months = {}
@@ -371,6 +388,51 @@ class StatsStore:
         _write(os.path.join(self.plugin.music.dir, INDEX), index)
 
     # -- reading
+
+    def canon(self, number):
+        """The song this one is shown as: of the songs that are the same (identity), the one with a file in the
+        library, else the first kept."""
+        by_path = self.plugin.music.by_path
+        if self._canon_of != len(self.songs) or self._canon_paths != len(by_path):
+            with self.lock:
+                groups = {}
+                canon = list(range(len(self.songs)))
+                for n, song in enumerate(self.songs):
+                    key = identity(song[1], song[2])
+                    if key is None:
+                        continue
+                    first = groups.get(key)
+                    if first is None:
+                        groups[key] = n
+                        continue
+                    if not (self.songs[first][3] in by_path) and song[3] in by_path:
+                        groups[key] = n
+                first = {}
+                for n, song in enumerate(self.songs):
+                    key = identity(song[1], song[2])
+                    if key is not None:
+                        canon[n] = groups[key]
+                    if song[4] and (canon[n] not in first or song[4] < first[canon[n]]):
+                        first[canon[n]] = song[4]
+                self._canon, self._first = canon, first
+                self._canon_of, self._canon_paths = len(self.songs), len(by_path)
+        return self._canon[number] if number < len(self._canon) else number
+
+    def merged(self, seconds, plays):
+        """{song: seconds}, {song: plays} with the same songs added together under the one they are shown as."""
+        out_s, out_p = {}, {}
+        for number, amount in seconds.items():
+            n = self.canon(number)
+            out_s[n] = out_s.get(n, 0.0) + amount
+        for number, count in plays.items():
+            n = self.canon(number)
+            out_p[n] = out_p.get(n, 0) + count
+        return out_s, out_p
+
+    def first_heard(self, number):
+        """The first day any of the same songs was heard."""
+        self.canon(number)
+        return self._first.get(number) or self.songs[number][4]
 
     def total(self, days):
         return sum(sum(v[0] for v in self.days.get(d, {}).values()) for d in days)
@@ -648,6 +710,8 @@ class StatsScreen(Screen):
         monday = today - datetime.timedelta(days=today.weekday())
         self.view_range = (midnight(monday), midnight(monday + datetime.timedelta(days=7)))
         self.played_all = False
+        self.waiting = {}  # cover path -> rows without a cover yet, filled when the cover comes (looked up online)
+        self.owner.plugin.music.covers.listeners.append(self.cover_came)
         self.generation = 0  # each fill of the rows under the chart; an older one still coming in stops
         LinearLayout = jclass("android.widget.LinearLayout")
         FrameLayout = jclass("android.widget.FrameLayout")
@@ -977,6 +1041,11 @@ class StatsScreen(Screen):
     def dispose(self):
         self.generation += 1
         self.events.screen = None
+        try:
+            self.owner.plugin.music.covers.listeners.remove(self.cover_came)
+        except ValueError:
+            pass
+        self.waiting = {}
         super().dispose()
 
     def colors_changed(self):
@@ -1220,6 +1289,7 @@ class StatsScreen(Screen):
                     seconds[number] = seconds.get(number, 0.0) + overlap
         else:
             seconds, plays = store.summary(keys)
+        seconds, plays = store.merged(seconds, plays)
         total = sum(seconds.values())
         steps = []
 
@@ -1228,18 +1298,18 @@ class StatsScreen(Screen):
             when = "%s–%s" % (_format("H:mm", picked[1]), _format("H:mm", picked[2]))
             steps.append((("picked", picked[1], song), lambda: self.song_line(
                 title or tr("Без названия"), artist, path, 0, picked[2] - picked[1], when), None))
-        if total:
-            heard = sum(plays.values())
-            parts = [duration_text(total), songs_label(len(seconds))]
-            if heard:
-                parts.append(tr("дослушано: %d") % heard)
-            text = " · ".join(parts)
-        else:
+        if not total:
             text = (tr("Пока тишина: статистика копится, пока играет музыка.") if not store.days
                     else tr("В это время музыка не играла."))
-        steps.append((("summary",), lambda: self.summary_line(text), lambda view: view.setText(text)))
-        if not total:
+            steps.append((("summary",), lambda: self.summary_line(text), lambda view: view.setText(text)))
             return steps
+        # BroNik 2026-12-15, variant A: the plays first and big, the songs and the time beside them
+        heard = sum(plays.values())
+        tiles = (str(heard), plural(heard, tr("прослушивание"), tr("прослушивания"), tr("прослушиваний")),
+                 str(len(seconds)), plural(len(seconds), tr("песня"), tr("песни"), tr("песен")),
+                 duration_text(total), tr("музыки"))
+        steps.append((("tiles",), lambda: self.row("tiles", *tiles),
+                       lambda view: self.row_methods["setTiles"].invoke(None, view, *tiles)))
 
         if end - start <= 36 * 3600:
             steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
@@ -1248,20 +1318,24 @@ class StatsScreen(Screen):
             title, artist, path = store.songs[number][1:4]
             count = plays.get(number, 0)
             steps.append((("s", number, count),
-                          lambda t=title, a=artist, p=path, c=count, s=amount: self.song_line(t or tr("Без названия"), a, p, c, s),
-                          lambda view, s=amount: self.set_amount(view, duration_text(s))))
-        artists = sorted(store.per_artist(seconds).items(), key=lambda kv: -kv[1])[:TOP_ARTISTS]
+                          lambda t=title, a=artist, p=path, c=count, s=amount: self.ranked_line(t or tr("Без названия"), a, p, c, s),
+                          lambda view, a=artist, s=amount: self.row_methods["setLine"].invoke(
+                              None, view, self.ranked_text(a, s))))
+        heard_by = store.per_artist(plays)
+        timed_by = store.per_artist(seconds)
+        artists = sorted(timed_by, key=lambda n: (-heard_by.get(n, 0), -timed_by[n]))[:TOP_ARTISTS]
         if artists:
+            amounts = [str(int(heard_by[n])) if heard_by.get(n) else duration_text(timed_by[n]) for n in artists]
             steps.append((("h", "artists"), lambda: self.section(tr("Исполнители")), None))
-            for name, amount in artists:
-                steps.append((("a", name), lambda n=name, s=amount: self.line(n, duration_text(s)),
-                              lambda view, s=amount: self.set_amount(view, duration_text(s))))
-        fresh = [n for n in seconds if store.songs[n][4] and keys[0] <= store.songs[n][4] <= keys[-1]]
+            steps.append((("a", tuple(artists), tuple(amounts)), lambda names=artists, values=amounts: self.row(
+                "chips", jarray(jclass("java.lang.String"))(names), jarray(jclass("java.lang.String"))(values)), None))
+        first_days = {n: store.first_heard(n) for n in seconds}
+        fresh = [n for n in seconds if first_days[n] and keys[0] <= first_days[n] <= keys[-1]]
         if fresh and len(fresh) < len(seconds):  # all new: the songs above say it already
             steps.append((("h", "new"), lambda: self.section(tr("Новое")), None))
             for number in sorted(fresh, key=lambda n: -seconds[n])[:NEW_SONGS]:
                 title, artist, path = store.songs[number][1:4]
-                since = _format("d MMM", midnight(datetime.date.fromisoformat(store.songs[number][4])))
+                since = _format("d MMM", midnight(datetime.date.fromisoformat(first_days[number])))
                 steps.append((("n", number), lambda t=title, a=artist, p=path, s=seconds[number], w=since:
                               self.song_line(t or tr("Без названия"), a, p, 0, s, w), None))
         return steps
@@ -1321,8 +1395,16 @@ class StatsScreen(Screen):
     def line(self, name, value):
         return self.row("line", name, value)
 
-    def load_cover(self, view, path):
-        """The cover read and scaled on the work thread; it fades in over the placeholder once there."""
+    def cover_came(self, path):
+        """On the covers' thread: a cover found later (online) goes to the rows that wait for it."""
+        views = self.waiting.pop(path, None)
+        if views:
+            for view in views:
+                self.load_cover(view, path, again=False)
+
+    def load_cover(self, view, path, again=True):
+        """The cover read and scaled on the work thread; it fades in over the placeholder once there. A song without
+        one waits for the search online (cover_came)."""
         covers = self.owner.plugin.music.covers
 
         def work():
@@ -1334,6 +1416,8 @@ class StatsScreen(Screen):
                 _log("stats: cover: %s" % e)
                 bitmap = None
             if bitmap is None:
+                if again and self.events.screen is not None:
+                    self.waiting.setdefault(path, []).append(view)
                 return
 
             def show():
@@ -1350,8 +1434,26 @@ class StatsScreen(Screen):
         amount = duration_text(seconds) if (small or not note) else note
         row = self.row("song", when, title, artist or "", times_text(count) if count > 0 else None, amount,
                        JBoolean(small), JBoolean(chosen), JBoolean(pressable))
-        if path:
+        self.cover_for(row, title, artist, path)
+        return row
+
+    def cover_for(self, row, title, artist, path):
+        music = self.owner.plugin.music
+        if path and (path in music.by_path or not music.loaded):
             self.load_cover(row, path)
+        elif artist and title != tr("Без названия"):
+            self.load_cover(row, web_name(title, artist))  # a chat's song, or a file gone: its cover online
+
+    @staticmethod
+    def ranked_text(artist, seconds):
+        return " · ".join(part for part in (artist, duration_text(seconds)) if part)
+
+    def ranked_line(self, title, artist, path, count, seconds):
+        """A song of the most heard: how many times it was heard to the end, big on the right (variant A)."""
+        word = (plural(count, tr("раз"), tr("раза"), tr("раз")) if language() != "en"
+                else ("play" if count == 1 else "plays"))
+        row = self.row("ranked", title, self.ranked_text(artist, seconds), str(count) if count > 0 else None, word)
+        self.cover_for(row, title, artist, path)
         return row
 
     def set_amount(self, row, text):
