@@ -15,7 +15,7 @@ import android.view.animation.OvershootInterpolator;
  * Every frame is here, in Java: Python only calls attach once with the card's view.
  */
 public final class Tilt {
-    private static final float MAX_DEGREES = 13f;  // BroNik 2026-12-15: a stronger lean
+    private static final float MAX_DEGREES = 9f;
 
     private Tilt() {
     }
@@ -40,6 +40,7 @@ public final class Tilt {
         card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
         final Shine shine = new Shine(card);
         card.getOverlay().add(shine);
+        final float laid = card.getRotation();  // how it lies untouched: a finger straightens it, letting go lays it back
         final float[] origin = new float[2];  // the card's place on screen, flat, taken as the finger lands
         card.setOnTouchListener((view, event) -> {
             int action = event.getActionMasked();
@@ -51,11 +52,12 @@ public final class Tilt {
                     view.getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 view.animate().cancel();
+                // the flat card's corner: the parent's place plus its box (the card's own place sees its turn)
                 int[] at = new int[2];
-                view.getLocationOnScreen(at);
-                // the card is flat when a finger lands (the spring back is over): its corner is where it is drawn
-                origin[0] = at[0];
-                origin[1] = at[1];
+                View parent = (View) view.getParent();
+                parent.getLocationOnScreen(at);
+                origin[0] = at[0] + view.getLeft() + view.getTranslationX();
+                origin[1] = at[1] + view.getTop() + view.getTranslationY();
             }
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
                 // where the finger is on the flat card: the raw point, not getX, which turns with the card
@@ -67,10 +69,11 @@ public final class Tilt {
                 float rx = -ny * MAX_DEGREES;
                 float ry = nx * MAX_DEGREES;
                 if (action == MotionEvent.ACTION_DOWN) {
-                    view.animate().rotationX(rx).rotationY(ry).scaleX(0.97f).scaleY(0.97f).setDuration(110)
+                    view.animate().rotation(0).rotationX(rx).rotationY(ry).scaleX(0.97f).scaleY(0.97f).setDuration(160)
                             .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
                 } else {
                     view.animate().cancel();
+                    view.setRotation(0);
                     view.setRotationX(rx);
                     view.setRotationY(ry);
                     view.setScaleX(0.97f);
@@ -80,7 +83,7 @@ public final class Tilt {
                 return true;
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                view.animate().rotationX(0).rotationY(0).scaleX(1f).scaleY(1f).setDuration(520)
+                view.animate().rotation(laid).rotationX(0).rotationY(0).scaleX(1f).scaleY(1f).setDuration(520)
                         .setInterpolator(new OvershootInterpolator(2.2f)).start();
                 shine.fade();
                 return true;

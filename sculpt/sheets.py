@@ -652,7 +652,8 @@ class Sheet:
         from . import landscape
         width = landscape.sheet_width(int(context.getResources().getDisplayMetrics().widthPixels),
                                       margin_dp=20.0, cap_dp=400.0, dp=_dp)
-        card_at = Params(width, -2, 17)
+        # bare: the whole width, so what floats in it (a turned, leaning card) is never cut at the sides
+        card_at = Params(-1 if self.bare else width, -2, 17)
         if landscape.lying(context.getResources().getDisplayMetrics()):
             card_at.topMargin = card_at.bottomMargin = _dp(12)  # a tall card there reaches both edges
         frame.addView(page, card_at)

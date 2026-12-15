@@ -135,52 +135,56 @@ def _write(path, data):
         _log("stats: save %s: %s" % (os.path.basename(path), e))
 
 
-_GRAIN = []
+def cover_colors(bitmap):
+    """The cover's own colors for the card (BroNik 2026-12-15: gradients by the cover, not the cover blurred): the
+    cover shrunk to 4 x 4, its top-left and bottom-right corners as the run of the gradient, the most colorful of the
+    rest as glows."""
+    ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+    small = jclass("android.graphics.Bitmap").createScaledBitmap(bitmap, 4, 4, True)
+    pixels = [_signed(small.getPixel(x, y) | 0xff000000) for y in range(4) for x in range(4)]
+    hsl = jarray(jfloat)([0.0, 0.0, 0.0])
+
+    def colorful(color):
+        ColorUtils.colorToHSL(color, hsl)
+        return hsl[1] * (1 - abs(hsl[2] - 0.5) * 1.6)
+
+    corner_a = ColorUtils.blendARGB(pixels[0], pixels[5], 0.4)
+    corner_b = ColorUtils.blendARGB(pixels[15], pixels[10], 0.4)
+    middle = ColorUtils.blendARGB(pixels[5], pixels[10], 0.5)
+    ranked = sorted(pixels, key=colorful, reverse=True)
+    glows = []
+    for color in ranked:
+        if colorful(color) < 0.12 or len(glows) == 2:
+            break
+        if all(ColorUtils.calculateContrast(color, g) > 1.25 or abs(_hue(color) - _hue(g)) > 25 for g in glows):
+            glows.append(color)
+    return {"stops": [corner_a, middle, corner_b], "glows": glows}
 
 
-def _grain(context):
-    """A tile of soft noise, made once: the card's surface, like paper or film."""
-    if not _GRAIN:
-        import random
-        size = 96
-        rng = random.Random(7)
-        pixels = [((rng.randint(0, 16)) << 24) | (0xffffff if rng.random() < 0.5 else 0) for _ in range(size * size)]
-        Bitmap = jclass("android.graphics.Bitmap")
-        tile = Bitmap.createBitmap(jarray(jint)([p - (1 << 32) if p >= (1 << 31) else p for p in pixels]), size, size,
-                                   jclass("android.graphics.Bitmap$Config").ARGB_8888)
-        _GRAIN.append(tile)
-    drawn = jclass("android.graphics.drawable.BitmapDrawable")(context.getResources(), _GRAIN[0])
-    Tile = jclass("android.graphics.Shader$TileMode")
-    drawn.setTileModeXY(Tile.REPEAT, Tile.REPEAT)
-    return drawn
+def _hue(color):
+    hsl = jarray(jfloat)([0.0, 0.0, 0.0])
+    jclass("androidx.core.graphics.ColorUtils").colorToHSL(color, hsl)
+    return hsl[0]
 
 
-def soft_copy(bitmap):
-    """The cover smeared to its colors: shrunk to a few pixels and grown back with filtering (work thread)."""
-    Bitmap = jclass("android.graphics.Bitmap")
-    w, h = max(1, bitmap.getWidth()), max(1, bitmap.getHeight())
-    small = Bitmap.createScaledBitmap(bitmap, 5, max(1, 5 * h // w), True)
-    middle = Bitmap.createScaledBitmap(small, 20, max(1, 20 * h // w), True)
-    large = Bitmap.createScaledBitmap(middle, 80, max(1, 80 * h // w), True)
-    return Bitmap.createScaledBitmap(large, 320, max(1, 320 * h // w), True)
-
-
-def card_material(context, top, bottom, blurred=None):
-    """The song card's surface (BroNik 2026-12-15): the cover blurred, its color over it, a sheen from the top
-    corner, grain, a thin light edge. The first layer gives the rounded outline the card clips to."""
+def card_material(context, stops, glows=()):
+    """The song card's surface: a diagonal run through the cover's colors, its most colorful ones as soft lights in
+    two corners, a sheen from the top, a thin light edge. The first layer gives the rounded outline."""
     GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
     Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
     radius = float(_dp(10))
     layers = []
-    base = GradientDrawable(Orientation.TL_BR, jarray(jint)([top, bottom]))
+    base = GradientDrawable(Orientation.TL_BR, jarray(jint)(list(stops)))
     base.setCornerRadius(radius)
     layers.append(base)
-    if blurred is not None:
-        picture = jclass("android.graphics.drawable.BitmapDrawable")(context.getResources(), blurred)
-        layers.append(picture)
-        tint = GradientDrawable(Orientation.TL_BR, jarray(jint)([_alpha_of(top, 110), _alpha_of(bottom, 190)]))
-        layers.append(tint)  # the cover's colors show through its own tint
-    sheen = GradientDrawable(Orientation.TL_BR, jarray(jint)([_signed(0x30ffffff), 0, 0]))
+    for index, color in enumerate(list(glows)[:2]):
+        light = GradientDrawable()
+        light.setGradientType(1)  # RADIAL
+        light.setColors(jarray(jint)([_alpha_of(color, 170), _alpha_of(color, 0)]))
+        light.setGradientCenter(0.9 if index == 0 else 0.1, 0.12 if index == 0 else 0.9)
+        light.setGradientRadius(float(_dp(260)))
+        layers.append(light)
+    sheen = GradientDrawable(Orientation.TL_BR, jarray(jint)([_signed(0x26ffffff), 0, 0]))
     layers.append(sheen)
     edge = GradientDrawable()
     edge.setCornerRadius(radius)
@@ -1647,10 +1651,24 @@ class StatsScreen(Screen):
         Ellipsize = jclass("android.text.TextUtils$TruncateAt").END
         # the card in the cover's own color (BroNik 2026-12-15): a dark cover makes a dark card, and the words are
         # light or dark by what is under them
+        music = owner.plugin.music
+        lookup = path if path and (path in music.by_path or not music.loaded) else (
+            web_name(title, artist) if artist else None)
+        picture = None  # the cover when it is on the phone already: the card takes its colors from it
+        try:
+            jpg = music.covers.cached(lookup)[1] if lookup else None
+            if jpg and os.path.isfile(jpg):
+                picture = jclass("android.graphics.BitmapFactory").decodeFile(jpg)
+        except Exception as e:
+            _log("stats: card cover: %s" % e)
         base = _signed(store.color(number) or sheet.colors.accent)
-        top = base
-        bottom = ColorUtils.blendARGB(base, _signed(0xff000000), 0.3)
-        middle = ColorUtils.blendARGB(top, bottom, 0.5)
+        colors = cover_colors(picture) if picture is not None else None
+        if not colors:
+            colors = {"stops": [base, ColorUtils.blendARGB(base, _signed(0xff000000), 0.35)], "glows": []}
+        stops = colors["stops"]
+        middle = stops[0]
+        for i, stop in enumerate(stops[1:]):
+            middle = ColorUtils.blendARGB(middle, stop, 1.0 / (i + 2))
         # dark words where they stand out more than white ones (a mid blue read badly in white)
         light = ColorUtils.calculateContrast(_signed(0xff1e1a1c), middle) > ColorUtils.calculateContrast(
             _signed(0xffffffff), middle)
@@ -1672,7 +1690,7 @@ class StatsScreen(Screen):
         card.setPadding(_dp(22), _dp(22), _dp(22), _dp(18))
         GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
         Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
-        card.setBackground(card_material(context, top, bottom))
+        card.setBackground(card_material(context, stops, colors["glows"]))
         card.setElevation(float(_dp(14)))
         card.setRotation(-1.5)  # laid down by hand
 
@@ -1765,8 +1783,9 @@ class StatsScreen(Screen):
         holder.setGravity(1)
         holder.setClipChildren(False)
         # room around the card: turned and leaning, its corners reach past its box (they were cut at the sides)
-        holder.setPadding(_dp(14), _dp(22), _dp(14), _dp(6))
-        holder.addView(card, Params(-1, -2))
+        holder.setPadding(0, _dp(36), 0, _dp(8))
+        screen = owner.context.getResources().getDisplayMetrics().widthPixels
+        holder.addView(card, Params(min(_dp(380), screen - _dp(72)), -2))
         sculpt_method("sculpt.Tilt", "attachRound").invoke(None, card, JFloat(float(_dp(10))))
 
         # apart from the card: share it, play it
@@ -1821,27 +1840,24 @@ class StatsScreen(Screen):
         holder.addView(actions, at)
         sheet.view(holder, top=0)
         sheet.column.setClipChildren(False)
+        sheet.column.setPadding(0, 0, 0, 0)  # the window is the whole screen: the card keeps its own room
         sheet.show()
-        music = owner.plugin.music
-        lookup = path if path and (path in music.by_path or not music.loaded) else (
-            web_name(title, artist) if artist else None)
+        if picture is not None:
+            cover.setImageBitmap(picture)
+            return
         if lookup is None:
             return
 
-        def work():
+        def work():  # a cover still to be found online: it comes into its place, the colors stay
             try:
                 music.covers.ensure(lookup)
                 jpg = music.covers.cached(lookup)[1]
                 bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
-                blurred = soft_copy(bitmap) if bitmap is not None else None
             except Exception as e:
                 _log("stats: card cover: %s" % e)
                 return
             if bitmap is not None:
-                def show():
-                    cover.setImageBitmap(bitmap)
-                    card.setBackground(card_material(context, top, bottom, blurred))
-                on_ui(show)
+                on_ui(lambda: cover.setImageBitmap(bitmap))
         run_on_work(work)
 
     def share_card(self, card, title, inside=False):
