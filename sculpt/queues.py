@@ -5,19 +5,30 @@
 A queue from the media library is known by the list it came from ("Все песни", an album, an author) and is
 saved with the plugin's files. A queue from a chat is known by the chat; its songs are Telegram messages, kept as
 references and asked of Telegram again after a restart.
+
+A chat's music is a guest first (BroNik 2026-12-15, after Player Resume's playlist protection by Rooni): a friend's
+song heard for a moment must not leave a queue behind. The guest shows among the queues but is not saved and pushes
+nothing out; after GUEST_SECONDS of listening it becomes a queue of its own. Stopped before that (Telegram's cross,
+or the chat's music over), it goes, and the queue it broke into comes back paused where it was (PlayerResume).
+Chats' queues are kept apart from the library's: at most CHAT_QUEUES_MAX of them, pushing out only each other.
 """
 
 import os
 import random
+import time
 
 from java import jclass
 
 from .i18n import source, tr
 from . import chat_songs
-from .common import MEDIA_CONTROLLER, QUEUES_MAX, _log, sculpt_method, run_on_work
+from android_utils import run_on_ui_thread
+
+from .common import CHAT_QUEUES_MAX, MEDIA_CONTROLLER, QUEUES_MAX, _log, sculpt_method, run_on_work
 from .music import local_path
 
 LIBRARY_TITLE = tr("Медиатека")
+GUEST_SECONDS = 60.0  # listening that makes a chat's music a queue of its own (BroNik: a minute)
+GUEST_STEP_MS = 5000
 
 
 class QueueStore:
@@ -30,6 +41,10 @@ class QueueStore:
         self.on_change = None
         # set while this plugin itself hands a queue to MediaController, so the hook does not count it twice
         self.starting = False
+        self.guest_back = None  # the key of the queue a guest broke into: it comes back if the guest goes soon
+        self.guest_played = 0.0  # seconds the guest has played
+        self.guest_seen = 0.0
+        self.guest_token = 0
         self._apply(plugin.music._load("queues.json", {}))
 
     def _apply(self, saved):
@@ -66,7 +81,10 @@ class QueueStore:
                         entry["songs"] = [self.ref_of(java.get(i)) for i in range(java.size())]
                     except Exception as e:
                         _log("queue refs: %s" % type(e).__name__)  # the other queues are still saved
-            data = {"active": self.active, "entries": [{k: v for k, v in e.items() if k not in ("java", "loading", "tried")} for e in self.entries]}
+            # a guest is not kept: after a restart the queue it broke into is the one that comes back
+            active = self.guest_back if self.guest_on() else self.active
+            data = {"active": active, "entries": [{k: v for k, v in e.items() if k not in ("java", "loading", "tried")}
+                                                  for e in self.entries if not e.get("guest")]}
             self.plugin.music._save("queues.json", data)
 
         run_on_work(work)
@@ -138,10 +156,27 @@ class QueueStore:
                 break
         else:
             self.entries.append(entry)
-            while len(self.entries) > QUEUES_MAX:
-                self.entries.pop(0)
+        self.entries = [e for e in self.entries if not e.get("guest") or e is entry]  # one guest at most: the one playing
+        if not entry.get("guest"):
+            self.guest_back = None
+            self.guest_token += 1
+        self.trim()
         self.active = entry["key"]
         self.changed()
+
+    @staticmethod
+    def is_chat(entry):
+        return entry["kind"] == "telegram" and not entry.get("mixed")
+
+    def trim(self):
+        """The oldest queues go: chats' ones past CHAT_QUEUES_MAX, the rest past QUEUES_MAX. A guest is not counted."""
+        chats = [e for e in self.entries if self.is_chat(e) and not e.get("guest")]
+        others = [e for e in self.entries if not self.is_chat(e)]
+        for group, most in ((chats, CHAT_QUEUES_MAX), (others, QUEUES_MAX)):
+            for entry in group[:max(0, len(group) - most)]:
+                self.entries.remove(entry)
+                if self.active == entry["key"]:
+                    self.active = None
 
     def remove(self, key):
         """Lets a queue go; returns what restore() needs to bring it back, or None when there was no such queue."""
@@ -165,8 +200,7 @@ class QueueStore:
         if self.find(entry["key"]) is not None:
             return  # started again from its list in the meantime: that one is newer
         self.entries.insert(min(index, len(self.entries)), entry)
-        while len(self.entries) > QUEUES_MAX:
-            self.entries.pop(0)
+        self.trim()
         if was_active and self.active is None:
             self.active = entry["key"]
         self.changed()
@@ -321,9 +355,77 @@ class QueueStore:
         if message is None or local_path(message) is not None or not message.isMusic():
             return
         dialog = message.getDialogId()
-        self.put({"key": "tg:%d" % dialog, "kind": "telegram", "title": self.chat_title(message), "dialog": dialog,
-                  "current": message.getId(), "progress": 0.0,
-                  "java": jclass("java.util.ArrayList")(controller.getPlaylist())})
+        key = "tg:%d" % dialog
+        entry = {"key": key, "kind": "telegram", "title": self.chat_title(message), "dialog": dialog,
+                 "current": message.getId(), "progress": 0.0, "java": jclass("java.util.ArrayList")(controller.getPlaylist())}
+        old = self.find(key)
+        if old is None or old.get("guest"):
+            entry["guest"] = True
+            if old is None:
+                self.guest_played = 0.0  # another song of the same guest chat goes on counting
+            current = self.find(self.active)
+            if current is not None and not current.get("guest"):
+                self.guest_back = self.active
+            # a guest after a guest: the queue to come back to stays the one the first broke into
+            self.put(entry)
+            self.watch_guest()
+            return
+        self.put(entry)
+
+    # -- a chat's music as a guest ------------------------------------------------------
+
+    def guest_on(self):
+        entry = self.find(self.active)
+        return entry is not None and bool(entry.get("guest"))
+
+    def watch_guest(self):
+        self.guest_token += 1
+        token = self.guest_token
+        self.guest_seen = time.monotonic()
+        run_on_ui_thread(lambda: self.guest_tick(token), GUEST_STEP_MS)
+
+    def guest_tick(self, token):
+        """Counts the seconds the guest really plays (not paused, its own chat's song)."""
+        if token != self.guest_token or not self.guest_on():
+            return
+        entry = self.find(self.active)
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        playing = controller.getPlayingMessageObject()
+        now = time.monotonic()
+        if playing is not None and not controller.isMessagePaused() and local_path(playing) is None \
+                and playing.getDialogId() == entry["dialog"]:
+            self.guest_played += now - self.guest_seen
+        self.guest_seen = now
+        if self.guest_played >= GUEST_SECONDS:
+            self.keep_guest()
+            return
+        run_on_ui_thread(lambda: self.guest_tick(token), GUEST_STEP_MS)
+
+    def keep_guest(self):
+        """Listened to long enough: the chat's music is a queue of its own now."""
+        entry = self.find(self.active)
+        if entry is None or not entry.get("guest"):
+            return
+        entry.pop("guest", None)
+        self.guest_back = None
+        self.guest_token += 1
+        self.trim()
+        _log("queues: %s kept after %.0f s" % (entry["key"], self.guest_played))
+        self.changed()
+
+    def guest_stopped(self):
+        """After Telegram stopped the music for good (cleanupPlayer): a guest goes, and the queue it broke into is
+        active again. True when there is one to bring back."""
+        if not self.guest_on():
+            return False
+        back = self.guest_back
+        self.entries = [e for e in self.entries if not e.get("guest")]
+        self.guest_back = None
+        self.guest_token += 1
+        self.active = back if self.find(back) is not None else None
+        _log("queues: the guest went after %.0f s, back to %s" % (self.guest_played, self.active))
+        self.changed()
+        return self.active is not None
 
     @staticmethod
     def chat_title(message):
@@ -403,5 +505,9 @@ class QueueStore:
                 controller.setPlaylist(java, message, entry["dialog"])
         finally:
             self.starting = False
+        self.entries = [e for e in self.entries if not e.get("guest") or e["key"] == key]
+        if not entry.get("guest"):
+            self.guest_back = None
+            self.guest_token += 1
         self.active = key
         self.changed()

@@ -401,11 +401,17 @@ class SculptPlayerPlugin(BasePlugin):
     def install_resume_hooks(self, message, b):
         """Optional hooks for Player Resume: keep audio focus untouched during paused restore, save scrubbed
         positions and app-pause snapshots, and defer restore after a background push wakeup."""
-        from .hooks import AppLifecycleHook, AudioFocusHook, CleanupHook, SeekHook
+        from .hooks import AppLifecycleHook, AudioFocusHook, CleanupHook, MusicBackHook, SeekHook
         try:
             self.remember(self.hook_all_methods(self.media_fields.cls, "cleanupPlayer", CleanupHook(self, "cleanupPlayer")))
         except Exception as e:
             _log("resume cleanup hook: %s" % type(e).__name__)
+        try:
+            # the client's own music back after a voice message (13.1 and 13.2, checked 2026-12-15)
+            self.remember(self.hook_all_methods(self.media_fields.cls, "restoreMusicPlaylistState",
+                                                MusicBackHook(self, "restoreMusicPlaylistState")))
+        except Exception as e:
+            _log("resume music-back hook: %s" % type(e).__name__)
         try:
             self.install(self.media_fields.cls, "checkAudioFocus", (message, b), AudioFocusHook(self, "checkAudioFocus"))
         except Exception as e:

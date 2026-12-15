@@ -1942,6 +1942,34 @@ class CleanupHook(_Hook):
         except Exception as e:
             self.fail(e)
 
+    def after_hooked_method(self, param):
+        """A chat's song heard for a moment went: the queue it broke into comes back (queues.py, the guest).
+        Not when the client brought music back itself (after a voice message): something plays then."""
+        try:
+            if len(param.args) < 2 or not bool(param.args[1]) or self.plugin.queues is None:
+                return
+            if param.thisObject.getPlayingMessageObject() is not None:
+                return
+            if self.plugin.queues.guest_stopped():
+                resume = self.plugin.resume
+                if resume is not None:
+                    from android_utils import run_on_ui_thread
+                    run_on_ui_thread(resume.bring_back, 250)
+        except Exception as e:
+            self.fail(e)
+
+
+class MusicBackHook(_Hook):
+    """MediaController.restoreMusicPlaylistState: the music a voice message broke into is back (PlayerResume)."""
+
+    def after_hooked_method(self, param):
+        try:
+            resume = self.plugin.resume
+            if resume is not None:
+                resume.after_music_back(bool(param.getResult()))
+        except Exception as e:
+            self.fail(e)
+
 
 class SheetTouchHook(_Hook):
     """MusicPlayerSheet.dispatchTouchEvent: every touch of the player, for the gestures on its empty places."""

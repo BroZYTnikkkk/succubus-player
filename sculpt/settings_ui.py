@@ -894,7 +894,7 @@ class SoundScreen(LookScreen):
         self.section(self.body, tr("Очередь"))
         from .resume import SETTING_KEY as RESUME_KEY
         self.toggle(RESUME_KEY, tr("Возвращать последнюю песню"),
-                    tr("После крестика или перезапуска Telegram плеер открывается с последней песней, на паузе и на том же месте. Музыка сама не включается."),
+                    tr("После крестика или перезапуска Telegram плеер открывается с последней песней, на паузе и на том же месте. Песня из чата, которую слушали меньше минуты, не остаётся очередью: после неё возвращается твоя. После голосового музыка играет дальше, если играла."),
                     default=True)
         self.section(self.body, tr("Когда очередь кончилась"))
         from .new_round import SETTING_KEY as RESHUFFLE_KEY

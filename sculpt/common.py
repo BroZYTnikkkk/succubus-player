@@ -161,6 +161,7 @@ SEARCH_HISTORY = 8  # recent download searches kept on the Search tab
 ID_OPEN_SETTINGS = 9110  # the link from exteraGram's player settings sheet to this plugin's settings
 MODE_PLAYER, MODE_LYRICS, MODE_QUEUE = 0, 1, 2  # MusicPlayerSheet.mode
 QUEUES_MAX = 10  # queues kept at once; the oldest goes first
+CHAT_QUEUES_MAX = 5  # chats' queues, kept apart: they push out only each other (BroNik 2026-12-15)
 # The tabs lie over the player's own animated glow (RhythmBackground): the player's background color at this
 # alpha (of 255) under them keeps their text readable and lets the glow and its rhythm show through.
 TAB_SCRIM = 150

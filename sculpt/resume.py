@@ -7,6 +7,11 @@ on its own.
 State is already stored in queues.json by QueueStore; this module keeps progress fresh (on pause, seek, app pause,
 and periodically while playing) and restores the active queue once at startup when nothing else is playing.
 
+A chat's song heard only for a moment (queues.py, the guest) gives the music back: once Telegram stops it, the queue
+it broke into comes back paused where it was (bring_back). A voice message or a round video stops the music too;
+the client brings the song back paused after it (MediaController.restoreMusicPlaylistState), and if it was playing
+before, here it plays on (after_music_back; BroNik 2026-12-15).
+
 Only the cross hides Telegram's bar (BroNik 2026-12-12): opening the player brings the song back, and it stays there,
 with the bar, after the player closes, until the cross is pressed again. The cross leaves MediaController's queue as it
 was, so the song is back at once (_resume_held); the queue is built anew only after a restart."""
@@ -114,6 +119,7 @@ class PlayerResume:
         self._last_save = 0.0
         self._last_saved = None  # (identity, rounded_progress)
         self._seek_token = 0
+        self._voice = None  # (identity of the music a voice message broke into, whether it was playing)
 
     def enabled(self):
         return bool(self.plugin.get_setting(SETTING_KEY, True))
@@ -181,6 +187,7 @@ class PlayerResume:
     def before_play(self, message):
         """Before MediaController.playMessage: if an uncached restored chat song just finished downloading,
         keep it paused instead of letting MediaController start audio on its own."""
+        self._watch_voice(message)
         if self.restoring:
             return
         if self._pause_when_loaded is None:
@@ -198,6 +205,45 @@ class PlayerResume:
             _log("resume before_play: %s" % type(e).__name__)
         # the user started playback manually: stop holding pause
         self._pause_when_loaded = None
+
+    def _watch_voice(self, message):
+        """A voice message or a round video over music: the client saves the song to bring back after it."""
+        if message is None:
+            return
+        try:
+            if message.isVoice() or message.isRoundVideo():
+                controller = jclass(MEDIA_CONTROLLER).getInstance()
+                playing = controller.getPlayingMessageObject()
+                if playing is not None and playing.isMusic():
+                    self._voice = (self.plugin.song_identity(playing), not controller.isMessagePaused())
+            elif self._voice is not None and message.isMusic() and self.plugin.song_identity(message) != self._voice[0]:
+                self._voice = None  # other music started: the voice's break is over
+        except Exception as e:
+            _log("resume voice: %s" % type(e).__name__)
+
+    def after_music_back(self, restored):
+        """After MediaController.restoreMusicPlaylistState: the song is back, paused; it plays on if it played."""
+        voice, self._voice = self._voice, None
+        if not restored or voice is None or not voice[1] or not self.enabled() or self._disposed:
+            return
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        playing = controller.getPlayingMessageObject()
+        if playing is None or self.plugin.song_identity(playing) != voice[0]:
+            return
+
+        def play_on():
+            if controller.getPlayingMessageObject() == playing and controller.isMessagePaused():
+                controller.resumeAudio(playing)
+                _log("resume: the music plays on after the voice message")
+
+        run_on_ui_thread(play_on, 150)
+
+    def bring_back(self):
+        """The guest went (queues.guest_stopped): the queue it broke into, paused where it was."""
+        if not self._can_restore_now():
+            return
+        self._held = None
+        self._restore_active()
 
     def after_play(self):
         """After MediaController.playMessage: returns True when this play was our paused restore."""
