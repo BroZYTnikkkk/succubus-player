@@ -415,9 +415,24 @@ public final class Tilt {
             float[] l = lightFrom();
             android.graphics.PorterDuffXfermode cutter = new android.graphics.PorterDuffXfermode(
                     android.graphics.PorterDuff.Mode.DST_OUT);
+            // the layers only as big as the words; no blur: a blurred mask on text is drawn as paths every frame (it
+            // lagged under the finger, BroNik 2026-12-15). The softness is two steps of the cut instead.
+            wordsArea.setEmpty();
+            for (android.widget.TextView text : words) {
+                if (text.getWidth() > 0 && text.getVisibility() == View.VISIBLE) {
+                    wordBox.set(0, 0, text.getWidth(), text.getHeight());
+                    ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(text, wordBox);
+                    wordsArea.union(wordBox);
+                }
+            }
+            if (wordsArea.isEmpty()) {
+                return;
+            }
+            int pad = (int) (3 * density);
+            wordsArea.inset(-pad, -pad);
             for (int pass = 0; pass < 2; pass++) {
                 boolean shade = pass == 0;
-                int layer = canvas.saveLayer(0, 0, w, h, null);
+                int layer = canvas.saveLayer(wordsArea.left, wordsArea.top, wordsArea.right, wordsArea.bottom, null);
                 for (android.widget.TextView text : words) {
                     // as deep as the letters are thick: small words got a rim wider than their strokes, washed out
                     float size = text.getTextSize();
@@ -429,14 +444,15 @@ public final class Tilt {
                     int alpha = shade ? (darkInk ? 0x55 : 0xa6) : (darkInk ? 0x80 : 0x38);
                     alpha = (int) (alpha * (0.55f + 0.45f * weight));
                     glyphs(canvas, text, alpha << 24 | (shade ? 0x000000 : 0xffffff), 0, 0, null, null);
-                    glyphs(canvas, text, 0xff000000, dx, dy, cutter, new android.graphics.BlurMaskFilter(
-                            shift * 0.6f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+                    glyphs(canvas, text, 0x80000000, dx * 0.5f, dy * 0.5f, cutter, null);
+                    glyphs(canvas, text, 0xff000000, dx, dy, cutter, null);
                 }
                 canvas.restoreToCount(layer);
             }
         }
 
         private final android.graphics.Rect wordBox = new android.graphics.Rect();
+        private final android.graphics.Rect wordsArea = new android.graphics.Rect();
 
         /** Draws a word's letters (its own layout and paint) where it stands on the card, moved by dx, dy. */
         private void glyphs(Canvas canvas, android.widget.TextView text, int color, float dx, float dy,
@@ -502,18 +518,30 @@ public final class Tilt {
             edge(canvas, left, bottom - depth, right, bottom, 0, 1, l, true);
             edge(canvas, left, top, left + depth, bottom, -1, 0, l, false);
             edge(canvas, right - depth, top, right, bottom, 1, 0, l, false);
+            // the picture fades into the hollow all round (BroNik 2026-12-15: to sit in, not on), deeper in the corners
+            float fade = 7 * density;
+            fadeSide(canvas, left, top, right, top + fade, left, top, left, top + fade);
+            fadeSide(canvas, left, bottom - fade, right, bottom, left, bottom, left, bottom - fade);
+            fadeSide(canvas, left, top, left + fade, bottom, left, top, left + fade, top);
+            fadeSide(canvas, right - fade, top, right, bottom, right, top, right - fade, top);
             canvas.restore();
-            // the lip: bright on the light's side of the mouth, dark on the far side, a hairline just outside it
-            float cx = (left + right) / 2f, cy = (top + bottom) / 2f, reach = Math.max(right - left, bottom - top) / 2f;
+            // the mouth: a fine dark cut on its edge. A bright lip round it read as a raised frame, the cover seemed to
+            // stand out of the card (BroNik 2026-12-15)
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.2f * density);
-            paint.setShader(new android.graphics.LinearGradient(cx + l[0] * reach, cy + l[1] * reach,
-                    cx - l[0] * reach, cy - l[1] * reach, new int[]{(int) (0x50 + 0x30 * strength) << 24 | 0xffffff, 0x0affffff, 0x40000000},
-                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-            float out = 0.8f * density;
-            canvas.drawRoundRect(left - out, top - out, right + out, bottom + out, radius + out, radius + out, paint);
-            paint.setStyle(Paint.Style.FILL);
+            paint.setStrokeWidth(density);
             paint.setShader(null);
+            paint.setColor(0x38000000);
+            canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+        }
+
+        /** A soft dark fade from the rim (x0, y0) inward (x1, y1) over one side of the cover. */
+        private void fadeSide(Canvas canvas, float l0, float t0, float r0, float b0, float x0, float y0, float x1,
+                float y1) {
+            paint.setShader(new android.graphics.LinearGradient(x0, y0, x1, y1, new int[]{0x5c000000, 0x26000000,
+                    0x0a000000, 0x00000000}, new float[]{0f, 0.3f, 0.65f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRect(l0, t0, r0, b0, paint);
         }
 
         /** One side of the cove: full at the rim, eased off (the wall's curve) to nothing at the floor. */
@@ -523,7 +551,7 @@ public final class Tilt {
             int shadow = (int) (40 + 150 * Math.max(0, facing));
             // the lit far wall only shows while a finger brings the light (BroNik 2026-12-15: a glare sat at the
             // cover's bottom all the time), and only near the rim
-            int lit = (int) ((18 + 62 * strength) * Math.max(0, -facing));
+            int lit = (int) ((10 + 36 * strength) * Math.max(0, -facing));
             int peak = shadow > lit ? shadow : lit;
             int rgb = shadow > lit ? 0x000000 : 0xffffff;
             float reachOf = shadow > lit ? 1f : 0.55f;
