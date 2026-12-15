@@ -281,8 +281,11 @@ public final class StatsRows {
             tile.setTag(TILE);
             tile.setBackground(plate(p.tonal, p.chosenRadius));
             tile.setPadding(dp(context, 12), dp(context, 10), dp(context, 8), dp(context, 10));
-            tile.addView(label(context, p, i == 0 ? 26 : 19, i == 0 ? ACCENT : TEXT, true, values[i]));
-            tile.addView(label(context, p, 12, MUTED, false, words[i]));
+            // the words on the plate in its own color: the accent on the accent's plate could hardly be read
+            tile.addView(label(context, p, i == 0 ? 26 : 19, ON_TONAL, true, values[i]));
+            TextView word = label(context, p, 12, ON_TONAL, false, words[i]);
+            word.setAlpha(0.72f);
+            tile.addView(word);
             LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(0, -1, i == 0 ? 1.3f : 1f);
             if (i > 0) {
                 at.setMarginStart(dp(context, 6));
@@ -315,6 +318,8 @@ public final class StatsRows {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(context, 4), 0, dp(context, 4), 0);
+        GradientDrawable mask = plate(0xffffffff, p.chosenRadius);
+        row.setForeground(new RippleDrawable(ColorStateList.valueOf(p.ripple), null, mask));  // a tap opens its card
         ImageView cover = new ImageView(context);
         cover.setTag(ICON);
         cover.setClipToOutline(true);

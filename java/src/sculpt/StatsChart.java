@@ -30,8 +30,8 @@ import java.util.HashSet;
  * pinched wide opens into the stretches of songs it was made of, each as long as the song played and in its
  * cover's color. One finger moves through time, two pinch around the point between them, a double tap goes one
  * step closer (year, month, week, day), a tap picks a bar or a song and holding the finger down drags the choice.
- * Flung or pinched near a year, a month, a week or a day, it settles exactly on one; dragged and let go slowly, it
- * stays where the finger left it.
+ * Pinched near a year, a month, a week or a day, it settles exactly on one; flung, it flies as far as the swipe throws
+ * it and lands on a bar's edge (flingTo); dragged and let go slowly, it stays where the finger left it.
  *
  * Every bar and stretch is in the theme's accent (BroNik 2026-12-11: the covers' colors looked off), the picked one
  * brighter; next to each other two songs differ by shade.
@@ -312,10 +312,7 @@ public class StatsChart extends View {
                 if (scaling || scrubbing || !dragging) {
                     return false;
                 }
-                flingT0 = t0;
-                scroller.fling(0, 0, (int) -vx, 0, -100000000, 100000000, 0, 0);
-                released = false;
-                postInvalidateOnAnimation();
+                flingTo(vx);
                 return true;
             }
         });
@@ -408,7 +405,7 @@ public class StatsChart extends View {
             }
             // a pinch settles on a level; a drag let go slowly stays where the finger left it (BroNik 2026-12-15),
             // only a fling settles, once it runs out (computeScroll)
-            boolean flinging = !scroller.isFinished();
+            boolean flinging = !scroller.isFinished() || settler != null;
             if (scaling && !flinging) {
                 settle();
             } else if (dragging && !flinging) {
@@ -497,6 +494,53 @@ public class StatsChart extends View {
         sendView();
     }
 
+    /**
+     * A fling (BroNik 2026-12-15): the strip flies as far as the swipe throws it, at most two screens, and lands on
+     * the nearest bar's edge, a day in a week, a week in a month. A light swipe moves to the next day, a strong one a
+     * week or two. It starts at the finger's speed and slows down to rest.
+     */
+    private void flingTo(float vx) {
+        int width = Math.max(1, getWidth());
+        double perPx = span / width;
+        scroller.fling(0, 0, (int) -vx, 0, -100000000, 100000000, 0, 0);
+        double travel = scroller.getFinalX() * perPx;  // how far the platform's friction would carry it
+        scroller.forceFinished(true);
+        travel = Math.max(-2 * span, Math.min(2 * span, travel));
+        double length = span;
+        long middle = (long) (t0 + span / 2);
+        for (int level : new int[]{365, 30, 7, 1}) {
+            long start = startOf(level, middle);
+            long whole = endOf(level, middle) - start;
+            if (Math.abs(Math.log(span / whole)) < SNAP) {
+                length = whole;  // near a week (a month...): it lands as exactly one
+                break;
+            }
+        }
+        int unit = length > 100 * DAY ? 30 : length > 10 * DAY ? 7 : length > 1.5 * DAY ? 1 : 0;
+        double target = t0 + travel;
+        if (unit == 0) {
+            target = Math.round(target / 3600.0) * 3600.0;  // within a day: on the hour
+        } else {
+            long at = (long) target;
+            long a = startOf(unit, at);
+            long b = endOf(unit, at);
+            target = target - a < b - target ? a : b;
+        }
+        double kept = t0;
+        double keptSpan = span;
+        t0 = target;
+        span = length;
+        clampView();
+        target = t0;
+        t0 = kept;
+        span = keptSpan;
+        double speed = Math.abs(vx) * perPx;  // seconds of time per second
+        double distance = Math.abs(target - t0);
+        // a decelerate curve of factor 1 starts at twice distance / duration: at the finger's speed
+        long duration = speed > 0 ? (long) (2000 * distance / speed) : 300;
+        animateTo(target, length, Math.max(220, Math.min(900, duration)), 1f);
+    }
+
     /** A double tap: one step closer, onto the month, week or day under the finger; past a day, three times closer. */
     private void closer(float x) {
         long at = (long) (t0 + x / Math.max(1.0, getWidth()) * span);
@@ -511,14 +555,18 @@ public class StatsChart extends View {
     }
 
     private void animateTo(double start, double length) {
+        animateTo(start, length, 260, 1.6f);
+    }
+
+    private void animateTo(double start, double length, long duration, float ease) {
         stopMoving();
         final double fromT0 = t0;
         final double fromLog = Math.log(span);
         final double toLog = Math.log(clampSpan(length));
         final double toT0 = start;
         settler = ValueAnimator.ofFloat(0f, 1f);
-        settler.setDuration(260);
-        settler.setInterpolator(new DecelerateInterpolator(1.6f));
+        settler.setDuration(duration);
+        settler.setInterpolator(new DecelerateInterpolator(ease));
         settler.addUpdateListener(animation -> {
             float f = (float) animation.getAnimatedValue();
             span = Math.exp(fromLog + (toLog - fromLog) * f);
@@ -839,6 +887,7 @@ public class StatsChart extends View {
         // the grid: a hairline at the bottom
         line.setColor(withAlpha(mutedColor, 60));
         canvas.drawLine(0, bottom, width, bottom, line);
+        drawGrid(canvas, top, bottom, open);
         drawTicks(canvas, top, bottom, open);
 
         if (m > 0.01f) {
@@ -855,6 +904,35 @@ public class StatsChart extends View {
         }
         drawFinger(canvas, top, bottom);
         drawBubble(canvas, top, bottom, open);
+    }
+
+    // the time scale (BroNik 2026-12-15): two or three faint lines with how long they stand for, on the bars' scale
+    private static final int[] GRID_STEPS = {60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400};
+
+    private void drawGrid(Canvas canvas, float top, float bottom, float open) {
+        float fade = 1 - open;  // a day opened into its songs has its own scale
+        if (fade < 0.02f || shownMax <= 60) {
+            return;
+        }
+        int step = GRID_STEPS[GRID_STEPS.length - 1];
+        for (int candidate : GRID_STEPS) {
+            if (shownMax / candidate <= 3) {
+                step = candidate;
+                break;
+            }
+        }
+        float lane = bottom - top;
+        line.setColor(withAlpha(mutedColor, (int) (30 * fade)));
+        words.setColor(withAlpha(mutedColor, (int) (Color.alpha(mutedColor) * fade)));
+        words.setTextAlign(Paint.Align.LEFT);
+        for (int k = 1; k * step <= shownMax; k++) {
+            float y = bottom - (float) (k * step / shownMax) * lane;
+            canvas.drawLine(0, y, getWidth(), y, line);
+            int value = k * step;
+            String label = value >= 3600 ? (value / 3600) + " " + hourUnit
+                    : (value / 60) + " " + minuteUnit;
+            canvas.drawText(label, dp(2), y - dp(4), words);
+        }
     }
 
     private int shade(boolean chosen, boolean second) {

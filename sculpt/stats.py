@@ -105,6 +105,13 @@ def times_text(count):
     return "%d %s" % (count, plural(count, tr("раз"), tr("раза"), tr("раз")))
 
 
+def plays_word(count):
+    """The word after a number of plays: "раз", "раза"; "play", "plays"."""
+    if language() == "en":
+        return "play" if count == 1 else "plays"
+    return plural(count, tr("раз"), tr("раза"), tr("раз"))
+
+
 def duration_text(seconds):
     seconds = int(seconds)
     hours, minutes = seconds // 3600, seconds % 3600 // 60
@@ -428,6 +435,23 @@ class StatsStore:
             n = self.canon(number)
             out_p[n] = out_p.get(n, 0) + count
         return out_s, out_p
+
+    def song_totals(self, number):
+        """(plays, seconds, days heard) of a shown song and all its copies, all along."""
+        self._recount()
+        self.canon(number)
+        plays, seconds, days = 0, 0.0, []
+        with self.lock:
+            for day, per in self.days.items():
+                here = False
+                for n, (s, p) in per.items():
+                    if self.canon(n) == number:
+                        seconds += s
+                        plays += p
+                        here = True
+                if here:
+                    days.append(day)
+        return plays, seconds, days
 
     def first_heard(self, number):
         """The first day any of the same songs was heard."""
@@ -1318,7 +1342,8 @@ class StatsScreen(Screen):
             title, artist, path = store.songs[number][1:4]
             count = plays.get(number, 0)
             steps.append((("s", number, count),
-                          lambda t=title, a=artist, p=path, c=count, s=amount: self.ranked_line(t or tr("Без названия"), a, p, c, s),
+                          lambda n=number, t=title, a=artist, p=path, c=count, s=amount: self.ranked_line(
+                              n, t or tr("Без названия"), a, p, c, s),
                           lambda view, a=artist, s=amount: self.row_methods["setLine"].invoke(
                               None, view, self.ranked_text(a, s))))
         heard_by = store.per_artist(plays)
@@ -1448,13 +1473,93 @@ class StatsScreen(Screen):
     def ranked_text(artist, seconds):
         return " · ".join(part for part in (artist, duration_text(seconds)) if part)
 
-    def ranked_line(self, title, artist, path, count, seconds):
-        """A song of the most heard: how many times it was heard to the end, big on the right (variant A)."""
-        word = (plural(count, tr("раз"), tr("раза"), tr("раз")) if language() != "en"
-                else ("play" if count == 1 else "plays"))
-        row = self.row("ranked", title, self.ranked_text(artist, seconds), str(count) if count > 0 else None, word)
+    def ranked_line(self, number, title, artist, path, count, seconds):
+        """A song of the most heard: how many times it was heard to the end, big on the right (variant A); a tap
+        opens its card."""
+        row = self.row("ranked", title, self.ranked_text(artist, seconds), str(count) if count > 0 else None,
+                       plays_word(count))
         self.cover_for(row, title, artist, path)
+        self.click(row, self.song_card, number, count, seconds)
         return row
+
+    def song_card(self, number, count, seconds):
+        """All about one song, kept off the list (BroNik 2026-12-15): its cover, its plays and time all along, how
+        many days it played, when it was first and last heard, and this stretch of time's share."""
+        from .sheets import Sheet, rounded
+        store = self.store
+        title, artist, path = store.songs[number][1:4]
+        title = title or tr("Без названия")
+        plays, heard, days = store.song_totals(number)
+        owner = self.owner
+        sheet = Sheet(owner.context, owner=owner, center=True)
+        colors = sheet.colors
+        context = owner.context
+        ImageView = jclass("android.widget.ImageView")
+        cover = ImageView(context)
+        cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
+        cover.setBackground(rounded(colors.plate, _dp(18)))
+        cover.setClipToOutline(True)
+        at = sheet.params(_dp(120), _dp(120))
+        at.gravity = 1
+        sheet.column.addView(cover, at)
+        sheet.title(title)
+        if artist:
+            sheet.text(artist, top=2)
+        LinearLayout = jclass("android.widget.LinearLayout")
+        tiles = LinearLayout(context)
+        tiles.setOrientation(0)
+        figures = ((str(plays), plays_word(plays), True), (duration_text(heard), tr("всего"), False),
+                   (str(len(days)), plural(len(days), tr("день"), tr("дня"), tr("дней")), False))
+        for i, (value, word, main) in enumerate(figures):
+            tile = LinearLayout(context)
+            tile.setOrientation(1)
+            tile.setGravity(1)
+            tile.setPadding(_dp(6), _dp(10), _dp(6), _dp(10))
+            tile.setBackground(rounded(colors.plate, _dp(16), _dp(1), colors.edge))
+            big = sheet.label(22 if main else 17, colors.accent if main else colors.text, bold=True, center=True)
+            big.setText(value)
+            big.setSingleLine(True)
+            tile.addView(big)
+            small = sheet.label(12, colors.gray, center=True)
+            small.setText(word)
+            small.setSingleLine(True)
+            tile.addView(small)
+            place = jclass("android.widget.LinearLayout$LayoutParams")(0, -1, 1.0)
+            if i:
+                place.leftMargin = _dp(6)
+            tiles.addView(tile, place)
+        sheet.view(tiles, top=16)
+        lines = []
+        if days:
+            first, last = min(days), max(days)
+            lines.append(tr("Впервые: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(first))))
+            if last != first:
+                lines.append(tr("Последний раз: %s") % _format("d MMMM yyyy", midnight(datetime.date.fromisoformat(last))))
+        lines.append(tr("За это время: %s, %s") % (times_text(count) if count else tr("не дослушана"),
+                                                   duration_text(seconds)))
+        sheet.plate("\n".join(lines))
+        track = owner.plugin.music.by_path.get(path) if path else None
+        if track is not None:
+            sheet.button(tr("Играть"), lambda: owner.play([track], 0, title))
+        sheet.button(tr("Закрыть"), kind="tonal")
+        sheet.show()
+        music = owner.plugin.music
+        lookup = path if path and (path in music.by_path or not music.loaded) else (
+            web_name(title, artist) if artist else None)
+        if lookup is None:
+            return
+
+        def work():
+            try:
+                music.covers.ensure(lookup)
+                jpg = music.covers.cached(lookup)[1]
+                bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
+            except Exception as e:
+                _log("stats: card cover: %s" % e)
+                return
+            if bitmap is not None:
+                on_ui(lambda: cover.setImageBitmap(bitmap))
+        run_on_work(work)
 
     def set_amount(self, row, text):
         self.row_methods["amount"].invoke(None, row, text)
