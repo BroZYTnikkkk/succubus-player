@@ -1358,8 +1358,6 @@ class StatsScreen(Screen):
         steps.append((("tiles",), lambda: self.row("tiles", *tiles),
                        lambda view: self.row_methods["setTiles"].invoke(None, view, *tiles)))
 
-        if end - start <= 36 * 3600:
-            steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
         steps.append((("h", "songs"), lambda: self.section(tr("Песни")), None))
         # what the songs are sorted by (BroNik 2026-12-15): plays as before, the time, or the newest first
         mode = self.sort_mode()
@@ -1380,6 +1378,9 @@ class StatsScreen(Screen):
                               n, t or tr("Без названия"), a, p, c, s, m),
                           lambda view, a=artist, s=amount, c=count, m=mode: self.row_methods["setLine"].invoke(
                               None, view, self.ranked_text(a, s, c, m))))
+        if end - start <= 36 * 3600:
+            # a day or less: what played when, under the songs (BroNik 2026-12-15: first how often, then when)
+            steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
         heard_by = store.per_artist(plays)
         timed_by = store.per_artist(seconds)
         artists = sorted(timed_by, key=lambda n: (-heard_by.get(n, 0), -timed_by[n]))[:TOP_ARTISTS]
