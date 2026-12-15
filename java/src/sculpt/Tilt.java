@@ -44,7 +44,30 @@ public final class Tilt {
         card.setBackground(plain == null ? shine.under : new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[]{plain, shine.under}));
         card.setPadding(left, top, right, bottom);  // a new background may bring its own padding
+        engrave(card, style == METAL, card.getResources().getDisplayMetrics().density);
         shine.refresh();
+    }
+
+    /**
+     * Words on metal look struck into it: a hairline of light under dark letters (a groove's lit lower edge), a dark
+     * one under light letters (raised). Off for the other finishes.
+     */
+    private static void engrave(View view, boolean on, float density) {
+        if (view instanceof android.widget.TextView) {
+            android.widget.TextView text = (android.widget.TextView) view;
+            int ink = text.getCurrentTextColor();
+            boolean dark = android.graphics.Color.luminance(ink | 0xff000000) < 0.4f;
+            if (on) {
+                text.setShadowLayer(0.6f * density, 0, density, dark ? 0x80ffffff : 0x99000000);
+            } else {
+                text.setShadowLayer(0, 0, 0, 0);
+            }
+        } else if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                engrave(group.getChildAt(i), on, density);
+            }
+        }
     }
 
     private Tilt() {
@@ -218,18 +241,18 @@ public final class Tilt {
     }
 
     /**
-     * Holographic foil, its colors: a rainbow laid along a swirl (two octaves of smooth noise plus a slow diagonal),
-     * so the bands bend like real foil. Turned by a hue rotation when drawn, it runs through the colors.
+     * Holographic foil, its colors: rainbow stripes running across the card at a slant, bent by two octaves of smooth
+     * noise as real foil bends them. Turned by a hue rotation when drawn, they run through the colors.
      */
     static android.graphics.Bitmap foil(int w, int h) {
         float[] broad = smoothNoise(w, h, 3, 11);
-        float[] fine = smoothNoise(w, h, 7, 12);
+        float[] fine = smoothNoise(w, h, 6, 12);
         int[] pixels = new int[w * h];
-        float[] hsv = {0, 0.7f, 1f};
+        float[] hsv = {0, 0.6f, 1f};
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 int i = y * w + x;
-                float phase = broad[i] * 2.4f + fine[i] * 0.6f + (x + y) / (float) (w + h) * 2.2f;
+                float phase = (x * 0.55f + y) / (h * 0.3f) + broad[i] * 0.5f + fine[i] * 0.25f;
                 hsv[0] = ((phase * 360f) % 360f + 360f) % 360f;
                 pixels[i] = android.graphics.Color.HSVToColor(hsv);
             }
@@ -241,14 +264,14 @@ public final class Tilt {
     static android.graphics.Bitmap flakes(int w, int h, float density, long seed) {
         java.util.Random random = new java.util.Random(seed);
         int[] pixels = new int[w * h];
-        int count = (int) (w * h / (95 * density * density));
+        int count = (int) (w * h / (320 * density * density));  // BroNik 2026-12-15: far too many before
         float[] hsv = {0, 0.3f, 1f};
         for (int n = 0; n < count; n++) {
             int cx = random.nextInt(w), cy = random.nextInt(h);
             hsv[0] = random.nextFloat() * 360f;
             int color = android.graphics.Color.HSVToColor(hsv) & 0xffffff;
             int peak = 150 + random.nextInt(106);
-            int arm = random.nextFloat() < 0.12f ? Math.max(2, (int) (2.2f * density)) : Math.max(1, (int) (0.7f * density));
+            int arm = random.nextFloat() < 0.15f ? Math.max(2, (int) (2.2f * density)) : Math.max(1, (int) (0.7f * density));
             for (int k = -arm; k <= arm; k++) {
                 int a = peak * (arm + 1 - Math.abs(k)) / (arm + 1);
                 plot(pixels, w, h, cx + k, cy, a, color);
@@ -289,7 +312,7 @@ public final class Tilt {
         int style = GLASS;
         private float x = -1, y = -1, strength;
         private android.animation.ValueAnimator fader;
-        private android.graphics.Bitmap sheet, colors, glitterA, glitterB;  // made on first need, for this size
+        private android.graphics.Bitmap sheet, colors, glitter;  // made on first need, for this size
         private int madeW, madeH;
         /** The material, a layer of the card's background (under the text). */
         final android.graphics.drawable.Drawable under = new android.graphics.drawable.Drawable() {
@@ -373,7 +396,7 @@ public final class Tilt {
         /** The textures for this size: the brushed sheet, the foil's colors and its glitter. */
         private void make(int w, int h) {
             if (madeW != w || madeH != h) {
-                sheet = colors = glitterA = glitterB = null;
+                sheet = colors = glitter = null;
                 madeW = w;
                 madeH = h;
             }
@@ -383,8 +406,7 @@ public final class Tilt {
             }
             if (style == HOLO && colors == null) {
                 colors = foil(Math.max(16, w / 4), Math.max(16, h / 4));
-                glitterA = flakes(w, h, density, 31);
-                glitterB = flakes(w, h, density, 47);
+                glitter = flakes(w, h, density, 31);
             }
         }
 
@@ -440,11 +462,63 @@ public final class Tilt {
                 drawGloss(canvas, w, h, u, v);
             } else if (style == GLASS) {
                 drawGlass(canvas, w, h);
-            } else if (strength > 0.01f) {  // metal and foil: only a faint warmth where the finger is
-                fill(canvas, new RadialGradient(x, y, Math.max(w, h) * 0.5f,
-                        ((int) (26 * strength) << 24) | 0xffffff, 0x00ffffff, Shader.TileMode.CLAMP), w, h);
+            } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+                printed(canvas, w, h, u, v);
             }
             reset();
+        }
+
+        /**
+         * Metal and foil over what is on the card (BroNik 2026-12-15: the cover and the words looked stuck on): the
+         * material's texture blended in by OVERLAY, which marks the middle tones (the cover) and leaves white and
+         * dark letters nearly as they are, and the same light, weaker, so all of it catches the light together.
+         */
+        @android.annotation.TargetApi(29)
+        private void printed(Canvas canvas, int w, int h, float u, float v) {
+            if (style == METAL && sheet != null) {
+                paint.setBlendMode(android.graphics.BlendMode.OVERLAY);
+                paint.setAlpha(170);
+                fill(canvas, stretched(sheet, w, h, Shader.TileMode.REPEAT), w, h);
+                paint.setBlendMode(null);
+                paint.setXfermode(screen);
+                paint.setAlpha(255);
+                fill(canvas, metalBand(w, u, 0.45f), w, h);
+            } else if (style == HOLO && colors != null) {
+                android.graphics.BitmapShader foil = stretched(colors, w, h, Shader.TileMode.CLAMP);
+                Shader band = holoBand(w, h, u, v, 0.13f);
+                float lift = 0.75f + 0.25f * strength;
+                paint.setColorFilter(hueTurn(holoTurn(u, v)));
+                paint.setBlendMode(android.graphics.BlendMode.OVERLAY);
+                paint.setAlpha(15);
+                fill(canvas, foil, w, h);
+                paint.setAlpha((int) (77 * lift));
+                fill(canvas, new android.graphics.ComposeShader(foil, band,
+                        android.graphics.PorterDuff.Mode.DST_IN), w, h);
+                paint.setBlendMode(null);
+                paint.setColorFilter(null);
+                paint.setXfermode(screen);
+                android.graphics.BitmapShader flakes = stretched(glitter, w, h, Shader.TileMode.CLAMP);
+                paint.setAlpha(38);
+                fill(canvas, flakes, w, h);
+                paint.setAlpha(217);
+                fill(canvas, new android.graphics.ComposeShader(flakes, holoBand(w, h, u, v, 0.2f),
+                        android.graphics.PorterDuff.Mode.DST_IN), w, h);
+            }
+        }
+
+        private float holoTurn(float u, float v) {
+            return (u * 0.9f + v * 0.6f) * 432f;
+        }
+
+        /** The band of light a brushed sheet throws back, across the streaks; scale: its strength. */
+        private Shader metalBand(int w, float u, float scale) {
+            float center = w * (0.15f + 0.7f * u);
+            float lift = (0.75f + 0.5f * strength) * scale;
+            int core = (int) (110 * lift), soft = (int) (48 * lift);
+            return new android.graphics.LinearGradient(center - w * 0.42f, 0, center + w * 0.42f, 0,
+                    new int[]{0x00ffffff, (soft << 24) | 0xffffff, (core << 24) | 0xffffff, (soft << 24) | 0xffffff,
+                            0x00ffffff},
+                    new float[]{0f, 0.32f, 0.5f, 0.68f, 1f}, Shader.TileMode.CLAMP);
         }
 
         /**
@@ -469,12 +543,8 @@ public final class Tilt {
             fill(canvas, streaks, w, h);
             float center = w * (0.15f + 0.7f * u);
             float lift = 0.75f + 0.5f * strength;
-            int core = (int) (110 * lift), soft = (int) (48 * lift);
             paint.setXfermode(screen);
-            fill(canvas, new android.graphics.LinearGradient(center - w * 0.42f, 0, center + w * 0.42f, 0,
-                    new int[]{0x00ffffff, (soft << 24) | 0xffffff, (core << 24) | 0xffffff, (soft << 24) | 0xffffff,
-                            0x00ffffff},
-                    new float[]{0f, 0.32f, 0.5f, 0.68f, 1f}, Shader.TileMode.CLAMP), w, h);
+            fill(canvas, metalBand(w, u, 1f), w, h);
             float second = center + w * (u < 0.5f ? 0.38f : -0.38f);
             int faint = (int) (40 * lift);
             fill(canvas, new android.graphics.LinearGradient(second - w * 0.12f, 0, second + w * 0.12f, 0,
@@ -493,30 +563,30 @@ public final class Tilt {
         }
 
         /**
-         * Holographic foil: its swirling colors faintly everywhere and strongly where the light falls, all turned
-         * through the rainbow as the card leans; two sets of glitter that flash in turn as it moves.
+         * Holographic foil (BroNik 2026-12-15: a real holo card, not oil): the card mostly silver with a little of the
+         * cover's color, the rainbow faint all over and bright in one slanted band of light that runs across the card
+         * with the lean, the colors turning as it goes.
          */
         private void drawHolo(Canvas canvas, int w, int h, float u, float v) {
             make(w, h);
-            float turn = (u * 0.9f + v * 0.6f) * 300f;
-            android.graphics.ColorMatrixColorFilter hue = hueTurn(turn);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                paint.setBlendMode(android.graphics.BlendMode.SATURATION);
+                paint.setColor(0xff808080);
+                paint.setAlpha(140);
+                canvas.drawRect(0, 0, w, h, paint);
+                paint.setBlendMode(null);
+                paint.setAlpha(255);
+            }
+            fill(canvas, new android.graphics.LinearGradient(0, 0, 0, h, 0x14ffffff, 0x08ffffff,
+                    Shader.TileMode.CLAMP), w, h);
             android.graphics.BitmapShader foil = stretched(colors, w, h, Shader.TileMode.CLAMP);
-            float lightX = w * (0.1f + 0.8f * u), lightY = h * (0.1f + 0.8f * v);
-            float reach = Math.max(w, h) * (0.55f + 0.2f * strength);
-            RadialGradient patch = new RadialGradient(lightX, lightY, reach, new int[]{0xffffffff, 0x80ffffff,
-                    0x00ffffff}, new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
             paint.setXfermode(screen);
-            paint.setColorFilter(hue);
-            paint.setAlpha(34);
+            paint.setColorFilter(hueTurn(holoTurn(u, v)));
+            paint.setAlpha(13);
             fill(canvas, foil, w, h);
-            paint.setAlpha((int) (64 + 50 * strength));
-            fill(canvas, new android.graphics.ComposeShader(foil, patch, android.graphics.PorterDuff.Mode.DST_IN), w, h);
-            double flash = 0.5 + 0.5 * Math.sin((u * 1.3 + v * 0.7) * Math.PI * 2);
-            paint.setAlpha((int) (50 + 205 * flash));
-            fill(canvas, stretched(glitterA, w, h, Shader.TileMode.CLAMP), w, h);
-            paint.setAlpha((int) (50 + 205 * (1 - flash)));
-            fill(canvas, stretched(glitterB, w, h, Shader.TileMode.CLAMP), w, h);
-            // a thin bright edge all round, as foil catches light at its cut
+            paint.setAlpha((int) (97 * (0.75f + 0.25f * strength)));
+            fill(canvas, new android.graphics.ComposeShader(foil, holoBand(w, h, u, v, 0.13f),
+                    android.graphics.PorterDuff.Mode.DST_IN), w, h);
             paint.setColorFilter(null);
             paint.setXfermode(null);
             paint.setAlpha(255);
@@ -527,6 +597,28 @@ public final class Tilt {
         }
 
         /**
+         * The band of light on foil: a soft slanted stripe (a bell across it, `width` of the card's diagonal to each
+         * side), where the lean puts it.
+         */
+        private Shader holoBand(int w, int h, float u, float v, float width) {
+            // d = (x / w * 0.55 + y / h) / 1.55 runs 0..1 over the card; the band is centred at d = c
+            float c = 0.1f + 0.8f * (u * 0.4f + v * 0.6f);
+            float gx = 0.55f / w / 1.55f, gy = 1f / h / 1.55f;
+            float g2 = gx * gx + gy * gy;
+            float from = c - 3 * width, to = c + 3 * width;
+            int steps = 13;
+            int[] colors = new int[steps];
+            float[] at = new float[steps];
+            for (int i = 0; i < steps; i++) {
+                float k = -3f + 6f * i / (steps - 1);
+                at[i] = (float) i / (steps - 1);
+                colors[i] = ((int) (255 * Math.exp(-k * k)) << 24) | 0xffffff;
+            }
+            return new android.graphics.LinearGradient(gx * from / g2, gy * from / g2, gx * to / g2, gy * to / g2,
+                    colors, at, Shader.TileMode.CLAMP);
+        }
+
+    /**
          * Gloss: a softbox reflected in clear lacquer. A band with crisp edges (brighter at its leading edge), a soft
          * bloom round it, a thin second strip behind; it runs over the card with the lean. A bright rim on top.
          */

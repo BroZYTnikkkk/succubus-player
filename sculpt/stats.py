@@ -137,6 +137,8 @@ def _write(path, data):
 
 FINISH_KEY = "stats_card_finish"
 FINISHES = ("Стекло", "Металл", "Голограмма", "Глянец")  # in the order of sculpt.Tilt GLASS..GLOSS
+# the ones offered now (BroNik 2026-12-15: glass and gloss stay in sculpt.Tilt, to be redone later)
+OFFERED = (1, 2)
 
 
 def card_finish(plugin):
@@ -144,7 +146,7 @@ def card_finish(plugin):
         value = int(plugin.get_setting(FINISH_KEY, 2))
     except (TypeError, ValueError):
         value = 2
-    return value if 0 <= value < len(FINISHES) else 2
+    return value if value in OFFERED else 2
 
 
 def cover_colors(bitmap):
@@ -1847,7 +1849,7 @@ class StatsScreen(Screen):
         finish_word = [None]
 
         def next_finish():
-            finish[0] = (finish[0] + 1) % len(FINISHES)
+            finish[0] = OFFERED[(OFFERED.index(finish[0]) + 1) % len(OFFERED)]
             owner.plugin.set_setting(FINISH_KEY, finish[0])
             sculpt_method("sculpt.Tilt", "setFinish").invoke(None, card, JInteger(finish[0]))
             if finish_word[0] is not None:
