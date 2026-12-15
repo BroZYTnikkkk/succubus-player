@@ -2084,11 +2084,7 @@ class LibraryView:
         self.bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
         self.regular = jclass("android.graphics.Typeface").DEFAULT
         self.root = jclass("android.widget.FrameLayout")(context)
-        swallow = sculpt_method("sculpt.Fence", "swallow")
-        if swallow is not None:
-            swallow.invoke(None, self.root)  # takes the touches its rows leave, without lighting them all up
-        else:
-            self.root.setClickable(True)
+        swallow_touches(self.root)
         self.root.setVisibility(8)
         player.layout.addOwnView(self.root)
         self.data.covers.listeners.append(self.cover_ready)
