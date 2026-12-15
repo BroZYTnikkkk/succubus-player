@@ -137,16 +137,17 @@ def _write(path, data):
 
 FINISH_KEY = "stats_card_finish"
 FINISHES = ("Стекло", "Металл", "Голограмма", "Глянец")  # in the order of sculpt.Tilt GLASS..GLOSS
-# the ones offered now (BroNik 2026-12-15: glass and gloss stay in sculpt.Tilt, to be redone later)
-OFFERED = (1, 2)
+# the ones in use (BroNik 2026-12-15 chose metal; glass, hologram and gloss stay in sculpt.Tilt as card designs for
+# later, with no switch for now)
+OFFERED = (1,)
 
 
 def card_finish(plugin):
     try:
-        value = int(plugin.get_setting(FINISH_KEY, 2))
+        value = int(plugin.get_setting(FINISH_KEY, 1))
     except (TypeError, ValueError):
-        value = 2
-    return value if value in OFFERED else 2
+        value = 1
+    return value if value in OFFERED else OFFERED[0]
 
 
 def cover_colors(bitmap):
@@ -1845,18 +1846,6 @@ class StatsScreen(Screen):
 
         pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), to_telegram,
              hold=lambda: self.share_card(card, title))
-        # for trying the finishes out (BroNik 2026-12-15): goes once one is chosen, the others stay as card designs
-        finish_word = [None]
-
-        def next_finish():
-            finish[0] = OFFERED[(OFFERED.index(finish[0]) + 1) % len(OFFERED)]
-            owner.plugin.set_setting(FINISH_KEY, finish[0])
-            sculpt_method("sculpt.Tilt", "setFinish").invoke(None, card, JInteger(finish[0]))
-            if finish_word[0] is not None:
-                finish_word[0].setText(tr(FINISHES[finish[0]]))
-
-        pill(("msg_palette", "msg_theme", "msg_photo_settings"), tr(FINISHES[finish[0]]), next_finish)
-        finish_word[0] = actions.getChildAt(actions.getChildCount() - 1).getChildAt(1)
         track = owner.plugin.music.by_path.get(path) if path else None
         if track is not None:
             def play():

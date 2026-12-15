@@ -48,9 +48,63 @@ public final class Tilt {
         shine.refresh();
     }
 
+    private static final java.util.HashMap<Integer, android.graphics.Bitmap> INKS = new java.util.HashMap<>();
+    private static float[] streakField;  // a small brushed field, -1..1, for the words' ink
+    private static final int INK_W = 512, INK_H = 128;
+
     /**
-     * Words on metal look struck into it: a hairline of light under dark letters (a groove's lit lower edge), a dark
-     * one under light letters (raised). Off for the other finishes.
+     * The ink of words on metal, brushed with the sheet (BroNik 2026-12-15: the metal did not show on the words):
+     * light ink gets darker streaks, dark ink lighter ones, the same long pull as the sheet's.
+     */
+    private static android.graphics.Bitmap brushedInk(int ink) {
+        android.graphics.Bitmap made = INKS.get(ink);
+        if (made != null) {
+            return made;
+        }
+        if (streakField == null) {
+            java.util.Random random = new java.util.Random(29);
+            float[] coarse = new float[INK_W * INK_H];
+            for (int i = 0; i < coarse.length; i++) {
+                coarse[i] = random.nextFloat() * 2 - 1;
+            }
+            float[] fine = coarse.clone();
+            blurRows(coarse, INK_W, INK_H, INK_W / 10);
+            blurRows(coarse, INK_W, INK_H, INK_W / 20);
+            blurRows(fine, INK_W, INK_H, Math.max(2, INK_W / 60));
+            normalize(coarse);
+            normalize(fine);
+            streakField = new float[coarse.length];
+            for (int i = 0; i < coarse.length; i++) {
+                streakField[i] = Math.max(-1f, Math.min(1f, (coarse[i] * 0.45f + fine[i] * 0.55f) / 2f));
+            }
+        }
+        int r = (ink >> 16) & 255, g = (ink >> 8) & 255, b = ink & 255, a = ink >>> 24;
+        boolean light = android.graphics.Color.luminance(ink | 0xff000000) >= 0.4f;
+        int[] pixels = new int[INK_W * INK_H];
+        for (int i = 0; i < pixels.length; i++) {
+            float t = (streakField[i] + 1f) / 2f;  // 0..1
+            int rr, gg, bb;
+            if (light) {  // brushed light ink: down to 72% in the darkest streaks
+                float k = 0.72f + 0.28f * t;
+                rr = (int) (r * k);
+                gg = (int) (g * k);
+                bb = (int) (b * k);
+            } else {  // brushed dark ink: up a third of the way to white in the lightest
+                float k = 0.34f * t;
+                rr = (int) (r + (255 - r) * k);
+                gg = (int) (g + (255 - g) * k);
+                bb = (int) (b + (255 - b) * k);
+            }
+            pixels[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+        made = android.graphics.Bitmap.createBitmap(pixels, INK_W, INK_H, android.graphics.Bitmap.Config.ARGB_8888);
+        INKS.put(ink, made);
+        return made;
+    }
+
+    /**
+     * Words on metal: brushed ink (see brushedInk) and a hairline shadow that sets them in the sheet, light under dark
+     * letters (a groove's lit lower edge), dark under light ones (raised). Off for the other finishes.
      */
     private static void engrave(View view, boolean on, float density) {
         if (view instanceof android.widget.TextView) {
@@ -58,10 +112,18 @@ public final class Tilt {
             int ink = text.getCurrentTextColor();
             boolean dark = android.graphics.Color.luminance(ink | 0xff000000) < 0.4f;
             if (on) {
-                text.setShadowLayer(0.6f * density, 0, density, dark ? 0x80ffffff : 0x99000000);
+                text.setShadowLayer(0.6f * density, 0, density, dark ? 0x66ffffff : 0x80000000);
+                android.graphics.BitmapShader brushed = new android.graphics.BitmapShader(brushedInk(ink),
+                        Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.setScale(1.5f, 0.5f * density);  // streaks as long and thin as the sheet's
+                brushed.setLocalMatrix(m);
+                text.getPaint().setShader(brushed);
             } else {
                 text.setShadowLayer(0, 0, 0, 0);
+                text.getPaint().setShader(null);
             }
+            text.invalidate();
         } else if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
@@ -207,8 +269,8 @@ public final class Tilt {
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 int i = y * w + x;
-                float v = coarse[i] * 0.4f + fine[i] * 0.6f + tone[y] * 0.15f + (random.nextFloat() - 0.5f) * 0.2f;
-                int a = (int) Math.min(255, Math.abs(v) * (v > 0 ? 30 : 18));
+                float v = coarse[i] * 0.45f + fine[i] * 0.55f + tone[y] * 0.12f + (random.nextFloat() - 0.5f) * 0.08f;
+                int a = (int) Math.min(255, Math.abs(v) * (v > 0 ? 21 : 13));  // BroNik 2026-12-15: quieter
                 pixels[i] = (a << 24) | (v > 0 ? 0xffffff : 0x000000);
             }
         }
@@ -477,12 +539,12 @@ public final class Tilt {
         private void printed(Canvas canvas, int w, int h, float u, float v) {
             if (style == METAL && sheet != null) {
                 paint.setBlendMode(android.graphics.BlendMode.OVERLAY);
-                paint.setAlpha(170);
+                paint.setAlpha(110);
                 fill(canvas, stretched(sheet, w, h, Shader.TileMode.REPEAT), w, h);
                 paint.setBlendMode(null);
                 paint.setXfermode(screen);
                 paint.setAlpha(255);
-                fill(canvas, metalBand(w, u, 0.45f), w, h);
+                fill(canvas, metalBand(w, u, 0.25f), w, h);
             } else if (style == HOLO && colors != null) {
                 android.graphics.BitmapShader foil = stretched(colors, w, h, Shader.TileMode.CLAMP);
                 Shader band = holoBand(w, h, u, v, 0.13f);
@@ -513,12 +575,13 @@ public final class Tilt {
         /** The band of light a brushed sheet throws back, across the streaks; scale: its strength. */
         private Shader metalBand(int w, float u, float scale) {
             float center = w * (0.15f + 0.7f * u);
-            float lift = (0.75f + 0.5f * strength) * scale;
-            int core = (int) (110 * lift), soft = (int) (48 * lift);
-            return new android.graphics.LinearGradient(center - w * 0.42f, 0, center + w * 0.42f, 0,
-                    new int[]{0x00ffffff, (soft << 24) | 0xffffff, (core << 24) | 0xffffff, (soft << 24) | 0xffffff,
-                            0x00ffffff},
-                    new float[]{0f, 0.32f, 0.5f, 0.68f, 1f}, Shader.TileMode.CLAMP);
+            // BroNik 2026-12-15: it flared on a press; a brushed sheet's sheen is broad and only a little brighter
+            float lift = (0.9f + 0.15f * strength) * scale;
+            int core = (int) (62 * lift), mid = (int) (40 * lift), soft = (int) (16 * lift);
+            return new android.graphics.LinearGradient(center - w * 0.5f, 0, center + w * 0.5f, 0,
+                    new int[]{0x00ffffff, (soft << 24) | 0xffffff, (mid << 24) | 0xffffff, (core << 24) | 0xffffff,
+                            (mid << 24) | 0xffffff, (soft << 24) | 0xffffff, 0x00ffffff},
+                    new float[]{0f, 0.2f, 0.38f, 0.5f, 0.62f, 0.8f, 1f}, Shader.TileMode.CLAMP);
         }
 
         /**
@@ -542,11 +605,11 @@ public final class Tilt {
                     Shader.TileMode.CLAMP), w, h);
             fill(canvas, streaks, w, h);
             float center = w * (0.15f + 0.7f * u);
-            float lift = 0.75f + 0.5f * strength;
+            float lift = 0.9f + 0.15f * strength;
             paint.setXfermode(screen);
             fill(canvas, metalBand(w, u, 1f), w, h);
             float second = center + w * (u < 0.5f ? 0.38f : -0.38f);
-            int faint = (int) (40 * lift);
+            int faint = (int) (22 * lift);
             fill(canvas, new android.graphics.LinearGradient(second - w * 0.12f, 0, second + w * 0.12f, 0,
                     new int[]{0x00ffffff, (faint << 24) | 0xffffff, 0x00ffffff}, null, Shader.TileMode.CLAMP), w, h);
             paint.setXfermode(null);
