@@ -45,6 +45,8 @@ BACKUP = "before-cleanup"  # in FOLDER: the files as they were before old skips 
 DAY = 86400
 SELECT, VIEW, NEED = 1, 2, 3  # sculpt.StatsChart's events
 CHART_H = 236  # dp
+SORT_KEY = "stats_sort"  # what the songs are sorted by
+SORT_PLAYS, SORT_TIME, SORT_NEW = "plays", "time", "new"
 
 
 def heard_bar(length):
@@ -1359,14 +1361,25 @@ class StatsScreen(Screen):
         if end - start <= 36 * 3600:
             steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
         steps.append((("h", "songs"), lambda: self.section(tr("Песни")), None))
-        for number, amount in sorted(seconds.items(), key=lambda kv: (-plays.get(kv[0], 0), -kv[1]))[:TOP_SONGS]:
+        # what the songs are sorted by (BroNik 2026-12-15): plays as before, the time, or the newest first
+        mode = self.sort_mode()
+        steps.append((("sort", mode), self.sort_row, None))
+        if mode == SORT_TIME:
+            ranked = sorted(seconds.items(), key=lambda kv: -kv[1])
+        elif mode == SORT_NEW:
+            first = {n: store.first_heard(n) or "" for n in seconds}
+            ranked = sorted(seconds.items(), key=lambda kv: (first[kv[0]], kv[1]), reverse=True)
+        else:
+            ranked = sorted(seconds.items(), key=lambda kv: (-plays.get(kv[0], 0), -kv[1]))
+        for number, amount in ranked[:TOP_SONGS]:
             title, artist, path = store.songs[number][1:4]
             count = plays.get(number, 0)
-            steps.append((("s", number, count),
-                          lambda n=number, t=title, a=artist, p=path, c=count, s=amount: self.ranked_line(
-                              n, t or tr("Без названия"), a, p, c, s),
-                          lambda view, a=artist, s=amount: self.row_methods["setLine"].invoke(
-                              None, view, self.ranked_text(a, s))))
+            shown = int(amount // 60) if mode == SORT_TIME else count
+            steps.append((("s", mode, number, shown),
+                          lambda n=number, t=title, a=artist, p=path, c=count, s=amount, m=mode: self.ranked_line(
+                              n, t or tr("Без названия"), a, p, c, s, m),
+                          lambda view, a=artist, s=amount, c=count, m=mode: self.row_methods["setLine"].invoke(
+                              None, view, self.ranked_text(a, s, c, m))))
         heard_by = store.per_artist(plays)
         timed_by = store.per_artist(seconds)
         artists = sorted(timed_by, key=lambda n: (-heard_by.get(n, 0), -timed_by[n]))[:TOP_ARTISTS]
@@ -1490,15 +1503,43 @@ class StatsScreen(Screen):
         elif artist and title != tr("Без названия"):
             self.load_cover(row, web_name(title, artist))  # a chat's song, or a file gone: its cover online
 
-    @staticmethod
-    def ranked_text(artist, seconds):
-        return " · ".join(part for part in (artist, duration_text(seconds)) if part)
+    def sort_mode(self):
+        mode = self.owner.plugin.get_setting(SORT_KEY, SORT_PLAYS)
+        return mode if mode in (SORT_PLAYS, SORT_TIME, SORT_NEW) else SORT_PLAYS
 
-    def ranked_line(self, number, title, artist, path, count, seconds):
-        """A song of the most heard: how many times it was heard to the end, big on the right (variant A); a tap
-        opens its card."""
-        row = self.row("ranked", title, self.ranked_text(artist, seconds), str(count) if count > 0 else None,
-                       plays_word(count))
+    def sort_row(self):
+        modes = (SORT_PLAYS, SORT_TIME, SORT_NEW)
+        names = [tr("Чаще"), tr("Дольше"), tr("Новые")]
+        row = self.row("filters", jarray(jclass("java.lang.String"))(names), jint(modes.index(self.sort_mode())))
+        for i, mode in enumerate(modes):
+            self.click(row.getChildAt(i), self.sort_by, mode)
+        return row
+
+    def sort_by(self, mode):
+        if mode == self.sort_mode():
+            return
+        self.owner.plugin.set_setting(SORT_KEY, mode)
+        self.fill_below()
+
+    @staticmethod
+    def ranked_text(artist, seconds, count=0, mode=None):
+        """The line under a song's title: the author and whatever the big number does not say already."""
+        if mode == SORT_TIME:
+            other = times_text(count) if count else tr("не дослушана")
+        else:
+            other = duration_text(seconds)
+        return " · ".join(part for part in (artist, other) if part)
+
+    def ranked_line(self, number, title, artist, path, count, seconds, mode=None):
+        """A song of the most heard: big on the right how many times it was heard to the end (variant A), or with the
+        time sort its minutes (hours:minutes past an hour); a tap opens its card."""
+        if mode == SORT_TIME:
+            minutes = int(seconds // 60)
+            big, word = (("%d:%02d" % (minutes // 60, minutes % 60), tr("ч")) if minutes >= 60
+                         else (str(max(1, minutes)), tr("мин")))
+        else:
+            big, word = (str(count) if count > 0 else None), plays_word(count)
+        row = self.row("ranked", title, self.ranked_text(artist, seconds, count, mode), big, word)
         self.cover_for(row, title, artist, path)
         self.click(row, self.song_card, number, count, seconds)
         return row

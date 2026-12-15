@@ -364,6 +364,35 @@ public final class StatsRows {
         ((TextView) texts.getChildAt(texts.getChildCount() - 1)).setText(line);
     }
 
+    /**
+     * What the songs are sorted by (BroNik 2026-12-15): a row of words, the chosen one on the tonal pill. Python sets
+     * a click on each child (a TextView, in the order of names).
+     */
+    public static LinearLayout filters(ViewGroup list, int index, String[] names, int chosen) {
+        Palette p = palettes.get(list);
+        Context context = list.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 0, 0, dp(context, 6));
+        for (int i = 0; i < names.length; i++) {
+            boolean on = i == chosen;
+            TextView chip = label(context, p, 14, on ? PILL : MUTED, on, names[i]);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(context, 14), 0, dp(context, 14), 0);
+            if (on) {
+                chip.setBackground(plate(p.tonal, p.pillRadius));
+            } else {
+                GradientDrawable mask = plate(0xffffffff, p.pillRadius);
+                chip.setBackground(new RippleDrawable(ColorStateList.valueOf(p.ripple), null, mask));
+            }
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(-2, dp(context, 34));
+            at.setMarginEnd(dp(context, 6));
+            row.addView(chip, at);
+        }
+        put(list, index, row, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
     /** The authors heard most, as chips that wrap: the name and, in the accent, how many plays (or the time). */
     public static FrameLayout chips(ViewGroup list, int index, String[] names, String[] amounts) {
         Palette p = palettes.get(list);
