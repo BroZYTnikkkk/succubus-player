@@ -135,13 +135,25 @@ def _write(path, data):
         _log("stats: save %s: %s" % (os.path.basename(path), e))
 
 
+FINISH_KEY = "stats_card_finish"
+FINISHES = ("Стекло", "Металл", "Голограмма", "Глянец")  # in the order of sculpt.Tilt GLASS..GLOSS
+
+
+def card_finish(plugin):
+    try:
+        value = int(plugin.get_setting(FINISH_KEY, 2))
+    except (TypeError, ValueError):
+        value = 2
+    return value if 0 <= value < len(FINISHES) else 2
+
+
 def cover_colors(bitmap):
     """The cover's own colors for the card (BroNik 2026-12-15: gradients by the cover, not the cover blurred): the
     cover shrunk to 4 x 4, its top-left and bottom-right corners as the run of the gradient, the most colorful of the
     rest as glows."""
     ColorUtils = jclass("androidx.core.graphics.ColorUtils")
     small = jclass("android.graphics.Bitmap").createScaledBitmap(bitmap, 4, 4, True)
-    pixels = [_signed(small.getPixel(x, y) | 0xff000000) for y in range(4) for x in range(4)]
+    pixels = [_alpha_of(small.getPixel(x, y), 255) for y in range(4) for x in range(4)]
     hsl = jarray(jfloat)([0.0, 0.0, 0.0])
 
     def colorful(color):
@@ -158,7 +170,7 @@ def cover_colors(bitmap):
             break
         if all(ColorUtils.calculateContrast(color, g) > 1.25 or abs(_hue(color) - _hue(g)) > 25 for g in glows):
             glows.append(color)
-    return {"stops": [corner_a, middle, corner_b], "glows": glows}
+    return {"stops": [_alpha_of(c, 255) for c in (corner_a, middle, corner_b)], "glows": glows}
 
 
 def _hue(color):
@@ -184,8 +196,6 @@ def card_material(context, stops, glows=()):
         light.setGradientCenter(0.9 if index == 0 else 0.1, 0.12 if index == 0 else 0.9)
         light.setGradientRadius(float(_dp(260)))
         layers.append(light)
-    sheen = GradientDrawable(Orientation.TL_BR, jarray(jint)([_signed(0x26ffffff), 0, 0]))
-    layers.append(sheen)
     edge = GradientDrawable()
     edge.setCornerRadius(radius)
     edge.setColor(0)
@@ -1669,6 +1679,7 @@ class StatsScreen(Screen):
         middle = stops[0]
         for i, stop in enumerate(stops[1:]):
             middle = ColorUtils.blendARGB(middle, stop, 1.0 / (i + 2))
+        middle = _alpha_of(middle, 255)  # contrast is only counted on an opaque color
         # dark words where they stand out more than white ones (a mid blue read badly in white)
         light = ColorUtils.calculateContrast(_signed(0xff1e1a1c), middle) > ColorUtils.calculateContrast(
             _signed(0xffffffff), middle)
@@ -1787,6 +1798,8 @@ class StatsScreen(Screen):
         screen = owner.context.getResources().getDisplayMetrics().widthPixels
         holder.addView(card, Params(min(_dp(380), screen - _dp(72)), -2))
         sculpt_method("sculpt.Tilt", "attachRound").invoke(None, card, JFloat(float(_dp(10))))
+        finish = [card_finish(owner.plugin)]
+        sculpt_method("sculpt.Tilt", "setFinish").invoke(None, card, JInteger(finish[0]))
 
         # apart from the card: share it, play it
         actions = LinearLayout(context)
@@ -1829,6 +1842,18 @@ class StatsScreen(Screen):
 
         pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), to_telegram,
              hold=lambda: self.share_card(card, title))
+        # for trying the finishes out (BroNik 2026-12-15): goes once one is chosen, the others stay as card designs
+        finish_word = [None]
+
+        def next_finish():
+            finish[0] = (finish[0] + 1) % len(FINISHES)
+            owner.plugin.set_setting(FINISH_KEY, finish[0])
+            sculpt_method("sculpt.Tilt", "setFinish").invoke(None, card, JInteger(finish[0]))
+            if finish_word[0] is not None:
+                finish_word[0].setText(tr(FINISHES[finish[0]]))
+
+        pill(("msg_palette", "msg_theme", "msg_photo_settings"), tr(FINISHES[finish[0]]), next_finish)
+        finish_word[0] = actions.getChildAt(actions.getChildCount() - 1).getChildAt(1)
         track = owner.plugin.music.by_path.get(path) if path else None
         if track is not None:
             def play():
