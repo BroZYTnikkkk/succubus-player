@@ -59,7 +59,7 @@ PART_ORDER = (
 LOOK_KEYS = frozenset({
     "player_design", "backdrop", "blur_strength", "glow_under_tabs",
     "seek_style", "oneui_wave", "flat_seek", "time_left", "seek_beat", "play_beat",
-    "cover_radius_dp", "cover_radius", "cover_tap", "quality_pill", "cover_online", "crop_bars",
+    "cover_radius_dp", "cover_radius", "cover_radius_all", "cover_tap", "quality_pill", "cover_online", "crop_bars",
     "vis_top", "vis_bottom", "vis_style", "vis_height_dp", "vis_height",
     "vis_bars", "vis_density", "vis_color_mode", "vis_over_canvas",
     "canvas_place", "canvas_blur_mode", "canvas_blur_always",

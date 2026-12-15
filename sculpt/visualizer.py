@@ -322,7 +322,7 @@ class Visualizer:
             # while the player is still being built (plugin.player not set yet), and a hole cut with that radius
             # left the bars square-cut around a rounder cover over Canvas (BroNik 2026-12-15)
             style = getattr(self.player, "style", None)
-            radius = float(style.cover_radius(self.plugin.chosen_cover_radius())) if style is not None else None
+            radius = self.plugin.design_cover_radius(style) if style is not None else None
             settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
                         int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
                         radius if radius is not None else self.plugin.cover_radius())

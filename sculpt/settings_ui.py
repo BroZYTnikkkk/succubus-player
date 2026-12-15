@@ -623,7 +623,7 @@ class CoverScreen(LookScreen):
     """The cover: its corners, what a tap on it does, the quality pill, where pictures come from."""
 
     TITLE = "Обложка"
-    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars")
+    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars", "cover_radius_all")
 
     def show(self):
         from .kit import slider_row, release_sliders
@@ -639,7 +639,15 @@ class CoverScreen(LookScreen):
         slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
                    lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
         if design_of(self.plugin) != DESIGN_SCULPT:
-            self.note(self.body, tr("В этом дизайне углы обложки свои: ползунок действует в дизайнах Sculpt."))
+            # the other designs draw their own corners: the slider takes them over only on the person's word
+            def every(on):
+                self.save("cover_radius_all", bool(on))
+                run_on_ui_thread(lambda: self.alive and self.show())
+            switch = self.switch(bool(get("cover_radius_all", False)), every, tr("Во всех дизайнах"))
+            row, _, _ = self.item_row(self.body, tr("Во всех дизайнах"),
+                                      tr("Ползунок меняет углы и в этом дизайне. Выключено: дизайн рисует свои углы."),
+                                      trailing=switch)
+            self.linked(row, "cover_radius_all")
         self.choice("cover_tap", tr("Нажатие на обложку"), list(COVER_ACTIONS), COVER_DEFAULT)
         self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),

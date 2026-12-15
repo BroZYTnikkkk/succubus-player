@@ -1305,10 +1305,18 @@ class SculptPlayerPlugin(BasePlugin):
             chosen = self.chosen_cover_radius()
             player = self.player
             if player is not None and getattr(player, "style", None) is not None:
-                self._cover_radius = float(player.style.cover_radius(chosen))
+                self._cover_radius = self.design_cover_radius(player.style)
             else:
                 return chosen
         return self._cover_radius
+
+    def design_cover_radius(self, style):
+        """The corners a design draws the cover with: its own, or the slider's in every design when the person
+        asked for that (setting cover_radius_all)."""
+        chosen = self.chosen_cover_radius()
+        if self.get_setting("cover_radius_all", False):
+            return float(chosen)
+        return float(style.cover_radius(chosen))
 
     def cover_radius_px(self):
         if self._cover_radius_px is None:
