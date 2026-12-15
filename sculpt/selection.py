@@ -282,21 +282,35 @@ class Panel:
         at = Linear(-1, _dp(40))
         at.topMargin = _dp(6)
         self.card.addView(buttons, at)
-        # icons, not words (BroNik 2026-12-11): the words stay as the buttons' descriptions
+        # icons, not words (BroNik 2026-12-11): the words stay as the buttons' descriptions. In the Succubus design
+        # no buttons at all, an icon with its word under it (BroNik 2026-12-15): colors() picks which by the design
         for text, icons, action, kind in ((tr("Опции"), ("ic_ab_other", "msg_more"), self.options, "primary"),
                                           (tr("Расширенный выбор"), ("msg_select", "msg_list"), self.advanced, "tonal"),
                                           (tr("Отмена"), ("msg_close", "ic_close_white"), lambda _: self.selection.clear(), "tonal")):
+            item = LinearLayout(context)
+            item.setOrientation(1)
+            item.setGravity(17)
             pill = jclass("android.widget.ImageView")(context)
             icon = _icon_id(context, icons)
             if icon:
                 pill.setImageResource(icon)
             pill.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-            pill.setContentDescription(text)
+            item.addView(pill, Linear(-1, 0, 1.0))
+            word = jclass("android.widget.TextView")(context)
+            word.setTextSize(1, 11.0)
+            word.setTypeface(bold)
+            word.setGravity(17)
+            word.setSingleLine(True)
+            word.setEllipsize(TruncateAt.END)
+            word.setText(tr("Выбор") if kind == "tonal" and action == self.advanced else text)
+            word.setVisibility(8)
+            item.addView(word, Linear(-1, -2))
+            item.setContentDescription(text)
             at = Linear(0, -1, 1.0)
             at.leftMargin = at.rightMargin = _dp(3)
-            buttons.addView(pill, at)
-            self.click(pill, action, pill)
-            self.pills.append((pill, kind))
+            buttons.addView(item, at)
+            self.click(item, action, item)
+            self.pills.append((item, pill, word, kind))
 
         self.player.layout.addOwnView(self.root)
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
@@ -337,17 +351,30 @@ class Panel:
         accent = int(colors.accent)
         light = float(ColorUtils.calculateLuminance(accent)) > 0.5
         on_accent = -16777216 if light else -1
-        for pill, kind in self.pills:
-            mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-            if kind == "primary":
+        plain = self.plain_actions()
+        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        for item, pill, word, kind in self.pills:
+            word.setVisibility(0 if plain else 8)
+            if plain:
+                # DESIGN: an icon with its word, no plate; "Options" in the accent, the rest as the player's icons
+                tint = accent if kind == "primary" else int(colors.icon)
+                pill.setColorFilter(Filter(tint, mode))
+                word.setTextColor(accent if kind == "primary" else int(colors.textSecondary))
+                pressable(item, 0, _dp(14), with_alpha(accent, 50))
+            elif kind == "primary":
                 pill.setColorFilter(Filter(on_accent, mode))
-                pressable(pill, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
+                pressable(item, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
             else:
                 pill.setColorFilter(Filter(accent, mode))
-                pressable(pill, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
+                pressable(item, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
         self.holders_look = None
         if self.adapter is not None:
             self.adapter.changed()
+
+    def plain_actions(self):
+        """Icons with words instead of buttons: the Succubus design (BroNik 2026-12-15)."""
+        from .styles import SuccubusStyle
+        return isinstance(getattr(self.player, "style", None), SuccubusStyle)
 
     # -- size and place
 

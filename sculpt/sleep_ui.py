@@ -1,59 +1,95 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
-"""The sleep timer's card: built like the speed sheet (speed.open_sheet), but in the middle of the screen.
+"""The sleep timer's card in the middle of the screen (BroNik 2026-12-15, variant A of the mock-ups).
 
-A large readout of the minutes with -5 / +5 beside it, a slider, preset chips and "Until the song ends"; the readout
-and "Custom" type any minutes up to CUSTOM_MAX. The choice is kept (setting sleep_minutes) for the next time."""
+On top, three ways to stop as icons with words, no buttons: after some time, after some songs, after this song.
+Under them a large readout between "-" and "+" (a tap on it types the number), what it means ("stops at 23:47"),
+a slider with tappable presets under it, then "Finish the song" (time only) and "Fade out". Every choice is kept
+for the next time (settings sleep_*)."""
+
+import time
 
 from android_utils import run_on_ui_thread
+from java import jclass
 
 from .common import _dp
-from .i18n import tr
-from .sleep_timer import CUSTOM_MAX, PRESETS
+from .i18n import plural, tr
+from .sleep_timer import CUSTOM_MAX, PRESETS, SONG_PRESETS, SONGS, SONGS_MAX, TIME, song_seconds_left
 
-SLIDER_MAX = 180  # minutes on the slider; more is typed
-STEP = 5
-DEFAULT = 30
-SETTING = "sleep_minutes"
-SONG_END = None  # state["minutes"] for "until the song ends"
+SLIDER_MINUTES = 180  # the slider's end; more is typed
+SLIDER_SONGS = 20
+STEP = 5  # minutes for - and +
+MODE_TIME, MODE_SONGS, MODE_SONG = "time", "songs", "song"
 MENU_SWAP_MS = 180
 
 
-def minutes_label(minutes):
-    if minutes is SONG_END:
-        return tr("До конца песни")
-    hours, rest = divmod(int(minutes), 60)
-    if hours and rest:
-        return tr("%d ч %d мин") % (hours, rest)
-    if hours:
-        return tr("%d ч") % hours
-    return tr("%d мин") % rest
+def clock(minutes):
+    """0:30, 1:05, 12:00."""
+    return "%d:%02d" % divmod(int(minutes), 60)
+
+
+def songs_word(count):
+    return plural(count, tr("песня"), tr("песни"), tr("песен"))
+
+
+def _icon(context, names):
+    res = context.getResources()
+    package = context.getPackageName()
+    for name in names:
+        found = res.getIdentifier(name, "drawable", package)
+        if found:
+            return found
+    return 0
+
+
+def _int(plugin, key, default, low, high):
+    try:
+        return max(low, min(high, int(plugin.get_setting(key, default))))
+    except (TypeError, ValueError):
+        return default
 
 
 def open_sheet(player, say=None):
     """Opens the card; say(text) tells what was set (the screen's bulletin)."""
+    from .ext_ui import make_switch
     from .sheets import Sheet, pressable, with_alpha
-    from .speed import _make_slider
-    from java import jclass
+    from .speed import _SwitchOwner, _make_slider, _set_switch
 
     plugin = player.plugin
     timer = plugin.sleep_timer
     context = player.context
-    left = timer.minutes_left()
-    running = left is not None or timer.at_song_end()
-    if left is not None:
-        start = left
+    controller = jclass("org.telegram.messenger.MediaController").getInstance()
+
+    state = {
+        "mode": plugin.get_setting("sleep_mode", MODE_TIME),
+        "minutes": _int(plugin, "sleep_minutes", 30, 1, CUSTOM_MAX),
+        "songs": _int(plugin, "sleep_songs", 3, 2, SONGS_MAX),
+        "finish": bool(plugin.get_setting("sleep_finish", True)),
+        "fade": bool(plugin.get_setting("sleep_fade", True)),
+        "syncing": False,
+    }
+    # what runs now wins over what was chosen last time
+    if timer.mode == TIME:
+        state["mode"], state["minutes"] = MODE_TIME, timer.minutes_left()
+        state["finish"], state["fade"] = timer.finish, timer.fade_on
+    elif timer.mode == SONGS:
+        state["fade"] = timer.fade_on
+        if timer.songs_left > 1:
+            state["mode"], state["songs"] = MODE_SONGS, timer.songs_left
+        else:
+            state["mode"] = MODE_SONG
     elif timer.at_song_end():
-        start = SONG_END
-    else:
-        try:
-            start = int(plugin.get_setting(SETTING, DEFAULT))
-        except (TypeError, ValueError):
-            start = DEFAULT
-    state = {"minutes": start if start is SONG_END else max(1, min(CUSTOM_MAX, start)), "syncing": False}
-    cleanup = []
+        state["mode"] = MODE_SONG
+    if state["mode"] not in (MODE_TIME, MODE_SONGS, MODE_SONG):
+        state["mode"] = MODE_TIME
+    running = timer.running() or timer.at_song_end()
+
+    cleanup = []  # sliders
+    switches = []
+    ticker = {"on": True}
 
     def on_close():
+        ticker["on"] = False
         for slider, listeners, kind in cleanup:
             for listener in listeners:
                 for attr in ("action", "changed", "done"):
@@ -68,195 +104,296 @@ def open_sheet(player, say=None):
             except Exception:
                 pass
         del cleanup[:]
+        for view, listener in switches:
+            for attr in ("action", "view", "changed"):
+                if hasattr(listener, attr):
+                    setattr(listener, attr, None)
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
+        del switches[:]
 
     sheet = Sheet(context, owner=player, on_close=on_close, center=True)
     colors = sheet.colors
     LinearLayout = jclass("android.widget.LinearLayout")
+    ImageView = jclass("android.widget.ImageView")
     Params = jclass("android.widget.LinearLayout$LayoutParams")
     TruncateAt = jclass("android.text.TextUtils$TruncateAt")
+    Filter = jclass("android.graphics.PorterDuffColorFilter")
+    SrcIn = jclass("android.graphics.PorterDuff$Mode").SRC_IN
 
     sheet.title(tr("Таймер сна"))
 
-    # DESIGN: the speed sheet's readout: large minutes between -5 / +5, a tap on them types any minutes
+    # DESIGN: the three ways to stop as icons with words, no buttons; the chosen one in the accent on a soft plate
+    modes = LinearLayout(context)
+    modes.setOrientation(0)
+    mode_views = {}
+    for key, icons, text in ((MODE_TIME, ("msg_timer", "msg_recent", "msg_mute_period"), tr("Время")),
+                             (MODE_SONGS, ("msg_list", "msg_playlist", "msg_media"), tr("Песни")),
+                             (MODE_SONG, ("msg_played", "media_music", "msg_filled_data_music"), tr("Эта песня"))):
+        item = LinearLayout(context)
+        item.setOrientation(1)
+        item.setGravity(17)
+        item.setPadding(_dp(4), _dp(8), _dp(4), _dp(7))
+        icon = ImageView(context)
+        found = _icon(context, icons)
+        if found:
+            icon.setImageResource(found)
+        icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        item.addView(icon, Params(_dp(28), _dp(26)))
+        word = sheet.label(12, colors.gray, bold=True, center=True)
+        word.setText(text)
+        word.setSingleLine(True)
+        word.setEllipsize(TruncateAt.END)
+        at = Params(-1, -2)
+        at.topMargin = _dp(3)
+        item.addView(word, at)
+        item.setContentDescription(text)
+        sheet.click(item, lambda key=key: set_mode(key))
+        at = Params(0, -2, 1.0)
+        at.leftMargin = at.rightMargin = _dp(3)
+        modes.addView(item, at)
+        mode_views[key] = (item, icon, word)
+    sheet.view(modes, top=10)
+
+    # DESIGN: the readout between "-" and "+", plain glyphs in the accent (a ripple, no plate); a tap types it
     readout = LinearLayout(context)
     readout.setOrientation(0)
     readout.setGravity(17)
 
-    def step_button(label, action):
-        button = sheet.label(14, colors.accent, bold=True, center=True)
-        button.setText(label)
-        button.setSingleLine(True)
-        button.setPadding(_dp(10), 0, _dp(10), 0)
-        pressable(button, with_alpha(colors.accent, 28), _dp(12), with_alpha(colors.accent, 60))
-        sheet.click(button, action)
-        return button
+    def glyph(text, action):
+        view = sheet.label(26, colors.accent, center=True)
+        view.setText(text)
+        view.setGravity(17)
+        pressable(view, 0, _dp(22), with_alpha(colors.accent, 50))
+        sheet.click(view, action)
+        return view
 
-    minus = step_button("−%d" % STEP, lambda: nudge(-STEP))
-    value = sheet.label(30, colors.text, bold=True, center=True)
+    minus = glyph("−", lambda: nudge(-1))
+    value = sheet.label(36, colors.text, bold=True, center=True)
     value.setSingleLine(True)
     try:
         value.setFontFeatureSettings("tnum")
     except Exception:
         pass
-    value.setPadding(_dp(12), _dp(2), _dp(12), _dp(2))
-    pressable(value, 0, _dp(14), with_alpha(colors.text, 34))
+    value.setPadding(_dp(14), 0, _dp(14), 0)
+    pressable(value, 0, _dp(16), with_alpha(colors.text, 34))
     sheet.click(value, lambda: open_custom())
-    plus = step_button("+%d" % STEP, lambda: nudge(STEP))
-    at = Params(-2, _dp(36))
-    at.rightMargin = _dp(6)
-    readout.addView(minus, at)
+    plus = glyph("+", lambda: nudge(1))
+    readout.addView(minus, Params(_dp(44), _dp(44)))
     readout.addView(value, Params(-2, -2))
-    at = Params(-2, _dp(36))
-    at.leftMargin = _dp(6)
-    readout.addView(plus, at)
-    sheet.view(readout, top=8)
+    readout.addView(plus, Params(_dp(44), _dp(44)))
+    sheet.view(readout, top=12)
 
     status = sheet.label(13, colors.gray, center=True)
     status.setSingleLine(True)
     status.setEllipsize(TruncateAt.END)
-    sheet.view(status, top=4)
+    sheet.view(status, top=2)
 
-    # DESIGN: slider 1..SLIDER_MAX minutes with its ends under it
-    box = LinearLayout(context)
-    box.setOrientation(1)
-    first = SLIDER_MAX if state["minutes"] is SONG_END else state["minutes"]
-    slider, set_slider = _make_slider(context, colors, 1.0, float(SLIDER_MAX), 1.0, float(min(SLIDER_MAX, first)),
+    # DESIGN: one slider per way (minutes, songs), the presets under it as plain words to tap
+    def slider_box(high, first, presets, label):
+        box = LinearLayout(context)
+        box.setOrientation(1)
+        slider, setter = _make_slider(context, colors, 1.0, float(high), 1.0, float(max(1, min(high, first))),
                                       lambda v: on_slider(v), lambda v: on_slider(v), cleanup)
-    box.addView(slider, Params(-1, _dp(42)))
-    ends = LinearLayout(context)
-    ends.setOrientation(0)
-    ends.setPadding(_dp(6), 0, _dp(6), 0)
-    low = sheet.label(12, colors.gray)
-    low.setText(minutes_label(1))
-    high = sheet.label(12, colors.gray)
-    high.setText(minutes_label(SLIDER_MAX))
-    ends.addView(low, Params(0, -2, 1.0))
-    ends.addView(high, Params(-2, -2))
-    box.addView(ends, Params(-1, -2))
-    sheet.view(box, top=6)
+        box.addView(slider, Params(-1, _dp(42)))
+        marks = LinearLayout(context)
+        marks.setOrientation(0)
+        views = []
+        for number in presets:
+            mark = sheet.label(13, colors.gray, bold=True, center=True)
+            mark.setText(label(number))
+            mark.setSingleLine(True)
+            mark.setGravity(17)
+            pressable(mark, 0, _dp(12), with_alpha(colors.text, 34))
+            sheet.click(mark, lambda number=number: pick(number))
+            marks.addView(mark, Params(0, _dp(32), 1.0))
+            views.append((mark, number))
+        box.addView(marks, Params(-1, -2))
+        sheet.view(box, top=8)
+        return box, setter, views
 
-    # DESIGN: preset chips in two rows (fits a 360 dp card): 15 30 45 60 / 90, until the song ends, custom
-    chips = LinearLayout(context)
-    chips.setOrientation(1)
-    chip_views = []  # (view, minutes or SONG_END or "custom")
+    time_box, set_time_slider, time_marks = slider_box(
+        SLIDER_MINUTES, state["minutes"], PRESETS, lambda m: str(m) if m < 120 else tr("%d ч") % (m // 60))
+    songs_box, set_songs_slider, songs_marks = slider_box(SLIDER_SONGS, state["songs"], SONG_PRESETS[1:], str)
 
-    def chip_row(items, top):
+    # DESIGN: the two choices as rows with the app's switch; the whole row toggles it
+    owner = _SwitchOwner(context, colors, player)
+
+    def switch_row(text, key):
         row = LinearLayout(context)
         row.setOrientation(0)
-        for index, (label, key, action, weight) in enumerate(items):
-            chip = sheet.label(14, colors.text, bold=True, center=True)
-            chip.setText(label)
-            chip.setSingleLine(True)
-            chip.setEllipsize(TruncateAt.END)
-            chip.setPadding(_dp(6), 0, _dp(6), 0)
-            sheet.click(chip, action)
-            at = Params(0, _dp(38), float(weight))
-            at.leftMargin = _dp(3) if index else 0
-            at.rightMargin = _dp(3) if index < len(items) - 1 else 0
-            row.addView(chip, at)
-            chip_views.append((chip, key))
-        chips.addView(row, sheet.params(-1, -2, top=top))
+        row.setGravity(16)
+        row.setPadding(_dp(4), _dp(6), _dp(2), _dp(6))
+        words = sheet.label(15, colors.text)
+        words.setText(text)
+        row.addView(words, Params(0, -2, 1.0))
 
-    chip_row([(str(m), m, (lambda m=m: pick(m)), 1.0) for m in PRESETS[:4]], 0)
-    chip_row([(str(m), m, (lambda m=m: pick(m)), 1.0) for m in PRESETS[4:]]
-             + [(tr("До конца песни"), SONG_END, lambda: pick(SONG_END), 2.4),
-                (tr("Своё…"), "custom", lambda: open_custom(), 1.4)], 6)
-    sheet.view(chips, top=10)
+        def changed(on):
+            if state["syncing"]:
+                return
+            state[key] = bool(on)
+            refresh()
 
-    hint = sheet.label(12, colors.gray, center=True)
-    hint.setText(tr("Последнюю минуту музыка плавно затихает"))
-    sheet.view(hint, top=10)
+        view, listener = make_switch(owner, state[key], changed, text)
+        switches.append((view, listener))
+        own = view.getLayoutParams()
+        row.addView(view, Params(own.width, own.height) if own is not None else Params(-2, -2))
 
-    # DESIGN: the card's buttons side by side, as ask_text adds them (the card lays the first on the right):
-    # turn on, and turn off (only while it runs) or cancel
+        def flip():
+            state[key] = not state[key]
+            _set_switch(view, state[key])
+            refresh()
+
+        pressable(row, 0, _dp(12), with_alpha(colors.text, 30))
+        sheet.click(row, flip)
+        sheet.view(row, top=2)
+        return row
+
+    finish_row = switch_row(tr("Доиграть песню до конца"), "finish")
+    switch_row(tr("Плавно затихать"), "fade")
+
     sheet.button(tr("Включить"), lambda: turn_on(), kind="primary")
     if running:
         sheet.button(tr("Выключить"), lambda: turn_off(), kind="tonal")
     else:
         sheet.button(tr("Отмена"), None, kind="tonal")
 
+    # -- state to views
+
+    def paint_modes():
+        for key, (item, icon, word) in mode_views.items():
+            on = key == state["mode"]
+            tint = colors.accent if on else colors.gray
+            word.setTextColor(tint)
+            icon.setColorFilter(Filter(tint, SrcIn))
+            pressable(item, with_alpha(colors.accent, 30) if on else 0, _dp(16), with_alpha(colors.accent, 50))
+
     def refresh(update_slider=False):
         state["syncing"] = True
         try:
-            minutes = state["minutes"]
-            value.setText(minutes_label(minutes))
-            song_end = minutes is SONG_END
-            minus.setEnabled(not song_end and minutes > 1)
-            minus.setAlpha(0.4 if song_end or minutes <= 1 else 1.0)
-            plus.setEnabled(not song_end and minutes < CUSTOM_MAX)
-            plus.setAlpha(0.4 if song_end or minutes >= CUSTOM_MAX else 1.0)
-            if update_slider and not song_end:
-                set_slider(float(min(SLIDER_MAX, minutes)))
-            slider.setAlpha(0.4 if song_end else 1.0)
-            hint.setVisibility(4 if song_end else 0)  # the song ends by itself: no fade then
-            if left is not None:
-                status.setText(tr("Сейчас: остановится через %d мин.") % left)
-            elif timer.at_song_end():
-                status.setText(tr("Сейчас: остановится в конце песни"))
+            mode = state["mode"]
+            time_box.setVisibility(0 if mode == MODE_TIME else 8)
+            songs_box.setVisibility(0 if mode == MODE_SONGS else 8)
+            finish_row.setVisibility(0 if mode == MODE_TIME else 8)
+            for view in (minus, plus):
+                view.setVisibility(0 if mode != MODE_SONG else 4)
+            marks, current = (), None
+            if mode == MODE_TIME:
+                minutes = state["minutes"]
+                value.setText(clock(minutes))
+                at = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60))
+                status.setText((tr("около %s, когда кончится песня") if state["finish"] else tr("остановится в %s")) % at)
+                if update_slider:
+                    set_time_slider(float(min(SLIDER_MINUTES, minutes)))
+                marks, current = time_marks, minutes
+            elif mode == MODE_SONGS:
+                count = state["songs"]
+                value.setText(str(count))
+                status.setText(tr("%d %s, эта — первая") % (count, songs_word(count)))
+                if update_slider:
+                    set_songs_slider(float(min(SLIDER_SONGS, count)))
+                marks, current = songs_marks, count
             else:
-                status.setText(tr("Таймер выключен"))
-            matched = minutes if minutes is SONG_END or minutes in PRESETS else "custom"
-            for chip, key in chip_views:
-                active = key == matched if key is not SONG_END else matched is SONG_END
-                if key == "custom":
-                    chip.setText(tr("Своё…") if not active else minutes_label(minutes))
-                chip.setTextColor(colors.accent if active else colors.text)
-                pressable(chip, with_alpha(colors.accent, 32) if active else colors.plate, _dp(13),
-                          with_alpha(colors.accent if active else colors.text, 50),
-                          outline=with_alpha(colors.accent, 150) if active else colors.edge)
+                playing = controller.getPlayingMessageObject()
+                left = song_seconds_left(playing)
+                value.setText("%d:%02d" % divmod(int(left), 60) if left is not None else "—")
+                title = playing.getMusicTitle() if playing is not None else None
+                status.setText(tr("до конца «%s»") % title if title else tr("до конца этой песни"))
+            for mark, number in marks:
+                mark.setTextColor(colors.accent if number == current else colors.gray)
         finally:
             state["syncing"] = False
+
+    def set_mode(mode):
+        state["mode"] = mode
+        paint_modes()
+        refresh(update_slider=True)
 
     def on_slider(raw):
         if state["syncing"]:
             return
-        minutes = max(1, min(SLIDER_MAX, int(round(float(raw)))))
-        if minutes != state["minutes"]:
-            state["minutes"] = minutes
+        number = max(1, int(round(float(raw))))
+        key = "minutes" if state["mode"] == MODE_TIME else "songs"
+        if key == "songs":
+            number = max(2, number)
+        if number != state[key]:
+            state[key] = number
             refresh()
 
-    def nudge(delta):
-        minutes = state["minutes"]
-        if minutes is SONG_END:
-            return
-        # -5 / +5 land on whole fives: 12 + 5 is 15, 12 - 5 is 10
-        target = (minutes // STEP + (1 if delta > 0 else 0)) * STEP if minutes % STEP else minutes + delta
-        state["minutes"] = max(1, min(CUSTOM_MAX, target))
+    def nudge(direction):
+        if state["mode"] == MODE_TIME:
+            minutes = state["minutes"]
+            # whole fives: 12 + 5 is 15, 12 - 5 is 10
+            target = (minutes // STEP + (1 if direction > 0 else 0)) * STEP if minutes % STEP else minutes + direction * STEP
+            state["minutes"] = max(1, min(CUSTOM_MAX, target))
+        elif state["mode"] == MODE_SONGS:
+            state["songs"] = max(2, min(SONGS_MAX, state["songs"] + direction))
         refresh(update_slider=True)
 
-    def pick(minutes):
-        state["minutes"] = minutes
+    def pick(number):
+        state["minutes" if state["mode"] == MODE_TIME else "songs"] = number
         refresh(update_slider=True)
+
+    def remember():
+        plugin.set_setting("sleep_mode", state["mode"])
+        plugin.set_setting("sleep_minutes", int(state["minutes"]))
+        plugin.set_setting("sleep_songs", int(state["songs"]))
+        plugin.set_setting("sleep_finish", bool(state["finish"]))
+        plugin.set_setting("sleep_fade", bool(state["fade"]))
 
     def open_custom():
-        typed_from = state["minutes"] if state["minutes"] is not SONG_END else DEFAULT
+        if state["mode"] == MODE_SONG:
+            return
+        snapshot = dict(state)
         sheet.close()
-        run_on_ui_thread(lambda: ask_custom(player, typed_from, say), MENU_SWAP_MS)
+        run_on_ui_thread(lambda: ask_custom(player, snapshot, say), MENU_SWAP_MS)
 
     def turn_on():
-        minutes = state["minutes"]
-        if minutes is SONG_END:
-            if timer.until_song_end() and say is not None:
-                say(tr("Музыка остановится в конце этой песни."))
-            return
-        plugin.set_setting(SETTING, int(minutes))
-        timer.start(minutes)
-        if say is not None:
-            say(tr("Музыка затихнет и остановится через %s") % minutes_label(minutes))
+        remember()
+        start(player, state, say)
 
     def turn_off():
         timer.cancel()
         if say is not None:
             say(tr("Таймер сна выключен."))
 
+    def tick():
+        # the readout of "This song" counts down while the card is open
+        if not ticker["on"]:
+            return
+        if state["mode"] == MODE_SONG:
+            refresh()
+        run_on_ui_thread(tick, 1000)
+
+    paint_modes()
     refresh()
     sheet.show()
+    run_on_ui_thread(tick, 1000)
     return True
 
 
-def ask_custom(player, minutes, say=None):
-    """Any whole minutes, 1 to CUSTOM_MAX, typed on a card; turned on at once."""
+def start(player, state, say=None):
+    timer = player.plugin.sleep_timer
+    mode = state["mode"]
+    if mode == MODE_TIME:
+        timer.start(state["minutes"], state["finish"], state["fade"])
+        if say is not None:
+            say(tr("Музыка остановится через %s") % clock(state["minutes"]))
+    elif mode == MODE_SONGS:
+        if timer.start_songs(state["songs"], state["fade"]) and say is not None:
+            say(tr("Музыка остановится после %d %s") % (state["songs"], songs_word(state["songs"])))
+    elif timer.until_song_end(state["fade"]) and say is not None:
+        say(tr("Музыка остановится в конце этой песни."))
+
+
+def ask_custom(player, state, say=None):
+    """Any whole minutes (up to CUSTOM_MAX) or songs (up to SONGS_MAX), typed on a card; turned on at once."""
     from .sheets import ask_text
+    minutes = state["mode"] == MODE_TIME
+    top = CUSTOM_MAX if minutes else SONGS_MAX
+    low = 1 if minutes else 2
 
     def number(text):
         try:
@@ -266,18 +403,20 @@ def ask_custom(player, minutes, say=None):
 
     def check(text):
         value = number(text)
-        if value is None or not 1 <= value <= CUSTOM_MAX:
-            return tr("Число минут от 1 до %d") % CUSTOM_MAX
+        if value is None or not low <= value <= top:
+            return (tr("Число минут от 1 до %d") % top) if minutes else (tr("Число песен от 2 до %d") % top)
         return None
 
     def done(text):
         value = number(text)
-        if value is None or not 1 <= value <= CUSTOM_MAX:
+        if value is None or not low <= value <= top:
             return
-        player.plugin.set_setting(SETTING, value)
-        player.plugin.sleep_timer.start(value)
-        if say is not None:
-            say(tr("Музыка затихнет и остановится через %s") % minutes_label(value))
+        chosen = dict(state)
+        chosen["minutes" if minutes else "songs"] = value
+        player.plugin.set_setting("sleep_minutes" if minutes else "sleep_songs", value)
+        start(player, chosen, say)
 
-    ask_text(player.context, tr("Своё время"), str(minutes), tr("Включить"), done, owner=player,
-             hint=tr("Минуты"), text=tr("От 1 до %d минут") % CUSTOM_MAX, max_length=3, check=check)
+    current = state["minutes"] if minutes else state["songs"]
+    ask_text(player.context, tr("Своё время") if minutes else tr("Сколько песен"), str(current), tr("Включить"), done,
+             owner=player, hint=tr("Минуты") if minutes else tr("Песни"),
+             text=(tr("От 1 до %d минут") % top) if minutes else (tr("От 2 до %d песен") % top), max_length=3, check=check)

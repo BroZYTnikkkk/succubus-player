@@ -1087,6 +1087,7 @@ class SculptPlayerPlugin(BasePlugin):
                     run_on_ui_thread(lambda: controller.pauseMessage(controller.getPlayingMessageObject(), False), 400)
             # a press of "next" or of another song is the listener's own choice: the mark goes, the music stays
         self.last_song = now
+        self.sleep_timer.song_started()  # after the check above: a song count moves its mark on to this song
         # the covers of a swipe are still moving now: what can wait is done once they stand
         if self.player is not None:
             self.player.hold_behind()

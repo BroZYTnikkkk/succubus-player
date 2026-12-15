@@ -10,7 +10,7 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass
 from java.lang import Integer as JInteger
 
-from .i18n import tr
+from .i18n import plural, tr
 from .common import MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
@@ -471,7 +471,9 @@ class PlayerSongMenu(SongMenu):
         left = timer.minutes_left()
         if left is not None:
             title = tr("Таймер сна: %d мин.") % left
-        elif timer.at_song_end():
+        elif timer.mode == "songs" and timer.songs_left > 1:
+            title = tr("Таймер сна: %d %s") % (timer.songs_left, plural(timer.songs_left, tr("песня"), tr("песни"), tr("песен")))
+        elif timer.at_song_end() or timer.mode == "songs":
             title = tr("Таймер сна: до конца песни")
         else:
             title = tr("Таймер сна")

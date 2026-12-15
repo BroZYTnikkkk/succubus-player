@@ -2027,6 +2027,8 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if self.tabs and colors is not None:
             self.paint_tabs(colors)
+        if colors is not None and getattr(self, "selection", None) is not None:
+            self.selection.colors(colors)  # the choice's panel has buttons or bare icons by the design
 
     def lyrics_layout(self, progress):
         self.style.lyrics_layout(progress)
