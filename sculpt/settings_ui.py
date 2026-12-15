@@ -892,10 +892,18 @@ class SoundScreen(LookScreen):
         self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
         # DESIGN: decide whether queue settings (resume + endless) stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Очередь"))
-        from .resume import SETTING_KEY as RESUME_KEY
+        from .resume import BAR_KEY as RESUME_BAR_KEY, POSITION_KEY as RESUME_POS_KEY, SETTING_KEY as RESUME_KEY
         self.toggle(RESUME_KEY, tr("Возвращать последнюю песню"),
                     tr("После крестика или перезапуска Telegram плеер открывается с последней песней, на паузе и на том же месте. Песня из чата, которую слушали меньше минуты, не остаётся очередью: после неё возвращается твоя. После голосового музыка играет дальше, если играла."),
                     default=True)
+        if bool(self.plugin.get_setting(RESUME_KEY, True)):
+            # DESIGN: visual indentation or grouping for sub-toggles under "Возвращать последнюю песню"
+            self.toggle(RESUME_POS_KEY, tr("Помнить место в песне"),
+                        tr("Песня возвращается с того места, где остановилась. Выключено — с начала."),
+                        default=True)
+            self.toggle(RESUME_BAR_KEY, tr("Показывать плашку после перезапуска"),
+                        tr("После перезапуска Telegram песня сразу видна в плашке сверху. Выключено — очередь сохранена, песня вернётся, когда откроешь плеер."),
+                        default=False)
         self.section(self.body, tr("Когда очередь кончилась"))
         from .new_round import SETTING_KEY as RESHUFFLE_KEY
         self.toggle(RESHUFFLE_KEY, tr("Перемешать заново"),
@@ -904,6 +912,12 @@ class SoundScreen(LookScreen):
         self.note(self.body, tr("Бесконечный плейлист включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → "
                                 "повтор песни. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 похожих "
                                 "песен с телефона: тот же автор, жанр, любимые; недавно слышанные не берутся. В очереди они помечены ∞."))
+
+    def save(self, key, value):
+        LookScreen.save(self, key, value)
+        from .resume import SETTING_KEY as RESUME_KEY
+        if key == RESUME_KEY:
+            run_on_ui_thread(lambda: self.alive and self.show())  # rebuild outside the switch callback so sub-toggles appear or hide
 
 
 class MiniScreen(LookScreen):

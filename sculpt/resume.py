@@ -27,6 +27,8 @@ from .i18n import tr
 from .music import local_path
 
 SETTING_KEY = "queue_resume"
+POSITION_KEY = "queue_resume_position"
+BAR_KEY = "queue_resume_bar"
 START_DELAY_MS = 1500
 SAVE_EVERY = 10.0  # seconds between periodic progress saves while playing
 SEEK_DEBOUNCE_MS = 450
@@ -46,10 +48,19 @@ def clean_progress(value):
 
 def apply_progress(message, progress):
     """Sets both the pending seek and the displayed clock on a MessageObject before setPlaylist."""
+    progress = max(0.0, float(progress or 0.0))
+    message.forceSeekTo = progress
+    message.audioProgress = progress
     if progress <= 0.0:
+        try:
+            message.audioProgressSec = 0
+        except Exception:
+            pass
+        try:
+            message.audioProgressMs = 0
+        except Exception:
+            pass
         return
-    message.forceSeekTo = float(progress)
-    message.audioProgress = float(progress)
     try:
         duration = float(message.getDuration() or 0.0)
     except Exception:
@@ -123,6 +134,15 @@ class PlayerResume:
 
     def enabled(self):
         return bool(self.plugin.get_setting(SETTING_KEY, True))
+
+    def remember_position(self):
+        return bool(self.plugin.get_setting(POSITION_KEY, True))
+
+    def show_bar_on_start(self):
+        return bool(self.plugin.get_setting(BAR_KEY, False))
+
+    def _progress(self, value):
+        return clean_progress(value) if self.remember_position() else 0.0
 
     def dispose(self):
         self._disposed = True
@@ -239,10 +259,29 @@ class PlayerResume:
         run_on_ui_thread(play_on, 150)
 
     def bring_back(self):
-        """The guest went (queues.guest_stopped): the queue it broke into, paused where it was."""
+        """The guest went (queues.guest_stopped): the queue it broke into, paused where it was, at once (BroNik
+        2026-12-15: it came back with a delay). A library queue skips the check of its files that a restart needs:
+        its songs played a minute ago."""
         if not self._can_restore_now():
             return
         self._held = None
+        queues = self.plugin.queues
+        music = self.plugin.music
+        entry = queues.find(queues.active)
+        if entry is not None and entry["kind"] == "library" and music is not None and music.loaded:
+            by_path = music.by_path
+            tracks = [by_path[p] for p in entry.get("paths") or () if p in by_path]
+            if tracks:
+                index = next((i for i, t in enumerate(tracks) if t["path"] == entry.get("current")), None)
+                progress = self._progress(entry.get("progress")) if index is not None else 0.0
+                order = None
+                if queues.shuffle_on():
+                    order = [by_path[p] for p in queues.play_order(entry) or () if p in by_path]
+                    if len(order) != len(tracks):
+                        order = None
+                music.play_in_place(tracks, index or 0, tr(entry["title"]), progress, order=order, paused=True)
+                _log("resume: back to %s at once" % entry["key"])
+                return
         self._restore_active()
 
     def after_play(self):
@@ -262,7 +301,7 @@ class PlayerResume:
 
     def on_app_resume(self):
         """If Telegram originally started in the background (push wakeup), restore once the user opens it."""
-        if self._attempted or self._disposed:
+        if self._attempted or self._disposed or not self.show_bar_on_start():
             return
         run_on_ui_thread(self.try_restore, 350)
 
@@ -282,6 +321,7 @@ class PlayerResume:
         if held is None:
             return False
         key, message, progress = held
+        progress = self._progress(progress)
         controller = jclass(MEDIA_CONTROLLER).getInstance()
         path = local_path(message)
         if key != self.plugin.queues.active or controller.getPlaylist().indexOf(message) < 0 \
@@ -317,7 +357,7 @@ class PlayerResume:
             return
         music = getattr(self.plugin, "music", None)
         queues = getattr(self.plugin, "queues", None)
-        if not self._can_restore_now():
+        if not self.show_bar_on_start() or not self._can_restore_now():
             if music is not None:
                 music.scan()
             return
@@ -344,7 +384,7 @@ class PlayerResume:
 
     def try_restore(self):
         """Deferred entry point from LaunchActivity.onResume when Telegram started headless in the background."""
-        if self._attempted or self._disposed or not _app_in_foreground():
+        if self._attempted or self._disposed or not self.show_bar_on_start() or not _app_in_foreground():
             return
         if not self._can_restore_now():
             self._attempted = True
@@ -397,7 +437,7 @@ class PlayerResume:
         if not paths:
             return
         current_path = entry.get("current")
-        progress = clean_progress(entry.get("progress"))
+        progress = self._progress(entry.get("progress"))
         title = tr(entry["title"])
         by_path = dict(music.by_path)
         played_paths = queues.play_order(entry) if queues.shuffle_on() else None
@@ -480,7 +520,7 @@ class PlayerResume:
             old_ids = [int(r.get("id") or 0) for r in (entry.get("songs") or [])]
             index, matched = _pick_surviving_index(old_ids, entry.get("current"), kept_ids)
             message = songs.get(index)
-            progress = clean_progress(entry.get("progress")) if matched else 0.0
+            progress = self._progress(entry.get("progress")) if matched else 0.0
             apply_progress(message, progress)
             controller = jclass(MEDIA_CONTROLLER).getInstance()
             self.restoring = True

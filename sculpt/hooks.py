@@ -1954,7 +1954,7 @@ class CleanupHook(_Hook):
                 resume = self.plugin.resume
                 if resume is not None:
                     from android_utils import run_on_ui_thread
-                    run_on_ui_thread(resume.bring_back, 250)
+                    run_on_ui_thread(resume.bring_back)  # next frame: cleanupPlayer is over by then
         except Exception as e:
             self.fail(e)
 
