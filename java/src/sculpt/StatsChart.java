@@ -103,6 +103,7 @@ public class StatsChart extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint words = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint unitWords = new Paint(Paint.ANTI_ALIAS_FLAG);  // the scale's "мин", "ч" under its numbers
     private final Paint bubbleWords = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final Calendar calendar = Calendar.getInstance();
@@ -222,10 +223,13 @@ public class StatsChart extends View {
      * are drawn with; set once, when the words are known (a layout pass reaches the player's sheet).
      */
     private void fitGutter() {
-        float widest = 0;
+        // a number over its unit (BroNik 2026-12-15): the strip is as wide as the wider of the two, not of both
+        float widest = Math.max(unitWords.measureText(hourUnit), unitWords.measureText(minuteUnit));
         for (int value : GRID_STEPS) {
-            String label = value >= 3600 ? (value / 3600) + " " + hourUnit : (value / 60) + " " + minuteUnit;
-            widest = Math.max(widest, words.measureText(label));
+            for (int k = 1; k <= 3; k++) {
+                int amount = k * value;
+                widest = Math.max(widest, words.measureText(String.valueOf(value >= 3600 ? amount / 3600 : amount / 60)));
+            }
         }
         int wanted = Math.round(widest + dp(GUTTER_GAP_DP + 2));
         ViewGroup.LayoutParams params = getLayoutParams();
@@ -278,6 +282,8 @@ public class StatsChart extends View {
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         scroller = new OverScroller(context);
         words.setTextSize(sp(11));
+        unitWords.setTextSize(sp(10));
+        unitWords.setTextAlign(Paint.Align.RIGHT);
         bubbleWords.setTextSize(sp(12));
         bubbleWords.setFakeBoldText(true);
         line.setStrokeWidth(Math.max(1, dp(1)));
@@ -1023,15 +1029,20 @@ public class StatsChart extends View {
             return;
         }
         float lane = bottom - top;
-        words.setColor(withAlpha(mutedColor, (int) (Color.alpha(mutedColor) * (1 - open))));
+        int color = withAlpha(mutedColor, (int) (Color.alpha(mutedColor) * (1 - open)));
+        words.setColor(color);
         words.setTextAlign(Paint.Align.RIGHT);
-        Paint.FontMetrics metrics = words.getFontMetrics();
-        float middle = -(metrics.ascent + metrics.descent) / 2;
+        unitWords.setColor(color);
+        float under = -unitWords.getFontMetrics().ascent;
+        float right = -dp(GUTTER_GAP_DP);
         for (int k = 1; k * step <= shownMax; k++) {
             float y = bottom - (float) (k * step / shownMax) * lane;
             int value = k * step;
-            String label = value >= 3600 ? (value / 3600) + " " + hourUnit : (value / 60) + " " + minuteUnit;
-            canvas.drawText(label, -dp(GUTTER_GAP_DP), y + middle, words);
+            // the number just over its line, the unit just under it
+            // the step picks the unit: half hours stay minutes (90), whole hours are hours
+            boolean hours = step >= 3600;
+            canvas.drawText(String.valueOf(hours ? value / 3600 : value / 60), right, y - dp(2), words);
+            canvas.drawText(hours ? hourUnit : minuteUnit, right, y + dp(1) + under, unitWords);
         }
     }
 
