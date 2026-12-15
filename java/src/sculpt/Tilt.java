@@ -44,7 +44,8 @@ public final class Tilt {
         card.setBackground(plain == null ? shine.under : new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[]{plain, shine.under}));
         card.setPadding(left, top, right, bottom);  // a new background may bring its own padding
-        engrave(card, style == METAL, card.getResources().getDisplayMetrics().density);
+        shine.words.clear();
+        engrave(card, style == METAL, card.getResources().getDisplayMetrics().density, shine.words);
         shine.refresh();
     }
 
@@ -103,16 +104,16 @@ public final class Tilt {
     }
 
     /**
-     * Words on metal: brushed ink (see brushedInk) and a hairline shadow that sets them in the sheet, light under dark
-     * letters (a groove's lit lower edge), dark under light ones (raised). Off for the other finishes.
+     * Words on metal: brushed ink (see brushedInk), and pressed into the sheet: an edge the light sets (Shine.shadeWords).
+     * Off for the other finishes.
      */
-    private static void engrave(View view, boolean on, float density) {
+    private static void engrave(View view, boolean on, float density, java.util.List<android.widget.TextView> words) {
         if (view instanceof android.widget.TextView) {
             android.widget.TextView text = (android.widget.TextView) view;
             int ink = text.getCurrentTextColor();
             boolean dark = android.graphics.Color.luminance(ink | 0xff000000) < 0.4f;
             if (on) {
-                text.setShadowLayer(0.6f * density, 0, density, dark ? 0x66ffffff : 0x80000000);
+                words.add(text);  // its edge is set by the light (Shine.shadeWords)
                 android.graphics.BitmapShader brushed = new android.graphics.BitmapShader(brushedInk(ink),
                         Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
                 android.graphics.Matrix m = new android.graphics.Matrix();
@@ -127,7 +128,7 @@ public final class Tilt {
         } else if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
-                engrave(group.getChildAt(i), on, density);
+                engrave(group.getChildAt(i), on, density, words);
             }
         }
     }
@@ -376,6 +377,10 @@ public final class Tilt {
         private android.animation.ValueAnimator fader;
         private android.graphics.Bitmap sheet, colors, glitter;  // made on first need, for this size
         private int madeW, madeH;
+        final java.util.ArrayList<android.widget.TextView> words = new java.util.ArrayList<>();
+        private int shadedDx = Integer.MIN_VALUE, shadedDy;
+        private final android.graphics.Rect coverBox = new android.graphics.Rect();
+        private final android.graphics.Path coverPath = new android.graphics.Path();
         /** The material, a layer of the card's background (under the text). */
         final android.graphics.drawable.Drawable under = new android.graphics.drawable.Drawable() {
             @Override
@@ -402,6 +407,9 @@ public final class Tilt {
         }
 
         void refresh() {
+            if (style == METAL) {
+                shadeWords();
+            }
             setBounds(0, 0, card.getWidth(), card.getHeight());
             invalidateSelf();
             under.invalidateSelf();
@@ -441,6 +449,103 @@ public final class Tilt {
 
         private float restY() {
             return card.getHeight() * 0.25f;
+        }
+
+        /**
+         * Where the light comes from, a unit vector in the card's plane: from the card's middle toward the light,
+         * leaning up (a room's light is above), so at rest it falls from the upper left.
+         */
+        private float[] lightFrom() {
+            int w = Math.max(1, card.getWidth()), h = Math.max(1, card.getHeight());
+            float px = x < 0 ? restX() : x, py = y < 0 ? restY() : y;
+            float lx = px / w - 0.5f, ly = py / h - 0.5f - 0.3f;
+            float length = (float) Math.hypot(lx, ly);
+            return length < 1e-3f ? new float[]{0, -1} : new float[]{lx / length, ly / length};
+        }
+
+        /**
+         * Words pressed into the metal (BroNik 2026-12-15): the classic inset edge, set by the light. Dark letters get a
+         * light edge on the side away from the light (the lit far wall of the groove), light letters a dark one toward
+         * it (the near rim's shadow). Moves as the light moves.
+         */
+        void shadeWords() {
+            if (words.isEmpty()) {
+                return;
+            }
+            float density = card.getResources().getDisplayMetrics().density;
+            float[] l = lightFrom();
+            int dx = Math.round(-l[0] * 1.2f * density * 4), dy = Math.round(-l[1] * 1.2f * density * 4);
+            if (dx == shadedDx && dy == shadedDy) {
+                return;  // a quarter-pixel step: only then the words are redrawn
+            }
+            shadedDx = dx;
+            shadedDy = dy;
+            for (android.widget.TextView text : words) {
+                boolean dark = android.graphics.Color.luminance(text.getCurrentTextColor() | 0xff000000) < 0.4f;
+                float sx = dx / 4f, sy = dy / 4f;
+                if (dark) {
+                    text.setShadowLayer(0.5f * density, sx, sy, 0x73ffffff);
+                } else {
+                    text.setShadowLayer(0.5f * density, -sx, -sy, 0x8c000000);
+                }
+            }
+        }
+
+        /** The cover on the card: its first picture. */
+        private View cover() {
+            return ImageViewFinder.first(card);
+        }
+
+        /**
+         * The cover set into the metal (BroNik 2026-12-15): a shallow well with its rim's shadow inside along the side
+         * toward the light, the far wall lit, a fine dark cut round its mouth.
+         */
+        private void drawRecess(Canvas canvas) {
+            View picture = cover();
+            if (picture == null || !(card instanceof android.view.ViewGroup) || picture.getWidth() <= 0) {
+                return;
+            }
+            coverBox.set(0, 0, picture.getWidth(), picture.getHeight());
+            ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(picture, coverBox);
+            float density = card.getResources().getDisplayMetrics().density;
+            float radius = 8 * density, depth = 7 * density;
+            float left = coverBox.left, top = coverBox.top, right = coverBox.right, bottom = coverBox.bottom;
+            coverPath.reset();
+            coverPath.addRoundRect(left, top, right, bottom, radius, radius, android.graphics.Path.Direction.CW);
+            float[] l = lightFrom();
+            canvas.save();
+            canvas.clipPath(coverPath);
+            // each side: its outward normal; toward the light it is in the rim's shadow, away from it lit
+            edge(canvas, left, top, right, top + depth, 0, -1, l, true);
+            edge(canvas, left, bottom - depth, right, bottom, 0, 1, l, true);
+            edge(canvas, left, top, left + depth, bottom, -1, 0, l, false);
+            edge(canvas, right - depth, top, right, bottom, 1, 0, l, false);
+            canvas.restore();
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(density);
+            paint.setColor(0x59000000);
+            canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xff000000);
+        }
+
+        private void edge(Canvas canvas, float l0, float t0, float r0, float b0, int nx, int ny, float[] light,
+                boolean across) {
+            float facing = nx * light[0] + ny * light[1];
+            int shadow = (int) (34 + 130 * Math.max(0, facing)), lit = (int) (90 * Math.max(0, -facing));
+            int color = shadow > lit ? (shadow << 24) : (lit << 24) | 0xffffff;
+            // from the edge (full) inward (none)
+            float x0 = nx > 0 ? r0 : l0, y0 = ny > 0 ? b0 : t0;
+            float x1 = nx > 0 ? l0 : nx < 0 ? r0 : l0, y1 = ny > 0 ? t0 : ny < 0 ? b0 : t0;
+            if (across) {
+                x1 = x0;
+            } else {
+                y1 = y0;
+            }
+            paint.setShader(new android.graphics.LinearGradient(x0, y0, x1, y1, color, color & 0x00ffffff,
+                    Shader.TileMode.CLAMP));
+            canvas.drawRect(l0, t0, r0, b0, paint);
         }
 
         /** The light's place, 0..1 over the card; false while the card has no size. */
@@ -527,6 +632,10 @@ public final class Tilt {
             } else if (android.os.Build.VERSION.SDK_INT >= 29) {
                 printed(canvas, w, h, u, v);
             }
+            if (style == METAL) {
+                reset();
+                drawRecess(canvas);
+            }
             reset();
         }
 
@@ -592,16 +701,17 @@ public final class Tilt {
         private void drawMetal(Canvas canvas, int w, int h, float u) {
             make(w, h);
             android.graphics.BitmapShader streaks = stretched(sheet, w, h, Shader.TileMode.REPEAT);
-            // metal is grey: the cover's color under the streaks read as wood (BroNik 2026-12-15)
+            // anodized: the cover's color stays (BroNik 2026-12-15, after the plain silver), only a little greyed, the
+            // streaks quiet and fine so it does not read as wood
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 paint.setBlendMode(android.graphics.BlendMode.SATURATION);
                 paint.setColor(0xff808080);
-                paint.setAlpha(205);
+                paint.setAlpha(70);
                 canvas.drawRect(0, 0, w, h, paint);
                 paint.setBlendMode(null);
                 paint.setAlpha(255);
             }
-            fill(canvas, new android.graphics.LinearGradient(0, 0, 0, h, 0x30dfe4ea, 0x14101418,
+            fill(canvas, new android.graphics.LinearGradient(0, 0, 0, h, 0x1cdfe4ea, 0x10101418,
                     Shader.TileMode.CLAMP), w, h);
             fill(canvas, streaks, w, h);
             float center = w * (0.15f + 0.7f * u);
@@ -731,6 +841,25 @@ public final class Tilt {
         @Override
         public int getOpacity() {
             return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** Finds the first picture in a view tree. */
+    private static final class ImageViewFinder {
+        static View first(View view) {
+            if (view instanceof android.widget.ImageView) {
+                return view;
+            }
+            if (view instanceof android.view.ViewGroup) {
+                android.view.ViewGroup group = (android.view.ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View found = first(group.getChildAt(i));
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            return null;
         }
     }
 }

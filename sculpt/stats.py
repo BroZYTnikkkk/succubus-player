@@ -1738,8 +1738,9 @@ class StatsScreen(Screen):
             drawn = jclass("android.graphics.drawable.GradientDrawable")()
             drawn.setShape(2)  # LINE
             drawn.setStroke(_dp(1), with_alpha(muted, 110), float(_dp(4)), float(_dp(4)))
+            # drawn by the GPU at the card's own turn: a software layer was a picture of the dashes, resampled
+            # every frame as the card turned, and they shimmered (BroNik 2026-12-15)
             line.setBackground(drawn)
-            line.setLayerType(1, None)  # software: dashes
             place = Params(-1, _dp(3))
             place.topMargin = _dp(top)
             card.addView(line, place)
