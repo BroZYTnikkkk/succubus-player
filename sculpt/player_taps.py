@@ -413,6 +413,12 @@ class CoverViewer:
 
     MAX_ZOOM = 6.0
 
+    def guarded(self, action):
+        """A tap or a posted Runnable can arrive after release() (the viewer closed first): then it does nothing."""
+        taps = self.taps
+        if taps is not None:
+            taps.guarded(action)
+
     def __init__(self, taps, bitmap, name):
         self.taps = taps
         self.bitmap = bitmap
@@ -480,7 +486,7 @@ class CoverViewer:
         self.dialog.setContentView(root)
         self.dialog.setOnDismissListener(Dismissed(self.release))
         self.dialog.show()
-        self.image.post(Run(lambda: self.taps.guarded(self.fit)))
+        self.image.post(Run(lambda: self.guarded(self.fit)))
         self.hide_later()
 
     def sharpen(self, bitmap):
@@ -497,7 +503,7 @@ class CoverViewer:
         _log("cover viewer: the file's picture, %dx%d" % (bitmap.getWidth(), bitmap.getHeight()))
 
     def on_click(self, view, action):
-        listener = OnClickListener(lambda _: self.taps.guarded(action))
+        listener = OnClickListener(lambda _: self.guarded(action))
         view.setOnClickListener(listener)
         self.listeners.append((view, "click", listener))
 
@@ -600,7 +606,7 @@ class CoverViewer:
         if seconds <= 0:
             self.hider = None
             return
-        self.hider = Run(lambda: self.taps.guarded(self.hide_controls))
+        self.hider = Run(lambda: self.guarded(self.hide_controls))
         self.image.postDelayed(self.hider, seconds * 1000)
 
     # -- saving
@@ -685,6 +691,12 @@ class CoverMenu:
     """Two things to do with the cover, then what a tap on it does; "Save" keeps that choice, "Cancel" does not.
     A sheet of the player's own (sculpt/sheets.py), in the colors of the cover."""
 
+    def guarded(self, action):
+        """A tap or a posted Runnable can arrive after release() (the viewer closed first): then it does nothing."""
+        taps = self.taps
+        if taps is not None:
+            taps.guarded(action)
+
     def __init__(self, taps):
         self.taps = taps
         self.context = taps.player.context
@@ -715,7 +727,7 @@ class CoverMenu:
         row.addView(name, at)
         row.setContentDescription(title)
         pressable(row, colors.plate, _dp(14), with_alpha(colors.text, 40))
-        self.sheet.click(row, lambda: self.taps.guarded(action))
+        self.sheet.click(row, lambda: self.guarded(action))
         at = Params(-1, _dp(52))
         at.topMargin = _dp(8) if column.getChildCount() else 0
         column.addView(row, at)
