@@ -1583,19 +1583,23 @@ class StatsScreen(Screen):
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         Ellipsize = jclass("android.text.TextUtils$TruncateAt").END
-        paper = _signed(0xfff5f0ea)
-        ink = _signed(0xff2b2226)
-        muted = _signed(0xff7a6b72)
-        base = store.color(number) or sheet.colors.accent
+        # the card in the cover's own color (BroNik 2026-12-15): a dark cover makes a dark card, and the words are
+        # light or dark by what is under them
+        base = _signed(store.color(number) or sheet.colors.accent)
+        top = base
+        bottom = ColorUtils.blendARGB(base, _signed(0xff000000), 0.3)
+        middle = ColorUtils.blendARGB(top, bottom, 0.5)
+        # dark words where they stand out more than white ones (a mid blue read badly in white)
+        light = ColorUtils.calculateContrast(_signed(0xff1e1a1c), middle) > ColorUtils.calculateContrast(
+            _signed(0xffffffff), middle)
+        ink = _signed(0xff1e1a1c) if light else _signed(0xffffffff)
+        muted = with_alpha(ink, 170)
         hsl = jarray(jfloat)([0.0, 0.0, 0.0])
-        ColorUtils.colorToHSL(_signed(base), hsl)
-        hue, saturation = hsl[0], max(0.45, min(0.85, hsl[1]))
-
-        def tone(lightness, more=0.0):
-            return ColorUtils.HSLToColor(jarray(jfloat)([hue, min(1.0, saturation + more), lightness]))
-
-        accent = tone(0.34, 0.1)  # the cover's hue, dark enough on the pale paper
-
+        ColorUtils.colorToHSL(middle, hsl)
+        if hsl[1] < 0.12:
+            accent = ink  # a grey cover: no hue to lean on
+        else:
+            accent = ColorUtils.HSLToColor(jarray(jfloat)([hsl[0], min(1.0, hsl[1] + 0.25), 0.28 if light else 0.82]))
         def words(size, color, text, bold=False):
             view = sheet.label(size, color, bold=bold)
             view.setText(text)
@@ -1604,11 +1608,11 @@ class StatsScreen(Screen):
         card = LinearLayout(context)
         card.setOrientation(1)
         card.setPadding(_dp(18), _dp(18), _dp(18), _dp(16))
-        # colored paper: the cover's hue, pale at the foot, a little deeper at the top (BroNik: a colored card)
         GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
         Orientation = jclass("android.graphics.drawable.GradientDrawable$Orientation")
-        back = GradientDrawable(Orientation.TOP_BOTTOM, jarray(jint)([tone(0.72, 0.1), tone(0.84), tone(0.92, -0.15)]))
+        back = GradientDrawable(Orientation.TL_BR, jarray(jint)([top, bottom]))
         back.setCornerRadius(float(_dp(6)))
+        back.setStroke(_dp(1), with_alpha(_signed(0xffffffff), 40))
         card.setBackground(back)
         card.setElevation(float(_dp(14)))
         card.setRotation(-1.5)  # laid down by hand
