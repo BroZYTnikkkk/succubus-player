@@ -240,6 +240,7 @@ class Player:
         self.add_ring = None
         self.queue_screen = None
         self.menu_runs = []
+        self.open_menu = None  # the menu shown last (show_menu): a turned phone closes it
         self.backdrop = None
         self.mini = None  # the strip over the tab bar while another tab is open (mini_player.py)
         self.selection = Selection(self)  # songs chosen together, and their panel (selection.py)
@@ -1438,7 +1439,18 @@ class Player:
     def show_menu(self, menu):
         release_on_dismiss(menu, self.menu_runs)
         self.menu_runs = []
+        self.open_menu = menu
         menu.show()
+
+    def close_menu(self):
+        """The phone turned: an open menu would stay where the old layout had it, with the old header (B13)."""
+        menu, self.open_menu = self.open_menu, None
+        if menu is None:
+            return
+        try:
+            menu.dismiss()
+        except Exception as e:
+            self.plugin.report("menu on rotation", e)
 
     def detach(self):
         """The plugin unloads with the sheet still open: its views leave the layout, the client's own come back.
@@ -2131,6 +2143,7 @@ class Player:
             run_on_ui_thread(self._notify_width_changed)
         if changed or turned:
             run_on_ui_thread(self.settle_dock)
+            run_on_ui_thread(self.close_menu)
 
     def settle_dock(self):
         """The bar went to another side: the raised tabs step out of it the right way."""
