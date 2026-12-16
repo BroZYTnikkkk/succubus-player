@@ -16,6 +16,7 @@ import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.View;
@@ -49,6 +50,11 @@ public final class Backdrop {
     public static final int COLOROS = 6;
     public static final int GRADIENT = 7;  // Spotify: the cover's own color running down into the dark, no blur
     public static final int MUTED = 8;  // Mornye: two muted tones of the cover's average, corner to corner, no blur
+    public static final int LIVE = 9;  // Apple Music: the cover blurred deep and saturated, slowly flowing while it plays
+
+    // drawFrame's flags beyond the first seven (backdrop.py)
+    private static final int LIVE_MOTION = 128;  // the living backdrop may move (the graphics level keeps the glow)
+    private static final int SHADOW_PAUSE = 256;  // the cover's shadow fades as the paused cover shrinks
 
     private static final int SIZE = 128;
 
@@ -144,6 +150,11 @@ public final class Backdrop {
             float saturation;
             float brightness;
             switch (kind) {
+                case LIVE:  // no shape of the cover left, only its colors
+                    radius = 6 + Math.round(6 * s);
+                    saturation = 1.5f;
+                    brightness = 0.85f;
+                    break;
                 case VIVID:  // Mornye: blur(60px) saturate(1.7) brightness(.8) on a page about 400 px wide
                     radius = 3 + Math.round(7 * s);
                     saturation = 1.7f;
@@ -398,10 +409,18 @@ public final class Backdrop {
         PAINT.setShader(null);
         PAINT.setColorFilter(null);
         PAINT.setAlpha((int) (255 * Math.min(1f, alpha)));
-        canvas.drawBitmap(backdrop, null, RECT, PAINT);
+        if (kind == LIVE) {
+            drift(canvas, backdrop, width, height);
+        } else {
+            canvas.drawBitmap(backdrop, null, RECT, PAINT);
+        }
         float flat;
         float bottom;
         switch (kind) {
+            case LIVE:  // the colors are the point, the text still reads
+                flat = 0.14f;
+                bottom = 0.42f;
+                break;
             case VIVID:
                 flat = 0.30f;
                 bottom = 0.62f;
@@ -449,6 +468,53 @@ public final class Backdrop {
         }
         if (kind == FROST) {
             grain(canvas, 0, 0, width, height, 0.045f * alpha);
+        }
+    }
+
+    private static float liveTime;  // seconds the living backdrop has flowed: it moves only while the music plays
+    private static long liveClock;
+    private static long liveDue;
+
+    /**
+     * LIVE: the blurred cover turning slowly around a wandering point, and over it the same picture mirrored, larger
+     * and turning the other way at half strength, so the cover's own colors flow into each other. Both squares are
+     * wider than the screen's diagonal: no edge ever shows.
+     */
+    private static void drift(Canvas canvas, Bitmap picture, int width, int height) {
+        float t = liveTime;
+        float half = (float) Math.hypot(width, height) * 0.6f;
+        int alpha = PAINT.getAlpha();
+        canvas.save();
+        canvas.translate(width * (0.5f + 0.06f * (float) Math.sin(t * 0.21f)),
+                height * (0.5f + 0.04f * (float) Math.cos(t * 0.17f)));
+        canvas.rotate(t * 4f);  // a full turn in 90 s
+        RECT.set(-half, -half, half, half);
+        canvas.drawBitmap(picture, null, RECT, PAINT);
+        canvas.restore();
+        canvas.save();
+        canvas.translate(width * (0.5f - 0.08f * (float) Math.sin(t * 0.13f)),
+                height * (0.5f + 0.06f * (float) Math.sin(t * 0.19f + 1f)));
+        canvas.rotate(90f - t * 6f);
+        canvas.scale(-1.3f, 1.3f);
+        PAINT.setAlpha(alpha / 2);
+        canvas.drawBitmap(picture, null, RECT, PAINT);
+        canvas.restore();
+        PAINT.setAlpha(alpha);
+        cover(width, height);  // RECT back to the whole player for those that follow
+    }
+
+    private static boolean livePlayingBroken;
+
+    /** PlayerCoverView.playing; a client without it keeps the living backdrop still instead of failing the frame. */
+    private static boolean coverPlaying(Object cover) {
+        if (livePlayingBroken) {
+            return false;
+        }
+        try {
+            return getBool(cover, "playing");
+        } catch (Throwable e) {
+            livePlayingBroken = true;
+            return false;
         }
     }
 
@@ -802,6 +868,22 @@ public final class Backdrop {
                     }
                 }
             }
+            if (kind == LIVE && painted) {
+                // about 15 frames a second is plenty for colors this soft and this slow; still while paused or under a tab
+                long now = SystemClock.uptimeMillis();
+                if ((flags & LIVE_MOTION) != 0 && !playerShift && coverPlaying(cover)) {
+                    if (liveClock != 0) {
+                        liveTime += Math.min(0.1f, (now - liveClock) / 1000f);
+                    }
+                    liveClock = now;
+                    if (now >= liveDue) {
+                        liveDue = now + 60;
+                        layoutView.postInvalidateDelayed(66);
+                    }
+                } else {
+                    liveClock = 0;
+                }
+            }
             if (painted != lastPainted) {
                 lastPainted = painted;
                 if (!painted) {
@@ -817,6 +899,11 @@ public final class Backdrop {
                 if (!playerShift && callFloat(cover, "getPageOffset") == 0f && callFloat(cover, "getTransitionAlpha") >= 0.5f) {
                     float mode = clamp01(getFloat(sheet, "modeProgress"));
                     float alpha = ((View) cover).getAlpha() * (1f - mode);
+                    if ((flags & SHADOW_PAUSE) != 0) {
+                        // the cover sinks on pause (0.73 at the bottom) and its shadow goes nearly away with it
+                        float lift = clamp01((getFloat(cover, "pauseScale") - 0.73f) / 0.27f);
+                        alpha *= 0.2f + 0.8f * lift;
+                    }
                     if (alpha > 0.01f) {
                         float size = getFloat(layout, "coverSize");
                         float small = size * scale;

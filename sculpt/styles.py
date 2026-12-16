@@ -14,7 +14,7 @@ from java.lang import Integer as JInteger
 
 from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, MornyeWebLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
-from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_H, SEEK_LINE,
+from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_APPLE, SEEK_H, SEEK_LINE,
                      SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
@@ -22,11 +22,11 @@ TEXT_TAB_H = 40  # dp: a word of text_tabs
 
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
 BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
-    BACKDROP_MUTED = range(9)
+    BACKDROP_MUTED, BACKDROP_LIVE = range(10)
 # the Russian words are the keys of tr(): the screen translates them when it shows them
 BACKDROP_LABELS = ("По дизайну", "Свечение exteraGram", "Размытие по Гауссу", "Яркое размытие (Mornye)",
                    "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)",
-                   "Приглушённый градиент (Mornye)")
+                   "Приглушённый градиент (Mornye)", "Живой фон (Apple Music)")
 
 # the numbers are what the setting player_design keeps: 1 was "Sculpt 0.52 (как было)", gone in 0.72 (Sculpt now)
 DESIGN_SCULPT, DESIGN_CLASSIC, DESIGN_M3E, DESIGN_MORNYE, DESIGN_SPOTIFY, DESIGN_YTMUSIC, DESIGN_APPLE, DESIGN_SUCCUBUS = range(8)
@@ -96,6 +96,10 @@ class ClassicStyle:
     text_tabs = ()  # words in a row at the page's bottom that open a place (YouTubeMusicStyle): (key, label); keys in text_tab()
     deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
     time_left = False  # the time left instead of the length, until the person chooses (setting time_left)
+    volume_slider = False  # a volume line under the transport (sculpt.VolumeLine, AppleMusicStyle places it)
+    big_transport = False  # bare double-triangle skips and a larger play (Frame.BIG_TRANSPORT)
+    shadow_pause = False  # the cover's shadow fades as the paused cover shrinks (Backdrop.SHADOW_PAUSE)
+    more_disc = False  # the ⋯ in a faint round disc (AppleMusicStyle.decorate); else the client's own background
     # landscape.player_geometry flags: controls stay in the portrait order in the right pane
     land_tools_above_seek = True
     land_inline_times = True
@@ -149,6 +153,8 @@ class ClassicStyle:
         try:
             self.show_tool_names()
             self.show_text_tabs()
+            self.show_volume_line()
+            self.dress_more()
             self.dress_header()
         except Exception as e:
             p.plugin.report("style.apply", e)
@@ -204,6 +210,52 @@ class ClassicStyle:
         color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 153)  # 60 %
         for label in (getattr(self.p, "tool_labels", None) or {}).values():
             label.setTextColor(color)
+
+    def show_volume_line(self):
+        """The volume line (volume_slider): made the first time a design wants it, hidden in the rest; the design
+        places it (and hides it lying down)."""
+        p = self.p
+        line = getattr(p, "volume_line", None)
+        if line is None:
+            if not self.volume_slider:
+                return
+            line = p.volume_line = jclass("android.view.View")(p.context)
+            line.setContentDescription(tr("Громкость"))
+            p.layout.addOwnView(line)
+        self._volume_color = None
+        if not self.volume_slider:
+            self.stow((line,))
+            return
+        line.setVisibility(0)
+        colors = p.plugin.sheet_fields.get(p.sheet, "colors")
+        if colors is not None:
+            self.color_volume_line(colors)
+
+    def color_volume_line(self, colors):
+        line = getattr(self.p, "volume_line", None)
+        text_c = int(colors.text)
+        if line is None or not self.volume_slider or getattr(self, "_volume_color", None) == text_c:
+            return
+        attach = sculpt_method("sculpt.VolumeLine", "attach")
+        if attach is None:
+            return
+        try:
+            attach.invoke(None, line, JInteger(text_c))
+            self._volume_color = text_c
+        except Exception as e:
+            self.p.plugin.report("volume line", e)
+
+    def dress_more(self):
+        """The ⋯ gets the client's own background back from a design that put its disc there (more_disc)."""
+        p = self.p
+        if self.more_disc or not getattr(p, "more_disc_on", False):
+            return
+        p.more_disc_on = False
+        try:
+            p.moreButton.setBackground(p.plugin.sheet_fields.get(p.sheet, "moreBackground"))
+        except Exception as e:
+            p.moreButton.setBackground(None)
+            p.plugin.report("more background", e)
 
     def show_text_tabs(self):
         """The words at the page's bottom (text_tabs): made the first time a design wants them, hidden in the rest."""
@@ -1607,29 +1659,40 @@ class YouTubeMusicStyle(_StartRowStyle):
 
 
 class AppleMusicStyle(_StartRowStyle):
-    """After Apple Music's Now Playing: the cover's colors blurred and saturated behind, a large cover with medium
-    corners that shrinks deep on pause, the title at the start with the heart and the ⋯ at the end of its row, a
-    thin line with the times, prev, play and next as big bare icons, and three buttons at the bottom as in Apple
-    Music: lyrics, sound (AirPlay's place) and the queue. Add, speed and the equalizer are in the ⋯; shuffle and
-    repeat stay small at the transport's ends (Apple keeps them in its queue, which here has none)."""
+    """After Apple Music's Now Playing: the cover's own colors blurred deep and slowly flowing behind (a living
+    backdrop, still while paused), a large cover with small corners that sinks deep on pause and takes its shadow
+    with it, the title and the author at nearly one size at the start with the heart and the ⋯ in a faint disc at the
+    end of their row, a thin capsule line with no handle that swells under the finger and the time left at its end,
+    bare double-triangle skips around a large play, a thin volume line between two speakers, and three buttons at the
+    bottom: lyrics, sound (AirPlay's place: the system's panel picks where the sound goes) and the queue. Add, speed
+    and the equalizer are in the ⋯; shuffle and repeat stay small at the transport's ends (Apple keeps them in its
+    queue, which here has none)."""
     look = AppleMusicLook
 
     key = DESIGN_APPLE
     margin = 28.0
     title_sp = 20.0
-    artist_sp = 17.0
-    backdrop = BACKDROP_VIVID
+    artist_sp = 19.0
+    backdrop = BACKDROP_LIVE
+    seek = SEEK_APPLE
+    time_left = True
     shape_scale = 0.7
     more_in_header = False
     deep_pause = True
+    shadow_pause = True
+    big_transport = True
+    volume_slider = True
+    more_disc = True
     queue_tool = True
     menu_tools = ("add", "speed", "equalizer")
     title_row = ("moreButton", "like")
     tools = ("lyricsButton", "volume", "queue_tool")
     ROW_SPAN = 0.8  # of the row's width, centered
+    VOLUME_H = 36  # dp: the volume line's row
+    DISC = 30  # dp: the ⋯'s disc
 
     def cover_radius(self, chosen):
-        return 12.0
+        return 10.0
 
     def controls_colors(self, args, colors):
         ClassicStyle.controls_colors(self, args, colors)  # bare icons, as Apple draws them
@@ -1652,18 +1715,60 @@ class AppleMusicStyle(_StartRowStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.panel_top - _dp(10) - _dp(BUTTON)
-        transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
+        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        self.volume_top = toolbar_top - _dp(6) - _dp(self.VOLUME_H)
+        transport_top = self.volume_top - _dp(2) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(6) - _dp(18)
         line_center = times_top - _dp(10)
         title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(28))
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(24))
+
+    def volume_box(self):
+        """The volume line's place: its speakers line up with the text's edges (VolumeLine draws them 9 dp in)."""
+        left, right, _ = self.edges()
+        return left - _dp(9), right + _dp(6)
+
+    def measure_page(self, measure):
+        _StartRowStyle.measure_page(self, measure)
+        line = getattr(self.p, "volume_line", None)
+        if line is not None:
+            start, end = self.volume_box()
+            measure(line, end - start, _dp(self.VOLUME_H))
 
     def place_page(self, put):
         _StartRowStyle.place_page(self, put)
         p = self.p
         put(p.moreButton, *self.row_spot(0))
         self.stow((p.add, p.speedButton, p.equalizer))
+        line = getattr(p, "volume_line", None)
+        if line is not None:
+            top = getattr(self, "volume_top", None)
+            if p.landscape or top is None:
+                self.stow((line,))  # lying down there is no row for it: the sound button stays
+            else:
+                if line.getVisibility() != 0:
+                    line.setVisibility(0)  # back from lying down
+                put(line, self.volume_box()[0], top)
+
+    def decorate(self, colors):
+        """The volume line's color and the ⋯'s faint disc, as Apple's round "more" button."""
+        _StartRowStyle.decorate(self, colors)
+        p = self.p
+        self.color_volume_line(colors)
+        text_c = int(colors.text)
+        if getattr(self, "_disc_text", None) == text_c and getattr(p, "more_disc_on", False):
+            return
+        self._disc_text = text_c
+        disc_c = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 34))
+        disc = getattr(p, "more_disc", None)
+        if disc is None:
+            disc = p.more_disc = jclass("android.graphics.drawable.GradientDrawable")()
+            disc.setShape(1)  # OVAL
+        disc.setColors(jarray(jint)([disc_c, disc_c]))  # setColor after setColors keeps the old paint
+        if not getattr(p, "more_disc_on", False):
+            p.more_disc_on = True
+            inset = (_dp(BUTTON) - _dp(self.DISC)) // 2
+            p.moreButton.setBackground(jclass("android.graphics.drawable.InsetDrawable")(disc, inset))
 
 
 # ClassicStyle stays as the others' base, but is no longer a design of its own: its old value falls back to Sculpt

@@ -62,7 +62,7 @@ class Backdrop:
         self._kind_jint = None
         self._strength_jfloat = None
         self._density_jfloat = None
-        self._jints = tuple(JInteger(i) for i in range(128))
+        self._jints = tuple(JInteger(i) for i in range(512))
         self._neg_one = JFloat(-1.0)
         self._plate_box = None
         self._plate_box_java = None
@@ -158,7 +158,9 @@ class Backdrop:
                      | (8 if self.plugin.video_cut() else 0)
                      | (16 if player.panel_hidden else 0)
                      | (32 if player.player_shift else 0)
-                     | (64 if self.glass else 0))
+                     | (64 if self.glass else 0)
+                     | (0 if self.plugin.power.cut_glow else 128)  # Backdrop.LIVE_MOTION
+                     | (256 if getattr(player.style, "shadow_pause", False) else 0))  # Backdrop.SHADOW_PAUSE
             swipe_j = self._neg_one if player.canvas_swipe is None else JFloat(float(player.canvas_swipe[0]))
             res = int(method.invoke(
                 None, canvas, player.sheet, player.layout, player.coverView,

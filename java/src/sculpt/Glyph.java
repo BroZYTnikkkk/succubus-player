@@ -24,6 +24,8 @@ public final class Glyph extends Drawable {
     public static final int PREVIOUS = 2;
     public static final int NEXT = 3;
     public static final int EXPAND = 4;  // four corners pointing out: full screen
+    public static final int FORWARD = 5;  // two triangles pointing on, no bar (Apple Music's skips)
+    public static final int REWIND = 6;
 
     private final int kind;
     private final int size;
@@ -88,6 +90,14 @@ public final class Glyph extends Drawable {
                 corner(x, y, s, 19.5f, 14.5f, 19.5f, 19.5f, 14.5f, 19.5f);
                 corner(x, y, s, 9.5f, 19.5f, 4.5f, 19.5f, 4.5f, 14.5f);
                 break;
+            case FORWARD:
+                triangle(x, y, s, 2.5f, 6f, 12f, 12f, 2.5f, 18f);
+                triangle(x, y, s, 12f, 6f, 21.5f, 12f, 12f, 18f);
+                break;
+            case REWIND:
+                triangle(x, y, s, 21.5f, 6f, 12f, 12f, 21.5f, 18f);
+                triangle(x, y, s, 12f, 6f, 2.5f, 12f, 12f, 18f);
+                break;
             default:
                 triangle(x, y, s, 5.5f, 5.5f, 16f, 12f, 5.5f, 18.5f);
                 bar.set(x + 16.4f * s, y + 5.5f * s, x + 19f * s, y + 18.5f * s);
@@ -120,7 +130,7 @@ public final class Glyph extends Drawable {
         if (!path.isEmpty()) {
             canvas.drawPath(path, paint);
         }
-        if (kind != PLAY) {
+        if (kind != PLAY && kind != FORWARD && kind != REWIND) {
             Paint.Style style = paint.getStyle();
             paint.setStyle(Paint.Style.FILL);
             canvas.drawRoundRect(bar, corner, corner, paint);

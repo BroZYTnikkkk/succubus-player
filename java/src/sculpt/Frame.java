@@ -191,7 +191,11 @@ public final class Frame {
                 break;
             case PLAY:
             case SKIP:
-                roundPlay(which, param);
+                if ((flags2 & BIG_TRANSPORT) != 0) {
+                    bigTransport(which, param);
+                } else {
+                    roundPlay(which, param);
+                }
                 break;
             case MODE_SEGMENT:
                 modeSegment(param);
@@ -241,6 +245,12 @@ public final class Frame {
                 break;
             case PAUSE_HANDOVER:
                 pauseDepth(param.thisObject, true);
+                break;
+            case PLAY:
+                if (playSaved > 0) {
+                    ((Canvas) param.args[0]).restoreToCount(playSaved);
+                    playSaved = 0;
+                }
                 break;
             default:
                 break;
@@ -526,7 +536,7 @@ public final class Frame {
         boolean glass = (f & GLASS) != 0 && !glassFailed;
         int bits = ((f & COVER_SHADOW) != 0 ? 1 : 0) | ((f & SHADE) != 0 ? 2 : 0) | ((f & IN_COVER) != 0 ? 4 : 0)
                 | ((f & VIDEO_CUT) != 0 ? 8 : 0) | ((f & PANEL_HIDDEN) != 0 ? 16 : 0) | (shift != 0f ? 32 : 0)
-                | (glass ? 64 : 0);
+                | (glass ? 64 : 0) | ((f & CUT_GLOW) == 0 ? 128 : 0) | ((flags2 & PAUSE_SHADOW) != 0 ? 256 : 0);
         int res = Backdrop.drawFrame(canvas, sheet, layout, cover, kind, strength, radius, density, bits,
                 swipeOn ? swipeShown : -1f);
         if (res < 0) {
@@ -720,6 +730,8 @@ public final class Frame {
     public static final int CONTAINERS = 2;  // the design keeps the player's own toggle containers
     public static final int SPEED_DOT = 4;  // the playing song has its own speed or tone: a dot under the button
     public static final int DEEP_PAUSE = 8;  // the paused cover shrinks to 0.73, as Mornye has it (PAUSE hooks)
+    public static final int BIG_TRANSPORT = 16;  // Apple Music: bare double-triangle skips and a larger play (bigTransport)
+    public static final int PAUSE_SHADOW = 32;  // the cover's shadow fades as the paused cover sinks (Backdrop.SHADOW_PAUSE)
 
     private static volatile int flags2;
     private static volatile int canvasBlurMode;
@@ -926,6 +938,68 @@ public final class Frame {
         float size = view.getHeight() * (0.92f + 0.08f * press);
         rect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f);
         param.args[2] = size / 2f;
+    }
+
+    private static final float BIG_PLAY = 1.45f, BIG_SKIP = 34f;  // the play icon's scale, the skips' side in dp
+    private static int playSaved;
+    private static boolean bigBroken;
+    private static android.graphics.drawable.Drawable forwardGlyph, rewindGlyph;
+    private static int glyphColor;
+    private static final Paint PRESS = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** drawPlay / drawSkip in a design with BIG_TRANSPORT (Apple Music): no containers (the style takes their colors
+     *  away), the skips drawn as two bare triangles at the client's own places (its touch stays), a faint circle and a
+     *  slight shrink while pressed; the play / pause icon drawn larger (the canvas scaled until drawPlay's end). */
+    private static void bigTransport(int which, XC_MethodHook.MethodHookParam param) {
+        if (!attached() || (which == SKIP && bigBroken)) {
+            return;
+        }
+        View view = (View) param.thisObject;
+        Canvas canvas = (Canvas) param.args[0];
+        android.graphics.RectF rect = (android.graphics.RectF) param.args[1];
+        float r = (Float) param.args[2];
+        float dp = density;
+        float cx = rect.centerX(), cy = rect.centerY();
+        if (which == PLAY) {
+            // 36 dp paused, 24 dp playing, down to 16 dp pressed: only the press counts
+            float press = r >= 24f * dp ? 0f : Math.min(1f, (24f * dp - r) / (8f * dp));
+            float scale = BIG_PLAY * (1f - 0.1f * press);
+            playSaved = canvas.save();
+            canvas.scale(scale, scale, cx, cy);
+            return;
+        }
+        try {
+            int color = field(view, "onTonalColor").getInt(view);
+            boolean next = Boolean.TRUE.equals(param.args[4]);
+            if (forwardGlyph == null) {
+                forwardGlyph = Glyph.create(Glyph.FORWARD, BIG_SKIP);
+                rewindGlyph = Glyph.create(Glyph.REWIND, BIG_SKIP);
+                glyphColor = 0;
+            }
+            if (color != glyphColor) {
+                glyphColor = color;
+                android.graphics.PorterDuffColorFilter filter = new android.graphics.PorterDuffColorFilter(color,
+                        android.graphics.PorterDuff.Mode.SRC_IN);
+                forwardGlyph.setColorFilter(filter);
+                rewindGlyph.setColorFilter(filter);
+            }
+            // the client's skip is a 56 dp circle at rest, its corners go down to 12 dp pressed
+            float rest = Math.min(rect.width(), rect.height()) / 2f;
+            float press = Math.max(0f, Math.min(1f, (rest - r) / Math.max(1f, rest - 12f * dp)));
+            if (press > 0.01f) {
+                PRESS.setColor(color);
+                PRESS.setAlpha(Math.round(((color >>> 24) & 0xff) * 0.14f * press));
+                canvas.drawCircle(cx, cy, 28f * dp, PRESS);
+            }
+            int half = Math.round(BIG_SKIP * dp * (1f - 0.1f * press) / 2f);
+            android.graphics.drawable.Drawable glyph = next ? forwardGlyph : rewindGlyph;
+            glyph.setBounds(Math.round(cx) - half, Math.round(cy) - half, Math.round(cx) + half, Math.round(cy) + half);
+            glyph.draw(canvas);
+            param.setResult(null);
+        } catch (Throwable e) {
+            bigBroken = true;  // the client's own skips stay; the rest of the frame goes on
+            Log.w(TAG, "frame: big skips " + e, e);
+        }
     }
 
     /** applyModeSegment(ImageView, ExpressiveStateDrawable, PlayerColors): plain icon, accent when selected. */

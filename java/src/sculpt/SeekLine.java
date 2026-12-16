@@ -42,7 +42,8 @@ public final class SeekLine {
     public static final int TIME = 8;
     public static final int BARS = 9;
     public static final int ONE_UI = 10;
-    private static final int LAST = ONE_UI;
+    public static final int APPLE = 11;  // Apple Music: a thin capsule in the text's color, no handle, thicker while held
+    private static final int LAST = APPLE;
     /** The ONE_UI style's versions, as Samsung drew its media line. */
     public static final int ONE_UI_6 = 0, ONE_UI_7 = 1, ONE_UI_85 = 2, ONE_UI_9 = 3;
 
@@ -51,7 +52,7 @@ public final class SeekLine {
     private static final float EDGE = 2f;  // WavySeekBar.EDGE_DP
 
     private static Field progressField, dragField, dragProgressField, bufferField, playingField, loadingField,
-            collapseField, waveField, trackField, bufferColorField, textColorField, speedField;
+            collapseField, waveField, trackField, bufferColorField, textColorField, speedField, bubbleField;
     private static boolean fieldsBroken;
 
     private static Method controllerInstance, playingMessage, durationMethod, audioInfo, coverMethod;
@@ -126,6 +127,11 @@ public final class SeekLine {
             bufferColorField = field(bar, "bufferColor");
             textColorField = field(bar, "bubbleTextColor");
             speedField = field(bar, "playbackSpeed");
+            try {
+                bubbleField = field(bar, "bubbleColor");  // the player's text color (APPLE); a client without it: the wave's
+            } catch (Throwable ignored) {
+                bubbleField = null;
+            }
             return true;
         } catch (Throwable error) {
             fieldsBroken = true;
@@ -376,6 +382,25 @@ public final class SeekLine {
                     rest(canvas, hx, bx, x1, cy, 2f * d, track, buffer);
                     line(canvas, x0, hx, cy, 2.5f * d, wave);
                     dot(canvas, hx, cy, (5f + 2.5f * grab) * d, wave);
+                    return false;
+                }
+                case APPLE: {
+                    // resting a little in from the ends; held, it swells to the full width and twice as thick
+                    int ink = wave;
+                    if (bubbleField != null) {
+                        try {
+                            ink = bubbleField.getInt(bar) | 0xff000000;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    float thick = (5f + 5f * grab) * d;
+                    float inset = 3f * d * (1f - grab);
+                    float a0 = x0 + inset;
+                    float a1 = x1 - inset;
+                    float head = a0 + (a1 - a0) * progress;
+                    float buffered = a0 + (a1 - a0) * Math.max(progress, (bx - x0) / Math.max(1f, x1 - x0));
+                    rest(canvas, a0, buffered, a1, cy, thick, alpha(ink, 0.2f), alpha(ink, 0.28f));
+                    line(canvas, a0, Math.max(head, a0 + thick), cy, thick, alpha(ink, 0.72f + 0.28f * grab));
                     return false;
                 }
                 case CAPSULE: {

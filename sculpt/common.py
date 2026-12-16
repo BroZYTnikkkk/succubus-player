@@ -62,6 +62,8 @@ SEEK_ONE_UI = 11
 ONE_UI_WAVES = ("One UI 6", "One UI 7", "One UI 8.5", "One UI 9")
 ONE_UI_LATEST = 3
 SEEK_OLD_ONE_UI = {12: 2, 13: 3}
+# a design's own line, not in the list (12 and 13 are taken by the old One UI values above): sculpt.SeekLine.APPLE
+SEEK_APPLE = 12
 PANEL_H = 56.0
 LYRICS_SHIFT = 62.0  # how far the title drops with the lyrics open, into the place of the icon row
 # the bottom panel, left to right; ⋮ is the player's own button and takes the last slot

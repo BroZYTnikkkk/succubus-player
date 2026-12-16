@@ -33,7 +33,7 @@ WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 
          "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12, "switcher": 13,
          "pause": 14, "pause_handover": 15}
 # Frame's second state bits (state2)
-ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE = 1, 2, 4, 8
+ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE, BIG_TRANSPORT, PAUSE_SHADOW = 1, 2, 4, 8, 16, 32
 EVERY = 0.25  # seconds between two looks of the thread
 ALBUM_EVERY = 4  # looks between two of the album line (once a second: the file's tags come with nothing to tell)
 
@@ -402,14 +402,19 @@ class FrameLink:
         speed = plugin.speed
         bits = ((ROUND_PLAY if style.round_play else 0) | (CONTAINERS if style.containers else 0)
                 | (SPEED_DOT if speed is not None and speed._dot_ok and speed.active_per_song else 0)
-                | (DEEP_PAUSE if getattr(style, "deep_pause", False) else 0))
+                | (DEEP_PAUSE if getattr(style, "deep_pause", False) else 0)
+                | (BIG_TRANSPORT if getattr(style, "big_transport", False) else 0)
+                | (PAUSE_SHADOW if getattr(style, "shadow_pause", False) else 0))
         from .speed import TOGGLE_DOT_DP
         state = (bits, int(getattr(plugin, "canvas_blur_mode", 0)), float(plugin.canvas_cover_alpha()),
                  float(plugin.dp14_jfloat().floatValue()), float(TOGGLE_DOT_DP))
         if state != self.sent2:
+            big = self.sent2 is None or (self.sent2[0] ^ bits) & BIG_TRANSPORT
             self.sent2 = state
             self.method("state2").invoke(None, JInteger(state[0]), JInteger(state[1]), JFloat(state[2]), JFloat(state[3]),
                                          JFloat(state[4]))
+            if big:
+                player.controlsView.invalidate()  # its icons are drawn the other way now (Frame.bigTransport)
 
     def transitions_dirty(self):
         """Something the mode change's Python part keeps (its "done at zero") was reset from outside."""
