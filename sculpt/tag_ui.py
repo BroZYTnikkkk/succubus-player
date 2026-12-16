@@ -10,11 +10,11 @@ import threading
 import time
 
 from android_utils import run_on_ui_thread
-from java import jarray, jbyte, jclass
+from java import dynamic_proxy, jarray, jbyte, jclass
 
 from .i18n import tr
 from . import tags
-from .common import UNKNOWN_ARTIST, _dp, _log
+from .common import UNKNOWN_ARTIST, _dp, _log, fence_scroll_to
 from .rows import EditorAction, RemoteRows, seconds_of
 from .library_ui import TextChanged
 
@@ -185,30 +185,194 @@ def search_metadata(manager, query, duration=0, providers=SEARCH_PROVIDERS, limi
     return found[:limit]
 
 
-class TagScreen(RemoteRows):
-    """A song's tags: as they are ("было") and as they will be. "Search the internet" at the top, folded, finds the
-    song in the services; the tag pills choose which tags a found version fills."""
+class BackKey(dynamic_proxy(jclass("android.content.DialogInterface$OnKeyListener"))):
+    """The back key of the editor's window: action() decides (unsaved changes ask first)."""
 
-    def __init__(self, owner, path):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onKey(self, dialog, code, event):
+        if code != 4:  # KEYCODE_BACK
+            return False
+        if event.getAction() == 1 and self.action is not None:  # ACTION_UP
+            self.action()
+        return True
+
+
+class TagWindow:
+    """The tag editor across the whole screen, over the player and whatever tab is open (BroNik 2026-12-16: "на весь
+    экран"): a window of its own, so the keyboard pushes the fields up instead of covering them."""
+
+    def __init__(self, player, path):
+        self.player = player
+        self.path = path
+        self.screen = None
+        self.dialog = None
+        self.keys = None
+
+    def show(self):
+        from .common import PANEL_LIBRARY
+        from .song_info import Dismissed
+        player = self.player
+        context = player.context
+        # the page's helpers (colors, icons, plates) and the songs' data are the library's
+        owner = player.ensure_stack(PANEL_LIBRARY, player.plugin.sheet_fields.get(player.sheet, "colors"))
+        self.screen = TagScreen(owner, self.path, close=self.close)
+        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
+        solid = ColorUtils.setAlphaComponent(owner.color("background"), 255)
+        FrameLayout = jclass("android.widget.FrameLayout")
+        frame = FrameLayout(context)
+        frame.setBackgroundColor(solid)
+        frame.addView(self.screen.view, FrameLayout.LayoutParams(-1, -1))
+        dialog = jclass("android.app.Dialog")(context, jclass("android.R$style").Theme_Black_NoTitleBar)
+        dialog.setContentView(frame)
+        dialog.setOnDismissListener(Dismissed(self.release))
+        self.keys = BackKey(lambda: self.screen is not None and self.screen.guarded(self.screen.request_close))
+        dialog.setOnKeyListener(self.keys)
+        self.dialog = dialog
+        dialog.show()
+        window = dialog.getWindow()
+        window.setBackgroundDrawable(jclass("android.graphics.drawable.ColorDrawable")(solid))
+        window.setLayout(-1, -1)
+        window.setSoftInputMode(16)  # SOFT_INPUT_ADJUST_RESIZE: the field typed in stays above the keyboard
+        try:
+            window.addFlags(-2147483648)  # FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+            window.setStatusBarColor(solid)
+            window.setNavigationBarColor(solid)
+            if ColorUtils.calculateLuminance(solid) > 0.5:
+                window.getDecorView().setSystemUiVisibility(8192 | 16)  # dark status and navigation icons
+        except Exception as e:
+            _log("tags: bars: %s" % e)
+        player.tag_window = self
+
+    def close(self):
+        if self.dialog is not None:
+            self.dialog.dismiss()
+
+    def release(self):
+        if self.screen is not None:
+            self.screen.dispose()
+        self.screen = None
+        self.dialog = None
+        if self.keys is not None:
+            self.keys.action = None
+        if getattr(self.player, "tag_window", None) is self:
+            self.player.tag_window = None
+
+
+# the fields as the editor shows them: alone on a line, two to a line, then folded under "Ещё теги"
+MAIN_KEYS = ("title", "artist", "album", "albumartist")
+PAIR_KEYS = (("date", "genre"), ("tracknumber", "discnumber"))
+MORE_KEYS = ("isrc", "composer", "lyricist", "organization", "copyright", "bpm", "comment")
+NUMBER_KEYS = ("date", "bpm")
+COVER_SIDE = 120  # dp: the cover on top of the editor
+
+
+def picture_facts(data):
+    """(width, height, kind, bytes) of a picture's data (Java byte[] or Python bytes); None when it is no picture."""
+    if data is None or len(data) == 0:
+        return None
+    python = isinstance(data, (bytes, bytearray))
+    raw = jarray(jbyte)(data) if python else data
+    options = jclass("android.graphics.BitmapFactory$Options")()
+    options.inJustDecodeBounds = True
+    jclass("android.graphics.BitmapFactory").decodeByteArray(raw, 0, len(data), options)
+    if options.outWidth <= 0:
+        return None
+    first = list(bytes(data[:4])) if python else [int(raw[i]) & 0xff for i in range(min(4, len(data)))]
+    if first[:2] == [0xff, 0xd8]:
+        kind = "JPEG"
+    elif first[:4] == [0x89, 0x50, 0x4e, 0x47]:
+        kind = "PNG"
+    elif first[:4] == [0x52, 0x49, 0x46, 0x46]:
+        kind = "WebP"
+    else:
+        kind = str(options.outMimeType or "").replace("image/", "").upper()
+    return int(options.outWidth), int(options.outHeight), kind, len(data)
+
+
+def facts_label(facts):
+    from .song_info import size_label
+    width, height, kind, size = facts
+    return " · ".join(p for p in ("%d × %d" % (width, height), kind, size_label(size)) if p)
+
+
+def embedded_picture(path):
+    retriever = jclass("android.media.MediaMetadataRetriever")()
+    try:
+        retriever.setDataSource(path)
+        return retriever.getEmbeddedPicture()
+    finally:
+        retriever.release()
+
+
+class TagScreen(RemoteRows):
+    """A song's tags in a window across the screen (TagWindow): the cover with its size and the file's sound on top,
+    "Save" always in the header, each tag on a plate that shows what it was and goes back with one tap once changed.
+    "Search the internet", folded under the cover, finds the song in the services; its pills choose what to take."""
+
+    def __init__(self, owner, path, close=None):
         super().__init__(owner, tr("Теги"))
         self.path = path
+        self.close_window = close or owner.back
         self.track = owner.data.by_path.get(path, {})
         self.before = tags.read(path)
+        self.labels = dict(tags.FIELDS)
         self.fields = {}
+        self.field_marks = {}  # key: (name label, revert button, "было" line)
         self.cover_url = None
         self.cover_bytes = None
+        self.cover_facts = None  # the file's own picture: (width, height, kind, bytes)
+        self.new_facts = None
+        self.file_read = False
         self.access_asked = False
         self.saving = False
         self.query_field = None
         self.query_action = None
         self.open = False
         self.searched = False
+        self.warning = None
+        self.save_button = None
         self.chosen = {key for key in PILL_KEYS if self.is_empty(key)}
         self.page()
         self.set_subtitle(os.path.basename(path))
+        self.build_hero()
         self.build_search()
         self.start_body()
         self.build_fields()
+        self.read_file()
+
+    def header(self, large=False, trailing=None):
+        """A cross to leave (unsaved changes ask first), the file's name, "Save" always at hand."""
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(8), _dp(8), _dp(12), _dp(8))
+        row.addView(self.icon_button(("msg_close", "ic_close_white"), tr("Закрыть"), self.request_close), owner.params(40, 40))
+        column = jclass("android.widget.LinearLayout")(owner.context)
+        column.setOrientation(1)
+        self.title_view = self.heavy_label(20, "text", False)
+        self.title_view.setText(self.title_text)
+        column.addView(self.title_view)
+        self.subtitle_view = self.label(12, "textSecondary")
+        self.subtitle_view.setSingleLine(True)
+        self.subtitle_view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").MIDDLE)
+        column.addView(self.subtitle_view)
+        place = Params(0, -2, 1.0)
+        place.setMarginStart(_dp(8))
+        place.setMarginEnd(_dp(8))
+        row.addView(column, place)
+        self.save_button = self.pill(tr("Сохранить"), True, self.save)
+        self.save_button.setContentDescription(tr("Записать теги в файл"))
+        row.addView(self.save_button, Params(-2, -2))
+        return row
+
+    def say(self, text, animation="info"):
+        """A bulletin would show in the player, under this window."""
+        jclass("android.widget.Toast").makeText(self.owner.context, text, 0).show()
 
     def is_empty(self, key):
         """Empty for "choose the empty ones": nothing or a zero (what an M4A stores for no number); the cover when
@@ -217,6 +381,191 @@ class TagScreen(RemoteRows):
             known, jpg = self.owner.data.covers.cached(self.path)
             return bool(known) and jpg is None
         return str(self.before.get(key) or "").strip() in ("", "0", "0/0")
+
+    # -- the top: the cover, the names, the file
+
+    def build_hero(self):
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        Truncate = jclass("android.text.TextUtils$TruncateAt")
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setPadding(_dp(20), _dp(8), _dp(20), _dp(4))
+        self.cover_frame = jclass("android.widget.FrameLayout")(owner.context)
+        self.cover_frame.setContentDescription(tr("Заменить обложку"))
+        self.click(self.cover_frame, self.choose_cover)
+        row.addView(self.cover_frame, owner.params(COVER_SIDE, COVER_SIDE))
+        column = jclass("android.widget.LinearLayout")(owner.context)
+        column.setOrientation(1)
+        place = Params(0, -2, 1.0)
+        place.setMarginStart(_dp(16))
+        row.addView(column, place)
+        self.hero_title = self.label(18, "text", True)
+        self.hero_title.setMaxLines(2)
+        self.hero_title.setEllipsize(Truncate.END)
+        column.addView(self.hero_title)
+        self.hero_artist = self.label(14, "textSecondary")
+        self.hero_artist.setSingleLine(True)
+        self.hero_artist.setEllipsize(Truncate.END)
+        column.addView(self.hero_artist)
+        self.sound_line = self.label(13, "accent", True)
+        place = Params(-1, -2)
+        place.topMargin = _dp(8)
+        column.addView(self.sound_line, place)
+        self.file_line = self.label(12, "textSecondary")
+        column.addView(self.file_line)
+        self.folder_line = self.label(12, "textSecondary")
+        self.folder_line.setSingleLine(True)
+        self.folder_line.setEllipsize(Truncate.MIDDLE)
+        column.addView(self.folder_line)
+        self.content.addView(row, Params(-1, -2))
+        # the cover's own line: its size in pixels, kind and weight; what replaces it; the buttons for it
+        bar = jclass("android.widget.LinearLayout")(owner.context)
+        bar.setOrientation(0)
+        bar.setGravity(16)
+        bar.setPadding(_dp(14), _dp(10), _dp(14), _dp(10))
+        self.back(bar, "surfaceContainer", _dp(16))
+        icon = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(icon, ("msg_photos", "msg_gallery"))
+        self.tint_icon(icon, "accent")
+        bar.addView(icon, owner.params(22, 22))
+        self.cover_info = self.label(14, "text")
+        self.cover_info.setSingleLine(False)
+        place = Params(0, -2, 1.0)
+        place.setMarginStart(_dp(12))
+        bar.addView(self.cover_info, place)
+        place = Params(-1, -2)
+        place.setMargins(_dp(16), _dp(10), _dp(16), _dp(6))
+        self.content.addView(bar, place)
+        buttons = jclass("android.widget.LinearLayout")(owner.context)
+        buttons.setOrientation(0)
+        buttons.setPadding(_dp(16), 0, _dp(16), _dp(4))
+        replace = self.pill(tr("Заменить обложку"), False, self.choose_cover)
+        replace.setContentDescription(tr("Выбрать картинку обложки из памяти телефона"))
+        buttons.addView(replace, Params(-2, -2))
+        self.keep_button = self.pill(tr("Вернуть прежнюю"), False, self.keep_cover)
+        at = Params(-2, -2)
+        at.setMarginStart(_dp(8))
+        buttons.addView(self.keep_button, at)
+        self.content.addView(buttons, Params(-1, -2))
+        self.hero_names()
+        self.paint_cover()
+
+    def hero_names(self):
+        def now(key):
+            field = self.fields.get(key)
+            return str(field.getText()).strip() if field is not None else (self.before.get(key) or "")
+
+        self.hero_title.setText(now("title") or os.path.splitext(os.path.basename(self.path))[0])
+        self.hero_artist.setText(now("artist") or tr("Исполнитель не указан"))
+
+    def read_file(self):
+        """The file's sound and picture, read off the UI thread: mutagen and a 4K cover take a moment."""
+        path = self.path
+        self.sound_line.setText(tr("Читаю файл…"))
+
+        def task():
+            from .song_info import read_file
+            data = read_file(path)
+            facts = None
+            try:
+                facts = picture_facts(embedded_picture(path))
+            except Exception as e:
+                _log("tags: cover of %s: %s" % (os.path.basename(path), e))
+            return data, facts
+
+        def done(result):
+            if self.alive:
+                self.guarded(self.show_file, *result)
+
+        def failed(text):
+            if self.alive:
+                self.sound_line.setText(tr("Файл не прочитан. %s") % text)
+
+        background(task, done, failed)
+
+    def show_file(self, data, facts):
+        from .song_info import clock, size_label
+        sound = [str(data.get("codec") or data.get("format") or "")]
+        if data.get("sample_rate"):
+            sound.append(tr("%s кГц") % ("%g" % round(data["sample_rate"] / 1000.0, 1)))
+        if data.get("bitrate"):
+            sound.append(tr("%d кбит/с") % (int(data["bitrate"]) // 1000))
+        channels = int(data.get("channels") or 0)
+        if channels:
+            sound.append(tr("моно") if channels == 1 else tr("стерео") if channels == 2 else tr("каналов: %d") % channels)
+        self.sound_line.setText(" · ".join(p for p in sound if p) or tr("Звук не прочитан"))
+        length = int(data.get("length") or 0)
+        info = [clock(length) if length else "", size_label(int(data["size"])) if data.get("size") else "",
+                str(data.get("format") or "")]
+        self.file_line.setText(" · ".join(p for p in info if p))
+        self.folder_line.setText(os.path.dirname(self.path))
+        self.cover_facts = facts
+        self.file_read = True
+        self.paint_cover()
+
+    def paint_cover(self):
+        """The cover the file will have: the chosen one, or its own; its size in pixels in the line under it."""
+        owner = self.owner
+        self.cover_frame.removeAllViews()
+        side = COVER_SIDE
+        pending = bool(self.cover_url or self.cover_bytes)
+        if self.cover_bytes:
+            view = owner.cover_view(12, side)
+            data = self.cover_bytes
+            options = jclass("android.graphics.BitmapFactory$Options")()
+            if self.new_facts is not None:
+                options.inSampleSize = max(1, min(self.new_facts[0], self.new_facts[1]) // max(1, _dp(side)))
+            bitmap = jclass("android.graphics.BitmapFactory").decodeByteArray(jarray(jbyte)(data), 0, len(data), options)
+            if bitmap is not None:
+                view.setImageBitmap(bitmap)
+        elif self.cover_url:
+            view = self.remote_image({"cover_url": self.cover_url}, size=side)
+        else:
+            view = owner.cover_view(12, side)
+            owner.bind_cover(view, self.path, side)
+        self.cover_frame.addView(view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        self.keep_button.setVisibility(0 if pending else 8)
+        old = facts_label(self.cover_facts) if self.cover_facts else None
+        if pending:
+            text = tr("Новая обложка: %s") % (facts_label(self.new_facts) if self.new_facts else tr("загружаю…"))
+            if old:
+                text += "\n" + tr("была: %s") % old
+        elif old:
+            text = tr("Обложка: %s") % old
+        else:
+            text = tr("В файле нет обложки") if self.file_read else tr("Обложка: читаю…")
+        self.cover_info.setText(text)
+        self.update_save()
+
+    def keep_cover(self):
+        self.cover_url = None
+        self.cover_bytes = None
+        self.new_facts = None
+        self.paint_cover()
+
+    def take_remote_cover(self, url):
+        """A cover from a service: downloaded at once, so its size shows before "Save"."""
+        self.cover_url = url
+        self.cover_bytes = None
+        self.new_facts = None
+        self.paint_cover()
+
+        def done(data):
+            if not self.alive or self.cover_url != url:
+                return
+            if not data:
+                self.say(tr("Не получилось скачать обложку. Выбери другую или сохрани без неё."))
+                return
+            self.cover_bytes = bytes(data)
+            self.new_facts = picture_facts(self.cover_bytes)
+            self.paint_cover()
+
+        def failed(text):
+            if self.alive:
+                self.say(text)
+
+        background(lambda: tags.fetch_cover(url), done, failed)
 
     # -- "search the internet"
 
@@ -244,7 +593,7 @@ class TagScreen(RemoteRows):
         head.setContentDescription(tr("Поиск в интернете, развернуть"))
         self.click(head, self.toggle_search)
         place = Params(-1, -2)
-        place.setMargins(_dp(12), _dp(4), _dp(12), _dp(4))
+        place.setMargins(_dp(12), _dp(8), _dp(12), _dp(4))
         self.content.addView(head, place)
         self.search_box = jclass("android.widget.LinearLayout")(owner.context)
         self.search_box.setOrientation(1)
@@ -387,48 +736,107 @@ class TagScreen(RemoteRows):
                 self.fields[key].setText(value)
                 taken += 1
         if "cover" in self.chosen and item.get("cover_url"):
-            self.cover_url = str(item["cover_url"])
-            self.cover_bytes = None
-            self.paint_cover()
+            self.take_remote_cover(str(item["cover_url"]))
             taken += 1
         self.say(tr("Взято из «%s»: %d. Проверь и нажми «Сохранить».") % (item.get("service_name") or tr("сервиса"), taken))
 
     # -- the fields
 
-    def add_field(self, container, key, label):
-        """A tag's name, what it was, and the field that holds what it becomes."""
+    def add_field(self, container, key, weight=None):
+        """A tag on a plate: its name, the field, and once changed what it was and a button that brings it back."""
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
-        title = self.label(14, "text", True)
-        title.setText(label)
-        place = Params(-1, -2)
-        place.setMargins(_dp(20), _dp(12), _dp(20), 0)
-        container.addView(title, place)
-        was = self.label(12, "textSecondary")
-        before = self.before.get(key) or ""
-        was.setText(tr("было: %s") % ((before[:60] + "…") if len(before) > 60 else (before or tr("пусто"))))
-        place = Params(-1, -2)
-        place.setMargins(_dp(20), 0, _dp(20), 0)
-        container.addView(was, place)
+        label_text = self.labels.get(key, key)
+        box = jclass("android.widget.LinearLayout")(owner.context)
+        box.setOrientation(1)
+        box.setPadding(_dp(14), _dp(6), _dp(4), _dp(8))
+        self.back(box, "surfaceContainer", _dp(14))
+        top = jclass("android.widget.LinearLayout")(owner.context)
+        top.setOrientation(0)
+        top.setGravity(16)
+        name = self.label(12, "textSecondary", True)
+        name.setText(label_text)
+        top.addView(name, Params(0, -2, 1.0))
+        revert = self.icon_button(("msg_retry", "msg_reset"), tr("Вернуть как было: %s") % label_text, self.revert, key)
+        revert.setVisibility(4)
+        top.addView(revert, owner.params(32, 28))
+        box.addView(top, Params(-1, -2))
         field = jclass("android.widget.EditText")(owner.context)
+        before = self.before.get(key) or ""
         field.setText(before)
         field.setTextSize(2, 16.0)
+        field.setBackground(None)
+        field.setPadding(0, _dp(2), _dp(10), _dp(2))
         if key in tags.MULTILINE:
             field.setSingleLine(False)
             if key == "lyrics":
-                field.setMinLines(4)
+                field.setMinLines(6)
             else:
                 field.setMaxLines(8)
         else:
             field.setSingleLine(True)
-        field.setTextColor(owner.color("text"))
+        if key in NUMBER_KEYS:
+            field.setInputType(2)  # TYPE_CLASS_NUMBER
+        self.tint_text(field, "text")
         field.setHintTextColor(owner.color("textSecondary"))
-        field.setHint(label)
-        field.setContentDescription(label)
-        place = Params(-1, -2)
-        place.setMargins(_dp(16), 0, _dp(16), 0)
-        container.addView(field, place)
+        field.setHint(tr("пусто"))
+        field.setContentDescription(label_text)
+        box.addView(field, Params(-1, -2))
+        was = self.label(12, "textSecondary")
+        was.setSingleLine(True)
+        was.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+        was.setText(tr("было: %s") % (before or tr("пусто")))
+        was.setVisibility(8)
+        box.addView(was, Params(-1, -2))
+        watcher = TextChanged(lambda text, k=key: self.guarded(self.edited, k))
+        field.addTextChangedListener(watcher)
+        self.watchers.append((field, watcher))
+        if weight is None:
+            place = Params(-1, -2)
+            place.setMargins(_dp(16), _dp(4), _dp(16), _dp(4))
+        else:
+            place = Params(0, -2, 1.0)
+            place.setMargins(_dp(4), 0, _dp(4), 0)
+        container.addView(box, place)
         self.fields[key] = field
+        self.field_marks[key] = (name, revert, was)
+
+    def add_pair(self, container, keys):
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = jclass("android.widget.LinearLayout")(self.owner.context)
+        row.setOrientation(0)
+        for key in keys:
+            self.add_field(row, key, weight=1)
+        place = Params(-1, -2)
+        place.setMargins(_dp(12), _dp(4), _dp(12), _dp(4))
+        container.addView(row, place)
+
+    def is_changed(self, key):
+        field = self.fields.get(key)
+        return field is not None and str(field.getText()).strip() != (self.before.get(key) or "").strip()
+
+    def edited(self, key):
+        changed = self.is_changed(key)
+        name, revert, was = self.field_marks[key]
+        name.setTextColor(self.owner.color("accent" if changed else "textSecondary"))
+        revert.setVisibility(0 if changed else 4)
+        was.setVisibility(0 if changed and key not in tags.MULTILINE else 8)
+        if key in ("title", "artist"):
+            self.hero_names()
+        self.update_save()
+
+    def revert(self, key):
+        field = self.fields[key]
+        field.setText(self.before.get(key) or "")
+        field.setSelection(field.length())
+
+    def dirty(self):
+        return bool(self.cover_url or self.cover_bytes) or any(self.is_changed(key) for key in self.fields)
+
+    def update_save(self):
+        """"Save" is at full strength only when there is something to write."""
+        if self.save_button is not None and not self.saving:
+            self.save_button.setAlpha(1.0 if self.dirty() else 0.5)
 
     def toggle_lyrics(self):
         self.open_lyrics(self.lyrics_box.getVisibility() != 0)
@@ -472,36 +880,28 @@ class TagScreen(RemoteRows):
         shown = self.advanced_box.getVisibility() == 0
         self.advanced_box.setVisibility(8 if shown else 0)
         self.advanced_arrow.setRotation(0.0 if shown else 180.0)
-        self.advanced_row.setContentDescription(tr("Расширенные теги, %s") % (tr("развернуть") if shown else tr("свернуть")))
+        self.advanced_row.setContentDescription(tr("Ещё теги, %s") % (tr("развернуть") if shown else tr("свернуть")))
 
     def build_fields(self):
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
-        self.section(self.body, tr("Теги"))
-        for key, label in tags.MAIN_FIELDS:
-            self.add_field(self.body, key, label)
-        self.section(self.body, tr("Обложка"))
-        self.cover_row = jclass("android.widget.LinearLayout")(owner.context)
-        self.cover_row.setOrientation(0)
-        self.cover_row.setGravity(16)
-        self.cover_row.setPadding(_dp(20), _dp(4), _dp(16), _dp(4))
-        self.body.addView(self.cover_row, Params(-1, -2))
-        self.paint_cover()
-        choose = self.pill(tr("Выбрать обложку"), False, self.choose_cover)
-        choose.setContentDescription(tr("Выбрать картинку обложки из памяти телефона"))
-        place = Params(-2, -2)
-        place.setMargins(_dp(20), _dp(8), _dp(20), 0)
-        self.body.addView(choose, place)
-        # the rest of the tags, folded: most songs need only the main ones
+        self.section(self.body, tr("Основное"))
+        for key in MAIN_KEYS:
+            self.add_field(self.body, key)
+        for pair in PAIR_KEYS:
+            self.add_pair(self.body, pair)
+        # the rest of the tags, folded unless the file has some of them: most songs need only the main ones
+        filled = [key for key in MORE_KEYS if self.before.get(key)]
+        hint = (tr("заполнено: %d из %d") % (len(filled), len(MORE_KEYS))) if filled else tr("ISRC, композитор, лейбл, BPM и другое")
+        self.advanced_row, self.advanced_arrow = self.fold_header(self.body, ("menu_tag_edit", "msg_edit"),
+                                                                  tr("Ещё теги"), hint, self.toggle_advanced)
         self.advanced_box = jclass("android.widget.LinearLayout")(owner.context)
         self.advanced_box.setOrientation(1)
-        self.advanced_box.setVisibility(8)
-        filled = [label for key, label in tags.ADVANCED_FIELDS if self.before.get(key)]
-        hint = (tr("заполнено: %d из %d") % (len(filled), len(tags.ADVANCED_FIELDS))) if filled else tr("Номера, ISRC, композитор, лейбл и другое")
-        self.advanced_row, self.advanced_arrow = self.fold_header(self.body, ("menu_tag_edit", "msg_edit"),
-                                                                  tr("Расширенные теги"), hint, self.toggle_advanced)
-        for key, label in tags.ADVANCED_FIELDS:
-            self.add_field(self.advanced_box, key, label)
+        self.advanced_box.setVisibility(0 if filled else 8)
+        if filled:
+            self.advanced_arrow.setRotation(180.0)
+        for key in MORE_KEYS:
+            self.add_field(self.advanced_box, key)
         self.body.addView(self.advanced_box, Params(-1, -2))
         has_text = bool(self.before.get("lyrics"))
         self.lyrics_row, self.lyrics_arrow = self.fold_header(self.body, ("msg_photo_text2", "msg_edit"), tr("Текст песни"),
@@ -511,50 +911,12 @@ class TagScreen(RemoteRows):
         self.lyrics_box.setVisibility(8)
         finder = self.pill(tr("Найти текст в интернете"), False, self.find_lyrics)
         place = Params(-2, -2)
-        place.setMargins(_dp(20), _dp(12), _dp(20), 0)
+        place.setMargins(_dp(20), _dp(12), _dp(20), _dp(4))
         self.lyrics_box.addView(finder, place)
-        self.add_field(self.lyrics_box, "lyrics", tr("Текст песни"))
+        self.add_field(self.lyrics_box, "lyrics")
         self.body.addView(self.lyrics_box, Params(-1, -2))
-        save = self.pill(tr("Сохранить"), True, self.save)
-        save.setContentDescription(tr("Записать теги в файл"))
-        place = Params(-1, _dp(48))
-        place.setMargins(_dp(20), _dp(24), _dp(20), _dp(8))
-        self.body.addView(save, place)
-        self.save_button = save
-        self.note(self.body, tr("Теги записываются прямо в файл, вернуть прежние будет нельзя."), size=12, top=0)
-
-    def paint_cover(self):
-        owner = self.owner
-        self.cover_row.removeAllViews()
-        old = owner.cover_view(8, 72)
-        owner.bind_cover(old, self.path, 72)
-        old.setContentDescription(tr("Выбрать обложку"))
-        self.click(old, self.choose_cover)
-        self.cover_row.addView(old, owner.params(72, 72))
-        if not self.cover_url and not self.cover_bytes:
-            return
-        arrow = self.label(20, "textSecondary")
-        arrow.setText("→")
-        arrow.setPadding(_dp(12), 0, _dp(12), 0)
-        self.cover_row.addView(arrow)
-        if self.cover_bytes:
-            new = owner.cover_view(8, 72)
-            data = self.cover_bytes
-            bitmap = jclass("android.graphics.BitmapFactory").decodeByteArray(jarray(jbyte)(data), 0, len(data))
-            if bitmap is not None:
-                new.setImageBitmap(bitmap)
-        else:
-            new = self.remote_image({"cover_url": self.cover_url}, size=72)
-        self.cover_row.addView(new, owner.params(72, 72))
-        undo = self.icon_button(("msg_close", "ic_close_white"), tr("Оставить прежнюю обложку"), self.keep_cover)
-        at = owner.params(40, 40)
-        at.setMarginStart(_dp(12))
-        self.cover_row.addView(undo, at)
-
-    def keep_cover(self):
-        self.cover_url = None
-        self.cover_bytes = None
-        self.paint_cover()
+        self.note(self.body, tr("Теги записываются прямо в файл, вернуть прежние будет нельзя."), size=12, top=20)
+        self.update_save()
 
     def choose_cover(self):
         """The system picker; the picture it returns is shown as "will be" and is written with "Save"."""
@@ -584,8 +946,45 @@ class TagScreen(RemoteRows):
             return
         self.cover_bytes = bytes(data)
         self.cover_url = None
+        self.new_facts = picture_facts(self.cover_bytes)
         self.paint_cover()
-        self.say(tr("Обложка выбрана. Нажми «Сохранить»."))
+
+    # -- leaving
+
+    def request_close(self):
+        """The cross or the back key: unsaved changes ask once, on a plate at the top of the page."""
+        if self.saving:
+            return
+        if not self.dirty() or self.warning is not None:
+            self.close_window()
+            return
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        plate = jclass("android.widget.LinearLayout")(owner.context)
+        plate.setOrientation(1)
+        plate.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+        self.back(plate, "tonal", _dp(16))
+        text = self.label(15, "onTonal", True)
+        text.setText(tr("Изменения не сохранены"))
+        plate.addView(text)
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setPadding(0, _dp(10), 0, 0)
+        row.addView(self.pill(tr("Сохранить"), True, self.save), Params(-2, -2))
+        leave = self.pill(tr("Выйти без сохранения"), False, self.close_window)
+        at = Params(-2, -2)
+        at.setMarginStart(_dp(8))
+        row.addView(leave, at)
+        plate.addView(row)
+        place = Params(-1, -2)
+        place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
+        self.content.addView(plate, 0, place)
+        self.warning = plate
+        try:
+            jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.content)
+        except Exception:
+            pass
+        fence_scroll_to(self.scroll, 0)
 
     # -- saving
 
@@ -603,6 +1002,7 @@ class TagScreen(RemoteRows):
             return
         self.saving = True
         self.save_button.setText(tr("Сохраняю…"))
+        self.save_button.setAlpha(1.0)
         path = self.path
         _log("tags: save %s, fields %s, cover %s" % (os.path.basename(path), sorted(changed), "picked" if cover_bytes else bool(cover_url)))
 
@@ -670,7 +1070,7 @@ class TagScreen(RemoteRows):
             owner.plugin.song_rewritten(path)
         tags.rescan(path, owner.data.scan)
         if self.alive:
-            owner.back()
+            self.close_window()
 
     def dispose(self):
         tags.drop_pending()

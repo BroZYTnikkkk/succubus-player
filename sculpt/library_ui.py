@@ -2457,8 +2457,7 @@ class LibraryView:
             self.plugin.report("menu", e)
 
     def edit_tags(self, path):
-        from .tag_ui import TagScreen
-        self.push(TagScreen(self, path))
+        self.player.edit_tags(path)
 
     def send_to_chat(self, track):
         from .send_chat import send_files_to_chat

@@ -312,8 +312,9 @@ class Taps:
             self.say(tr("Обложку можно изменить только у песни с телефона."))
             return
         self.player.edit_tags(path)
-        screen = self.player.library.stack[-1] if self.player.library is not None and self.player.library.stack else None
-        if hasattr(screen, "choose_cover"):
+        window = getattr(self.player, "tag_window", None)
+        screen = window.screen if window is not None else None
+        if screen is not None:
             screen.choose_cover()  # the picture is asked for at once; the editor shows it and writes it with "Save"
 
 

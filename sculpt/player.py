@@ -907,9 +907,9 @@ class Player:
         self.library.open_group(kind, item)
 
     def edit_tags(self, path):
-        """The tag editor, in the library tab: it is the library's songs whose tags it writes."""
-        self.show_tab(PANEL_LIBRARY)
-        self.library.edit_tags(path)
+        """The tag editor in a window across the whole screen, over whatever tab is open (tag_ui.TagWindow)."""
+        from .tag_ui import TagWindow
+        TagWindow(self, path).show()
 
     def tab_amount(self):
         """How far a tab of the plugin covers the player, 0..1: a whole tab, or the share a finger has paged."""
@@ -1482,6 +1482,9 @@ class Player:
     def dispose(self):
         from . import words
         words.release()
+        window = getattr(self, "tag_window", None)
+        if window is not None:
+            window.close()  # the tag editor's window would outlive the sheet it writes for
         if getattr(self.plugin, "frame", None) is not None:
             self.plugin.frame.detach(self)
         self.lyrics_closed()

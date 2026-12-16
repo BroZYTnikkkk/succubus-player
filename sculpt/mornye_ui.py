@@ -340,8 +340,7 @@ class MornyeView(LibraryView):
         self.open_module_screen("download_settings")
 
     def edit_tags(self, path):
-        from .tag_ui import TagScreen
-        self.push(TagScreen(self, path))
+        self.player.edit_tags(path)
 
     def open_batch_tags(self):
         from .batch_tags import BatchTagScreen
