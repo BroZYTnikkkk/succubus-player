@@ -3,12 +3,14 @@
 """Power saving (ROADMAP P-20): cuts heavy visual effects on low battery or when Telegram's own power saving is on.
 
 Battery changes come from one Android BroadcastReceiver in sculpt.PowerWatch (no per-frame reads). Every effect checks
-a single boolean flag on plugin.power (cut_vis, cut_glow, cut_particles, cut_blur, cut_canvas) and turns off through
-the same path its own setting uses; when power saving ends, effects return automatically."""
+a single boolean flag on plugin.power (graphics.FLAGS: cut_vis, cut_glow, ...) and turns off through the same path its
+own setting uses; when power saving ends, effects return automatically. The flags also carry the graphics level
+(graphics.py, P-112): refresh() merges the level's cuts with power saving's."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 
+from . import graphics
 from .common import _ctx, _log, sculpt_method
 from .i18n import tr
 
@@ -80,6 +82,10 @@ class PowerSaver:
         self.cut_particles = False
         self.cut_blur = False
         self.cut_canvas = False
+        self.cut_motion = False
+        self.cut_beats = False
+        self.cut_tab_glow = False
+        self.level = graphics.HIGH  # the graphics level in force, power saving counted
         self.percent = -1
         self.charging = False
         self.system_save = False
@@ -132,7 +138,9 @@ class PowerSaver:
             except Exception:
                 pass
         self.saving = False
-        self.cut_vis = self.cut_glow = self.cut_particles = self.cut_blur = self.cut_canvas = False
+        for flag in graphics.FLAGS:
+            setattr(self, flag, False)
+        self.level = graphics.HIGH
         _blur_cut = False
 
     def _start_watch(self):
@@ -236,25 +244,22 @@ class PowerSaver:
             limit = self.threshold()
             saving = True if limit >= 100 else (not self.charging and 0 <= self.percent <= limit)
 
-        get = self.plugin.get_setting
-        before = (self.saving, self.cut_vis, self.cut_glow, self.cut_particles, self.cut_blur, self.cut_canvas)
-        after = (
-            saving,
-            saving and bool(get("power_cut_vis", True)),
-            saving and bool(get("power_cut_glow", True)),
-            saving and bool(get("power_cut_particles", True)),
-            saving and bool(get("power_cut_blur", True)),
-            saving and bool(get("power_cut_canvas", True)),
-        )
-        self.saving, self.cut_vis, self.cut_glow, self.cut_particles, self.cut_blur, self.cut_canvas = after
+        current, cuts = graphics.effective(self.plugin, saving)
+        before = (self.saving, self.level) + tuple(getattr(self, flag) for flag in graphics.FLAGS)
+        after = (saving, current) + tuple(flag in cuts for flag in graphics.FLAGS)
+        self.saving, self.level = saving, current
+        for flag in graphics.FLAGS:
+            setattr(self, flag, flag in cuts)
         _blur_cut = self.cut_blur
+        graphics.apply_java(current)
         if after == before:
             return False
-        _log("power: saving=%s vis=%s glow=%s particles=%s blur=%s canvas=%s (mode=%d, battery=%d%%, charging=%s)"
-             % (self.saving, self.cut_vis, self.cut_glow, self.cut_particles, self.cut_blur, self.cut_canvas,
+        _log("power: saving=%s level=%d cuts=%s (mode=%d, battery=%d%%, charging=%s)"
+             % (self.saving, current, ",".join(flag[4:] for flag in graphics.FLAGS if flag in cuts) or "-",
                 mode, self.percent, self.charging))
         if notify:
-            canvas_changed = before[5] != after[5]
+            at = 2 + graphics.FLAGS.index("cut_canvas")
+            canvas_changed = before[at] != after[at]
             self.plugin.power_changed(canvas_changed)
         return True
 

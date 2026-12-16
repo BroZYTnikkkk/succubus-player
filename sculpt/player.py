@@ -954,7 +954,7 @@ class Player:
                 method = self._canvas_swipe = sculpt_method("sculpt.CanvasFx", "swipe")
             offset, page = float(args[5]), float(args[6])
             base = 1.0 if getattr(self.plugin, "canvas_blur_mode", 0) == 2 else self.tab_amount()
-            sharp = self.plugin.power.cut_blur
+            sharp = self.plugin.power.cut_motion  # the swipe's smear; cut_blur sets it too
             shown = -1.0 if method is None else float(method.invoke(
                 None, self.sheet, background, args[0], args[1], JFloat(float(args[2])), JFloat(float(args[3])),
                 JFloat(offset), JFloat(page), JFloat(0.0 if sharp else float(_dp(CANVAS_SWIPE_BLUR))),
@@ -1668,7 +1668,8 @@ class Player:
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
-            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True)) and not self.plugin.power.cut_vis))
+            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True)) and not self.plugin.power.cut_vis
+                                        and not self.plugin.power.cut_beats))
         one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
         if one_ui is not None:
             one_ui.invoke(None, JInteger(int(self.plugin.get_setting("oneui_wave", ONE_UI_LATEST))))
@@ -1985,7 +1986,7 @@ class Player:
                 halo_color = 0 if power.cut_glow else int(self.style.halo_color(colors))
                 if not moving or self._play_beat_cached is None:
                     self._play_beat_cached = bool(self.plugin.get_setting("play_beat", True))
-                halo_beat = self._play_beat_cached and not power.cut_vis and not power.cut_glow
+                halo_beat = self._play_beat_cached and not power.cut_vis and not power.cut_glow and not power.cut_beats
                 halo_state = (halo_color, halo_beat)
                 if self._halo_last != halo_state:
                     self._halo_last = halo_state

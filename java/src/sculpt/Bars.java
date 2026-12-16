@@ -88,12 +88,18 @@ public final class Bars {
     // the bars over a Spotify Canvas video too (setting vis_over_canvas); off: none while the video plays
     private static boolean overVideo = true;
 
+    public static void frameMs(long ms) {
+        barsFrameMs = Math.max(0L, ms);
+    }
+
     public static void overVideo(boolean on) {
         overVideo = on;
     }
 
     private static final long BUILD_MS = 24;
-    private static final long BARS_FRAME_MS = 10;  // from one frame: the next vsync after it, 60 fps on 120 Hz
+    // from one frame: the next vsync after it, 60 fps on 120 Hz; the graphics level sets it (graphics.py):
+    // 0 = every vsync, 33 = about 30 fps
+    private static volatile long barsFrameMs = 10;
     private static final HashMap<String, Field> FIELDS = new HashMap<>();
     private static final HashMap<String, Method> METHODS = new HashMap<>();
     private static Method paused;
@@ -1110,7 +1116,12 @@ public final class Bars {
             } else if (!pausedNow || moving) {
                 // the bars are laid out 40 times a second: a 120 Hz screen redrew the whole player, and every
                 // plugin's draw hook on it, three times per layout for nothing
-                ((View) layout).postInvalidateDelayed(BARS_FRAME_MS);
+                long delay = barsFrameMs;
+                if (delay <= 0) {
+                    ((View) layout).postInvalidateOnAnimation();
+                } else {
+                    ((View) layout).postInvalidateDelayed(delay);
+                }
             }
             return flags;
         } catch (Throwable error) {

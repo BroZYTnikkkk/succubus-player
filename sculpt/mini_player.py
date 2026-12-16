@@ -877,7 +877,7 @@ class MiniPlayer:
 
     def slide(self, start, end, duration, blur, done, alpha=None, delay_frames=0):
         """The slider from start to end (px); blur 1 smears it sideways by its speed (Android 12+)."""
-        if self.plugin.power.cut_blur:
+        if self.plugin.power.cut_motion:
             blur = 0.0
         start_alpha, end_alpha = alpha if alpha is not None else (float(self.slider.getAlpha()), 1.0)
         # the method, not the class: what sculpt_class gives is a java.lang.Class, and its run() was an error on every

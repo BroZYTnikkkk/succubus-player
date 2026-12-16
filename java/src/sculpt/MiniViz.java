@@ -32,6 +32,7 @@ public final class MiniViz {
     private static final float CORNER = 0.3f;  // VIS_CORNER
 
     private static Strip strip;
+    private static volatile long frameMs;  // 0: every vsync; the graphics level sets more (graphics.py)
     private static int barCount = 48;
     private static float fill = 1f;  // how much of the view's height the loudest bar takes
     private static int[] colors = {0xffffffff, 0xffcccccc, 0xff999999};  // the layers, front first
@@ -97,6 +98,10 @@ public final class MiniViz {
     }
 
     /** The mini player is shown again or the song changed: draw now even if it was resting. */
+    public static void frameMs(long ms) {
+        frameMs = Math.max(0L, ms);
+    }
+
     public static void wake() {
         if (strip != null) {
             strip.invalidate();
@@ -244,7 +249,12 @@ public final class MiniViz {
                 paint(canvas, count, layers, width, height);
             }
             if (moving || playing) {
-                postInvalidateOnAnimation();
+                long delay = frameMs;
+                if (delay <= 0) {
+                    postInvalidateOnAnimation();
+                } else {
+                    postInvalidateDelayed(delay);  // the motion goes by dt: a slower level only draws fewer frames
+                }
             } else {
                 last = 0;
             }

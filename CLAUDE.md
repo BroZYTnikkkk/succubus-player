@@ -68,6 +68,9 @@
   `succubus.py` (вход: `plugin.extensions` и экраны), `ext/` (расширения: WebView-воркер, мост к Python), `assets/`
   (страница и скрипты воркера), `dl_ui.py`, `ext_screens.py`, `remote_ui.py`, `folder_ui.py`. Без модуля
   `plugin.extensions` = None: каждое обращение плеера проверяет это. Кто ставил расширения, того плеер один раз спросит про модуль.
+- Уровни графики (`sculpt/graphics.py`, с 0.93.1) и энергосбережение (`power.py`) дают эффектам одни и те же флаги
+  `plugin.power.cut_*` (`graphics.FLAGS`): новый тяжёлый эффект проверяет подходящий флаг (или новый в `graphics.CUTS`),
+  а числа для DEX уходят через `graphics.apply_java`, не на кадре.
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
   С 2026-12-14 сами хуки кадра (`PlayerLayout.onDraw`, `RhythmBackground.isVisible`, `LyricsView.setPosition`) ставит Java

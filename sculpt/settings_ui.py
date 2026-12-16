@@ -123,7 +123,7 @@ class SettingsRoot(Screen):
                  (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
                  (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
                  (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings),
-                 (("msg2_battery", "msg_battery", "msg_settings"), tr("Энергосбережение"), owner.open_power))
+                 (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power))
         for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
             self.section_title(column, heading)
             if self.look.settings_tiles:
@@ -997,12 +997,13 @@ class MiniScreen(LookScreen):
 
 
 class PowerScreen(LookScreen):
-    """Power saving (ROADMAP P-20): off, follow Telegram's LiteMode, or own battery threshold, plus per-effect switches."""
+    """Graphics level (P-112) and power saving (P-20): Auto / Low / Medium / High for weak phones, then power saving
+    (off, Telegram's LiteMode, own battery threshold) and the level it drops to, or its own five switches."""
 
     LINK = "power"
 
     def __init__(self, owner):
-        ExtScreen.__init__(self, owner, tr("Энергосбережение"))
+        ExtScreen.__init__(self, owner, tr("Графика и энергосбережение"))
         self.plugin = owner.plugin
         self.options = None
         self.page()
@@ -1010,12 +1011,28 @@ class PowerScreen(LookScreen):
         self.show()
 
     def show(self):
+        from . import graphics
         from .kit import release_sliders, slider_row
         from .power import EFFECTS, MODES, MODE_OFF, MODE_TELEGRAM, MODE_THRESHOLD
         release_sliders(self)
         self.clear_body()
         power = self.plugin.power
         power.refresh(notify=False)
+
+        self.section(self.body, tr("Графика"))
+        device = graphics.device_level()
+        levels = (graphics.AUTO,) + graphics.LEVELS
+        labels = ["%s (%s)" % (tr(graphics.LABELS[graphics.AUTO]), tr(graphics.LABELS[device]).lower())]
+        labels += [tr(graphics.LABELS[value]) for value in graphics.LEVELS]
+        self.choice("gfx_level", tr("Уровень графики"), labels, graphics.AUTO, values=levels)
+        level = graphics.level(self.plugin)
+        self.note(self.body, tr(graphics.HINTS[level]))
+        if graphics.chosen(self.plugin) == graphics.AUTO:
+            self.note(self.body, tr("Авто: Telegram считает этот телефон «%s»; по нему выбран уровень. "
+                                    "Отдельные эффекты по-прежнему включаются в своих настройках.")
+                      % tr(graphics.PERFORMANCE_LABELS[device]))
+
+        self.section(self.body, tr("Энергосбережение"))
         # DESIGN: live status line at the top (may become a compact status card or banner)
         self.status_label = self.note(self.body, power.status_line(), top=4)
         self.choice("power_mode", tr("Режим"), [tr(label) for label in MODES], MODE_OFF)
@@ -1029,10 +1046,16 @@ class PowerScreen(LookScreen):
                                     "«Всегда» — независимо от заряда. Когда телефон снова зарядится, эффекты вернутся сами."))
         elif mode == MODE_TELEGRAM:
             self.note(self.body, tr("Следует за режимом энергосбережения Telegram (Настройки → Энергосбережение)."))
-        self.section(self.body, tr("Что отключать"))
-        # DESIGN: per-effect switches stay visible in all modes so they can be pre-configured; could fold when Off
-        for key, _flag, title, hint in EFFECTS:
-            self.toggle(key, tr(title), tr(hint), default=True)
+        choices = (graphics.LOW, graphics.MEDIUM, graphics.CUSTOM)
+        saving = graphics.saving_choice(self.plugin)
+        self.choice("power_gfx", tr("Графика при экономии"), [tr(graphics.LABELS[value]) for value in choices],
+                    graphics.LOW, values=choices, current=saving)
+        self.note(self.body, tr("Пока экономия включена, графика не выше этого уровня. Если уровень графики и так ниже, "
+                                "остаётся он."))
+        if saving == graphics.CUSTOM:
+            self.section(self.body, tr("Что отключать"))
+            for key, _flag, title, hint in EFFECTS:
+                self.toggle(key, tr(title), tr(hint), default=True)
 
     def save(self, key, value):
         self.plugin.set_setting(key, value)
@@ -1426,7 +1449,7 @@ class SettingsView(MornyeView):
             return
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
-                  "power": self.open_power, "about": self.open_about_player, "updates": self.open_updates,
+                  "power": self.open_power, "graphics": self.open_power, "about": self.open_about_player, "updates": self.open_updates,
                   "backup": self.open_backup, "entries": self.open_entries, "services": self.open_services,
                   "preset": self.open_preset}.get(screen)
         if opener is None:

@@ -917,7 +917,7 @@ class RhythmHook(_Hook):
             power = self.plugin.power
             background = self.plugin.sheet_fields.get(sheet, "rhythmBackground")
             covered = player.library_visible() or player.queue_visible()
-            if covered and not self.plugin.get_setting("glow_under_tabs", True):
+            if covered and (power.cut_tab_glow or not self.plugin.get_setting("glow_under_tabs", True)):
                 jclass(RHYTHM_TAP).setEnabled(False)
                 if background is not None:
                     background.setAnimating(False)
@@ -1430,11 +1430,14 @@ def load_full_cover(plugin, path):
     from android_utils import run_on_ui_thread
     from .common import BIG_COVER_SIZE, FULL_COVER_MAX
     from .music import decode_picture
-    side = _full["side"]
-    if not side:
+    short = _full["side"]
+    if not short:
         screen = _cls("org.telegram.messenger.AndroidUtilities").displaySize
-        # the cover is about nine tenths of the screen's width in every design
-        side = _full["side"] = max(BIG_COVER_SIZE, int(min(int(screen.x), int(screen.y)) * 1.8))
+        short = _full["side"] = min(int(screen.x), int(screen.y))
+    # the cover is about nine tenths of the screen's width in every design: 1.8 times it on High, the big cover's
+    # size on lighter graphics levels (a 4K picture costs 64 MB of memory)
+    from .graphics import full_cover_side
+    side = full_cover_side(plugin.power.level, short, BIG_COVER_SIZE)
 
     def work():
         if token != _full["token"] or _full["wanted"] != path:

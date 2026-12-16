@@ -15,7 +15,7 @@ from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, _log, sculpt_method
 
 # DESIGN: visual tuning constants (BroNik / Claude can adjust on the phone)
 SHIFT_DP = 12.0   # horizontal slip distance in the direction of the song change
-BLUR_DP = 3.5     # peak defocus blur radius on Android 12+ (0 when power.cut_blur)
+BLUR_DP = 3.5     # peak defocus blur radius on Android 12+ (0 when power.cut_motion)
 LEAVE_STAGGER_MS = 15  # the same on the way out with a swiped cover
 STAGGER_MS = 35   # delay between title, artist, album, and quality pill
 RECENT_S = 0.6    # window in which a late-probed quality pill inherits the swipe direction
@@ -60,7 +60,7 @@ def release():
 
 
 def _blur_px(plugin):
-    if getattr(getattr(plugin, "power", None), "cut_blur", False):
+    if getattr(getattr(plugin, "power", None), "cut_motion", False):  # cut_blur sets it too
         return 0.0
     return float(_dp(BLUR_DP))
 
