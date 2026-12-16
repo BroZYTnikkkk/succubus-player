@@ -152,7 +152,17 @@ class SettingsRoot(Screen):
         self.show_counts()
 
     def refresh(self):
-        """Back from a screen: the counts again; the module mornye_search came or went, the list again."""
+        """Back from a screen: the counts again; the module mornye_search came or went, the list again; the design
+        changed on the screen behind, the page as the new design builds it (plates or rows, its header)."""
+        from .looks import current as look_now
+        owner = self.owner
+        if self.look is not look_now() and owner.stack and owner.stack[0] is self:
+            fresh = owner.first_screen()
+            owner.root.removeView(self.view)
+            self.dispose()
+            owner.stack[0] = fresh
+            owner.root.addView(fresh.view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+            return
         if (self.owner.mornye_search() is not None) != self.with_search:
             self.release_rows()
             self.column.removeAllViews()
