@@ -1,6 +1,8 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -24,7 +26,8 @@ import de.robv.android.xposed.XC_MethodHook;
  *
  * With MOTION the button lives while the music plays (the scalloped ones turn, the orbit's dot circles, the glass
  * shimmers, the neon flickers, the rest bounce on the hits) and comes to rest on a pause; it asks for the next frame
- * itself, nothing from Python per frame. The glow around it is sculpt.PlayHalo, a separate option.
+ * itself, nothing from Python per frame. With GLOW the shape itself glows (BroNik 2026-12-16: "по самой форме"):
+ * soft strokes of the same outline under it, breathing with the hits; the design's own circle keeps sculpt.PlayHalo.
  */
 public final class PlayLook {
     public static final int DESIGN = 0;
@@ -44,7 +47,13 @@ public final class PlayLook {
     public static final int CLOVER = 14;  // M3's four-leaf clover
 
     /** set()'s options. */
-    public static final int MOTION = 1, BEATS = 2;
+    public static final int MOTION = 1, BEATS = 2, GLOW = 4;
+    // the glow: the shape blurred once into an alpha bitmap (per look, size and morph step), then only turned and
+    // scaled on each frame; drawn in the accent
+    private static final float GLOW_BLUR = 13f, GLOW_PAD = 26f;  // dp
+    private static final Paint HALO = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private static final Paint SILHOUETTE = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final java.util.HashMap<Long, Bitmap> GLOWS = new java.util.HashMap<>();
 
     private static final String TAG = "SculptPlayer";
     private static final float GAP = 14f, SKIP_BOX = 48f, ICON = 28f;  // dp; ICON: the client's PLAY_ICON_DP
@@ -150,6 +159,9 @@ public final class PlayLook {
             float k = (1f - 0.08f * press) * (1f + 0.05f * hit * bounce());
             float cx = view.getWidth() / 2f, cy = view.getHeight() / 2f;
             float d = side(view) * k;
+            if ((options & GLOW) != 0) {
+                glow(canvas, view, cx, cy, d, k, morph, hit, dp);
+            }
             int iconColor = onFill;
             float iconScale = 1f;
             switch (look) {
@@ -278,6 +290,94 @@ public final class PlayLook {
             broken = true;  // the client's own button stays; the rest of the frame goes on
             Log.w(TAG, "play look: " + e, e);
         }
+    }
+
+    /** The shape's glow: the look's silhouette, soft-blurred, in the accent under the shape; the hits make it breathe
+     *  out and brighten. The fill drawn after it hides its inner part. */
+    private static void glow(Canvas canvas, View view, float cx, float cy, float d, float k, float morph, float hit,
+                             float dp) {
+        if (look == BARE) {
+            return;
+        }
+        float base = side(view);
+        int step = look == MORPH || look == REMOTE ? Math.round(morph * 6f) : 0;  // the morph in seven steps
+        long key = ((long) look << 40) | ((long) Math.round(base) << 8) | step;
+        Bitmap bitmap = GLOWS.get(key);
+        if (bitmap == null) {
+            if (GLOWS.size() > 16) {
+                GLOWS.clear();  // another size or look since: the old ones go
+            }
+            bitmap = silhouette(view, base, step / 6f, dp);
+            GLOWS.put(key, bitmap);
+        }
+        float scale = k * (1f + 0.12f * hit);
+        HALO.setColor(fill);
+        HALO.setAlpha(Math.round(255 * Math.min(1f, 0.7f + 0.3f * hit)));
+        int saved = canvas.save();
+        canvas.translate(cx, cy);
+        if (look == FLOWER || look == SUN || look == CLOVER) {
+            canvas.rotate(angle * (look == SUN ? 0.6f : look == CLOVER ? 0.35f : 1f));
+        }
+        canvas.scale(scale, scale);
+        canvas.drawBitmap(bitmap, -bitmap.getWidth() / 2f, -bitmap.getHeight() / 2f, HALO);
+        canvas.restoreToCount(saved);
+    }
+
+    /** The look's silhouette at rest (side d), blurred, as an alpha bitmap centered on its middle. */
+    private static Bitmap silhouette(View view, float d, float morph, float dp) {
+        float pad = GLOW_PAD * dp;
+        float w = d, h = d;
+        if (look == PILL) {
+            w = d * 1.5f;
+            h = d * 0.78f;
+        } else if (look == MORPH || look == REMOTE) {
+            h = look == REMOTE ? remotePlay(view, dp) : d;
+            w = h * (1f + STRETCH * morph);
+        }
+        int bw = Math.max(1, Math.round(w + 2f * pad)), bh = Math.max(1, Math.round(h + 2f * pad));
+        Bitmap bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8);
+        Canvas c = new Canvas(bitmap);
+        SILHOUETTE.setStyle(Paint.Style.FILL);
+        SILHOUETTE.setColor(0xff000000);
+        SILHOUETTE.setMaskFilter(new BlurMaskFilter(GLOW_BLUR * dp, BlurMaskFilter.Blur.NORMAL));
+        float cx = bw / 2f, cy = bh / 2f;
+        switch (look) {
+            case SQUIRCLE:
+            case SQUARE: {
+                BOX.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f);
+                float corner = d * (look == SQUIRCLE ? 0.32f : 0.16f);
+                c.drawRoundRect(BOX, corner, corner, SILHOUETTE);
+                break;
+            }
+            case PILL:
+            case MORPH:
+            case REMOTE: {
+                float corner = look == PILL ? h / 2f : h * (0.32f + (0.5f - 0.32f) * morph);
+                BOX.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+                c.drawRoundRect(BOX, corner, corner, SILHOUETTE);
+                break;
+            }
+            case FLOWER:
+            case SUN:
+            case CLOVER: {
+                c.translate(cx, cy);
+                c.drawPath(shape(look, d), SILHOUETTE);
+                break;
+            }
+            case RING:
+            case NEON: {
+                // the tube glows, not a disc: a thick ring
+                SILHOUETTE.setStyle(Paint.Style.STROKE);
+                SILHOUETTE.setStrokeWidth(6f * dp);
+                c.drawCircle(cx, cy, d / 2f - (look == NEON ? 4f : 1.25f) * dp, SILHOUETTE);
+                break;
+            }
+            default:
+                c.drawCircle(cx, cy, d / 2f, SILHOUETTE);
+                break;
+        }
+        SILHOUETTE.setMaskFilter(null);
+        return bitmap;
     }
 
     /** The looks that bounce on the hits: the plain shapes (the others move their own way). */

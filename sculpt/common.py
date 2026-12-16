@@ -63,7 +63,7 @@ PLAY_BY_DESIGN = 0
 PLAY_STYLES = (("По дизайну", 0), ("Круг", 2), ("Мягкий квадрат", 3), ("Кубик", 4), ("Таблетка", 5), ("Морф", 11),
                ("Пульт", 12), ("Цветок", 6), ("Солнце", 13), ("Клевер", 14), ("Орбита", 7), ("Стекло", 8), ("Неон", 9),
                ("Только значок", 10), ("Как в exteraGram", 1))
-PLAY_MOTION, PLAY_BEATS = 1, 2  # sculpt.PlayLook.set's options
+PLAY_MOTION, PLAY_BEATS, PLAY_GLOW = 1, 2, 4  # sculpt.PlayLook.set's options
 # "Волна One UI" is drawn as one of Samsung's versions ("oneui_wave"); 0.76.2-0.76.3 kept two of them as own styles
 ONE_UI_WAVES = ("One UI 6", "One UI 7", "One UI 8.5", "One UI 9")
 ONE_UI_LATEST = 3
@@ -405,18 +405,17 @@ def sculpt_method(class_name, name):
     method = _dex["methods"].get(key)
     if method is not None or _dex["failed"]:
         return method
-    try:
-        if _dex["loader"] is None:
-            _dex["loader"] = _dex_loader()
-        for candidate in _dex["loader"].loadClass(class_name).getMethods():
-            if candidate.getName() == name:
-                _dex["methods"][key] = method = candidate
-                return method
-        raise RuntimeError("%s.%s not found" % (class_name, name))
-    except Exception as e:
-        _dex["failed"] = True
-        _log("sculpt.dex: %s" % e)
+    cls = sculpt_class(class_name)
+    if cls is None:
         return None
+    for candidate in cls.getMethods():
+        if candidate.getName() == name:
+            _dex["methods"][key] = candidate
+            return candidate
+    # a name the DEX does not have (a typo, a method that is not public static): only this one is missing, the rest
+    # of the DEX keeps working (one such lookup used to switch the whole DEX off until the app restarted)
+    _log("sculpt.dex: %s.%s not found" % (class_name, name))
+    return None
 
 
 FENCE_TAG = "succubus_fence"  # a FrameLayout holding a sculpt.Fence (a ScrollView Python cannot hold)
@@ -470,16 +469,20 @@ def fence_scroll_to(view, y, smooth=False):
 
 
 def sculpt_class(class_name):
-    """A class of this plugin's own Java code, or None when the DEX cannot be loaded."""
+    """A class of this plugin's own Java code, or None when the DEX cannot be loaded or has no such class."""
     if _dex["failed"]:
         return None
     try:
         if _dex["loader"] is None:
             _dex["loader"] = _dex_loader()
+    except Exception as e:
+        _dex["failed"] = True  # the asset itself: nothing of the DEX works this run
+        _log("sculpt.dex: %s" % e)
+        return None
+    try:
         return _dex["loader"].loadClass(class_name)
     except Exception as e:
-        _dex["failed"] = True
-        _log("sculpt.dex: %s" % e)
+        _log("sculpt.dex: no %s (%s)" % (class_name, e))
         return None
 
 

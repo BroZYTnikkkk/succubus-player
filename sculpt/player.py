@@ -1668,10 +1668,12 @@ class Player:
         from .common import PLAY_BY_DESIGN
         if colors is None:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
-        from .common import PLAY_BEATS, PLAY_MOTION
+        from .common import PLAY_BEATS, PLAY_GLOW, PLAY_MOTION
         look = int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN))
         power = self.plugin.power
         options = 0
+        if look >= 2 and self.plugin.get_setting("play_glow", False) and not power.cut_glow:
+            options |= PLAY_GLOW  # our looks glow in their own shape (PlayLook); the design's play keeps PlayHalo
         if self.plugin.get_setting("play_motion", True) and not power.cut_beats:
             options |= PLAY_MOTION
             if self.plugin.get_setting("play_beat", True) and not power.cut_vis:
@@ -1721,7 +1723,8 @@ class Player:
                                           int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN)))
             beat, glow, look = self._play_beat_cached
             own = int(self.style.halo_color(colors)) if look == PLAY_BY_DESIGN else 0
-            halo_color = 0 if power.cut_glow else own or (int(colors.accent) if glow else 0)
+            # a look of ours glows in its own shape (PlayLook, PLAY_GLOW): the round halo only under the design's play
+            halo_color = 0 if power.cut_glow or look >= 2 else own or (int(colors.accent) if glow else 0)
             halo_beat = beat and not power.cut_vis and not power.cut_glow and not power.cut_beats
             halo_state = (halo_color, halo_beat)
             if self._halo_last != halo_state:

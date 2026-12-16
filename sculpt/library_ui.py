@@ -2402,6 +2402,9 @@ class LibraryView:
         if extra is not None:
             extra(menu, later)
         menu.add(self.resource("msg_info"), tr("Информация о песне"), later(lambda: self.menu_action(menu, self.song_info, track)))
+        # heard on its own, the queue untouched (BroNik 2026-12-16)
+        menu.add(self.resource("msg_voice_headphones") or self.resource("msg_play"), tr("Предпросмотр"),
+                 later(lambda: self.menu_action(menu, self.preview, track)))
         menu.add(self.resource("menu_tag_edit") or self.resource("msg_edit"), tr("Изменить теги"),
                  later(lambda: self.menu_action(menu, self.edit_tags, track["path"])))
         menu.add(self.resource("msg_played"), tr("Играть следующей"), later(lambda: self.menu_action(menu, self.queue_next, track)))
@@ -2468,6 +2471,10 @@ class LibraryView:
         from .song_info import SongInfo
         SongInfo(self.player, track["path"], track["path"], {"title": track["title"], "artist": track["artist"],
                                                              "album": track["album"], "seconds": track.get("duration", 0)}).show()
+
+    def preview(self, track):
+        from .preview import open_preview
+        open_preview(self.player, track["path"], track.get("title"), track.get("artist"), lambda: self.queue_next(track))
 
     def queue_next(self, track):
         self.data.play_next(track)

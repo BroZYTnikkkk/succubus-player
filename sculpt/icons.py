@@ -35,7 +35,19 @@ def _loupe():
     return path
 
 
-PATHS = {"sculpt_house": (_house, 1.9), "sculpt_loupe": (_loupe, 1.8)}  # name -> (path in a 24 x 24 box, stroke width in that box)
+def _turn(back):
+    """A ten-second skip: a round arrow, counter-clockwise for back; the "10" is drawn inside by its button."""
+    path = jclass("android.graphics.Path")()
+    flip = (lambda x: x) if back else (lambda x: 24.0 - x)
+    path.arcTo(jclass("android.graphics.RectF")(4.5, 4.5, 19.5, 19.5), -80.0 if back else -100.0, 290.0 if back else -290.0, True)
+    path.moveTo(flip(15.0), 7.1)
+    path.lineTo(flip(13.3), 4.6)
+    path.lineTo(flip(15.8), 2.9)
+    return path
+
+
+PATHS = {"sculpt_house": (_house, 1.9), "sculpt_loupe": (_loupe, 1.8),
+         "sculpt_back10": (lambda: _turn(True), 1.8), "sculpt_ahead10": (lambda: _turn(False), 1.8)}  # name -> (path in a 24 x 24 box, stroke width in that box)
 
 # The Succubus design's own thin icons (icon_paths.py, Tabler), standing in for the client's names everywhere the
 # player draws an icon by name. "su_" names are the design's alone: elsewhere they are skipped for the next name.

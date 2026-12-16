@@ -249,13 +249,15 @@ public final class SeekLine {
         LinearGradient gradient;
         RadialGradient halo;
         int haloColor;
-        // PULSE: a heart monitor. Each hit is a heartbeat started at the head on the monitor's clock (it runs only
-        // while the music plays), drawn by the head as it goes and carried back along the played line
-        static final int BEATS_KEPT = 24;
-        final float[] beatAt = new float[BEATS_KEPT];
-        final float[] beatSize = new float[BEATS_KEPT];
-        int beatNext;
-        float monitor = 1000f, lastBeat = -10f, lastHit;
+        // PULSE: a trace of the music, as a monitor draws it (BroNik 2026-12-16: "реально по битам", slower, the dot
+        // riding it a little). The line is a spring that each hit of the music kicks, harder for a stronger hit: it
+        // swings and settles, so no two beats look alike. Its height is sampled every TRACE_STEP dp of the run and the
+        // samples go back along the played line; the spring and the run stand still on a pause.
+        static final int TRACE_KEPT = 640;
+        final float[] trace = new float[TRACE_KEPT];
+        int traceNext;
+        float traceRun, springY, springV, lastHit, lastLevel;
+        int lastEvent = Integer.MIN_VALUE;
 
         Line(View bar) {
             this.bar = bar;
@@ -380,61 +382,86 @@ public final class SeekLine {
             }
         }
 
-        static final float HEART_SPEED = 80f;  // dp a second the monitor's line runs back
-        static final float HEART_WIDTH = 18f;  // dp: one heartbeat
-        static final float HEART_TALL = 15f;  // dp: the strongest hit's peak above the line
-        static final float[] HEART_U = {0f, 0.08f, 0.16f, 0.26f, 0.32f, 0.4f, 0.48f, 0.56f, 0.7f, 0.84f, 1f};
-        static final float[] HEART_Y = {0f, 0.1f, 0f, 0f, -0.16f, 1f, -0.32f, 0f, 0.2f, 0f, 0f};
+        static final float TRACE_SPEED = 40f;  // dp a second the trace runs back (half the first pulse's)
+        static final float TRACE_STEP = 1f;  // dp between two samples
+        static final float TRACE_TALL = 11f;  // dp: a full swing above or below the line
+        static final float SPRING_W = (float) (2 * Math.PI * 3.2);  // 3.2 swings a second: one some 12 dp wide
+        static final float SPRING_DAMP = 0.3f;  // a hit rings for about two swings
 
-        /** A new heartbeat on a hit (the pulse rising past a threshold, not sooner than one heartbeat after the last);
-         *  a heartbeat just begun grows with its hit to the hit's peak. */
-        void heartbeat(float hit) {
-            int newest = (beatNext + BEATS_KEPT - 1) % BEATS_KEPT;
-            if (hit > 0.3f && lastHit <= 0.3f && monitor - lastBeat > HEART_WIDTH / HEART_SPEED * 1.15f) {
-                beatAt[beatNext] = monitor;
-                beatSize[beatNext] = hit;
-                beatNext = (beatNext + 1) % BEATS_KEPT;
-                lastBeat = monitor;
-            } else if (monitor - beatAt[newest] < 0.1f && hit > beatSize[newest]) {
-                beatSize[newest] = hit;
+        /** A hit's kick by its strength (0.25..1) on a curve: a middling hit barely stirs the line, only a strong,
+         *  loud one throws it full height (BroNik 2026-12-16). */
+        static float curve(float strength) {
+            float t = Math.max(0f, Math.min(1f, (strength - 0.3f) / 0.7f));
+            float eased = t * t * (3f - 2f * t);
+            return (0.11f + 0.89f * eased * (float) Math.sqrt(eased)) * 1.35f;  // the weakest still a small tremble
+        }
+
+        /** The spring over dt of playing: each rise of the hit kicks it up, a rise of the music's level a little. */
+        void spring(float dt, float hit, float energy) {
+            float kick = Math.max(0f, energy - lastLevel) * 0.12f;
+            if (beats) {
+                // each hit Beat counts kicks on its own, also one that comes while the last still rings
+                int count = Beat.events();
+                if (count != lastEvent) {
+                    if (lastEvent != Integer.MIN_VALUE) {
+                        kick += curve(Beat.strength());
+                        springV = Math.max(springV, 0f);  // a hit on the way down turns it up at once
+                    }
+                    lastEvent = count;
+                }
+            } else {
+                kick += Math.max(0f, hit - lastHit) * 1.35f;
+            }
+            springV += kick * SPRING_W;
+            lastHit = hit;
+            lastLevel = energy;
+            float left = dt;
+            while (left > 0f) {
+                float h = Math.min(left, 1f / 240f);
+                springV += (-SPRING_W * SPRING_W * springY - 2f * SPRING_DAMP * SPRING_W * springV) * h;
+                springY += springV * h;
+                left -= h;
+            }
+            springY = Math.max(-1.25f, Math.min(1.25f, springY));
+            traceRun += dt * TRACE_SPEED;
+            while (traceRun >= TRACE_STEP) {
+                traceRun -= TRACE_STEP;
+                trace[traceNext] = springY;
+                traceNext = (traceNext + 1) % TRACE_KEPT;
             }
         }
 
-        /** The played line as a monitor's trace: flat, with the heartbeats at their places; fading toward the start. */
-        void heart(Canvas canvas, float x0, float hx, float cy, int wave) {
+        /** The spring's height i samples back; 0 is the head, now. */
+        float traced(int i) {
+            return i <= 0 ? springY : trace[(traceNext - i + TRACE_KEPT) % TRACE_KEPT];
+        }
+
+        /** The played line as the trace: the head at the spring's height now, the samples behind it; fading toward
+         *  the start. */
+        void pulse(Canvas canvas, float x0, float hx, float cy, int wave) {
             float d = dp;
+            float tall = TRACE_TALL * d;
             path.reset();
-            path.moveTo(x0, cy);
-            for (int i = 0; i < BEATS_KEPT; i++) {
-                int at = (beatNext + i) % BEATS_KEPT;  // the oldest first: left to right
-                if (beatSize[at] <= 0f) {
-                    continue;
+            // a touch of smoothing (BroNik 2026-12-16): each point is a light 1-6-1 average of its neighbours, and the
+            // line bends through the midpoints between them instead of turning sharp corners
+            float prevX = hx, prevY = cy - traced(0) * tall;
+            path.moveTo(prevX, prevY);
+            float x = hx - traceRun * d;
+            for (int i = 1; i <= TRACE_KEPT - 2 && prevX > x0; i++) {
+                float y = cy - (traced(i - 1) + 6f * traced(i) + traced(i + 1)) / 8f * tall;
+                if (x <= x0) {  // the line's start: the last piece up to it
+                    float t = (prevX - x0) / Math.max(0.0001f, prevX - x);
+                    path.lineTo(x0, prevY + (y - prevY) * t);
+                    break;
                 }
-                float start = hx - (monitor - beatAt[at]) * HEART_SPEED * d;
-                float width = HEART_WIDTH * d;
-                if (start + width < x0 || start >= hx) {
-                    continue;
-                }
-                float tall = HEART_TALL * d * (0.45f + 0.55f * Math.min(1f, beatSize[at]));
-                for (int j = 0; j < HEART_U.length; j++) {
-                    float px = start + HEART_U[j] * width;
-                    if (px < x0) {
-                        continue;
-                    }
-                    if (px > hx) {  // the head is drawing this one: up to where it is now
-                        float u0 = HEART_U[j - 1], u1 = HEART_U[j];
-                        float t = ((hx - start) / width - u0) / Math.max(0.0001f, u1 - u0);
-                        float y = HEART_Y[j - 1] + (HEART_Y[j] - HEART_Y[j - 1]) * t;
-                        path.lineTo(hx, cy - y * tall);
-                        break;
-                    }
-                    path.lineTo(px, cy - HEART_Y[j] * tall);
-                }
+                path.quadTo(prevX, prevY, (prevX + x) / 2f, (prevY + y) / 2f);
+                prevX = x;
+                prevY = y;
+                x -= TRACE_STEP * d;
             }
-            path.lineTo(hx, cy);
             int key = wave ^ 1;  // not the comet's gradient, which shares these fields
             if (hx - x0 > 1f && (gradient == null || gradientColor != key || gradientFrom != x0 || gradientTo != hx)) {
-                gradient = new LinearGradient(x0, 0, hx, 0, new int[]{alpha(wave, 0.3f), wave},
+                gradient = new LinearGradient(x0, 0, hx, 0, new int[]{alpha(wave, 0.25f), wave},
                         new float[]{0f, 1f}, Shader.TileMode.CLAMP);
                 gradientColor = key;
                 gradientFrom = x0;
@@ -445,9 +472,11 @@ public final class SeekLine {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(2.6f * d);
             paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
             canvas.drawPath(path, paint);
             paint.setShader(null);
             paint.setStrokeJoin(Paint.Join.MITER);
+            paint.setStrokeCap(Paint.Cap.BUTT);
         }
 
         /** Draws the style; true while it moves on its own and wants the next frame. */
@@ -523,16 +552,15 @@ public final class SeekLine {
                     return false;
                 }
                 case PULSE: {
-                    // a heart monitor: each hit of the music draws a heartbeat at the head, then it runs back
+                    // a trace of the music: every hit kicks the line, it swings and settles, and runs back
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
                     if (playing) {
-                        monitor += dt;
-                        heartbeat(level);
+                        spring(dt, level, beats ? Beat.level() : 0f);
                     }
-                    lastHit = level;
-                    heart(canvas, x0, hx, cy, wave);
-                    dot(canvas, hx, cy, (5.5f + 2f * level + 2f * grab) * d, wave);
-                    return playing || level > 0.01f;
+                    pulse(canvas, x0, hx, cy, wave);
+                    // the dot rides the trace a little: a third of its swing
+                    dot(canvas, hx, cy - springY * TRACE_TALL * d * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
+                    return playing || Math.abs(springY) > 0.01f;
                 }
                 case COMET: {
                     rest(canvas, hx, bx, x1, cy, 2f * d, alpha(track, 0.8f), buffer);

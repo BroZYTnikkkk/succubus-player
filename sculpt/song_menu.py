@@ -52,6 +52,9 @@ class SongMenu:
         later = self.player.start_menu()
         menu.addView(self.header())
         menu.add(self.icon("msg_info", "menu_info"), tr("Информация о песне"), later(self.info))
+        from .preview import can_preview
+        if can_preview(self.file()):
+            menu.add(self.icon("msg_voice_headphones", "msg_play"), tr("Предпросмотр"), later(self.preview))
         menu.add(self.icon("msg_remove", "msg_delete"), tr("Убрать из этой очереди"), later(self.remove))
         menu.addGap()
         menu.add(self.icon("player_new_next", "msg_forward", "msg_arrowright"), tr("Играть после текущей"), later(self.play_next))
@@ -124,6 +127,10 @@ class SongMenu:
         self.screen.say(tr("Добавлено в любимые") if added else tr("Убрано из любимых"), "saved_messages" if added else "ic_delete")
 
     # -- items -----------------------------------------------------------------------------------
+
+    def preview(self):
+        from .preview import open_preview
+        open_preview(self.player, self.file(), self.row.title, getattr(self.row, "artist", None), self.play_next)
 
     def identity(self):
         if self.row.path is not None:

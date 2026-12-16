@@ -49,6 +49,12 @@ public final class Beat {
     private static final float[] score = new float[3];
     private static float hitEnv, slowBass, slowMid, bassAvg, kick, kickClock, energyEnv, fixBass, fixMid, warm;
 
+    // separate hits for views that react to each one (the pulse line): a count and the last one's strength
+    private static int events;
+    private static float eventStrength, sinceEvent = 1f, lastFire;
+    private static boolean armed = true;
+    private static final float EVENT_GAP = 0.09f;  // s: two hits closer than this are one
+
     // the frame's inputs
     private static float inBass, inMid, inHigh, inEnergy, inBeat;
     private static boolean inDownbeat;
@@ -75,6 +81,25 @@ public final class Beat {
      */
     public static float hit() {
         return Math.max(0f, (level() - 0.3f) / 0.7f);
+    }
+
+    /** How many hits so far: a view compares it with the count it saw last. Steps the pulse first. */
+    public static int events() {
+        level();
+        return events;
+    }
+
+    /** The last hit's strength, 0..1. */
+    public static float strength() {
+        return eventStrength;
+    }
+
+    private static void fire(float strength) {
+        events++;
+        eventStrength = Math.min(1f, Math.max(0.25f, strength));
+        sinceEvent = 0f;
+        lastFire = strength;
+        armed = false;
     }
 
     /** True while the pulse still moves: a view keeps asking for frames until it settles. */
@@ -222,9 +247,13 @@ public final class Beat {
 
     private static void step(boolean music, float dt) {
         kickClock += dt;
+        sinceEvent += dt;
         if (music && inBeat >= 0.25f && kickClock >= 0.2f) {
             kick = Math.max(kick, (inDownbeat ? 0.9f : 0.6f) * Math.min(1f, inBeat / 0.7f));
             kickClock = 0f;
+            if (sinceEvent >= EVENT_GAP) {
+                fire((inDownbeat ? 1f : 0.75f) * Math.min(1f, inBeat / 0.7f));
+            }
         }
         energyEnv += (inEnergy - energyEnv) * ease(dt, inEnergy > energyEnv ? 0.15f : 0.4f);
         on[0] = onset(0, inBass, dt);
@@ -247,6 +276,13 @@ public final class Beat {
             hit = Math.max(hit, on[i] * weight[i]);
         }
         hitEnv = Math.max(hitEnv * (float) Math.exp(-dt / 0.14f), hit);
+        // a hit of its own each time the onsets rise again after falling back, even while the pulse is still high
+        if (!armed && hit < Math.max(0.1f, lastFire * 0.55f)) {
+            armed = true;
+        }
+        if (music && armed && hit > 0.2f && sinceEvent >= EVENT_GAP) {
+            fire(hit);
+        }
         float slow = ease(dt, 0.25f);
         slowBass += (fast[0] - slowBass) * slow;
         slowMid += (fast[1] - slowMid) * slow;
