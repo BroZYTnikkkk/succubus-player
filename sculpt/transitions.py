@@ -213,7 +213,8 @@ def _skip(out_len, in_len, end, starts, out_profile, in_profile, skip):
 
 def _shape(plan, out_profile, in_profile, effect_auto):
     """The fade's shape from the energy where the old song leaves and the new one comes, and the loudness leveled:
-    both driving and on the beat: an S with the bass swapped mid-way; both driving, no shared beat: a quick cut;
+    both driving and on the beat: an S with the bass swapped mid-way; both driving, no shared beat: an S as well
+    (a quick cut there sounded like a skip, BroNik 2026-12-16);
     the new one driving after a calm end: an S; else the smooth equal-power fade."""
     if out_profile is None or in_profile is None:
         return
@@ -221,7 +222,7 @@ def _shape(plan, out_profile, in_profile, effect_auto):
     coming = in_profile.energy(plan.incoming_start, plan.incoming_start + 8.0)
     if leaving >= HIGH and coming >= HIGH:
         plan.kind = "drive"
-        plan.curve = CURVE_S if plan.matched else CURVE_CUT
+        plan.curve = CURVE_S
         plan.swap = plan.matched and effect_auto
     elif coming >= HIGH:
         plan.kind = "lift"
@@ -282,8 +283,9 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out
             elif out_profile is not None and in_profile is not None:
                 leaving = out_profile.energy(end - 16 * outro.period, end)
                 coming = in_profile.energy(first_beat, first_beat + 8.0)
-                beats = 16 if leaving < HIGH and coming < HIGH else 8  # calm songs meet over a whole phrase
-                fade = min(max(beats * outro.period, 3.0), min(12.0 if beats == 16 else 8.0, maximum))
+                # calm songs meet over a whole phrase, unless it is slow: 12 s of two songs felt too long
+                beats = 16 if leaving < HIGH and coming < HIGH and 16 * outro.period <= 10.0 else 8
+                fade = min(max(beats * outro.period, 3.0), min(10.0 if beats == 16 else 8.0, maximum))
             else:
                 fade = min(max(8 * outro.period, 3.0), min(8.0, maximum))
             phase = outro.offset + outro.phase
