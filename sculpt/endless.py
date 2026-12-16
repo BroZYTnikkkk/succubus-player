@@ -2,12 +2,15 @@
 # The choice of songs follows Mornye's Autoplay (https://github.com/mornyeapp/Mornye, LGPL-3.0-only).
 
 """The endless playlist: when the last song of the queue starts, a few similar songs from the phone join its end,
-so the music goes on. Similar: the same author, the same genre, the authors heard most, the loved songs; songs heard
-lately stay out. The songs it added are marked in the queue (added)."""
+so the music goes on. Similar to the last few songs heard (the one playing counts most): the same or a related author
+(heard together on one song), genre, album, decade, and, for songs with a passport (passport.py), a near tempo (half
+and double too) and energy. Loved songs, the authors heard most and songs not heard for a while rise; songs heard
+lately and songs skipped stay out. The songs it added are marked in the queue (added)."""
 
 import math
 import random
 import re
+import time
 
 from android_utils import run_on_ui_thread
 from java import jclass, jint
@@ -19,6 +22,12 @@ BATCH = 5  # songs added at a time
 PER_AUTHOR = 2  # at most this many of one author in a batch
 RECENT = 40  # the last songs heard are not picked again
 MIN_LIBRARY = 8
+SEEDS = (1.0, 0.7, 0.5, 0.4, 0.3)  # weights of the song playing and the songs heard before it
+SKIP_SECONDS = 30.0  # a song left before this (and before half of it) was skipped
+SKIPS_FILE = "skips.json"
+SKIPS_MAX = 3000
+STALE_DAYS = 21  # a song not heard for this long is welcome again
+DAY = 86400.0
 
 
 def _genres(track):
@@ -29,15 +38,73 @@ def _authors(text):
     return {sort_text(a) for a in split_artists(text or "") if a and a != UNKNOWN_ARTIST}
 
 
+def _decade(track):
+    found = re.search(r"(19|20)\d\d", str(track.get("year") or ""))
+    return int(found.group(0)) // 10 if found else None
+
+
+def tempo_near(a, b):
+    """1 for the same tempo (or half, or double), 0 from 8 % apart."""
+    apart = abs(math.log2(b / a))
+    apart = min(abs(apart - k) for k in (-1, 0, 1))
+    return max(0.0, 1.0 - apart / 0.111)  # log2(1.08)
+
+
+class Sound:
+    """What the picking needs from a passport: a sure tempo (or None) and the energy of the main part (0..1)."""
+
+    def __init__(self, passport):
+        from .transitions import Profile
+        profile = Profile(passport)
+        sure = passport.get("conf", 0) >= 0.2 and passport.get("agree", 0) >= 0.5
+        self.bpm = float(passport.get("bpm") or 0) if sure and passport.get("bpm") else None
+        self.energy = profile.energy(profile.body, max(profile.body + 1.0, profile.outro_at))
+
+
 class Endless:
     def __init__(self, plugin):
         self.plugin = plugin
         self.added = set()  # paths this feature put into the queue
         self.busy = False
         self.extended_for = None  # the song whose start last added songs: one batch per song
+        self.skips = None  # path -> [times skipped, when last, times skipped after this feature added it]
+        self.skipped_authors = set()  # authors of added songs skipped since the plugin started
+        self.sounds = {}  # path -> (passport ms, Sound)
 
     def on(self):
         return bool(self.plugin.get_setting("endless", False))
+
+    # -- skips, told by music.ListenTimer when the song changes
+
+    def _skip_book(self):
+        if self.skips is None:
+            kept = self.plugin.music._load(SKIPS_FILE, {})
+            self.skips = kept if isinstance(kept, dict) else {}
+        return self.skips
+
+    def song_left(self, path, heard, length):
+        """The song at path gave way to another after `heard` seconds of playing: early, it counts as skipped."""
+        if not path or length < 40 or heard >= min(SKIP_SECONDS, length * 0.5):
+            return
+        music = self.plugin.music
+        if music is None:
+            return
+        book = self._skip_book()
+        entry = book.get(path) or [0, 0, 0]
+        entry[0] += 1
+        entry[1] = int(time.time())
+        added = path in self.added
+        if added:
+            entry[2] += 1
+            track = music.by_path.get(path) or {}
+            self.skipped_authors |= _authors(track.get("artist"))
+        book[path] = entry
+        if len(book) > SKIPS_MAX:
+            for old in sorted(book, key=lambda k: book[k][1])[:len(book) - SKIPS_MAX]:
+                del book[old]
+        data = dict(book)
+        run_on_work(lambda: music._save(SKIPS_FILE, data))
+        _log("endless: skipped after %d s%s" % (heard, ", one of the added songs" if added else ""))
 
     def song_started(self):
         """After playMessage: the last song of the queue started, so similar songs join the end."""
@@ -87,21 +154,72 @@ class Endless:
                 paths.add(path)
         return paths
 
+    def _sound(self, path):
+        passports = getattr(self.plugin, "passports", None)
+        item = passports.items.get(path) if passports is not None else None
+        if item is None or item.get("fail") or item.get("long") or not item.get("curve"):
+            return None
+        kept = self.sounds.get(path)
+        if kept is not None and kept[0] == item.get("ms"):
+            return kept[1]
+        try:
+            sound = Sound(item)
+        except Exception as e:
+            _log("endless: passport of a song: %s" % type(e).__name__)
+            sound = None
+        self.sounds[path] = (item.get("ms"), sound)
+        return sound
+
+    def _seeds(self, seed):
+        """The song playing and the ones heard just before it, each with its weight."""
+        music = self.plugin.music
+        seeds, seen = [], set()
+        for track in [seed] + [music.by_path.get(h.get("path")) for h in list(music.history)[:len(SEEDS) * 2]]:
+            if track is None or (track.get("path") and track["path"] in seen):
+                continue
+            seen.add(track.get("path"))
+            seeds.append(track)
+            if len(seeds) >= len(SEEDS):
+                break
+        return [(track, SEEDS[i], _authors(track.get("artist")), _genres(track), _decade(track),
+                 sort_text(track.get("album") or ""), self._sound(track["path"]) if track.get("path") else None)
+                for i, track in enumerate(seeds)]
+
+    @staticmethod
+    def _related(tracks):
+        """Authors heard together on one song (feat., a shared track) are related."""
+        related = {}
+        for track in tracks:
+            names = _authors(track.get("artist"))
+            if len(names) > 1:
+                for name in names:
+                    related.setdefault(name, set()).update(names - {name})
+        return related
+
     def pick(self, seed, queued):
-        """BATCH songs like seed (a track of the library), none of them in queued."""
+        """BATCH songs like seed (a track of the library) and the songs heard before it, none of them in queued."""
         music = self.plugin.music
         tracks = list(music.tracks)
         plays = dict(music.plays)
         favorites = set(music.favorites)
-        recent = {h.get("path") for h in list(music.history)[:RECENT]}
-        my_authors = _authors(seed.get("artist"))
-        my_genres = _genres(seed)
+        history = list(music.history)
+        recent = {h.get("path") for h in history[:RECENT]}
+        last_heard = {h.get("path"): h.get("at", 0) for h in history}
+        skips = dict(self._skip_book())
+        seeds = self._seeds(seed)
+        related = self._related(tracks)
+        near = set()  # authors related to the seeds' ones
+        for _track, _weight, names, _genres_, _decade_, _album, _sound in seeds:
+            for name in names:
+                near |= related.get(name, set())
+        weights = sum(s[1] for s in seeds)
         author_plays = {}
         for track in tracks:
             count = plays.get(track["path"], 0)
             if count:
                 for name in _authors(track.get("artist")):
                     author_plays[name] = author_plays.get(name, 0) + count
+        now = time.time()
         rng = random.Random()
         scored = []
         for track in tracks:
@@ -109,27 +227,63 @@ class Endless:
             if path == seed.get("path") or path in queued:
                 continue
             authors = _authors(track.get("artist"))
-            score = rng.random() * 1.2
-            if authors & my_authors:
-                score += 1.5
-            if my_genres and _genres(track) & my_genres:
-                score += 1.0
-            score += 0.6 * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
+            genres = _genres(track)
+            decade = _decade(track)
+            album = sort_text(track.get("album") or "")
+            sound = self._sound(path)
+            like = 0.0
+            for _track, weight, names, seed_genres, seed_decade, seed_album, seed_sound in seeds:
+                part = 0.0
+                if authors & names:
+                    part += 1.5
+                elif authors & near:
+                    part += 0.8
+                if genres and genres & seed_genres:
+                    part += 1.0
+                if album and album == seed_album:
+                    part += 0.5
+                if decade is not None and decade == seed_decade:
+                    part += 0.4
+                if sound is not None and seed_sound is not None:
+                    if sound.bpm and seed_sound.bpm:
+                        part += 1.0 * tempo_near(sound.bpm, seed_sound.bpm)
+                    else:
+                        part += 0.3
+                    part += 0.8 * max(0.0, 1.0 - abs(sound.energy - seed_sound.energy) / 0.25)
+                else:
+                    part += 0.55  # not listened to yet: an average match, so analysed songs are not favoured
+                like += weight * part
+            score = like / weights + rng.random() * 1.2
+            # the authors heard most rise, but gently: a favourite author must not fill every batch
+            score += 0.35 * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
             if path in favorites:
                 score += 0.7
             if path in recent:
                 score -= 3.0
+            elif path in last_heard and now - last_heard[path] > STALE_DAYS * DAY:
+                score += 0.3
+            skipped = skips.get(path)
+            if skipped:
+                fade = 0.5 if now - skipped[1] > 60 * DAY else 1.0
+                score -= fade * (0.7 * min(skipped[0], 3) + 0.8 * min(skipped[2], 2))
+            if authors & self.skipped_authors:
+                score -= 0.8
             scored.append((score, track))
         scored.sort(key=lambda s: -s[0])
         picks, per_author = [], {}
         for score, track in scored:
-            key = sort_text(split_artists(track.get("artist") or "")[0]) if track.get("artist") else ""
-            if per_author.get(key, 0) >= PER_AUTHOR:
+            # every author of the song counts: "A, B" and "B, C" are two songs of B
+            keys = _authors(track.get("artist")) or {""}
+            if any(per_author.get(key, 0) >= PER_AUTHOR for key in keys):
                 continue
-            per_author[key] = per_author.get(key, 0) + 1
+            for key in keys:
+                per_author[key] = per_author.get(key, 0) + 1
             picks.append(track)
             if len(picks) >= BATCH:
                 break
+        _log("endless: %d seeds, %d with sound; best scores %s" % (
+            len(seeds), sum(1 for s in seeds if s[6] is not None),
+            ", ".join("%.1f" % s for s, t in scored[:BATCH])))
         return picks
 
     def _add(self, picks):
