@@ -237,13 +237,14 @@ def _shape(plan, out_profile, in_profile, effect_auto):
 
 
 def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out_profile=None, in_profile=None,
-             skip=SKIP_NEVER, effect_auto=True):
+             skip=SKIP_NEVER, effect_auto=True, style=None):
     """After Mornye's AutoMixPlan.create: on the beat when both songs have a sure one of near tempo and the next
     song starts soon; else a crossfade. Its length: manual seconds when the listener chose them (whole beats on the
     beat); else 8 beats on the beat, or the old song's own fade-out (4-10 s), or crossfade seconds.
     Both end where the old song goes quiet, and the next one starts where its sound does. Seconds.
     With the song passports (profiles): a quiet outro and intro may be left out (skip), a fade on the beat starts on
-    the old song's phrase, its length and shape follow the songs' energy, and their loudness is leveled."""
+    the old song's phrase, its length and shape follow the songs' energy, and their loudness is leveled.
+    style (vibes.MixStyle): a mode's own length, shape and bass swap over the songs' choice."""
     if out_len < 20 or in_len < 20:
         return None
     maximum = min(60.0, out_len / 2, in_len / 2)
@@ -262,6 +263,9 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out
         meeting = min(out_profile.energy(end - fade - 4.0, end), in_profile.energy(starts, starts + 8.0))
         if meeting < HIGH * 0.6:
             fade = max(fade, 8.0)
+    if style is not None and not manual:
+        fade = max(fade, style.shortest or 0.0)
+        fade = min(fade, style.longest or fade)
     fade = min(max(fade, 3.0), maximum)
     plan = Plan(end - fade, starts, fade, 1.0, False, None, False)
     plan.cut_out, plan.cut_in = plain_end - end, starts - plain_starts
@@ -280,6 +284,12 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out
             if manual:
                 beats = max(round(manual / outro.period), math.ceil(3.0 / outro.period), 4)
                 fade = min(beats * outro.period, maximum)
+            elif style is not None and style.beats:
+                longest = style.longest or 12.0
+                beats = style.beats if style.beats * outro.period <= longest else 8  # a slow song: half a phrase
+                while style.shortest and beats * outro.period < style.shortest and 2 * beats * outro.period <= longest:
+                    beats *= 2  # a fast song: whole phrases until the mode's shortest fade
+                fade = min(max(beats * outro.period, 3.0), min(longest, maximum))
             elif out_profile is not None and in_profile is not None:
                 leaving = out_profile.energy(end - 16 * outro.period, end)
                 coming = in_profile.energy(first_beat, first_beat + 8.0)
@@ -306,6 +316,13 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out
         plan.assisted = (60 <= outro.bpm <= 180 and 60 <= intro.bpm <= 180
                          and outro.confidence >= 0.25 and intro.confidence >= 0.25)
     _shape(plan, out_profile, in_profile, effect_auto)
+    if style is not None:
+        if style.curve is not None:
+            plan.curve = style.curve
+        if style.swap is not None:
+            plan.swap = bool(style.swap and plan.matched)
+        if not style.effects:
+            plan.assisted = False
     if plan.curve == CURVE_CUT and not manual:
         plan.duration = min(plan.duration, 4.0)  # a quick cut: the switch is in its middle
         plan.start = end - plan.duration
@@ -354,7 +371,19 @@ class Transitions:
 
     # -- settings
 
+    def vibe(self):
+        from .vibes import current
+        return current(self.plugin)
+
+    def style(self):
+        """The mode's vibes.MixStyle, or None: the listener's own settings."""
+        from .vibes import mix_style
+        return mix_style(self.vibe())
+
     def mode(self):
+        from .vibes import OWN
+        if self.vibe() != OWN:
+            return MIX_AUTOMIX  # every mode mixes with AutoMix
         return int(self.plugin.get_setting("mix_mode", MIX_OFF))
 
     def seconds(self):
@@ -362,16 +391,22 @@ class Transitions:
         return SECONDS[max(0, min(len(SECONDS) - 1, index))]
 
     def effect(self):
+        if self.style() is not None:
+            return EFFECT_AUTO  # a mode: nothing but the bass, and only where the mode lets it (plan.assisted)
         return int(self.plugin.get_setting("automix_effect", EFFECT_AUTO))
 
     def automix_seconds(self):
         """The listener's own AutoMix length, or 0: chosen by the songs."""
-        if int(self.plugin.get_setting("automix_length", LENGTH_AUTO)) != LENGTH_OWN:
+        if self.style() is not None or int(self.plugin.get_setting("automix_length", LENGTH_AUTO)) != LENGTH_OWN:
             return 0
         return max(LENGTH_SECONDS[0], min(LENGTH_SECONDS[-1], int(self.plugin.get_setting("automix_own", OWN_DEFAULT))))
 
     def strictness(self):
-        index = int(self.plugin.get_setting("automix_strict", 0))
+        style = self.style()
+        if style is not None and style.strictness is not None:
+            index = style.strictness
+        else:
+            index = int(self.plugin.get_setting("automix_strict", 0))
         return STRICTNESS[max(0, min(len(STRICTNESS) - 1, index))]
 
     def intro_skip(self):
@@ -611,6 +646,7 @@ class Transitions:
         sure, max_change = self.strictness()
         skip = self.intro_skip()
         effect_auto = self.effect() == EFFECT_AUTO
+        style = self.style()
         token = self.token
         passports = getattr(self.plugin, "passports", None)
 
@@ -645,7 +681,7 @@ class Transitions:
                     if grid is not None:
                         grid.trust(known)
                 plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual, out_profile,
-                                in_profile, skip, effect_auto)
+                                in_profile, skip, effect_auto, style)
             except Exception as e:
                 _log("automix: analysis failed: %s" % e)
                 return
@@ -658,9 +694,9 @@ class Transitions:
                      plan.incoming_start, outro.bpm if outro else 0, intro.bpm if intro else 0,
                      outro.confidence if outro else 0, intro.confidence if intro else 0, plan.rate,
                      outro.last_sound if outro else duration, ", " + plan.reason if plan.reason else ""))
-            _log("automix: passports %s / %s; %s, curve %d, gain %.2f / %.2f, bass swap %s, on the phrase %s, "
+            _log("automix: mode %d; passports %s / %s; %s, curve %d, gain %.2f / %.2f, bass swap %s, on the phrase %s, "
                  "skipped %.1f s of the end and %.1f s of the start" % (
-                     "yes" if out_profile else "no", "yes" if in_profile else "no", plan.kind, plan.curve,
+                     self.vibe(), "yes" if out_profile else "no", "yes" if in_profile else "no", plan.kind, plan.curve,
                      plan.out_gain, plan.in_gain, plan.swap, plan.phrase, plan.cut_out, plan.cut_in))
 
             def adopt():

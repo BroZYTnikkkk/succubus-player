@@ -648,7 +648,11 @@ class LookScreen(ExtScreen):
         owner.player.show_menu(menu)
 
     def save(self, key, value):
-        self.plugin.set_setting(key, value)
+        if key == "vibe":
+            from .vibes import set_mode
+            set_mode(self.plugin, value)
+        else:
+            self.plugin.set_setting(key, value)
         self.plugin.settings_changed()
 
     def canvas_alpha(self, value):
@@ -937,9 +941,21 @@ class SoundScreen(LookScreen):
         from .transitions import LENGTH_AUTO, LENGTH_OWN, LENGTH_SECONDS, MIX_AUTOMIX, OWN_DEFAULT, MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT, PAUSE_SECONDS, PAUSE_DEFAULT
         self.clear_body()
         self.section(self.body, tr("Переходы между песнями"))
-        self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
-        mode = int(self.plugin.get_setting("mix_mode", MIX_OFF))
-        if mode != MIX_OFF and mode != MIX_AUTOMIX:
+        from . import vibes
+        vibe = vibes.current(self.plugin)
+        labels = vibes.names()
+        self.choice(vibes.SETTING_KEY, tr("Режим"), [labels[m] for m in vibes.ORDER], vibes.OWN, values=vibes.ORDER)
+        self.note(self.body, vibes.descriptions()[vibe] + " " + tr(
+            "Режим задаёт и переходы, и что подбирать в бесконечный плейлист. Переключать можно и в плеере: "
+            "долгое нажатие на кнопку бесконечного плейлиста."))
+        if vibe != vibes.OWN:
+            self.choice("automix_skip", tr("Вступление и концовка"),
+                        [tr("Целиком"), tr("Где звучит хорошо"), tr("Смело")], 0)
+            mode = None  # the mode mixes with AutoMix; the rows below are the Own mode's
+        else:
+            self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
+            mode = int(self.plugin.get_setting("mix_mode", MIX_OFF))
+        if mode is not None and mode != MIX_OFF and mode != MIX_AUTOMIX:
             self.choice("mix_seconds", tr("Длина перехода"), [tr("%d с") % s for s in SECONDS], SECONDS_DEFAULT)
         if mode == MIX_AUTOMIX:
             self.choice("automix_length", tr("Длина перехода"), [tr("Авто"), tr("Своё")], LENGTH_AUTO,
@@ -962,7 +978,7 @@ class SoundScreen(LookScreen):
                             [tr("Авто"), tr("Приглушается"), tr("С эхом")], 0)
                 self.choice("automix_strict", tr("Сводить по такту"),
                             [tr("Только уверенно"), tr("Чаще"), tr("Почти всегда")], 0)
-        elif mode != MIX_OFF:
+        elif mode is not None and mode != MIX_OFF:
             self.note(self.body, tr("Конец песни плавно затихает, а следующая в это время уже звучит. Песня из чата, "
                                     "которая ещё не скачана, начинается как обычно."))
         self.choice("skip_fade", tr("Плавно при переключении"),

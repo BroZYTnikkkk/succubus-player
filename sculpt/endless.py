@@ -207,6 +207,9 @@ class Endless:
         last_heard = {h.get("path"): h.get("at", 0) for h in history}
         skips = dict(self._skip_book())
         seeds = self._seeds(seed)
+        from .vibes import current, taste
+        want = taste(current(self.plugin))  # the mode's weights
+        playing_sound = seeds[0][6] if seeds else None
         related = self._related(tracks)
         near = set()  # authors related to the seeds' ones
         for _track, _weight, names, _genres_, _decade_, _album, _sound in seeds:
@@ -237,7 +240,7 @@ class Endless:
                 if authors & names:
                     part += 1.5
                 elif authors & near:
-                    part += 0.8
+                    part += want.related
                 if genres and genres & seed_genres:
                     part += 1.0
                 if album and album == seed_album:
@@ -246,18 +249,31 @@ class Endless:
                     part += 0.4
                 if sound is not None and seed_sound is not None:
                     if sound.bpm and seed_sound.bpm:
-                        part += 1.0 * tempo_near(sound.bpm, seed_sound.bpm)
+                        part += want.tempo * tempo_near(sound.bpm, seed_sound.bpm)
                     else:
-                        part += 0.3
-                    part += 0.8 * max(0.0, 1.0 - abs(sound.energy - seed_sound.energy) / 0.25)
+                        part += 0.3 * want.tempo
+                    part += want.energy * max(0.0, 1.0 - abs(sound.energy - seed_sound.energy) / 0.25)
                 else:
-                    part += 0.55  # not listened to yet: an average match, so analysed songs are not favoured
+                    # not listened to yet: an average match, so analysed songs are not favoured
+                    part += 0.3 * want.tempo + 0.3 * want.energy
                 like += weight * part
-            score = like / weights + rng.random() * 1.2
+            score = like / weights + rng.random() * want.randomness
             # the authors heard most rise, but gently: a favourite author must not fill every batch
-            score += 0.35 * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
+            score += want.author_plays * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
             if path in favorites:
-                score += 0.7
+                score += want.favorite
+            heard = plays.get(path, 0)
+            if not heard and path not in last_heard and path not in skips:
+                score += want.never_heard
+            elif heard <= 2:
+                score += want.rarely_heard
+            score += want.heard_often * math.log1p(heard)
+            if want.calm:
+                score += want.calm * ((1.0 - sound.energy) if sound is not None else 0.4)
+            if want.no_drop and sound is not None and playing_sound is not None:
+                drop = playing_sound.energy - 0.08 - sound.energy
+                if drop > 0:
+                    score -= min(want.no_drop, want.no_drop * drop * 4.0)
             if path in recent:
                 score -= 3.0
             elif path in last_heard and now - last_heard[path] > STALE_DAYS * DAY:

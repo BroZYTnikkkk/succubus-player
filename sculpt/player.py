@@ -1515,6 +1515,13 @@ class Player:
         self.listeners = []
         self.repeat_listener = None
         self.time_listener = None
+        if getattr(self, "repeat_long_listener", None) is not None:
+            self.repeat_long_listener.action = None
+            try:
+                self.repeatButton.setOnLongClickListener(None)
+            except Exception:
+                pass
+            self.repeat_long_listener = None
         if self.speed_long_listener is not None:
             self.speed_long_listener.action = None
             try:
@@ -1783,10 +1790,35 @@ class Player:
             self.repeat_listener = OnClickListener(pressed)
             self.repeatButton.setOnClickListener(self.repeat_listener)
             self.listeners.append(self.repeatButton)
+            self.setup_repeat_hold()
             try:
                 self.sheet.updateOrderButtons(False)
             except Exception as e:
                 self.plugin.report("orderButtons", e)
+
+    def setup_repeat_hold(self):
+        """A long press on the repeat button showing the endless playlist opens the modes (vibes.py); in its other
+        states the client's own order menu, as before."""
+        try:
+            order_menu = self.plugin.sheet_method("showOrderMenu", jclass("java.lang.Class").forName("android.view.View"))
+        except Exception:
+            return  # a client without the menu keeps its own long press; the modes stay in the settings
+        from .library_ui import LongClick
+
+        def held(view):
+            try:
+                endless = self.plugin.endless
+                config = jclass("org.telegram.messenger.SharedConfig")
+                if endless is not None and endless.on() and config.repeatMode == 0:
+                    from . import vibes
+                    vibes.open_sheet(self)
+                else:
+                    order_menu.invoke(self.sheet, view)
+            except Exception as e:
+                self.plugin.report("repeatLong", e)
+
+        self.repeat_long_listener = LongClick(held)
+        self.repeatButton.setOnLongClickListener(self.repeat_long_listener)
 
     def open_speed_sheet(self):
         from . import speed
