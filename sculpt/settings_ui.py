@@ -412,8 +412,8 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "seek_beat",
-            "play_beat")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "play_glow",
+            "play_motion", "seek_beat", "play_beat")
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -584,12 +584,20 @@ class LookScreen(ExtScreen):
         self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
                     values=[value for _, value in PLAY_STYLES])
         self.note(self.body, tr("По дизайну: в Succubus — круг с ореолом, в Material 3 Expressive — капсула exteraGram, "
-                                "в Apple Music и Mornye — крупный значок без подложки."))
+                                "в Apple Music и Mornye — крупный значок без подложки. «Морф» на паузе квадрат, а играя "
+                                "вытягивается в капсулу; «Пульт» собирает перемотку и плей на одной подложке."))
+        self.toggle("play_glow", tr("Свечение кнопки"),
+                    tr("Мягкий ореол цвета обложки вокруг кнопки плея, с любым видом. В Succubus «По дизайну» он есть всегда."),
+                    default=False)
+        self.toggle("play_motion", tr("Анимация кнопки"),
+                    tr("Пока играет музыка: «Цветок», «Солнце» и «Клевер» крутятся, по «Орбите» бежит точка, «Стекло» "
+                       "переливается, «Неон» мерцает, остальные подпрыгивают на ударах. На паузе всё замирает."))
         self.section(self.body, tr("В такт музыке"))
         self.toggle("seek_beat", tr("Полоска в такт"),
-                    tr("«Пульс», «Комета» и холмы «Волны One UI» вздрагивают на ударах. Выключено — спокойная полоска."))
+                    tr("«Пульс» рисует удар сердца на каждом ударе музыки, «Комета» и холмы «Волны One UI» вздрагивают. "
+                       "Выключено — спокойная полоска."))
         self.toggle("play_beat", tr("Кнопка плея в такт"),
-                    tr("Ореол вокруг кнопки плея в Succubus дышит под музыку. Выключено — ровный ореол."))
+                    tr("Ореол вокруг кнопки плея дышит под музыку, кнопка подпрыгивает на ударах. Выключено — ровно."))
 
     def toggle(self, key, title, hint, default=True):
         switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)
@@ -1081,6 +1089,11 @@ class PowerScreen(LookScreen):
         self.note(self.body, tr("Пока экономия включена, графика не выше этого уровня. Если уровень графики и так ниже, "
                                 "остаётся он."))
 
+        self.section(self.body, tr("Нагрузка"))
+        self.item_row(self.body, tr("Нагрузка на телефон"),
+                      tr("Кадры, процессор и память, плашка поверх плеера и проверка, какой эффект тяжелее"),
+                      action=self.owner.open_profiler, icons=("msg_stats", "msg_statistics"))
+
     def refresh(self):
         self.show()  # back from an own set: the level's name and hint again
 
@@ -1504,6 +1517,10 @@ class SettingsView(MornyeView):
 
     def open_own_graphics(self, saving):
         self.push(CutsScreen(self, saving))
+
+    def open_profiler(self):
+        from .load_meter import ProfilerScreen
+        self.push(ProfilerScreen(self))
 
     def open_dock(self):
         self.push(DockScreen(self))

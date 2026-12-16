@@ -67,6 +67,7 @@ class PowerSaver:
     def __init__(self, plugin):
         self.plugin = plugin
         self.saving = False
+        self.test_cut = None  # the profiler's effects check turns this one off for a moment (load_meter.py)
         self.cut_vis = False
         self.cut_glow = False
         self.cut_particles = False
@@ -237,6 +238,8 @@ class PowerSaver:
             saving = True if limit >= 100 else (not self.charging and 0 <= self.percent <= limit)
 
         current, cuts = graphics.effective(self.plugin, saving)
+        if self.test_cut:
+            cuts = set(cuts) | {self.test_cut}
         numbers = graphics.numbers(self.plugin, current)
         before = (self.saving, self.level) + tuple(getattr(self, flag) for flag in graphics.FLAGS) + (self.numbers,)
         after = (saving, current) + tuple(flag in cuts for flag in graphics.FLAGS) + (numbers,)

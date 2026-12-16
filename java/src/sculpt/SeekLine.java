@@ -249,6 +249,13 @@ public final class SeekLine {
         LinearGradient gradient;
         RadialGradient halo;
         int haloColor;
+        // PULSE: a heart monitor. Each hit is a heartbeat started at the head on the monitor's clock (it runs only
+        // while the music plays), drawn by the head as it goes and carried back along the played line
+        static final int BEATS_KEPT = 24;
+        final float[] beatAt = new float[BEATS_KEPT];
+        final float[] beatSize = new float[BEATS_KEPT];
+        int beatNext;
+        float monitor = 1000f, lastBeat = -10f, lastHit;
 
         Line(View bar) {
             this.bar = bar;
@@ -373,6 +380,76 @@ public final class SeekLine {
             }
         }
 
+        static final float HEART_SPEED = 80f;  // dp a second the monitor's line runs back
+        static final float HEART_WIDTH = 18f;  // dp: one heartbeat
+        static final float HEART_TALL = 15f;  // dp: the strongest hit's peak above the line
+        static final float[] HEART_U = {0f, 0.08f, 0.16f, 0.26f, 0.32f, 0.4f, 0.48f, 0.56f, 0.7f, 0.84f, 1f};
+        static final float[] HEART_Y = {0f, 0.1f, 0f, 0f, -0.16f, 1f, -0.32f, 0f, 0.2f, 0f, 0f};
+
+        /** A new heartbeat on a hit (the pulse rising past a threshold, not sooner than one heartbeat after the last);
+         *  a heartbeat just begun grows with its hit to the hit's peak. */
+        void heartbeat(float hit) {
+            int newest = (beatNext + BEATS_KEPT - 1) % BEATS_KEPT;
+            if (hit > 0.3f && lastHit <= 0.3f && monitor - lastBeat > HEART_WIDTH / HEART_SPEED * 1.15f) {
+                beatAt[beatNext] = monitor;
+                beatSize[beatNext] = hit;
+                beatNext = (beatNext + 1) % BEATS_KEPT;
+                lastBeat = monitor;
+            } else if (monitor - beatAt[newest] < 0.1f && hit > beatSize[newest]) {
+                beatSize[newest] = hit;
+            }
+        }
+
+        /** The played line as a monitor's trace: flat, with the heartbeats at their places; fading toward the start. */
+        void heart(Canvas canvas, float x0, float hx, float cy, int wave) {
+            float d = dp;
+            path.reset();
+            path.moveTo(x0, cy);
+            for (int i = 0; i < BEATS_KEPT; i++) {
+                int at = (beatNext + i) % BEATS_KEPT;  // the oldest first: left to right
+                if (beatSize[at] <= 0f) {
+                    continue;
+                }
+                float start = hx - (monitor - beatAt[at]) * HEART_SPEED * d;
+                float width = HEART_WIDTH * d;
+                if (start + width < x0 || start >= hx) {
+                    continue;
+                }
+                float tall = HEART_TALL * d * (0.45f + 0.55f * Math.min(1f, beatSize[at]));
+                for (int j = 0; j < HEART_U.length; j++) {
+                    float px = start + HEART_U[j] * width;
+                    if (px < x0) {
+                        continue;
+                    }
+                    if (px > hx) {  // the head is drawing this one: up to where it is now
+                        float u0 = HEART_U[j - 1], u1 = HEART_U[j];
+                        float t = ((hx - start) / width - u0) / Math.max(0.0001f, u1 - u0);
+                        float y = HEART_Y[j - 1] + (HEART_Y[j] - HEART_Y[j - 1]) * t;
+                        path.lineTo(hx, cy - y * tall);
+                        break;
+                    }
+                    path.lineTo(px, cy - HEART_Y[j] * tall);
+                }
+            }
+            path.lineTo(hx, cy);
+            int key = wave ^ 1;  // not the comet's gradient, which shares these fields
+            if (hx - x0 > 1f && (gradient == null || gradientColor != key || gradientFrom != x0 || gradientTo != hx)) {
+                gradient = new LinearGradient(x0, 0, hx, 0, new int[]{alpha(wave, 0.3f), wave},
+                        new float[]{0f, 1f}, Shader.TileMode.CLAMP);
+                gradientColor = key;
+                gradientFrom = x0;
+                gradientTo = hx;
+            }
+            paint.setShader(hx - x0 > 1f ? gradient : null);
+            paint.setColor(wave);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.6f * d);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            canvas.drawPath(path, paint);
+            paint.setShader(null);
+            paint.setStrokeJoin(Paint.Join.MITER);
+        }
+
         /** Draws the style; true while it moves on its own and wants the next frame. */
         boolean drawStyle(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track,
                           int buffer, int onWave, boolean playing, float dt, float progress) {
@@ -446,10 +523,15 @@ public final class SeekLine {
                     return false;
                 }
                 case PULSE: {
-                    // a bold line with a big head, the hits swelling both a little more
+                    // a heart monitor: each hit of the music draws a heartbeat at the head, then it runs back
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
-                    line(canvas, x0, hx, cy, (6f + 2.5f * level) * d, wave);
-                    dot(canvas, hx, cy, (7.5f + 3f * level + 2f * grab) * d, wave);
+                    if (playing) {
+                        monitor += dt;
+                        heartbeat(level);
+                    }
+                    lastHit = level;
+                    heart(canvas, x0, hx, cy, wave);
+                    dot(canvas, hx, cy, (5.5f + 2f * level + 2f * grab) * d, wave);
                     return playing || level > 0.01f;
                 }
                 case COMET: {

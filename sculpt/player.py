@@ -316,6 +316,8 @@ class Player:
 
         self.apply_wave()
         self.apply_play()
+        from .load_meter import player_opened
+        player_opened(self.plugin)
         self.setup_time_left()
         self.setup_repeat()
         self.setup_speed()
@@ -1485,6 +1487,8 @@ class Player:
         window = getattr(self, "tag_window", None)
         if window is not None:
             window.close()  # the tag editor's window would outlive the sheet it writes for
+        from .load_meter import player_closed
+        player_closed(self.plugin)
         if getattr(self.plugin, "frame", None) is not None:
             self.plugin.frame.detach(self)
         self.lyrics_closed()
@@ -1664,11 +1668,19 @@ class Player:
         from .common import PLAY_BY_DESIGN
         if colors is None:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        from .common import PLAY_BEATS, PLAY_MOTION
         look = int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN))
+        power = self.plugin.power
+        options = 0
+        if self.plugin.get_setting("play_motion", True) and not power.cut_beats:
+            options |= PLAY_MOTION
+            if self.plugin.get_setting("play_beat", True) and not power.cut_vis:
+                options |= PLAY_BEATS
         if colors is not None:
-            state = (look, int(colors.accent), int(colors.onAccent), int(colors.text))
+            state = (look, int(colors.accent), int(colors.onAccent), int(colors.text), options)
         else:
-            state = (look, -1, -1, -1)
+            state = (look, -1, -1, -1, options)
+        self.apply_halo(colors)
         if getattr(self, "_play_look", None) == state:
             return
         old_look = (getattr(self, "_play_look", None) or (None,))[0]
@@ -1687,6 +1699,36 @@ class Player:
             self.controlsView.invalidate()
         except Exception as e:
             self.plugin.report("play look", e)
+
+    def apply_halo(self, colors=None, moving=False):
+        """The glow around the play button (sculpt.PlayHalo): the design's own under its own play; with "Свечение
+        кнопки" on, around any look in the accent (BroNik 2026-12-16: a separate option, not one of the looks)."""
+        if colors is None:
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        if colors is None:
+            return
+        if self._halo_attach is None:
+            self._halo_attach = sculpt_method("sculpt.PlayHalo", "attach")
+        halo = self._halo_attach
+        if halo is None:
+            return
+        try:
+            from .common import PLAY_BY_DESIGN
+            power = self.plugin.power
+            if not moving or self._play_beat_cached is None:
+                self._play_beat_cached = (bool(self.plugin.get_setting("play_beat", True)),
+                                          bool(self.plugin.get_setting("play_glow", False)),
+                                          int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN)))
+            beat, glow, look = self._play_beat_cached
+            own = int(self.style.halo_color(colors)) if look == PLAY_BY_DESIGN else 0
+            halo_color = 0 if power.cut_glow else own or (int(colors.accent) if glow else 0)
+            halo_beat = beat and not power.cut_vis and not power.cut_glow and not power.cut_beats
+            halo_state = (halo_color, halo_beat)
+            if self._halo_last != halo_state:
+                self._halo_last = halo_state
+                halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
+        except Exception as e:
+            self.plugin.report("play halo", e)
 
     def apply_wave(self):
         """The progress line: exteraGram's own (a wave or flat) or one of sculpt.SeekLine's drawn over it."""
@@ -2011,24 +2053,7 @@ class Player:
             self.visualizer.set_colors(colors)
         self.style.decorate(colors)
         self.apply_play(colors)
-        if self._halo_attach is None:
-            self._halo_attach = sculpt_method("sculpt.PlayHalo", "attach")
-        halo = self._halo_attach
-        if halo is not None:
-            try:
-                power = self.plugin.power
-                play_look = (getattr(self, "_play_look", None) or (0,))[0]
-                # the halo is round: it stays under the design's own play and the chosen circle only
-                halo_color = 0 if power.cut_glow or play_look not in (0, 2) else int(self.style.halo_color(colors))
-                if not moving or self._play_beat_cached is None:
-                    self._play_beat_cached = bool(self.plugin.get_setting("play_beat", True))
-                halo_beat = self._play_beat_cached and not power.cut_vis and not power.cut_glow and not power.cut_beats
-                halo_state = (halo_color, halo_beat)
-                if self._halo_last != halo_state:
-                    self._halo_last = halo_state
-                    halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
-            except Exception as e:
-                self.plugin.report("play halo", e)
+        self.apply_halo(colors, moving)
         try:
             if not moving or self.mode() != MODE_PLAYER:  # the button's halo shows with the lyrics open only
                 self.style.lyrics_background(colors)

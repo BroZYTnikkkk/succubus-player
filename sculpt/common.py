@@ -60,9 +60,10 @@ SEEK_VALUES = tuple(range(-1, len(SEEK_STYLES) - 1))
 SEEK_ONE_UI = 11
 # The play button's looks ("play_style"): sculpt.PlayLook's numbers, in the order the menu lists them. Labels are tr() keys.
 PLAY_BY_DESIGN = 0
-PLAY_STYLES = (("По дизайну", 0), ("Круг", 2), ("Скруглённый квадрат", 3), ("Квадрат", 4), ("Капсула", 5),
-               ("Цветок", 6), ("Кольцо", 7), ("Стекло", 8), ("Свечение", 9), ("Без подложки", 10),
-               ("Как в exteraGram", 1))
+PLAY_STYLES = (("По дизайну", 0), ("Круг", 2), ("Мягкий квадрат", 3), ("Кубик", 4), ("Таблетка", 5), ("Морф", 11),
+               ("Пульт", 12), ("Цветок", 6), ("Солнце", 13), ("Клевер", 14), ("Орбита", 7), ("Стекло", 8), ("Неон", 9),
+               ("Только значок", 10), ("Как в exteraGram", 1))
+PLAY_MOTION, PLAY_BEATS = 1, 2  # sculpt.PlayLook.set's options
 # "Волна One UI" is drawn as one of Samsung's versions ("oneui_wave"); 0.76.2-0.76.3 kept two of them as own styles
 ONE_UI_WAVES = ("One UI 6", "One UI 7", "One UI 8.5", "One UI 9")
 ONE_UI_LATEST = 3
