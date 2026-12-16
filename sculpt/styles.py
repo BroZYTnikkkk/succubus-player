@@ -18,6 +18,7 @@ from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYR
                      SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
+TEXT_TAB_H = 40  # dp: a word of text_tabs
 
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
 BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
@@ -91,6 +92,8 @@ class ClassicStyle:
     lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
     pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
     queue_tool = False  # the player's own Queue button in the bottom row (MornyeStyle); hidden in the others
+    menu_tools = ()  # tools that live in the ⋯ instead of the page (PlayerSongMenu.tool_items): "add", "speed", "equalizer"
+    text_tabs = ()  # words in a row at the page's bottom that open a place (YouTubeMusicStyle): (key, label); keys in text_tab()
     deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
     time_left = False  # the time left instead of the length, until the person chooses (setting time_left)
     # landscape.player_geometry flags: controls stay in the portrait order in the right pane
@@ -132,6 +135,8 @@ class ClassicStyle:
                 view.setVisibility(0)  # MornyeStyle and SuccubusStyle hide them with the lyrics open
                 view.setTranslationY(0.0)
                 view.setAlpha(1.0)
+        p.lyricsButton.setAlpha(1.0)  # YouTubeMusicStyle shows it only with the lyrics open
+        p.lyricsButton.setEnabled(True)
         tool = getattr(p, "queue_tool", None)
         if tool is not None:
             tool.setVisibility(0 if self.queue_tool else 4)  # a view of no size still draws its icon
@@ -143,6 +148,7 @@ class ClassicStyle:
         self.edge_fade()
         try:
             self.show_tool_names()
+            self.show_text_tabs()
             self.dress_header()
         except Exception as e:
             p.plugin.report("style.apply", e)
@@ -198,6 +204,86 @@ class ClassicStyle:
         color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 153)  # 60 %
         for label in (getattr(self.p, "tool_labels", None) or {}).values():
             label.setTextColor(color)
+
+    def show_text_tabs(self):
+        """The words at the page's bottom (text_tabs): made the first time a design wants them, hidden in the rest."""
+        p = self.p
+        tabs = getattr(p, "text_tabs", None)
+        wanted = dict(self.text_tabs)
+        if tabs is None:
+            if not wanted:
+                return
+            tabs = p.text_tabs = {}
+            p.text_tab_listeners = []
+        from android_utils import OnClickListener
+        TextView = jclass("android.widget.TextView")
+        for key, text in self.text_tabs:
+            view = tabs.get(key)
+            if view is None:
+                view = TextView(p.context)
+                view.setTextSize(1, 14.0)
+                view.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+                view.setSingleLine(True)
+                view.setAllCaps(True)  # after setSingleLine, which drops it
+                view.setLetterSpacing(0.04)
+                view.setGravity(17)  # center
+                listener = OnClickListener(lambda _view, k=key: p.style.text_tab(k))
+                p.text_tab_listeners.append(listener)
+                view.setOnClickListener(listener)
+                p.layout.addOwnView(view)
+                tabs[key] = view
+            view.setText(tr(text))
+        for key, view in tabs.items():
+            shown = key in wanted and self.text_tabs_shown()
+            view.setVisibility(0 if shown else 4)  # a view of no size still draws its words
+            view.setAlpha(1.0)
+            view.setEnabled(True)
+            if not shown:
+                view.layout(0, 0, 0, 0)
+        self._text_tabs_color = None
+        colors = p.plugin.sheet_fields.get(p.sheet, "colors")
+        if colors is not None:
+            self.color_text_tabs(colors)
+
+    def text_tabs_shown(self):
+        return bool(self.text_tabs)
+
+    def text_tab_views(self):
+        """The words of text_tabs on the page now, start to end."""
+        if not self.text_tabs_shown():
+            return ()
+        tabs = getattr(self.p, "text_tabs", None) or {}
+        return tuple(tabs[key] for key, _ in self.text_tabs if key in tabs)
+
+    def color_text_tabs(self, colors):
+        views = self.text_tab_views()
+        text_c = int(colors.text)
+        if not views or getattr(self, "_text_tabs_color", None) == text_c:
+            return
+        self._text_tabs_color = text_c
+        utils = jclass("androidx.core.graphics.ColorUtils")
+        theme = jclass("org.telegram.ui.ActionBar.Theme")
+        for view in views:
+            view.setTextColor(utils.setAlphaComponent(text_c, 191))  # 75 %
+            view.setBackground(theme.createRadSelectorDrawable(utils.setAlphaComponent(text_c, 40), _dp(12), _dp(12)))
+
+    def text_tab(self, key):
+        """A word of text_tabs pressed: the queue opens its tab, the lyrics come and go as with their button."""
+        p = self.p
+        if key == "queue":
+            from .common import PANEL_QUEUE
+            p.tab_pressed(PANEL_QUEUE)
+        elif key == "lyrics":
+            p.lyricsButton.performClick()
+
+    def stow(self, views):
+        """Buttons this design keeps elsewhere (the ⋯): no place and no icon. A turned phone shows them again
+        (Player.measure_page), so place_page calls this every time."""
+        for view in views:
+            if view is not None:
+                view.layout(0, 0, 0, 0)
+                if view.getVisibility() != 4:
+                    view.setVisibility(4)
 
     def dress_header(self):
         """The header's two lines: the client's own sizes, or small capitals over the list's name (now_playing).
@@ -398,6 +484,10 @@ class ClassicStyle:
                        getattr(p, "queue_tool", None)):
             if button is not None:
                 measure(button, _dp(BUTTON), _dp(BUTTON))
+        tabs = self.text_tab_views()
+        if tabs:
+            for view in tabs:
+                measure(view, full // len(tabs), _dp(TEXT_TAB_H))
         controls = self.controls_width(full)
         if controls is not None:
             measure(p.controlsView, controls, _dp(TRANSPORT_H))
@@ -899,6 +989,7 @@ class MornyeStyle(MornyeWebStyle):
     deep_pause = True
     time_left = True
     queue_tool = True
+    menu_tools = ("add", "speed", "equalizer")
     ROW_SPAN = 0.72  # of the row's width, centered
 
     def tools_x(self, index):
@@ -939,11 +1030,7 @@ class MornyeStyle(MornyeWebStyle):
             put(p.queue_tool, self.tools_x(2), top)
             if p.queue_tool.getVisibility() != 0:
                 p.queue_tool.setVisibility(0)
-        for view in (p.add, p.speedButton, p.equalizer):
-            if view is not None:
-                view.layout(0, 0, 0, 0)
-                if view.getVisibility() != 4:
-                    view.setVisibility(4)  # a turned phone shows them again (Player.geometry); the ⋯ has them
+        self.stow((p.add, p.speedButton, p.equalizer))
 
 
 class SuccubusStyle(MornyeWebStyle):
@@ -1383,72 +1470,148 @@ class SpotifyStyle(_StartRowStyle):
 
 
 class YouTubeMusicStyle(_StartRowStyle):
-    """After YouTube Music's player: a blurred, dimmed cover behind, the cover with small corners, the title at the
-    start, a row of round action chips under it (like, add, lyrics, speed, volume, equalizer), a thin line with
-    the times, shuffle | prev, a big round play, next | repeat. Tab bar with labels, medium corners in the tabs."""
+    """After YouTube Music's player: the cover's color running down into the dark, the cover with small corners,
+    the title at the start, a row of tonal pills under it (like, add, volume, equalizer), a thin line with the
+    times, shuffle | prev, a big round play, next | repeat, and "Далее" and "Текст" as words at the bottom, as
+    YouTube Music's "Up next" and "Lyrics". The speed is in the ⋯. Tab bar with labels, medium corners in the tabs.
+    Lying down there is no room for the words: the lyrics button comes back into the row."""
     look = YouTubeMusicLook
 
     key = DESIGN_YTMUSIC
     margin = 24.0
     title_sp = 21.0
     artist_sp = 15.0
-    backdrop = BACKDROP_GAUSS
+    backdrop = BACKDROP_GRADIENT
     shape_scale = 0.5
     title_row = ()
-    tools = ("like", "add", "lyricsButton", "speedButton", "volume", "equalizer")
+    CHIPS = ("like", "add", "volume", "equalizer")
+    CHIP_W = 56  # dp: a pill, the icon in its middle
+    CHIP_H = 36
     spread_tools = False
+    menu_tools = ("speed",)
     land_tools_above_seek = True
     land_inline_times = False
+
+    @property
+    def tools(self):
+        return self.CHIPS + ("lyricsButton",) if self.p.landscape else self.CHIPS
+
+    text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))
+
+    def text_tabs_shown(self):
+        return not self.p.landscape
 
     def cover_radius(self, chosen):
         return 6.0
 
+    def chip_w(self):
+        return _dp(self.CHIP_W) if not self.p.landscape else _dp(BUTTON)
+
+    def tool_x(self, index):
+        left, right, _ = self.edges()
+        step = self.chip_w() + _dp(8)
+        count = len(self.tools)
+        if count > 1:
+            step = min(step, max(0, (right - left - self.chip_w()) // (count - 1)))
+        return left + index * step
+
     def lyrics_back_spot(self):
-        return self.header_spot(2)  # the chips fade with the lyrics open: the way back goes to the header
+        return self.header_spot(2)  # the pills fade with the lyrics open: the way back goes to the header
 
     def faded_in_lyrics(self):
         p = self.p
-        return (p.like, p.add, p.speedButton, p.volume, p.equalizer)
+        return (p.like, p.add, p.volume, p.equalizer) + self.text_tab_views()
+
+    def place_mode_buttons(self):
+        """Standing, the words open the lyrics: the button only waits in the header as the way back, shown with
+        the lyrics (lyrics_button). Lying down it is in the row."""
+        p = self.p
+        if p.landscape:
+            _StartRowStyle.place_mode_buttons(self)
+            return
+        x, top = self.lyrics_back_spot()
+        top += _dp(self.lyrics_shift)  # lyrics_offset adds it: the button then stays where it is
+        size = _dp(BUTTON)
+        p.lyricsButton.layout(x, top, x + size, top + size)
+        p.lyrics_slot = (x, top)
+        p.queueButton.layout(0, 0, 0, 0)
+
+    def lyrics_button(self, progress):
+        _StartRowStyle.lyrics_button(self, progress)
+        if not self.p.landscape:
+            lyrics = self.p.lyricsButton
+            lyrics.setAlpha(min(1.0, max(0.0, progress)))
+            lyrics.setEnabled(progress > 0.5)
+
+    def measure_page(self, measure):
+        _StartRowStyle.measure_page(self, measure)
+        for name in self.CHIPS:
+            view = getattr(self.p, name)
+            if view is not None:
+                measure(view, self.chip_w(), _dp(BUTTON))
 
     def geometry(self, height):
         p = self.p
-        transport_top = p.panel_top - _dp(16) - _dp(TRANSPORT_H)
+        tabs_top = p.panel_top - _dp(4) - _dp(TEXT_TAB_H)
+        transport_top = tabs_top - _dp(8) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(8) - _dp(18)
         line_center = times_top - _dp(10)
-        toolbar_top = line_center - _dp(22) - _dp(BUTTON)  # the chips, between the text and the line
-        title_top = toolbar_top - _dp(12) - _dp(TITLE_H + ARTIST_OFFSET)
+        toolbar_top = line_center - _dp(20) - _dp(BUTTON)  # the pills, between the text and the line
+        title_top = toolbar_top - _dp(10) - _dp(TITLE_H + ARTIST_OFFSET)
         self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
 
-    def decorate(self, colors):
-        """The chips: tonal circles, as YouTube Music's action buttons under the title."""
+    def place_page(self, put):
+        _StartRowStyle.place_page(self, put)
         p = self.p
+        self.stow((p.speedButton,))
+        tabs = self.text_tab_views()
+        if p.landscape:
+            self.stow(tuple((getattr(p, "text_tabs", None) or {}).values()))
+        for view in tabs:
+            if view.getVisibility() != 0:
+                view.setVisibility(0)  # back from lying down
+        if tabs:
+            left, right, _ = self.edges()
+            width = (right - left) // len(tabs)
+            top = p.panel_top - _dp(4) - _dp(TEXT_TAB_H)
+            for index, view in enumerate(tabs):
+                put(view, left + index * width, top)
+
+    def decorate(self, colors):
+        """The pills: tonal capsules, as YouTube Music's action buttons under the title."""
+        p = self.p
+        self.color_text_tabs(colors)
         text_c = int(colors.text)
-        if getattr(self, "_chips_text", None) == text_c and getattr(self, "_circles", None) is not None:
+        if getattr(self, "_chips_text", None) == text_c:
             return
         self._chips_text = text_c
         chip_color = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 28))
-        circles = getattr(self, "_circles", None)
-        if circles is None:
-            circles = self._circles = {}
+        pills = getattr(self, "_pills", None)
+        if pills is None:
+            pills = self._pills = {}
         GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
-        for idx, view in enumerate((p.like, p.add, p.volume, p.equalizer)):
+        Inset = jclass("android.graphics.drawable.InsetDrawable")
+        inset = (_dp(BUTTON) - _dp(self.CHIP_H)) // 2
+        for name in self.CHIPS:
+            view = getattr(p, name)
             if view is None:
                 continue
-            circle = circles.get(idx)
-            if circle is None:
-                circle = circles[idx] = GradientDrawable()
-                circle.setShape(1)
-                circle.setColor(chip_color)
-                view.setBackground(circle)
+            pill = pills.get(name)
+            if pill is None:
+                pill = pills[name] = GradientDrawable()
+                pill.setCornerRadius(float(_dp(self.CHIP_H) / 2.0))
+                pill.setColors(jarray(jint)([chip_color, chip_color]))
+                view.setBackground(Inset(pill, 0, inset, 0, inset))
             else:
-                circle.setColor(chip_color)
+                pill.setColors(jarray(jint)([chip_color, chip_color]))  # setColor after setColors keeps the old paint
 
 
 class AppleMusicStyle(_StartRowStyle):
     """After Apple Music's Now Playing: the cover's colors blurred and saturated behind, a large cover with medium
-    corners, the title at the start with the heart and the ⋯ at the end of its row, a thin line with the times,
-    prev, play and next as big bare icons (no containers), and a row of tools at the bottom: lyrics, shuffle,
-    volume, speed, repeat, equalizer."""
+    corners that shrinks deep on pause, the title at the start with the heart and the ⋯ at the end of its row, a
+    thin line with the times, prev, play and next as big bare icons, and three buttons at the bottom as in Apple
+    Music: lyrics, sound (AirPlay's place) and the queue. Add, speed and the equalizer are in the ⋯; shuffle and
+    repeat stay small at the transport's ends (Apple keeps them in its queue, which here has none)."""
     look = AppleMusicLook
 
     key = DESIGN_APPLE
@@ -1458,8 +1621,12 @@ class AppleMusicStyle(_StartRowStyle):
     backdrop = BACKDROP_VIVID
     shape_scale = 0.7
     more_in_header = False
-    title_row = ("moreButton", "like", "add")
-    tools = ("lyricsButton", "shuffleButton", "volume", "speedButton", "repeatButton", "equalizer")
+    deep_pause = True
+    queue_tool = True
+    menu_tools = ("add", "speed", "equalizer")
+    title_row = ("moreButton", "like")
+    tools = ("lyricsButton", "volume", "queue_tool")
+    ROW_SPAN = 0.8  # of the row's width, centered
 
     def cover_radius(self, chosen):
         return 12.0
@@ -1467,8 +1634,12 @@ class AppleMusicStyle(_StartRowStyle):
     def controls_colors(self, args, colors):
         ClassicStyle.controls_colors(self, args, colors)  # bare icons, as Apple draws them
 
-    def controls_width(self, full):
-        return full
+    def tool_x(self, index):
+        left, right, _ = self.edges()
+        width = right - left
+        span = width * self.ROW_SPAN
+        start = left + (width - span) / 2.0
+        return int(round(start + index * (span - _dp(BUTTON)) / float(len(self.tools) - 1)))
 
     def more_spot(self):
         return self.row_spot(0)
@@ -1477,8 +1648,7 @@ class AppleMusicStyle(_StartRowStyle):
         return self.row_spot(1)  # where the heart was
 
     def faded_in_lyrics(self):
-        p = self.p
-        return (p.like, p.add)
+        return (self.p.like,)
 
     def geometry(self, height):
         p = self.p
@@ -1493,7 +1663,7 @@ class AppleMusicStyle(_StartRowStyle):
         _StartRowStyle.place_page(self, put)
         p = self.p
         put(p.moreButton, *self.row_spot(0))
-        put(p.controlsView, self.edges()[0], p.plugin.layout_fields.int(p.layout, "transportTop"))
+        self.stow((p.add, p.speedButton, p.equalizer))
 
 
 # ClassicStyle stays as the others' base, but is no longer a design of its own: its old value falls back to Sculpt

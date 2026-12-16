@@ -506,17 +506,21 @@ class PlayerSongMenu(SongMenu):
         menu.add(self.icon("msg_message"), tr("Показать в чате"), later(lambda: actions.showInChat(message)))
 
     def tool_items(self, menu, later):
-        """Mornye's bottom row keeps three buttons: the tools that had their own place come here."""
+        """Designs with a short bottom row (Mornye, Apple Music) keep these tools here: style.menu_tools says which."""
         player = self.player
         anchor = self.anchor
+        wanted = player.style.menu_tools
 
         def add():
             # the menu of the add button, from the ⋯ once this menu has gone
             run_on_ui_thread(lambda: player.add_pressed(anchor), 120)
 
-        menu.add(self.icon("msg_add"), tr("Добавить"), later(add))
-        menu.add(self.icon("msg_speed", "msg_settings"), tr("Скорость"), later(player.open_speed_sheet))
-        menu.add(self.icon("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), later(self.plugin.show_equalizer))
+        if "add" in wanted:
+            menu.add(self.icon("msg_add"), tr("Добавить"), later(add))
+        if "speed" in wanted:
+            menu.add(self.icon("msg_speed", "msg_settings"), tr("Скорость"), later(player.open_speed_sheet))
+        if "equalizer" in wanted:
+            menu.add(self.icon("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), later(self.plugin.show_equalizer))
 
     def show(self):
         menu = self.plugin.sheet_menu(self.player.sheet, self.anchor, True)
@@ -537,7 +541,7 @@ class PlayerSongMenu(SongMenu):
             self.chat_items(menu, later)
         self.similar_item(menu, later)
         self.save_item(menu, later)
-        if getattr(self.player.style, "queue_tool", False):
+        if getattr(self.player.style, "menu_tools", ()):
             self.tool_items(menu, later)
         # "Stop after this song" lives in the sleep timer here as "Until the song ends" (BroNik 2026-12-15)
         self.sleep_items(menu, later)
