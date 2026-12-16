@@ -8,10 +8,15 @@ The fade itself is Java (sculpt.Crossfade, on the frame clock). Python only deci
 posted for the moment the fade must start (and every few seconds before that, so a seek is noticed); then it calls
 MediaController.playNextMessage() and the playMessage hook hands the old player to Java. For AutoMix the end of the
 song and the start of the next one are analyzed in Java (sculpt.AutoMix) about AHEAD seconds before; the plan below
-(a port of Mornye's AutoMixPlan.create) says where the fade starts, how long it is and how fast the next song begins."""
+(a port of Mornye's AutoMixPlan.create) says where the fade starts, how long it is and how fast the next song begins.
+
+A planned crossfade switches the song on the screen in its middle (P-84, BroNik 2026-12-16): the next song starts on
+a lead player in Java (Crossfade.lead) while the client still shows the old one; half-way playNextMessage() runs and
+Crossfade.handOver() gives the client the lead player, already playing."""
 
 import math
 import os
+import time
 
 from android_utils import run_on_ui_thread
 from java import jclass
@@ -51,6 +56,8 @@ SKIP_NEVER, SKIP_NICE, SKIP_BOLD = 0, 1, 2
 SKIP_LIMIT = {SKIP_NICE: 16.0, SKIP_BOLD: 30.0}  # the longest quiet end (nice: skipped whole) / cut (bold)
 CURVE_SMOOTH, CURVE_S, CURVE_CUT = 0, 1, 2  # sculpt.Crossfade.CURVE_*
 LEVEL_DB = 6.0  # the loudness of the two songs is leveled by this much at most
+MID_SWITCH_MIN = 3.0  # seconds: a shorter fade switches the song at its start, as before
+DRIFT = 2.5  # seconds the old song may be off its expected place at the switch (a seek): then no switch in the middle
 HIGH = 0.6  # energy (0..1) from which a part of a song counts as driving: most songs' main part is 0.6-0.75
 CODE = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")}
 
@@ -357,6 +364,31 @@ def next_song(plugin, controller, message):
     return songs.get(following)
 
 
+class _Lead:
+    """A crossfade whose next song plays on the lead player until the switch half-way."""
+
+    def __init__(self, old, following, plan, ms, old_at, token):
+        self.old = _identity(old)
+        self.key = _identity(following)
+        self.following = following
+        self.plan = plan
+        self.ms = ms
+        self.old_at = old_at  # ms in the old song where the fade started
+        self.started = time.monotonic()
+        self.token = token
+
+    def elapsed_ms(self):
+        return int((time.monotonic() - self.started) * 1000)
+
+
+class _Landing:
+    """What lyrics_next.mix_starting reads of a plan at the switch: where the new song is now, and its speed."""
+
+    def __init__(self, incoming_start, rate):
+        self.incoming_start = incoming_start
+        self.rate = rate
+
+
 class Transitions:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -367,6 +399,8 @@ class Transitions:
         self.plan_asked = None  # the pair whose analysis was started
         self.mix_plan = None  # the plan of the crossfade starting now
         self.detached_plan = None
+        self.lead = None  # _Lead until its switch
+        self.detached_lead = None
         self.analysis = {}  # (path, "outro"/"intro") -> sculpt.AutoMix text
 
     # -- settings
@@ -475,6 +509,13 @@ class Transitions:
         """Before MediaController.playMessage: a song that is heard now and is replaced by another fades out."""
         if self.detached:
             return  # the inner overload of the same call
+        lead = self.lead
+        if lead is not None:
+            self.lead = None
+            if message is not None and _identity(message) == lead.key:
+                self._switch_detach(lead)
+                return
+            # another song: Crossfade.attachPlan drops the lead (or the next step does, if nothing is detached)
         ms = self.mixing
         if not ms:
             if self.plugin.song_ended:
@@ -497,13 +538,37 @@ class Transitions:
         else:
             _log("crossfade: detach: %s" % result)
 
+    def _switch_detach(self, lead):
+        """The switch in the middle: the old player is taken out as for any crossfade; after_play hands over."""
+        controller = _controller()
+        result = str(self._method("detach").invoke(None, controller))
+        if result == "ok":
+            self.detached = max(300, self.mixing or lead.ms - lead.elapsed_ms())
+            self.detached_lead = lead
+        else:
+            _log("crossfade: detach for the switch: %s" % result)
+            self._drop_lead()
+
+    def _drop_lead(self):
+        self.lead = None
+        method = sculpt_method("sculpt.Crossfade", "dropLead")
+        if method is not None:
+            method.invoke(None)
+
     def after_play(self):
         if not self.detached:
             return
         ms = self.detached
         plan = self.detached_plan
+        lead = self.detached_lead
         self.detached = 0
         self.detached_plan = None
+        self.detached_lead = None
+        if lead is not None:
+            result = str(self._method("handOver").invoke(None, _controller(), JInteger(ms)))
+            if result != "ok":
+                _log("crossfade: switch in the middle: %s" % result)
+            return
         if plan is None:
             result = str(self._method("attach").invoke(None, _controller(), JInteger(ms)))
         else:
@@ -542,6 +607,7 @@ class Transitions:
 
     def stop(self):
         self.token += 1
+        self.lead = None
         method = sculpt_method("sculpt.Crossfade", "stopAll")
         if method is not None:
             try:
@@ -603,6 +669,8 @@ class Transitions:
             return
         if plan is not None and wait < -0.5:
             plan = None  # a seek went past the planned beat: a plain crossfade from here
+        if self._start_lead(controller, message, plan, int(min(remaining, fade) * 1000), int(position * 1000), token):
+            return
         self.mixing = int(min(remaining, fade) * 1000)
         self.mix_plan = plan
         if plan is not None:
@@ -623,6 +691,88 @@ class Transitions:
         finally:
             self.mixing = 0
             self.mix_plan = None
+
+    # -- the switch in the middle (P-84)
+
+    def _start_lead(self, controller, message, plan, ms, old_at, token):
+        """The fade starts with the next song on the lead player; the switch is posted for half-way. False: the
+        song switches now, the old way (a short fade, no file, no lead player in this DEX)."""
+        if ms < MID_SWITCH_MIN * 1000:
+            return False
+        following = next_song(self.plugin, controller, message)
+        path = _file(following) if following is not None else None
+        method = sculpt_method("sculpt.Crossfade", "lead")
+        if path is None or method is None:
+            return False
+        if plan is not None:
+            effect = self.effect()
+            args = [JInteger(int(plan.start * 1000) if plan.matched else -1), JInteger(int(plan.incoming_start * 1000)),
+                    JFloat(float(plan.rate)), JInteger(JAVA_EFFECT.get(effect, 0)),
+                    JBoolean(bool(plan.assisted and effect == EFFECT_AUTO)), JInteger(plan.curve),
+                    JFloat(float(plan.out_gain)), JFloat(float(plan.in_gain)), JBoolean(bool(plan.swap))]
+        else:
+            args = [JInteger(-1), JInteger(0), JFloat(1.0), JInteger(0), JBoolean(False), JInteger(CURVE_SMOOTH),
+                    JFloat(1.0), JFloat(1.0), JBoolean(False)]
+        result = str(method.invoke(None, controller, path, JInteger(ms), *args))
+        if result != "ok":
+            _log("crossfade: lead player: %s" % result)
+            return False
+        lead = self.lead = _Lead(message, following, plan, ms, old_at, token)
+        if plan is not None:
+            _log("automix: %s, %.1f s, speed %.3f%s; the player switches half-way" % (
+                "on the beat" if plan.matched else "crossfade", ms / 1000.0, plan.rate,
+                ", " + plan.reason if plan.reason else ""))
+        else:
+            _log("crossfade: %.1f s; the player switches half-way" % (ms / 1000.0))
+        run_on_ui_thread(lambda: self._switch(lead), int(ms / 2))
+        return True
+
+    def _switch(self, lead):
+        """Half-way through the fade: the client moves on to the next song, which the lead player already plays."""
+        if self.lead is not lead:
+            return  # another song was chosen, or the plugin stopped
+        try:
+            leading = sculpt_method("sculpt.Crossfade", "leading")
+            if leading is None or not bool(leading.invoke(None)):
+                self.lead = None  # Java dropped it: a pause, or the client switched songs itself
+                return
+            controller = _controller()
+            message = controller.getPlayingMessageObject()
+            player = self.plugin.media_fields.get(controller, "audioPlayer")
+            if message is None or player is None or _identity(message) != lead.old:
+                self._drop_lead()
+                return
+            elapsed = lead.elapsed_ms()
+            old_at = int(player.getCurrentPosition())
+            if abs(old_at - (lead.old_at + elapsed)) > DRIFT * 1000:
+                _log("crossfade: the song was moved during the fade: no switch in the middle")
+                self._drop_lead()
+                self.token += 1
+                self._post(self.token, 30)  # the checks start over from where the song is now
+                return
+            left = max(300, lead.ms - elapsed)
+            lyrics_next = getattr(self.plugin, "lyrics_next", None)
+            if lyrics_next is not None:
+                try:
+                    at = sculpt_method("sculpt.Crossfade", "leadPosition").invoke(None)
+                    rate = float(lead.plan.rate) if lead.plan is not None else 1.0
+                    lyrics_next.mix_starting(message, lead.following, _Landing(max(0, int(at)) / 1000.0, rate), left,
+                                             old_at)
+                except Exception as e:
+                    _log("lyrics mix: %s" % e)
+            self.mixing = left
+            self.mix_plan = lead.plan
+            try:
+                controller.playNextMessage()
+            finally:
+                self.mixing = 0
+                self.mix_plan = None
+        except Exception as e:
+            self.plugin.report("crossfade switch", e)
+            try:
+                self._drop_lead()
+            except Exception:
+                pass
 
     # -- AutoMix
 

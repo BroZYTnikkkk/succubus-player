@@ -10,6 +10,7 @@ import android.os.SystemClock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 
 /**
@@ -21,6 +22,11 @@ import java.util.ArrayList;
  * it stops while Telegram is in the background or the screen is off, and the music goes on then): Python only decides
  * when a song changes. The client's own delegate of the old player stops reacting once a new one exists (its tag
  * no longer matches playerNum), so the old song ending inside a fade does not skip a song.
+ *
+ * A planned crossfade switches the song on the screen in its middle (P-84): lead() starts the next song on a player
+ * of its own while the client's player still has the old one; half-way Python calls playNextMessage(), the old player
+ * is detached as usual and handOver() puts the lead player in place of the client's new one, its listeners moved
+ * over. The new song goes on without a break, and the title and the cover change in the middle of the fade.
  */
 public final class Crossfade {
     private Crossfade() {
@@ -55,6 +61,10 @@ public final class Crossfade {
         Object inEq;
         boolean inEqTried;
         float inWetNow = -1f;
+        // the switch in the middle (P-84)
+        boolean leading; // in is the lead player, out is still the client's
+        boolean outMulti; // the old player's allowMultipleInstances before the lead started
+        float outNow = 1f; // the old player's volume last set
     }
 
     /** The fade's shape: equal power all the way, equal power on an S (both hold longer), a quick switch mid-way. */
@@ -242,6 +252,13 @@ public final class Crossfade {
      */
     public static String attachPlan(Object mc, int ms, int planStartMs, int inStartMs, float rate, int effect,
                                     boolean assisted, int curve, float outGain, float inGain, boolean swap) {
+        Fade lead = leadFade();
+        if (lead != null) {
+            dropLead(lead, false); // another song was chosen while the next one led
+            if (lead.out == pending) {
+                pendingFrom = Math.min(pendingFrom, lead.outNow);
+            }
+        }
         Object out = pending;
         pending = null;
         if (out == null) {
@@ -252,23 +269,7 @@ public final class Crossfade {
             Fade fade = new Fade();
             fade.out = out;
             fade.outFrom = pendingFrom;
-            fade.ms = Math.max(50, ms);
-            fade.start = SystemClock.uptimeMillis();
-            fade.planStart = planStartMs;
-            fade.inStart = Math.max(0, inStartMs);
-            fade.rate = rate > 0.5f && rate < 2f ? rate : 1f;
-            fade.effect = effect;
-            fade.assisted = assisted;
-            fade.curve = curve;
-            fade.outGain = Math.max(0.25f, Math.min(1f, outGain));
-            fade.inGain = fade.inGainNow = Math.max(0.25f, Math.min(1f, inGain));
-            fade.swap = swap && effect == EFFECT_NONE;
-            if (fade.swap) {
-                fade.assisted = true; // the old song's bass cut, on the swap's timing
-            }
-            if (effect != EFFECT_NONE || fade.assisted) {
-                outEffects(fade);
-            }
+            configure(fade, ms, planStartMs, inStartMs, rate, effect, assisted, curve, outGain, inGain, swap);
             Object now = audioPlayer.get(mc);
             if (now != null && now != out) {
                 fade.in = now;
@@ -279,6 +280,252 @@ public final class Crossfade {
             return fade.in != null ? "ok" : "ok, no new player yet";
         } catch (Throwable e) {
             release(out);
+            return "failed: " + e;
+        }
+    }
+
+    private static void configure(Fade fade, int ms, int planStartMs, int inStartMs, float rate, int effect,
+                                  boolean assisted, int curve, float outGain, float inGain, boolean swap) {
+        fade.ms = Math.max(50, ms);
+        fade.start = SystemClock.uptimeMillis();
+        fade.planStart = planStartMs;
+        fade.inStart = Math.max(0, inStartMs);
+        fade.rate = rate > 0.5f && rate < 2f ? rate : 1f;
+        fade.effect = effect;
+        fade.assisted = assisted;
+        fade.curve = curve;
+        fade.outGain = Math.max(0.25f, Math.min(1f, outGain));
+        fade.inGain = fade.inGainNow = Math.max(0.25f, Math.min(1f, inGain));
+        fade.swap = swap && effect == EFFECT_NONE;
+        if (fade.swap) {
+            fade.assisted = true; // the old song's bass cut, on the swap's timing
+        }
+        if (effect != EFFECT_NONE || fade.assisted) {
+            outEffects(fade);
+        }
+    }
+
+    // -- the switch in the middle (P-84)
+
+    private static Fade leadFade() {
+        for (Fade fade : fades) {
+            if (fade.leading) {
+                return fade;
+            }
+        }
+        return null;
+    }
+
+    private static Method oneArg(Class<?> cls, String name) {
+        for (Method m : cls.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterTypes().length == 1) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /** A delegate that does nothing: VideoPlayer calls its delegate without a null check. */
+    private static Object quiet(ClassLoader loader, Class<?> type) {
+        return Proxy.newProxyInstance(loader, new Class<?>[]{type}, (proxy, m, args) -> {
+            Class<?> r = m.getReturnType();
+            if (m.getName().equals("equals")) {
+                return args != null && args.length == 1 && proxy == args[0];
+            }
+            if (m.getName().equals("hashCode")) {
+                return System.identityHashCode(proxy);
+            }
+            if (m.getName().equals("toString")) {
+                return "sculpt.Crossfade.quiet";
+            }
+            if (r == boolean.class) {
+                return false;
+            }
+            if (r == int.class) {
+                return 0;
+            }
+            if (r == long.class) {
+                return 0L;
+            }
+            if (r == float.class) {
+                return 0f;
+            }
+            return null;
+        });
+    }
+
+    /** The value of the field of cls (or its parents) holding the type setter takes: names may be shrunk away. */
+    private static Field fieldOfType(Class<?> cls, Class<?> type) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getType() == type && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The next song starts on a player of its own, silent, while the client's player keeps the old one: the fade
+     * (ms, the plan as in attachPlan) runs between the two. Python switches songs half-way and calls handOver().
+     * Returns "ok", or why not: then nothing changed.
+     */
+    public static String lead(Object mc, String path, int ms, int planStartMs, int inStartMs, float rate, int effect,
+                              boolean assisted, int curve, float outGain, float inGain, boolean swap) {
+        Object player = null;
+        try {
+            bind(mc);
+            Fade old = leadFade();
+            if (old != null) {
+                dropLead(old, true);
+            }
+            Object out = audioPlayer.get(mc);
+            if (out == null || pending != null) {
+                return out == null ? "no player" : "a switch is on";
+            }
+            ClassLoader loader = mc.getClass().getClassLoader();
+            Class<?> type = Class.forName("org.telegram.ui.Components.VideoPlayer", true, loader);
+            player = type.getConstructor().newInstance();
+            Method setDelegate = oneArg(type, "setDelegate");
+            if (setDelegate == null) {
+                throw new NoSuchMethodException("VideoPlayer.setDelegate");
+            }
+            setDelegate.invoke(player, quiet(loader, setDelegate.getParameterTypes()[0]));
+            Field multi = type.getField("allowMultipleInstances");
+            multi.setBoolean(player, true);
+            Fade fade = new Fade();
+            fade.leading = true;
+            fade.out = out;
+            fade.in = player;
+            fade.outFrom = fade.outNow = target();
+            try {
+                fade.outMulti = multi.getBoolean(out);
+                multi.setBoolean(out, true); // the lead starting must not pause it
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object params = exo(out).getClass().getMethod("getPlaybackParameters").invoke(exo(out));
+                fade.userSpeed = params.getClass().getField("speed").getFloat(params);
+                fade.pitch = params.getClass().getField("pitch").getFloat(params);
+            } catch (Throwable ignored) {
+            }
+            configure(fade, ms, planStartMs, inStartMs, rate, effect, assisted, curve, outGain, inGain, swap);
+            type.getMethod("preparePlayer", android.net.Uri.class, String.class)
+                    .invoke(player, android.net.Uri.fromFile(new java.io.File(path)), "other");
+            call(player, "setStreamType", new Class<?>[]{int.class}, android.media.AudioManager.STREAM_MUSIC);
+            volume(player, 0f);
+            type.getMethod("play").invoke(player);
+            fades.add(fade);
+            schedule();
+            return "ok";
+        } catch (Throwable e) {
+            release(player);
+            return "failed: " + e;
+        }
+    }
+
+    /** True while a lead player has the next song and the switch has not happened. */
+    public static boolean leading() {
+        return leadFade() != null;
+    }
+
+    /** Where the lead player is in the next song (ms), or -1. */
+    public static long leadPosition() {
+        Fade fade = leadFade();
+        return fade != null ? position(fade.in) : -1;
+    }
+
+    /** The switch will not happen (a seek, a pause): the lead player goes, the old song gets its own volume back. */
+    public static void dropLead() {
+        Fade fade = leadFade();
+        if (fade != null) {
+            dropLead(fade, true);
+        }
+    }
+
+    private static void dropLead(Fade fade, boolean restore) {
+        fade.leading = false;
+        releaseIn(fade);
+        release(fade.in);
+        fade.in = null;
+        fade.inDone = true;
+        for (Object fx : new Object[]{fade.eq, fade.reverb}) {
+            call(fx, "release", new Class<?>[0]);
+        }
+        fade.eq = fade.reverb = null;
+        try {
+            fade.out.getClass().getField("allowMultipleInstances").setBoolean(fade.out, fade.outMulti);
+        } catch (Throwable ignored) {
+        }
+        fade.out = null; // the client's player: not released here
+        fades.remove(fade);
+        if (restore) {
+            restoreVolume();
+        }
+        log("crossfade: the switch in the middle dropped");
+    }
+
+    /**
+     * After the playMessage() of the switch: the client's new player gives way to the lead one, which already plays
+     * the song. Without a lead (or it failed) the detached player fades out over fallbackMs the usual way.
+     */
+    public static String handOver(Object mc, int fallbackMs) {
+        Fade fade = leadFade();
+        Object out = pending;
+        try {
+            bind(mc);
+            Object fresh = audioPlayer.get(mc);
+            if (fade == null || out == null || fade.out != out || fresh == null || fresh == out || fresh == fade.in) {
+                return "fallback, " + attach(mc, fallbackMs);
+            }
+            Object lead = fade.in;
+            Class<?> type = fresh.getClass();
+            Method setDelegate = oneArg(type, "setDelegate");
+            Method setVisualizer = oneArg(type, "setAudioVisualizerDelegate");
+            Field delegate = setDelegate != null ? fieldOfType(type, setDelegate.getParameterTypes()[0]) : null;
+            if (delegate == null) {
+                return "fallback (no delegate), " + attach(mc, fallbackMs);
+            }
+            Object listener = delegate.get(fresh);
+            setDelegate.invoke(lead, listener);
+            setDelegate.invoke(fresh, quiet(type.getClassLoader(), setDelegate.getParameterTypes()[0]));
+            if (setVisualizer != null) {
+                Field visualizer = fieldOfType(type, setVisualizer.getParameterTypes()[0]);
+                if (visualizer != null) {
+                    setVisualizer.invoke(lead, visualizer.get(fresh));
+                    setVisualizer.invoke(fresh, (Object) null);
+                }
+            }
+            Object reporter = get(0);
+            if (reporter != null && exo(lead) != null) {
+                try {
+                    Method get = oneArg(reporter.getClass(), "getPlayerListener");
+                    Method add = oneArg(exo(lead).getClass(), "addListener");
+                    if (get != null && add != null) {
+                        add.invoke(exo(lead), get.invoke(reporter, exo(lead)));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Field multi = type.getField("allowMultipleInstances");
+                multi.setBoolean(lead, multi.getBoolean(fresh));
+            } catch (Throwable ignored) {
+            }
+            pending = null;
+            audioPlayer.set(mc, lead);
+            release(fresh);
+            fade.leading = false;
+            fade.outFrom = pendingFrom;
+            log("crossfade: switched in the middle, %d ms in, the new song at %d ms",
+                    SystemClock.uptimeMillis() - fade.start, position(lead));
+            return "ok";
+        } catch (Throwable e) {
+            if (pending != null && fade != null) {
+                return "fallback (" + e + "), " + attach(mc, fallbackMs);
+            }
             return "failed: " + e;
         }
     }
@@ -349,11 +596,11 @@ public final class Crossfade {
             }
         }
         for (Fade fade : fades) {
-            if (!fade.inDone && (fade.in == null || fade.in == current)) {
+            if (!fade.inDone && (fade.in == null || fade.in == current || fade.leading)) {
                 fade.userSpeed = userSpeed;
                 fade.pitch = pitch;
-                if (fade.in != null && fade.seeked && fade.rateNow != 1f) {
-                    speed(fade, fade.rateNow);
+                if (fade.in != null && fade.seeked && (fade.rateNow != 1f || fade.leading)) {
+                    speed(fade, fade.rateNow); // the lead player is not the client's: it never gets the new speed itself
                 }
             }
         }
@@ -365,7 +612,11 @@ public final class Crossfade {
             release(pending);
             pending = null;
         }
-        for (Fade fade : fades) {
+        for (Fade fade : new ArrayList<>(fades)) {
+            if (fade.leading) {
+                dropLead(fade, true);
+                continue;
+            }
             release(fade);
             releaseIn(fade);
             if (fade.in != null && !fade.inDone && fade.rateNow != 1f) {
@@ -662,12 +913,20 @@ public final class Crossfade {
                 fade.in = current; // the new song started late (it was still loading)
             }
             boolean finished = t >= 1f || paused;
-            if (fade.in != null && !fade.inDone && !fade.seeked && fade.in == current) {
+            if (fade.leading && (paused || current != fade.out || t >= 0.95f)) {
+                dropLead(fade, true); // paused, switched elsewhere, or the switch never came
+                continue;
+            }
+            if (fade.in != null && !fade.inDone && !fade.seeked && (fade.in == current || fade.leading)) {
                 fade.seeked = true;
                 if (fade.inStart > 50) {
                     seek(fade.in, fade.inStart);
                 }
-                if (fade.rate != 1f) {
+                if (fade.leading) {
+                    if (fade.rate != 1f || fade.userSpeed != 1f || fade.pitch != 1f) {
+                        speed(fade, fade.rate); // the listener's speed and pitch, read from the old song
+                    }
+                } else if (fade.rate != 1f) {
                     readSpeed(fade);
                     speed(fade, fade.rate);
                 }
@@ -698,7 +957,9 @@ public final class Crossfade {
                 } else {
                     float a = along(fade, t);
                     float down = 1f + (fade.outGain - 1f) * Math.min(1f, t * 2f); // leveled in the first half
-                    volume(fade.out, fade.outFrom * down * (float) Math.cos(a * Math.PI / 2));
+                    // under a lead the old player is still the client's: its volume follows the client's (focus, duck)
+                    fade.outNow = (fade.leading ? level : fade.outFrom) * down * (float) Math.cos(a * Math.PI / 2);
+                    volume(fade.out, fade.outNow);
                     if (fade.eq != null || fade.reverb != null) {
                         shape(fade, fade.swap ? swapAt(t) : t * t * (3 - 2 * t));
                     }
@@ -706,7 +967,7 @@ public final class Crossfade {
             }
             boolean speedDone = true;
             if (fade.in != null && !fade.inDone) {
-                if (fade.in != current) {
+                if (fade.in != current && !fade.leading) {
                     fade.inDone = true; // another song was chosen meanwhile: the client owns that one
                     releaseIn(fade);
                 } else {
