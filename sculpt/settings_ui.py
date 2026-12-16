@@ -561,7 +561,7 @@ class LookScreen(ExtScreen):
         self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
-                    default=False)
+                    default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
                                 "ровная линия."))
         self.section(self.body, tr("В такт музыке"))

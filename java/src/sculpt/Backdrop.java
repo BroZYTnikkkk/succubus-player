@@ -48,6 +48,7 @@ public final class Backdrop {
     public static final int LIQUID = 5;
     public static final int COLOROS = 6;
     public static final int GRADIENT = 7;  // Spotify: the cover's own color running down into the dark, no blur
+    public static final int MUTED = 8;  // Mornye: two muted tones of the cover's average, corner to corner, no blur
 
     private static final int SIZE = 128;
 
@@ -136,6 +137,9 @@ public final class Backdrop {
             if (kind == GRADIENT) {
                 return gradient(pixels, s);
             }
+            if (kind == MUTED) {
+                return muted(pixels);
+            }
             int radius;
             float saturation;
             float brightness;
@@ -218,6 +222,84 @@ public final class Backdrop {
             }
         }
         return Bitmap.createBitmap(column, SIZE, SIZE, Bitmap.Config.ARGB_8888);
+    }
+
+    /**
+     * Mornye's player background (mornyePlayerGradient in mornye_player_background.dart): the cover's average, its
+     * saturation held at 0.34 or under, as two tones from the top left to the bottom right. Bright and mid covers keep
+     * their tones; darker ones go darker with the cover, so a black cover ends near black rather than on grey.
+     */
+    private static Bitmap muted(int[] pixels) {
+        long r = 0;
+        long g = 0;
+        long b = 0;
+        for (int c : pixels) {
+            r += (c >> 16) & 255;
+            g += (c >> 8) & 255;
+            b += c & 255;
+        }
+        int n = Math.max(1, pixels.length);
+        float[] hsl = toHsl((float) r / n / 255f, (float) g / n / 255f, (float) b / n / 255f);
+        float light = hsl[2];
+        float depth = 0.1f + 0.9f * Math.max(0f, Math.min(1f, light / 0.35f));
+        float sat = Math.min(hsl[1], 0.34f);
+        int top = fromHsl(hsl[0], sat, (0.28f + light * 0.24f) * depth);
+        int bottom = fromHsl(hsl[0], sat, (0.14f + light * 0.20f) * depth);
+        int[] field = new int[SIZE * SIZE];
+        float last = 2f * (SIZE - 1);
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE; x++) {
+                field[y * SIZE + x] = blend(top, bottom, (x + y) / last);
+            }
+        }
+        return Bitmap.createBitmap(field, SIZE, SIZE, Bitmap.Config.ARGB_8888);
+    }
+
+    /** r, g, b in 0..1 to hue (0..360), saturation and lightness (0..1), as Flutter's HSLColor counts them. */
+    private static float[] toHsl(float r, float g, float b) {
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float light = (max + min) / 2f;
+        float delta = max - min;
+        float hue = 0f;
+        if (delta > 0f) {
+            if (max == r) {
+                hue = 60f * (((g - b) / delta) % 6f);
+            } else if (max == g) {
+                hue = 60f * ((b - r) / delta + 2f);
+            } else {
+                hue = 60f * ((r - g) / delta + 4f);
+            }
+        }
+        if (hue < 0f) {
+            hue += 360f;
+        }
+        float sat = light == 0f || light == 1f ? 0f : delta / (1f - Math.abs(2f * light - 1f));
+        return new float[] {hue, Math.max(0f, Math.min(1f, sat)), light};
+    }
+
+    private static int fromHsl(float hue, float sat, float light) {
+        light = Math.max(0f, Math.min(1f, light));
+        float chroma = (1f - Math.abs(2f * light - 1f)) * sat;
+        float x = chroma * (1f - Math.abs((hue / 60f) % 2f - 1f));
+        float m = light - chroma / 2f;
+        float r;
+        float g;
+        float b;
+        if (hue < 60f) {
+            r = chroma; g = x; b = 0f;
+        } else if (hue < 120f) {
+            r = x; g = chroma; b = 0f;
+        } else if (hue < 180f) {
+            r = 0f; g = chroma; b = x;
+        } else if (hue < 240f) {
+            r = 0f; g = x; b = chroma;
+        } else if (hue < 300f) {
+            r = x; g = 0f; b = chroma;
+        } else {
+            r = chroma; g = 0f; b = x;
+        }
+        return Color.rgb(Math.round((r + m) * 255f), Math.round((g + m) * 255f), Math.round((b + m) * 255f));
     }
 
     private static int blend(int a, int b, float t) {
@@ -339,6 +421,10 @@ public final class Backdrop {
             case GRADIENT:  // the color is the point: only a light veil, deeper at the bottom
                 flat = 0.08f;
                 bottom = 0.45f;
+                break;
+            case MUTED:  // already muted and dark: a faint veil, a little more under the controls
+                flat = 0.04f;
+                bottom = 0.24f;
                 break;
             default:
                 flat = 0.36f;

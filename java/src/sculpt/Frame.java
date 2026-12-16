@@ -140,15 +140,16 @@ public final class Frame {
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
             PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12,
-            SWITCHER = 13;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[14];
+            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[16];
 
     /** Hooks one of the player's methods the frame takes over (DRAW: PlayerLayout.onDraw, VISIBLE:
      *  RhythmBackground.isVisible, POSITION: LyricsView.setPosition, COVER_DRAW: PlayerCoverView.onDraw, COVER_RECT:
      *  its setCoverRect, NO_CANVAS: its setCurrentCanvas, PLAY / SKIP: PlayerControlsView.drawPlay / drawSkip,
      *  MODE_SEGMENT: MusicPlayerSheet.applyModeSegment, SPEED_COLORS: its applySpeedColors, TRANSITIONS: its
      *  applyTransitions, MODE_SEGMENTS: PlayerLayout.layoutModeSegments, COLORS: the sheet's applyColors, SWITCHER:
-     *  ClippingTextViewSwitcher.setText); "" when it went in, else why. */
+     *  ClippingTextViewSwitcher.setText, PAUSE: PlayerCoverView.setPlaying, PAUSE_HANDOVER: its handOverPauseScale);
+     *  "" when it went in, else why. */
     public static String hook(int which, Member target) {
         try {
             HOOKS[which] = XposedBridge.hookMethod(target, new XC_MethodHook() {
@@ -234,6 +235,12 @@ public final class Frame {
                 break;
             case SWITCHER:
                 switcherAfter();
+                break;
+            case PAUSE:
+                pauseDepth(param.thisObject, (Boolean) param.args[1]);
+                break;
+            case PAUSE_HANDOVER:
+                pauseDepth(param.thisObject, true);
                 break;
             default:
                 break;
@@ -712,6 +719,7 @@ public final class Frame {
     public static final int ROUND_PLAY = 1;  // the design's round play with skips on fixed places (RoundPlayHook)
     public static final int CONTAINERS = 2;  // the design keeps the player's own toggle containers
     public static final int SPEED_DOT = 4;  // the playing song has its own speed or tone: a dot under the button
+    public static final int DEEP_PAUSE = 8;  // the paused cover shrinks to 0.73, as Mornye has it (PAUSE hooks)
 
     private static volatile int flags2;
     private static volatile int canvasBlurMode;
@@ -728,7 +736,50 @@ public final class Frame {
         canvasCoverAlpha = coverAlpha;
         dp14 = dp14px;
         dotDp = dotDpValue;
+        boolean deeper = ((flags2 ^ bits) & DEEP_PAUSE) != 0;
         flags2 = bits;
+        if (deeper) {
+            MAIN.post(() -> pauseDepth(cover, true));  // another design while paused: the cover goes to its size
+        }
+    }
+
+    private static final float PAUSED = 0.94f, DEEP_PAUSED = 0.73f;  // PlayerCoverView.PAUSED_SCALE; Mornye's
+    private static Method m3animate;
+    private static boolean pauseBroken;  // the client's cover changed: its own 0.94 stays, the frame goes on
+
+    /** After setPlaying / handOverPauseScale the paused cover springs toward the client's 0.94; in a design with
+     *  DEEP_PAUSE the spring goes on to 0.73 instead. Everything that follows the cover reads pauseScale. */
+    private static void pauseDepth(Object owner, boolean animated) {
+        if (owner == null || owner != cover || pauseBroken) {
+            return;
+        }
+        try {
+            if (field(owner, "playing").getBoolean(owner)) {
+                return;
+            }
+            float target = (flags2 & DEEP_PAUSE) != 0 ? DEEP_PAUSED : PAUSED;
+            Field scale = field(owner, "pauseScale");
+            Object spring = field(owner, "pauseSpring").get(owner);
+            View view = (View) owner;
+            if (animated && view.isAttachedToWindow() && spring != null) {
+                if (m3animate == null) {
+                    ClassLoader loader = owner.getClass().getClassLoader();
+                    Class<?> springClass = loader.loadClass("androidx.dynamicanimation.animation.SpringAnimation");
+                    m3animate = loader.loadClass("com.exteragram.messenger.utils.ui.Material3Tokens")
+                            .getMethod("animate", springClass, float.class, float.class);
+                }
+                m3animate.invoke(null, spring, scale.getFloat(owner), target);
+            } else {
+                if (spring != null) {
+                    spring.getClass().getMethod("cancel").invoke(spring);
+                }
+                scale.setFloat(owner, target);
+                view.invalidate();
+            }
+        } catch (Throwable e) {
+            pauseBroken = true;
+            Log.w(TAG, "frame: pause scale " + e, e);
+        }
     }
 
     /** The views the mode change moves (TransitionsHook) and what Python does when they moved (follow). */

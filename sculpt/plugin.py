@@ -206,6 +206,13 @@ class SculptPlayerPlugin(BasePlugin):
             self.frame.hook("cover_rect", cover, "setCoverRect", (f, f, f, f, f), CoverRectHook(self, "setCoverRect"))
             self.frame.hook("no_canvas", cover, "setCurrentCanvas", (f,), NoCanvasHook(self, "setCurrentCanvas"))
             self.frame.hook("cover_draw", cover, "onDraw", (_java_class("android.graphics.Canvas"),), CoverDrawHook(self, "coverDraw"))
+            for which, name, types in (("pause", "setPlaying", (b, b)), ("pause_handover", "handOverPauseScale", (JInteger.TYPE,))):
+                try:  # Mornye's deeper pause shrink (MornyeStyle.deep_pause); without it the client's own stays
+                    method = cover.getDeclaredMethod(name, *types)
+                    method.setAccessible(True)
+                    self.frame.hook_only(which, method)
+                except Exception as e:
+                    _log("pause hook %s: %s" % (name, type(e).__name__))
             try:
                 self.remember(self.hook_all_methods(first_class(CANVAS_BACKGROUNDS), "draw",
                                                     CanvasBackgroundHook(self, "canvasBackground")))

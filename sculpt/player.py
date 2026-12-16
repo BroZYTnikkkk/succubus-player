@@ -156,6 +156,7 @@ class Player:
         self.album = None
         self.volume = None
         self.equalizer = None
+        self.queue_tool = None  # MornyeStyle's bottom row: the Queue tab from the player
         self.listeners = []
         self.speed_long_listener = None
         self.icon_ids = {}  # tab button hashCode -> its icon resource (even_icons)
@@ -300,6 +301,7 @@ class Player:
 
         self.volume = self._button(context, ("msg_call_speaker", "filled_sound_on"), tr("Громкость"), self.plugin.show_volume)
         self.equalizer = self._button(context, ("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), self.plugin.show_equalizer)
+        self.queue_tool = self._button(context, ("player_new_queue", "msg_list"), tr("Очередь"), lambda: self.tab_pressed(PANEL_QUEUE))
 
         self.remote_button = self._button(context, ("msg2_devices", "menu_devices"), tr("Пульт компьютера"), self.open_link_remote)
         self.update_remote_button()
@@ -1402,7 +1404,8 @@ class Player:
             color = _color_utils().setAlphaComponent(colors.icon, 90)
         self._tint("like", self.like, color)
 
-    def add_pressed(self):
+    def add_pressed(self, anchor=None):
+        """anchor: the view the menu opens from (Mornye opens it from the ⋯, its add button is not on the page)."""
         message = self.playing()
         if message is None:
             return
@@ -1412,7 +1415,7 @@ class Player:
         def icon(name):
             return res.getIdentifier(name, "drawable", package)
 
-        menu = self.plugin.sheet_menu(self.sheet, self.add, True)
+        menu = self.plugin.sheet_menu(self.sheet, anchor if anchor is not None else self.add, True)
         self.start_menu()
         if local_path(message) is not None:
             # Telegram can only keep what it has on its servers, and this file is only on the phone.
@@ -1749,14 +1752,20 @@ class Player:
         self.listeners.append(self.durationView)
         self.apply_time_left()
 
+    def time_left_on(self):
+        """Until it is chosen, the design says (Mornye shows the time left)."""
+        return bool(self.plugin.get_setting("time_left", bool(getattr(self.style, "time_left", False))))
+
     def toggle_time_left(self):
-        self.plugin.set_setting("time_left", not self.plugin.get_setting("time_left", False))
+        self.plugin.set_setting("time_left", not self.time_left_on())
         self.apply_time_left()
 
     def apply_time_left(self):
+        if getattr(self, "time_listener", None) is None:
+            return  # 13.1: no showRemaining
         fields = self.plugin.sheet_fields
         try:
-            on = bool(self.plugin.get_setting("time_left", False))
+            on = self.time_left_on()
             if fields.bool(self.sheet, "showRemaining") == on:
                 return
             fields.field("showRemaining").setBoolean(self.sheet, on)
@@ -1947,6 +1956,7 @@ class Player:
         if not self.style.containers:
             self._tint("volume", self.volume, icon_c)
             self._tint("equalizer", self.equalizer, icon_c)
+            self._tint("queue_tool", self.queue_tool, icon_c)
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
             self._tint("remote", self.remote_button, icon_c)
         if self.like is not None:
@@ -2044,6 +2054,7 @@ class Player:
         self._play_beat_cached = None
         self.style = make_style(self)
         self.style.apply()
+        self.apply_time_left()  # the design's own default, until it is chosen
         self.plugin.sync_canvas_fx()
         self._lyrics_at_zero = False
         self._album_alpha = None

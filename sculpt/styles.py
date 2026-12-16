@@ -20,10 +20,12 @@ from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYR
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
 
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
-BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT = range(8)
+BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
+    BACKDROP_MUTED = range(9)
 # the Russian words are the keys of tr(): the screen translates them when it shows them
 BACKDROP_LABELS = ("По дизайну", "Свечение exteraGram", "Размытие по Гауссу", "Яркое размытие (Mornye)",
-                   "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)")
+                   "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)",
+                   "Приглушённый градиент (Mornye)")
 
 # the numbers are what the setting player_design keeps: 1 was "Sculpt 0.52 (как было)", gone in 0.72 (Sculpt now)
 DESIGN_SCULPT, DESIGN_CLASSIC, DESIGN_M3E, DESIGN_MORNYE, DESIGN_SPOTIFY, DESIGN_YTMUSIC, DESIGN_APPLE, DESIGN_SUCCUBUS = range(8)
@@ -88,6 +90,9 @@ class ClassicStyle:
     tool_names = ()  # names under the bottom row's buttons: (attribute, label), start to end
     lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
     pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
+    queue_tool = False  # the player's own Queue button in the bottom row (MornyeStyle); hidden in the others
+    deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
+    time_left = False  # the time left instead of the length, until the person chooses (setting time_left)
     # landscape.player_geometry flags: controls stay in the portrait order in the right pane
     land_tools_above_seek = True
     land_inline_times = True
@@ -127,6 +132,11 @@ class ClassicStyle:
                 view.setVisibility(0)  # MornyeStyle and SuccubusStyle hide them with the lyrics open
                 view.setTranslationY(0.0)
                 view.setAlpha(1.0)
+        tool = getattr(p, "queue_tool", None)
+        if tool is not None:
+            tool.setVisibility(0 if self.queue_tool else 4)  # a view of no size still draws its icon
+            if not self.queue_tool:
+                tool.layout(0, 0, 0, 0)
         for view in (p.moreButton, p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton,
                      p.controlsView):
             view.setTranslationY(0.0)  # SuccubusStyle lowers them with the lyrics open
@@ -384,8 +394,10 @@ class ClassicStyle:
         measure(p.timeView, _dp(TIME_WIDTH), _dp(18))
         measure(p.durationView, _dp(TIME_WIDTH), _dp(18))
         for button in (p.like, p.add, p.lyricsButton, p.queueButton, p.moreButton, p.speedButton,
-                       p.repeatButton, p.shuffleButton, p.volume, p.equalizer, p.remote_button):
-            measure(button, _dp(BUTTON), _dp(BUTTON))
+                       p.repeatButton, p.shuffleButton, p.volume, p.equalizer, p.remote_button,
+                       getattr(p, "queue_tool", None)):
+            if button is not None:
+                measure(button, _dp(BUTTON), _dp(BUTTON))
         controls = self.controls_width(full)
         if controls is not None:
             measure(p.controlsView, controls, _dp(TRANSPORT_H))
@@ -872,7 +884,10 @@ class MornyeWebStyle(ExpressiveStyle):
 class MornyeStyle(MornyeWebStyle):
     """Mornye's player as the Flutter app draws it (mornye_player_layout.dart, player_playback_controls.dart; ID-16):
     a 12 dp cover, the title (20 sp) and the author (18 sp) at the start with the heart and the ⋯ at the end of
-    their row, a thick line with no handle, bare glyphs for the transport (no plate under play)."""
+    their row, a thick line with no handle, bare glyphs for the transport (no plate under play), the time left at
+    the line's end, two muted tones of the cover behind (mornye_player_background.dart), a cover that shrinks
+    deep on pause, and three buttons at the bottom over 72% of the width: lyrics, sound output, queue
+    (mornye_player_bottom_bar.dart). Add, speed and the equalizer moved into the ⋯ (PlayerSongMenu)."""
     look = MornyeLook
 
     margin = 28.0
@@ -880,6 +895,22 @@ class MornyeStyle(MornyeWebStyle):
     artist_sp = 18.0
     seek = 3  # "Капсула": a thick rounded line with no handle (mornye_player_slider.dart)
     more_in_header = False
+    backdrop = BACKDROP_MUTED
+    deep_pause = True
+    time_left = True
+    queue_tool = True
+    ROW_SPAN = 0.72  # of the row's width, centered
+
+    def tools_x(self, index):
+        """The three bottom buttons over the middle ROW_SPAN of the width, the outer ones at its ends."""
+        left, right, _ = self.edges()
+        width = right - left
+        span = width * self.ROW_SPAN
+        start = left + (width - span) / 2.0
+        return int(round(start + index * (span - _dp(BUTTON)) / 2.0))
+
+    def lyrics_x(self):
+        return self.tools_x(0)
 
     def cover_radius(self, chosen):
         return 12.0
@@ -902,6 +933,17 @@ class MornyeStyle(MornyeWebStyle):
         p = self.p
         put(p.moreButton, *self.more_spot())
         put(p.remote_button, *self.header_spot(0))
+        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
+        put(p.volume, self.tools_x(1), top)
+        if p.queue_tool is not None:
+            put(p.queue_tool, self.tools_x(2), top)
+            if p.queue_tool.getVisibility() != 0:
+                p.queue_tool.setVisibility(0)
+        for view in (p.add, p.speedButton, p.equalizer):
+            if view is not None:
+                view.layout(0, 0, 0, 0)
+                if view.getVisibility() != 4:
+                    view.setVisibility(4)  # a turned phone shows them again (Player.geometry); the ⋯ has them
 
 
 class SuccubusStyle(MornyeWebStyle):
