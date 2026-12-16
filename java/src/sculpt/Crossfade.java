@@ -46,7 +46,19 @@ public final class Crossfade {
         long alignedAt;
         float userSpeed = 1f, pitch = 1f, rateNow = 1f, wetNow;
         Object eq, reverb;
+        // AutoMix on the song passport (P-84)
+        int curve; // CURVE_*
+        float outGain = 1f; // the old song goes down to this while it fades (it was louder)
+        float inGain = 1f; // the new song starts this much quieter (it is louder), back to 1 over RECOVERY
+        float inGainNow = 1f;
+        boolean swap; // bass swap: the old song's bass goes and the new one's comes in the middle of the fade
+        Object inEq;
+        boolean inEqTried;
+        float inWetNow = -1f;
     }
+
+    /** The fade's shape: equal power all the way, equal power on an S (both hold longer), a quick switch mid-way. */
+    public static final int CURVE_SMOOTH = 0, CURVE_S = 1, CURVE_CUT = 2;
 
     public static final int EFFECT_NONE = 0, EFFECT_MUFFLED = 1, EFFECT_ECHO = 2;
     private static final long RECOVERY = 8000;
@@ -221,6 +233,15 @@ public final class Crossfade {
      * old song; -1: no beat matching). effect shapes the old song while it goes.
      */
     public static String attachMix(Object mc, int ms, int planStartMs, int inStartMs, float rate, int effect, boolean assisted) {
+        return attachPlan(mc, ms, planStartMs, inStartMs, rate, effect, assisted, CURVE_SMOOTH, 1f, 1f, false);
+    }
+
+    /**
+     * attachMix() with the passport's plan: curve is CURVE_*, outGain and inGain level the two songs' loudness (each at
+     * most 1), swap trades the songs' bass in the middle of the fade.
+     */
+    public static String attachPlan(Object mc, int ms, int planStartMs, int inStartMs, float rate, int effect,
+                                    boolean assisted, int curve, float outGain, float inGain, boolean swap) {
         Object out = pending;
         pending = null;
         if (out == null) {
@@ -238,7 +259,14 @@ public final class Crossfade {
             fade.rate = rate > 0.5f && rate < 2f ? rate : 1f;
             fade.effect = effect;
             fade.assisted = assisted;
-            if (effect != EFFECT_NONE || assisted) {
+            fade.curve = curve;
+            fade.outGain = Math.max(0.25f, Math.min(1f, outGain));
+            fade.inGain = fade.inGainNow = Math.max(0.25f, Math.min(1f, inGain));
+            fade.swap = swap && effect == EFFECT_NONE;
+            if (fade.swap) {
+                fade.assisted = true; // the old song's bass cut, on the swap's timing
+            }
+            if (effect != EFFECT_NONE || fade.assisted) {
                 outEffects(fade);
             }
             Object now = audioPlayer.get(mc);
@@ -339,6 +367,7 @@ public final class Crossfade {
         }
         for (Fade fade : fades) {
             release(fade);
+            releaseIn(fade);
             if (fade.in != null && !fade.inDone && fade.rateNow != 1f) {
                 speed(fade, 1f);
             }
@@ -349,6 +378,13 @@ public final class Crossfade {
 
     private static void release(Object player) {
         call(player, "releasePlayer", new Class<?>[]{boolean.class}, true);
+    }
+
+    private static void releaseIn(Fade fade) {
+        if (fade.inEq != null) {
+            call(fade.inEq, "release", new Class<?>[0]);
+            fade.inEq = null;
+        }
     }
 
     private static void release(Fade fade) {
@@ -539,6 +575,53 @@ public final class Crossfade {
         }
     }
 
+    /** Where the fade stands on its curve (0..1) at time t (0..1). */
+    private static float along(Fade fade, float t) {
+        if (fade.curve == CURVE_S) {
+            return t * t * (3 - 2 * t);
+        }
+        if (fade.curve == CURVE_CUT) {
+            float u = Math.max(0f, Math.min(1f, (t - 0.35f) / 0.3f));
+            return u * u * (3 - 2 * u);
+        }
+        return t;
+    }
+
+    /** The bass swap's switch (0..1): one quick step around the middle of the fade. */
+    private static float swapAt(float t) {
+        float u = Math.max(0f, Math.min(1f, (t - 0.45f) / 0.1f));
+        return u * u * (3 - 2 * u);
+    }
+
+    /** The new song's bass held back (wet 1) until the swap. */
+    private static void shapeIn(Fade fade, float wet) {
+        if (!fade.inEqTried) {
+            fade.inEqTried = true;
+            try {
+                int session = session(fade.in);
+                if (session != 0) {
+                    fade.inEq = new android.media.audiofx.Equalizer(0, session);
+                }
+                log("automix: bass swap, new song's session %d", session);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (fade.inEq == null || Math.abs(wet - fade.inWetNow) < 0.04f && wet > 0f && wet < 1f) {
+            return;
+        }
+        fade.inWetNow = wet;
+        try {
+            android.media.audiofx.Equalizer eq = (android.media.audiofx.Equalizer) fade.inEq;
+            short low = eq.getBandLevelRange()[0];
+            for (short b = 0; b < eq.getNumberOfBands(); b++) {
+                int hz = eq.getCenterFreq(b) / 1000;
+                eq.setBandLevel(b, (short) (hz < 260 ? low * wet : 0));
+            }
+            eq.setEnabled(wet > 0.01f);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void restoreVolume() {
         try {
             if (setPlayerVolume != null && controller != null) {
@@ -613,9 +696,11 @@ public final class Crossfade {
                 if (finished) {
                     release(fade);
                 } else {
-                    volume(fade.out, fade.outFrom * (float) Math.cos(t * Math.PI / 2));
+                    float a = along(fade, t);
+                    float down = 1f + (fade.outGain - 1f) * Math.min(1f, t * 2f); // leveled in the first half
+                    volume(fade.out, fade.outFrom * down * (float) Math.cos(a * Math.PI / 2));
                     if (fade.eq != null || fade.reverb != null) {
-                        shape(fade, t * t * (3 - 2 * t));
+                        shape(fade, fade.swap ? swapAt(t) : t * t * (3 - 2 * t));
                     }
                 }
             }
@@ -623,16 +708,33 @@ public final class Crossfade {
             if (fade.in != null && !fade.inDone) {
                 if (fade.in != current) {
                     fade.inDone = true; // another song was chosen meanwhile: the client owns that one
+                    releaseIn(fade);
                 } else {
+                    if (fade.swap && (fade.aligned || fade.planStart < 0) && !finished) {
+                        shapeIn(fade, 1f - swapAt(t));
+                    }
                     if (!finished) {
-                        float gain = (float) Math.sin(t * Math.PI / 2);
+                        float gain = (float) Math.sin(along(fade, t) * Math.PI / 2) * fade.inGain;
                         if (fade.planStart >= 0) {
                             gain *= fade.aligned ? Math.min(1f, (now - fade.alignedAt) / 150f) : 0f;
                         }
                         volume(fade.in, level * gain);
                     } else if (!fade.volumeDone) {
-                        fade.volumeDone = true; // the client's own volume from here (the speed may still recover)
-                        restore = true;
+                        if (fade.inEq != null) {
+                            shapeIn(fade, 0f);
+                            releaseIn(fade);
+                        }
+                        float back = paused ? 1f : Math.max(0f, Math.min(1f, (elapsed - fade.ms) / (float) RECOVERY));
+                        float gain = fade.inGain + (1f - fade.inGain) * back * back * (3 - 2 * back);
+                        if (back < 1f && fade.inGain < 1f) {
+                            if (Math.abs(gain - fade.inGainNow) >= 0.003f) {
+                                fade.inGainNow = gain;
+                                volume(fade.in, level * gain);
+                            }
+                        } else {
+                            fade.volumeDone = true; // the client's own volume from here (the speed may still recover)
+                            restore = true;
+                        }
                     }
                     if (fade.rateNow != 1f) {
                         float recovery = paused ? 1f : Math.max(0f, Math.min(1f, (elapsed - fade.ms) / (float) RECOVERY));
@@ -646,7 +748,7 @@ public final class Crossfade {
                             log("automix: speed back to normal");
                         }
                     }
-                    if (finished && speedDone) {
+                    if (finished && speedDone && fade.volumeDone) {
                         fade.inDone = true;
                     }
                 }

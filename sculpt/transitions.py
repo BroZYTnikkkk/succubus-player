@@ -46,6 +46,13 @@ EFFECT_AUTO, EFFECT_MUFFLED, EFFECT_ECHO = 0, 1, 2  # the old song: bass away wh
 JAVA_EFFECT = {EFFECT_AUTO: 0, EFFECT_MUFFLED: 1, EFFECT_ECHO: 2}
 # how sure the beat must be and how much the next song's speed may change: usual, softer, softest
 STRICTNESS = ((0.55, 0.08), (0.4, 0.10), (0.3, 0.12))
+# the song passport (P-119): skipping a quiet intro and outro, the fade's shape, the two songs' loudness
+SKIP_NEVER, SKIP_NICE, SKIP_BOLD = 0, 1, 2
+SKIP_LIMIT = {SKIP_NICE: 16.0, SKIP_BOLD: 30.0}  # the longest quiet end (nice: skipped whole) / cut (bold)
+CURVE_SMOOTH, CURVE_S, CURVE_CUT = 0, 1, 2  # sculpt.Crossfade.CURVE_*
+LEVEL_DB = 6.0  # the loudness of the two songs is leveled by this much at most
+HIGH = 0.6  # energy (0..1) from which a part of a song counts as driving: most songs' main part is 0.6-0.75
+CODE = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")}
 
 
 def _controller():
@@ -94,19 +101,148 @@ class Grid:
             return seconds
         return self.phase + math.ceil((seconds - self.phase) / self.period) * self.period
 
+    def trust(self, profile):
+        """A window's beat that agrees with the whole song's tempo (the passport) is sure enough at a lower
+        confidence: most of the song says the same."""
+        if self.reliable or profile is None or self.bpm <= 0 or not 60 <= self.bpm <= 180:
+            return
+        if profile.agree < 0.6 or profile.conf < 0.25 or self.confidence < 0.25:
+            return
+        folded = self.bpm
+        while folded < 80:
+            folded *= 2
+        while folded >= 160:
+            folded /= 2
+        self.reliable = abs(folded / profile.bpm - 1) <= 0.03
+
+
+class Profile:
+    """What the song passport knows about a whole song: its loudness, where its main part is, its energy by second."""
+
+    def __init__(self, passport):
+        self.loud = float(passport.get("loud", -14.0))
+        self.bpm = float(passport.get("bpm", 0.0)) or 120.0
+        self.conf = float(passport.get("conf", 0.0))
+        self.agree = float(passport.get("agree", 0.0))
+        self.first = float(passport.get("first", 0.0))
+        self.last = float(passport.get("last", passport.get("dur", 0.0)))
+        self.body = float(passport.get("body", self.first))
+        self.outro_at = float(passport.get("outro_at", self.last))
+        self.loudness = [CODE.get(c, 0) for c in passport.get("curve", "")]  # 63: the loudest second, 1 dB a step
+        self.drive = [CODE.get(c, 0) for c in passport.get("flux", "")]  # 63: the song's strongest onsets
+        self.intro = passport.get("intro")
+        self.outro = passport.get("outro")
+        self._by_second = None
+
+    def energy(self, start, end):
+        """0..1: how loud and driving the song is from start to end (seconds), half each."""
+        a, b = max(0, int(start)), min(len(self.loudness), int(math.ceil(end)))
+        if b <= a:
+            return 0.0
+        loud = sum(min(1.0, max(0.0, (v - 51) / 12.0)) for v in self.loudness[a:b]) / (b - a)
+        # a song's onsets by second sit near a third of its strongest frames in its main part (16-21 of 63)
+        drive = sum(min(1.0, v / 32.0) for v in self.drive[a:b]) / (b - a)
+        return 0.5 * loud + 0.5 * drive
+
+    def _at(self, seconds):
+        """The energy at a moment, between the seconds' middles."""
+        if self._by_second is None:
+            self._by_second = [self.energy(s, s + 1) for s in range(len(self.loudness))]
+        x = seconds - 0.5
+        a = int(math.floor(x))
+        if a < 0 or a + 1 >= len(self._by_second):
+            return self._by_second[min(max(a, 0), len(self._by_second) - 1)] if self._by_second else 0.0
+        return self._by_second[a] + (self._by_second[a + 1] - self._by_second[a]) * (x - a)
+
+    def change(self, seconds):
+        """How much the song changes at this moment: its energy a second after against a second before."""
+        return abs(self._at(seconds + 1.0) - self._at(seconds - 1.0))
+
+    def phrase(self, phase, period, until):
+        """Which beat after phase (0..15) starts the song's 16-beat phrases, from where its energy changes over the
+        last 90 s before until; None when no beat stands out. The energy is by second: a beat either way may be off."""
+        if period <= 0:
+            return None
+        step = 16 * period
+        scores = []
+        for shift in range(16):
+            first = phase + shift * period
+            k = math.ceil((until - 90.0 - first) / step)
+            total, count = 0.0, 0
+            while first + k * step <= until - 2:
+                at = first + k * step
+                if at >= 2:
+                    total += self.change(at)
+                    count += 1
+                k += 1
+            scores.append((total / count if count else 0.0, shift))
+        middle = sorted(score for score, _ in scores)[8]
+        best, shift = max(scores)
+        if best < 0.06 or best < middle * 1.5:
+            return None
+        return shift
+
 
 class Plan:
     def __init__(self, start, incoming_start, duration, rate, matched, reason, assisted):
         self.start, self.incoming_start, self.duration, self.rate = start, incoming_start, duration, rate
         self.matched, self.reason, self.assisted = matched, reason, assisted
         self.key = None
+        # from the song passports
+        self.curve, self.out_gain, self.in_gain, self.swap = CURVE_SMOOTH, 1.0, 1.0, False
+        self.phrase, self.cut_out, self.cut_in, self.kind = False, 0.0, 0.0, None
 
 
-def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0):
+def _skip(out_len, in_len, end, starts, out_profile, in_profile, skip):
+    """Where the old song is gone and where the new one starts, with a quiet outro and intro left out as the listener
+    chose: never; where it sounds right (a quiet end of at most SKIP_LIMIT seconds, skipped whole); boldly (up to
+    SKIP_LIMIT seconds of it). A couple of seconds of each stays inside the fade. Seconds."""
+    if skip == SKIP_NEVER:
+        return end, starts
+    limit = SKIP_LIMIT.get(skip, 0.0)
+    if out_profile is not None:
+        tail = end - out_profile.outro_at
+        if tail > 4.0 and (skip == SKIP_BOLD or tail <= limit):
+            end = max(end - min(tail - 2.0, SKIP_LIMIT[SKIP_BOLD]), out_len * 0.5)
+    if in_profile is not None:
+        lead = in_profile.body - starts
+        if lead > 5.0 and (skip == SKIP_BOLD or lead <= limit):
+            starts = min(starts + min(lead - 4.0, SKIP_LIMIT[SKIP_BOLD]), in_len * 0.3)
+    return end, starts
+
+
+def _shape(plan, out_profile, in_profile, effect_auto):
+    """The fade's shape from the energy where the old song leaves and the new one comes, and the loudness leveled:
+    both driving and on the beat: an S with the bass swapped mid-way; both driving, no shared beat: a quick cut;
+    the new one driving after a calm end: an S; else the smooth equal-power fade."""
+    if out_profile is None or in_profile is None:
+        return
+    leaving = out_profile.energy(plan.start - 4.0, plan.start + plan.duration * 0.5)
+    coming = in_profile.energy(plan.incoming_start, plan.incoming_start + 8.0)
+    if leaving >= HIGH and coming >= HIGH:
+        plan.kind = "drive"
+        plan.curve = CURVE_S if plan.matched else CURVE_CUT
+        plan.swap = plan.matched and effect_auto
+    elif coming >= HIGH:
+        plan.kind = "lift"
+        plan.curve = CURVE_S
+    else:
+        plan.kind = "calm" if leaving < HIGH else "settle"
+    difference = max(-LEVEL_DB, min(LEVEL_DB, in_profile.loud - out_profile.loud))
+    if difference > 0.5:
+        plan.in_gain = 10 ** (-difference / 20.0)
+    elif difference < -0.5:
+        plan.out_gain = 10 ** (difference / 20.0)
+
+
+def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out_profile=None, in_profile=None,
+             skip=SKIP_NEVER, effect_auto=True):
     """After Mornye's AutoMixPlan.create: on the beat when both songs have a sure one of near tempo and the next
     song starts soon; else a crossfade. Its length: manual seconds when the listener chose them (whole beats on the
     beat); else 8 beats on the beat, or the old song's own fade-out (4-10 s), or crossfade seconds.
-    Both end where the old song goes quiet, and the next one starts where its sound does. Seconds."""
+    Both end where the old song goes quiet, and the next one starts where its sound does. Seconds.
+    With the song passports (profiles): a quiet outro and intro may be left out (skip), a fade on the beat starts on
+    the old song's phrase, its length and shape follow the songs' energy, and their loudness is leveled."""
     if out_len < 20 or in_len < 20:
         return None
     maximum = min(60.0, out_len / 2, in_len / 2)
@@ -117,32 +253,60 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0):
         fading = end - outro.fade_start
         if fading >= 3.0 and not manual:
             fade = min(10.0, max(4.0, fading))
-    fade = min(max(fade, 3.0), maximum)
     starts = intro.first_sound if intro is not None and intro.first_sound > 0.3 else 0.0
+    plain_end, plain_starts = end, starts
+    end, starts = _skip(out_len, in_len, end, starts, out_profile, in_profile, skip)
+    if out_profile is not None and in_profile is not None and not manual and end == plain_end:
+        # no fade-out of its own to follow: a calm meeting gets a longer fade
+        meeting = min(out_profile.energy(end - fade - 4.0, end), in_profile.energy(starts, starts + 8.0))
+        if meeting < HIGH * 0.6:
+            fade = max(fade, 8.0)
+    fade = min(max(fade, 3.0), maximum)
     plan = Plan(end - fade, starts, fade, 1.0, False, None, False)
+    plan.cut_out, plan.cut_in = plain_end - end, starts - plain_starts
     if outro is None or intro is None:
         plan.reason = "no analysis"
     elif not outro.reliable or not intro.reliable:
         plan.reason = "no sure beat"
     else:
         rate = min((outro.bpm / (intro.bpm * factor) for factor in (0.5, 1.0, 2.0)), key=lambda c: abs(c - 1))
-        first_beat = intro.beat_at_or_after(intro.first_sound)
+        first_beat = intro.beat_at_or_after(max(intro.first_sound, starts))
         if abs(rate - 1) > max_change:
             plan.reason = "tempo too far"
-        elif first_beat > min(12.0, in_len * 0.1):
+        elif first_beat - starts > min(12.0, in_len * 0.1):
             plan.reason = "long intro"
         else:
             if manual:
                 beats = max(round(manual / outro.period), math.ceil(3.0 / outro.period), 4)
                 fade = min(beats * outro.period, maximum)
+            elif out_profile is not None and in_profile is not None:
+                leaving = out_profile.energy(end - 16 * outro.period, end)
+                coming = in_profile.energy(first_beat, first_beat + 8.0)
+                beats = 16 if leaving < HIGH and coming < HIGH else 8  # calm songs meet over a whole phrase
+                fade = min(max(beats * outro.period, 3.0), min(12.0 if beats == 16 else 8.0, maximum))
             else:
                 fade = min(max(8 * outro.period, 3.0), min(8.0, maximum))
             phase = outro.offset + outro.phase
-            plan = Plan(phase + math.floor((end - fade - phase) / outro.period) * outro.period,
-                        first_beat, fade, rate, True, None, False)
+            begin = phase + math.floor((end - fade - phase) / outro.period) * outro.period
+            on_phrase = False
+            if out_profile is not None:
+                shift = out_profile.phrase(phase, outro.period, end)
+                if shift is not None:
+                    # the latest half phrase (8 beats) the fade fits after, if it is at most 8 beats earlier
+                    step = 8 * outro.period
+                    first = phase + shift * outro.period
+                    aligned = first + math.floor((end - fade - first) / step) * step
+                    if begin - aligned <= step + 0.01 and aligned > out_len * 0.5:
+                        begin, on_phrase = aligned, True
+            plan = Plan(begin, first_beat, fade, rate, True, None, False)
+            plan.cut_out, plan.cut_in, plan.phrase = plain_end - end, starts - plain_starts, on_phrase
     if not plan.matched and outro is not None and intro is not None:
         plan.assisted = (60 <= outro.bpm <= 180 and 60 <= intro.bpm <= 180
                          and outro.confidence >= 0.25 and intro.confidence >= 0.25)
+    _shape(plan, out_profile, in_profile, effect_auto)
+    if plan.curve == CURVE_CUT and not manual:
+        plan.duration = min(plan.duration, 4.0)  # a quick cut: the switch is in its middle
+        plan.start = end - plan.duration
     return plan
 
 
@@ -207,6 +371,10 @@ class Transitions:
     def strictness(self):
         index = int(self.plugin.get_setting("automix_strict", 0))
         return STRICTNESS[max(0, min(len(STRICTNESS) - 1, index))]
+
+    def intro_skip(self):
+        """AutoMix: SKIP_NEVER, SKIP_NICE or SKIP_BOLD."""
+        return max(SKIP_NEVER, min(SKIP_BOLD, int(self.plugin.get_setting("automix_skip", SKIP_NEVER))))
 
     def skip_seconds(self):
         index = int(self.plugin.get_setting("skip_fade", SKIP_DEFAULT))
@@ -302,11 +470,16 @@ class Transitions:
         if plan is None:
             result = str(self._method("attach").invoke(None, _controller(), JInteger(ms)))
         else:
-            result = str(self._method("attachMix").invoke(
-                None, _controller(), JInteger(ms), JInteger(int(plan.start * 1000) if plan.matched else -1),
-                JInteger(int(plan.incoming_start * 1000)), JFloat(float(plan.rate)),
-                JInteger(JAVA_EFFECT.get(self.effect(), 0)),
-                JBoolean(bool(plan.assisted and self.effect() == EFFECT_AUTO))))
+            args = [_controller(), JInteger(ms), JInteger(int(plan.start * 1000) if plan.matched else -1),
+                    JInteger(int(plan.incoming_start * 1000)), JFloat(float(plan.rate)),
+                    JInteger(JAVA_EFFECT.get(self.effect(), 0)),
+                    JBoolean(bool(plan.assisted and self.effect() == EFFECT_AUTO))]
+            method = sculpt_method("sculpt.Crossfade", "attachPlan")
+            if method is not None:
+                result = str(method.invoke(None, *(args + [JInteger(plan.curve), JFloat(float(plan.out_gain)),
+                                                           JFloat(float(plan.in_gain)), JBoolean(bool(plan.swap))])))
+            else:
+                result = str(self._method("attachMix").invoke(None, *args))
         if not result.startswith("ok"):
             _log("crossfade: attach: %s" % result)
 
@@ -434,7 +607,10 @@ class Transitions:
         crossfade = AUTO_FADE
         manual = self.automix_seconds()
         sure, max_change = self.strictness()
+        skip = self.intro_skip()
+        effect_auto = self.effect() == EFFECT_AUTO
         token = self.token
+        passports = getattr(self.plugin, "passports", None)
 
         def analyze(path, part, offset, length):
             cache_key = (path, part, int(offset))
@@ -447,11 +623,27 @@ class Transitions:
                 self.analysis[cache_key] = text
             return Grid(text, sure) if text else None
 
+        def profile(path):
+            passport = passports.get(path) if passports is not None else None
+            return Profile(passport) if passport is not None else None
+
         def work():
             try:
-                outro = analyze(here, "outro", max(0.0, duration - WINDOW - OUTRO_EARLY), WINDOW + OUTRO_EARLY)
-                intro = analyze(there, "intro", 0.0, WINDOW)
-                plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual)
+                out_profile, in_profile = profile(here), profile(there)
+                # the passport has both windows already; the files are decoded only for a song without one
+                if out_profile is not None and out_profile.outro:
+                    outro = Grid(out_profile.outro, sure)
+                else:
+                    outro = analyze(here, "outro", max(0.0, duration - WINDOW - OUTRO_EARLY), WINDOW + OUTRO_EARLY)
+                if in_profile is not None and in_profile.intro:
+                    intro = Grid(in_profile.intro, sure)
+                else:
+                    intro = analyze(there, "intro", 0.0, WINDOW)
+                for grid, known in ((outro, out_profile), (intro, in_profile)):
+                    if grid is not None:
+                        grid.trust(known)
+                plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual, out_profile,
+                                in_profile, skip, effect_auto)
             except Exception as e:
                 _log("automix: analysis failed: %s" % e)
                 return
@@ -464,6 +656,10 @@ class Transitions:
                      plan.incoming_start, outro.bpm if outro else 0, intro.bpm if intro else 0,
                      outro.confidence if outro else 0, intro.confidence if intro else 0, plan.rate,
                      outro.last_sound if outro else duration, ", " + plan.reason if plan.reason else ""))
+            _log("automix: passports %s / %s; %s, curve %d, gain %.2f / %.2f, bass swap %s, on the phrase %s, "
+                 "skipped %.1f s of the end and %.1f s of the start" % (
+                     "yes" if out_profile else "no", "yes" if in_profile else "no", plan.kind, plan.curve,
+                     plan.out_gain, plan.in_gain, plan.swap, plan.phrase, plan.cut_out, plan.cut_in))
 
             def adopt():
                 self.plan = plan
