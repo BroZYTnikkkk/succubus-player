@@ -315,6 +315,7 @@ class Player:
         self.moreButton.bringToFront()
 
         self.apply_wave()
+        self.apply_play()
         self.setup_time_left()
         self.setup_repeat()
         self.setup_speed()
@@ -1655,6 +1656,35 @@ class Player:
             view.setAlpha(0.0 if hidden else 1.0)
             view.setEnabled(not hidden)
 
+    def apply_play(self, colors=None):
+        """The play button's look chosen in the settings (sculpt.PlayLook), with the player's colors of the moment."""
+        from .common import PLAY_BY_DESIGN
+        if colors is None:
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        look = int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN))
+        if colors is not None:
+            state = (look, int(colors.accent), int(colors.onAccent), int(colors.text))
+        else:
+            state = (look, -1, -1, -1)
+        if getattr(self, "_play_look", None) == state:
+            return
+        old_look = (getattr(self, "_play_look", None) or (None,))[0]
+        self._play_look = state
+        method = getattr(self, "_play_set", None)
+        if method is None:
+            method = self._play_set = sculpt_method("sculpt.PlayLook", "set") or False
+        if not method:
+            return
+        try:
+            method.invoke(None, *[JInteger(v) for v in state])
+            if old_look is not None and old_look != look and colors is not None:
+                # the client's colors again through ControlsColorsHook: exteraGram's own pill needs its accent back
+                self.controlsView.setColors(JInteger(int(colors.tonal)), JInteger(int(colors.onTonal)),
+                                            JInteger(int(colors.accent)), JInteger(int(colors.onAccent)))
+            self.controlsView.invalidate()
+        except Exception as e:
+            self.plugin.report("play look", e)
+
     def apply_wave(self):
         """The progress line: exteraGram's own (a wave or flat) or one of sculpt.SeekLine's drawn over it."""
         from .common import ONE_UI_LATEST, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI
@@ -1977,13 +2007,16 @@ class Player:
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
         self.style.decorate(colors)
+        self.apply_play(colors)
         if self._halo_attach is None:
             self._halo_attach = sculpt_method("sculpt.PlayHalo", "attach")
         halo = self._halo_attach
         if halo is not None:
             try:
                 power = self.plugin.power
-                halo_color = 0 if power.cut_glow else int(self.style.halo_color(colors))
+                play_look = (getattr(self, "_play_look", None) or (0,))[0]
+                # the halo is round: it stays under the design's own play and the chosen circle only
+                halo_color = 0 if power.cut_glow or play_look not in (0, 2) else int(self.style.halo_color(colors))
                 if not moving or self._play_beat_cached is None:
                     self._play_beat_cached = bool(self.plugin.get_setting("play_beat", True))
                 halo_beat = self._play_beat_cached and not power.cut_vis and not power.cut_glow and not power.cut_beats

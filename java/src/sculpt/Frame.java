@@ -191,6 +191,21 @@ public final class Frame {
                 break;
             case PLAY:
             case SKIP:
+                if (PlayLook.look != PlayLook.DESIGN) {
+                    // a look chosen in the settings: ours (or the client's own) over the design's
+                    if (!attached()) {
+                        break;
+                    }
+                    if (which == PLAY) {
+                        PlayLook.drawPlay(param, density);
+                        break;
+                    }
+                    PlayLook.placeSkip(param, density);
+                    if ((flags2 & BIG_TRANSPORT) != 0) {
+                        bigTransport(which, param);  // Apple Music's bare skips, on the places set above
+                    }
+                    break;
+                }
                 if ((flags2 & BIG_TRANSPORT) != 0) {
                     bigTransport(which, param);
                 } else {

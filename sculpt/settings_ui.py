@@ -412,7 +412,8 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "seek_beat", "play_beat")
+    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "seek_beat",
+            "play_beat")
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -578,6 +579,12 @@ class LookScreen(ExtScreen):
                     default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
                                 "ровная линия."))
+        self.section(self.body, tr("Кнопка плея"))
+        from .common import PLAY_BY_DESIGN, PLAY_STYLES
+        self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
+                    values=[value for _, value in PLAY_STYLES])
+        self.note(self.body, tr("По дизайну: в Succubus — круг с ореолом, в Material 3 Expressive — капсула exteraGram, "
+                                "в Apple Music и Mornye — крупный значок без подложки."))
         self.section(self.body, tr("В такт музыке"))
         self.toggle("seek_beat", tr("Полоска в такт"),
                     tr("«Пульс», «Комета» и холмы «Волны One UI» вздрагивают на ударах. Выключено — спокойная полоска."))

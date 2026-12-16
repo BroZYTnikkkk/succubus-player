@@ -1443,6 +1443,7 @@ class SculptPlayerPlugin(BasePlugin):
         if player.mini is not None:
             player.mini.viz_changed()
         player.apply_wave()
+        player.apply_play()
         player.apply_time_left()
         if getattr(player, "quality", None) is not None:
             player.quality.message_id = None

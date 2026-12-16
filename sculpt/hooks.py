@@ -197,6 +197,10 @@ class ControlsColorsHook(_Hook):
                 return
             colors = self.plugin.sheet_fields.get(player.sheet, "colors")
             player.style.controls_colors(param.args, colors)
+            if colors is not None and int(self.plugin.get_setting("play_style", 0)) == 1:
+                # "Как в exteraGram": the client's own pill in the accent over any design
+                param.args[2] = JInteger(int(colors.accent))
+                param.args[3] = JInteger(int(colors.onAccent))
         except Exception as e:
             self.fail(e)
 
