@@ -55,10 +55,6 @@ public final class AutoMix {
     static double[] tail(float[] samples) {
         int step = RATE / 2;
         int count = samples.length / step;
-        double end = samples.length / (double) RATE;
-        if (count < 4) {
-            return new double[]{end, end};
-        }
         double[] level = new double[count];
         for (int i = 0; i < count; i++) {
             double sum = 0;
@@ -66,6 +62,15 @@ public final class AutoMix {
                 sum += samples[j] * samples[j];
             }
             level[i] = sum / step;
+        }
+        return tailOf(level, samples.length / (double) RATE);
+    }
+
+    /** tail() on loudness already measured in half-second steps (mean square); end: the window's length in seconds. */
+    static double[] tailOf(double[] level, double end) {
+        int count = level.length;
+        if (count < 4) {
+            return new double[]{end, end};
         }
         double[] sorted = level.clone();
         java.util.Arrays.sort(sorted);
@@ -221,9 +226,8 @@ public final class AutoMix {
 
     /** {bpm, phase s, confidence, first sound s}; bpm 0 when no pulse was found. */
     static double[] grid(float[] samples) {
-        double fps = RATE / (double) HOP;
         int frames = samples.length / HOP;
-        if (frames < fps * 6) {
+        if (frames < RATE / (double) HOP * 6) {
             return new double[]{0, 0, 0, 0};
         }
         double[] onset = new double[frames];
@@ -252,6 +256,23 @@ public final class AutoMix {
             prevMid = mi;
             prevHigh = hi;
         }
+        return gridOf(onset, energy, 0, frames);
+    }
+
+    /**
+     * grid() on onset strength and energy already measured in HOP frames, over frames [from, to); the phase and the
+     * first sound are in seconds from `from`.
+     */
+    static double[] gridOf(double[] onsetAll, double[] energyAll, int from, int to) {
+        double fps = RATE / (double) HOP;
+        int frames = to - from;
+        if (frames < fps * 6) {
+            return new double[]{0, 0, 0, 0};
+        }
+        double[] onset = new double[frames];
+        double[] energy = new double[frames];
+        System.arraycopy(onsetAll, from, onset, 0, frames);
+        System.arraycopy(energyAll, from, energy, 0, frames);
         double peak = 0;
         for (double e : energy) {
             peak = Math.max(peak, e);

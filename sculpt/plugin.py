@@ -75,6 +75,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.frame = None  # frame.FrameLink: the player's frame drawn in Java, with no Python on the way
         self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
+        self.passports = None  # passport.Passports: each song listened to once, for AutoMix and the endless playlist
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
         self.sleep_timer = SleepTimer(self)
         self.speed = None
@@ -133,6 +134,13 @@ class SculptPlayerPlugin(BasePlugin):
             self.resume = PlayerResume(self)
             self.playlists = PlaylistStore(self)
             self.stats = StatsStore(self)
+            try:
+                from .passport import Passports
+                self.passports = Passports(self)
+                self.passports.start()
+            except Exception as e:
+                self.passports = None
+                _log("passports: %s" % e)  # AutoMix then analyzes each song near its end, as before
             self.speed = SpeedController(self)
             self.listen = ListenTimer(self)
             self.layout_fields = Fields(LAYOUT)
@@ -815,6 +823,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.resume.dispose()
         if self.stats is not None:
             self.stats.save()
+        if self.passports is not None:
+            self.passports.stop()
         for handle in self.hooks:
             try:
                 self.unhook_method(handle)
@@ -1125,8 +1135,21 @@ class SculptPlayerPlugin(BasePlugin):
                 self.player.flush_bind()
             self.update_pill()
             self.warm_neighbors()
+            self.want_passports()
         except Exception as e:
             self.report("song_settled", e)
+
+    def want_passports(self):
+        """The playing song and the next one get their passports on the go, if they have none."""
+        if self.passports is None:
+            return
+        from .transitions import _file, next_song
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        playing = controller.getPlayingMessageObject()
+        if playing is None or not playing.isMusic():
+            return
+        following = next_song(self, controller, playing)
+        self.passports.want([_file(playing), _file(following) if following is not None else None])
 
     def warm_neighbors(self):
         """The covers a swipe would show, read from the files now: the next and the previous song, mixed or not."""

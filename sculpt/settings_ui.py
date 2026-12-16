@@ -907,6 +907,31 @@ class SoundScreen(LookScreen):
         self.start_body()
         self.show()
 
+    def passport_rows(self):
+        """Song passports (P-119): the library listened to on the charger, and how far it got."""
+        from .passport import SETTING_KEY
+        passports = getattr(self.plugin, "passports", None)
+        self.section(self.body, tr("Анализ песен"))
+        self.toggle(SETTING_KEY, tr("Слушать медиатеку на зарядке"),
+                    tr("Плеер один раз слушает каждую песню: темп, громкость, энергия — для AutoMix и бесконечного "
+                       "плейлиста. Только на зарядке от 40 % и если телефон не горячий."),
+                    default=True)
+        if passports is None:
+            return
+        done, total = passports.counts()
+        why = {"charger": tr("ждёт зарядки"), "saver": tr("включена экономия батареи"), "hot": tr("телефон горячий"),
+               "low": tr("заряд ниже 40 %"), "falls": tr("заряд падал, пауза")}
+        if total and done >= total:
+            state = tr("вся медиатека посчитана")
+        elif passports.state in ("library", "song"):
+            state = tr("считает")
+        elif passports.state == "rest":
+            state = tr("отдыхает между песнями")
+        else:
+            state = why.get(passports.guard.why, tr("ждёт"))
+        self.note(self.body, tr("Посчитано %d из %d, %s. Если заряд начал падать — пауза на полчаса. Играющая и "
+                                "следующая песня считаются и без зарядки.") % (done, total, state))
+
     def show(self):
         from .common import advanced
         from .transitions import LENGTH_AUTO, LENGTH_OWN, LENGTH_SECONDS, MIX_AUTOMIX, OWN_DEFAULT, MIX_OFF, SECONDS, SECONDS_DEFAULT, SKIP_SECONDS, SKIP_DEFAULT, PAUSE_SECONDS, PAUSE_DEFAULT
@@ -942,6 +967,7 @@ class SoundScreen(LookScreen):
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in PAUSE_SECONDS],
                     PAUSE_DEFAULT)
         self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
+        self.passport_rows()
         # DESIGN: decide whether music-return and endless-queue settings stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Возврат музыки"))
         from .queues import GUARD_KEY, GUARD_SECONDS_KEY, GUARD_SECONDS_VALUES, GUEST_SECONDS

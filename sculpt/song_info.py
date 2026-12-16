@@ -478,6 +478,7 @@ class SongInfoScreen(_info_base()):
                 self.value_row(sound, tr("Кодирование"), data["codec"])
             if data["channels"]:
                 self.value_row(sound, tr("Каналы"), {1: tr("1, моно"), 2: tr("2, стерео")}.get(data["channels"], str(data["channels"])))
+        self.draw_passport()
         if library:
             history = self.plate(tr("В медиатеке"))
             self.value_row(history, tr("Добавлена"), date_label(track.get("added")))
@@ -486,6 +487,27 @@ class SongInfoScreen(_info_base()):
             place = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
             place.setMargins(_dp(20), _dp(12), 0, 0)
             self.body.addView(clear, place)
+
+    def draw_passport(self):
+        """What the player heard in the song (P-119), in the advanced mode only."""
+        from .common import advanced
+        plugin = self.owner.plugin
+        passports = getattr(plugin, "passports", None)
+        if passports is None or not self.path or not advanced(plugin):
+            return
+        heard = self.plate(tr("Анализ песни"))
+        item = passports.get(self.path)
+        if item is None:
+            self.value_row(heard, tr("Анализ песни"), "", empty=tr("ещё не посчитан"))
+            return
+        self.value_row(heard, tr("Темп"), tr("%s BPM, уверенность %d%%") % (
+            ("%.1f" % item.get("bpm", 0)).replace(".", ","), round(item.get("conf", 0) * 100)))
+        self.value_row(heard, tr("Громкость"), tr("%s дБ, размах %s дБ") % (
+            ("%.1f" % item.get("loud", 0)).replace(".", ","), ("%.1f" % item.get("range", 0)).replace(".", ",")))
+        self.value_row(heard, tr("Ударов в секунду"), ("%.1f" % item.get("hits", 0)).replace(".", ","))
+        self.value_row(heard, tr("Основная часть"), "%s – %s" % (clock(item.get("body", 0)), clock(item.get("outro_at", 0))))
+        self.value_row(heard, tr("Звук"), "%s – %s" % (clock(item.get("first", 0)), clock(item.get("last", 0))))
+        self.value_row(heard, tr("Считалось"), tr("%s с") % ("%.1f" % (item.get("ms", 0) / 1000.0)).replace(".", ","))
 
     def toggle_details(self):
         shown = self.details.getVisibility() == 0
