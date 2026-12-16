@@ -386,6 +386,8 @@ public final class SeekLine {
         static final float TRACE_STEP = 1f;  // dp between two samples
         static final float TRACE_TALL = 11f;  // dp: a full swing above or below the line
         static final float SPRING_W = (float) (2 * Math.PI * 3.2);  // 3.2 swings a second: one some 12 dp wide
+        static final float TRACE_CALM = 56f;  // dp at the line's start over which the tail calms
+        static final float TRACE_TAIL = 0.5f;  // how high the tail stays at the very start
         static final float SPRING_DAMP = 0.3f;  // a hit rings for about two swings
 
         /** A hit's kick by its strength (0.25..1) on a curve: a middling hit barely stirs the line, only a strong,
@@ -447,8 +449,12 @@ public final class SeekLine {
             float prevX = hx, prevY = cy - traced(0) * tall;
             path.moveTo(prevX, prevY);
             float x = hx - traceRun * d;
+            // the tail calms toward the line's start, to half its height, not flat (BroNik 2026-12-16)
+            float calm = Math.max(1f, Math.min(TRACE_CALM * d, (hx - x0) * 0.5f));
             for (int i = 1; i <= TRACE_KEPT - 2 && prevX > x0; i++) {
-                float y = cy - (traced(i - 1) + 6f * traced(i) + traced(i + 1)) / 8f * tall;
+                float u = Math.max(0f, Math.min(1f, (x - x0) / calm));
+                float y = cy - (traced(i - 1) + 6f * traced(i) + traced(i + 1)) / 8f * tall
+                        * (TRACE_TAIL + (1f - TRACE_TAIL) * u * u * (3f - 2f * u));
                 if (x <= x0) {  // the line's start: the last piece up to it
                     float t = (prevX - x0) / Math.max(0.0001f, prevX - x);
                     path.lineTo(x0, prevY + (y - prevY) * t);
