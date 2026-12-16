@@ -71,6 +71,8 @@
 - Уровни графики (`sculpt/graphics.py`, с 0.93.1) и энергосбережение (`power.py`) дают эффектам одни и те же флаги
   `plugin.power.cut_*` (`graphics.FLAGS`): новый тяжёлый эффект проверяет подходящий флаг (или новый в `graphics.CUTS`),
   а числа для DEX уходят через `graphics.apply_java`, не на кадре.
+  Свой набор («Своя» графика и набор экономии) — `graphics.own_set/save_own`, экран `CutsScreen`. У выбора, за которым есть
+  свои настройки, — шестерёнка справа: `choice(..., gear=(описание, действие))`.
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
   С 2026-12-14 сами хуки кадра (`PlayerLayout.onDraw`, `RhythmBackground.isVisible`, `LyricsView.setPosition`) ставит Java

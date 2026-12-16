@@ -21,16 +21,6 @@ MODE_THRESHOLD = 2
 DEFAULT_THRESHOLD = 20  # percent; 100 means always on (like Telegram's slider)
 MODES = ("Выключено", "Как в Telegram", "Свой порог")
 
-# (setting key, PowerSaver flag name, title key, hint key)
-EFFECTS = (
-    ("power_cut_vis", "cut_vis", "Визуализатор", "Столбики в плеере и мини-плеере, ритм полоски."),
-    ("power_cut_glow", "cut_glow", "Свечение", "Фон в такт музыке и ореол кнопки плея."),
-    ("power_cut_particles", "cut_particles", "Частицы", "Частицы на фоне плеера."),
-    ("power_cut_blur", "cut_blur", "Размытие и стекло",
-     "Размытая обложка на фоне, живое стекло, размытие текста и видео."),
-    ("power_cut_canvas", "cut_canvas", "Видео Canvas", "Видео Spotify и Яндекс Музыки вместо обложки."),
-)
-
 _blur_cut = False  # read by sheets.blur_allowed(), which has no plugin reference
 _runnable_cls = None
 _callback_cls = None
@@ -86,6 +76,7 @@ class PowerSaver:
         self.cut_beats = False
         self.cut_tab_glow = False
         self.level = graphics.HIGH  # the graphics level in force, power saving counted
+        self.numbers = graphics.numbers(None, graphics.HIGH)  # (bars ms, mini ms, cover scale) in force
         self.percent = -1
         self.charging = False
         self.system_save = False
@@ -141,6 +132,7 @@ class PowerSaver:
         for flag in graphics.FLAGS:
             setattr(self, flag, False)
         self.level = graphics.HIGH
+        self.numbers = graphics.numbers(None, graphics.HIGH)
         _blur_cut = False
 
     def _start_watch(self):
@@ -245,13 +237,14 @@ class PowerSaver:
             saving = True if limit >= 100 else (not self.charging and 0 <= self.percent <= limit)
 
         current, cuts = graphics.effective(self.plugin, saving)
-        before = (self.saving, self.level) + tuple(getattr(self, flag) for flag in graphics.FLAGS)
-        after = (saving, current) + tuple(flag in cuts for flag in graphics.FLAGS)
-        self.saving, self.level = saving, current
+        numbers = graphics.numbers(self.plugin, current)
+        before = (self.saving, self.level) + tuple(getattr(self, flag) for flag in graphics.FLAGS) + (self.numbers,)
+        after = (saving, current) + tuple(flag in cuts for flag in graphics.FLAGS) + (numbers,)
+        self.saving, self.level, self.numbers = saving, current, numbers
         for flag in graphics.FLAGS:
             setattr(self, flag, flag in cuts)
         _blur_cut = self.cut_blur
-        graphics.apply_java(current)
+        graphics.apply_java(numbers)
         if after == before:
             return False
         _log("power: saving=%s level=%d cuts=%s (mode=%d, battery=%d%%, charging=%s)"

@@ -1437,7 +1437,7 @@ def load_full_cover(plugin, path):
     # the cover is about nine tenths of the screen's width in every design: 1.8 times it on High, the big cover's
     # size on lighter graphics levels (a 4K picture costs 64 MB of memory)
     from .graphics import full_cover_side
-    side = full_cover_side(plugin.power.level, short, BIG_COVER_SIZE)
+    side = full_cover_side(plugin.power.numbers[2], short, BIG_COVER_SIZE)
 
     def work():
         if token != _full["token"] or _full["wanted"] != path:

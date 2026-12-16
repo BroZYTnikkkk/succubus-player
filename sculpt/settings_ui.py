@@ -555,10 +555,14 @@ class LookScreen(ExtScreen):
                     tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
                     "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.section(self.body, tr("Прогресс"))
-        from .common import ONE_UI_LATEST, ONE_UI_WAVES, SEEK_BY_DESIGN, SEEK_STYLES, SEEK_VALUES
+        from .common import ONE_UI_LATEST, ONE_UI_WAVES, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI, SEEK_STYLES, SEEK_VALUES
         self.choice("seek_style", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES], SEEK_BY_DESIGN,
                     values=SEEK_VALUES)
-        self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
+        seek = int(get("seek_style", SEEK_BY_DESIGN))
+        if seek == SEEK_BY_DESIGN:
+            seek = getattr(getattr(self.plugin.player, "style", None), "seek", None)
+        if seek == SEEK_ONE_UI or seek in SEEK_OLD_ONE_UI:  # the version only means something for that wave
+            self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
                     default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
@@ -575,12 +579,17 @@ class LookScreen(ExtScreen):
         row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
         self.linked(row, key)
 
-    def choice(self, key, title, labels, default, values=None, current=None, icons=None):
-        """A setting picked from a menu. values: what each label saves, when it is not the label's place in the list."""
+    def choice(self, key, title, labels, default, values=None, current=None, icons=None, gear=None):
+        """A setting picked from a menu. values: what each label saves, when it is not the label's place in the list.
+        gear: (description, action) of a gear at the row's end, for a choice that has its own settings (P-112)."""
         values = list(values) if values is not None else list(range(len(labels)))
         value = int(self.plugin.get_setting(key, default)) if current is None else int(current)
         index = values.index(value) if value in values else values.index(default) if default in values else 0
-        row, _, _ = self.item_row(self.body, title, labels[index], None, icons=icons)
+        trailing = None
+        if gear is not None:
+            trailing = self.icon_button(("msg_settings",), gear[0], gear[1])
+            trailing.setLayoutParams(self.owner.params(40, 40))
+        row, _, _ = self.item_row(self.body, title, labels[index], None, icons=icons, trailing=trailing)
         row.setBackground(self.owner.selector(0))
         self.click(row, self.menu, row, key, labels, index, values)
         self.linked(row, key)
@@ -1013,7 +1022,7 @@ class PowerScreen(LookScreen):
     def show(self):
         from . import graphics
         from .kit import release_sliders, slider_row
-        from .power import EFFECTS, MODES, MODE_OFF, MODE_TELEGRAM, MODE_THRESHOLD
+        from .power import MODES, MODE_OFF, MODE_TELEGRAM, MODE_THRESHOLD
         release_sliders(self)
         self.clear_body()
         power = self.plugin.power
@@ -1023,8 +1032,9 @@ class PowerScreen(LookScreen):
         device = graphics.device_level()
         levels = (graphics.AUTO,) + graphics.LEVELS
         labels = ["%s (%s)" % (tr(graphics.LABELS[graphics.AUTO]), tr(graphics.LABELS[device]).lower())]
-        labels += [tr(graphics.LABELS[value]) for value in graphics.LEVELS]
-        self.choice("gfx_level", tr("Уровень графики"), labels, graphics.AUTO, values=levels)
+        labels += [tr(graphics.LABELS[value]) for value in graphics.LEVELS] + [tr(graphics.LEVEL_CUSTOM)]
+        self.choice("gfx_level", tr("Уровень графики"), labels, graphics.AUTO, values=levels + (graphics.CUSTOM,),
+                    gear=(tr("Своя графика"), lambda: self.owner.open_own_graphics(False)))
         level = graphics.level(self.plugin)
         self.note(self.body, tr(graphics.HINTS[level]))
         if graphics.chosen(self.plugin) == graphics.AUTO:
@@ -1049,23 +1059,28 @@ class PowerScreen(LookScreen):
         choices = (graphics.LOW, graphics.MEDIUM, graphics.CUSTOM)
         saving = graphics.saving_choice(self.plugin)
         self.choice("power_gfx", tr("Графика при экономии"), [tr(graphics.LABELS[value]) for value in choices],
-                    graphics.LOW, values=choices, current=saving)
+                    graphics.LOW, values=choices, current=saving,
+                    gear=(tr("Что отключать при экономии"), lambda: self.owner.open_own_graphics(True)))
         self.note(self.body, tr("Пока экономия включена, графика не выше этого уровня. Если уровень графики и так ниже, "
                                 "остаётся он."))
-        if saving == graphics.CUSTOM:
-            self.section(self.body, tr("Что отключать"))
-            for key, _flag, title, hint in EFFECTS:
-                self.toggle(key, tr(title), tr(hint), default=True)
+
+    def refresh(self):
+        self.show()  # back from an own set: the level's name and hint again
 
     def save(self, key, value):
+        from . import graphics
+        if key in ("gfx_level", "power_gfx") and value == graphics.CUSTOM:
+            saving = key == "power_gfx"
+            graphics.save_own(self.plugin, saving)  # the set as it is now, from the level picked till now
+            self.applied()
+            run_on_ui_thread(lambda: self.alive and self.owner.open_own_graphics(saving), 250)  # after the menu closed
+            return
         self.plugin.set_setting(key, value)
-        before_canvas = self.plugin.power.cut_canvas
-        changed = self.plugin.power.refresh(notify=False)
-        if changed:
-            self.plugin.power_changed(before_canvas != self.plugin.power.cut_canvas)
-        else:
-            self.plugin.settings_changed()
-            self.power_updated()
+        self.applied()
+
+    def applied(self):
+        apply_power(self.plugin)
+        self.power_updated()
 
     def save_threshold(self, value):
         self.save("power_threshold", int(value))
@@ -1073,6 +1088,68 @@ class PowerScreen(LookScreen):
     def power_updated(self):
         if self.alive and getattr(self, "status_label", None) is not None:
             self.status_label.setText(self.plugin.power.status_line())
+
+
+def apply_power(plugin):
+    """A graphics or power saving setting changed: the flags again, and the open player follows."""
+    before_canvas = plugin.power.cut_canvas
+    if plugin.power.refresh(notify=False):
+        plugin.power_changed(before_canvas != plugin.power.cut_canvas)
+    else:
+        plugin.settings_changed()
+
+
+class CutsScreen(LookScreen):
+    """An own graphics set (P-112), every effect a switch, behind the gear of a level choice. For the graphics level
+    the switches say what works, with the visualizer's rate and the cover's size; for power saving, what it turns
+    off. Until the first change the screen shows the level picked now; that change saves the set and picks it."""
+
+    def __init__(self, owner, saving):
+        ExtScreen.__init__(self, owner, tr("Что отключать при экономии") if saving else tr("Своя графика"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.saving = saving
+        self.LINK = "saving_own" if saving else "gfx_own"
+        self.page()
+        self.start_body()
+        self.show()
+
+    def picked(self):
+        from . import graphics
+        return (graphics.saving_choice(self.plugin) if self.saving else graphics.chosen(self.plugin)) == graphics.CUSTOM
+
+    def show(self):
+        from . import graphics
+        self.clear_body()
+        own = graphics.own_set(self.plugin, self.saving)
+        if not self.picked():
+            self.note(self.body, tr("Сейчас здесь эффекты выбранного уровня. Измени любой — и включится свой набор."),
+                      top=4)
+        if not self.saving:
+            self.section(self.body, tr("Частота и качество"))
+            fps = list(graphics.FPS)
+            self.choice("fps", tr("Визуализатор"), [tr("%d кадров в секунду") % value for value in fps], fps[-1],
+                        values=fps, current=own["fps"])
+            self.choice("hd", tr("Обложка"), [tr("В размер экрана"), tr("Высокое качество")], 1, values=[0, 1],
+                        current=int(bool(own["hd"])))
+            self.note(self.body, tr("30 кадров в секунду и обложка в размер экрана заметно легче для слабого телефона. "
+                                    "Новый размер обложки — со следующей песни."))
+        self.section(self.body, tr("Что отключать") if self.saving else tr("Эффекты"))
+        for flag, title, hint in graphics.EFFECTS:
+            on = own[flag] if self.saving else not own[flag]
+            switch = self.switch(on, lambda value, f=flag: self.save(f, value if self.saving else not value), tr(title))
+            row, _, _ = self.item_row(self.body, tr(title), tr(hint), trailing=switch)
+            self.linked(row, flag)
+
+    def save(self, key, value):
+        from . import graphics
+        if key == "hd":
+            value = bool(value)
+        was_picked = self.picked()
+        graphics.save_own(self.plugin, self.saving, key, value)
+        apply_power(self.plugin)
+        if not was_picked:  # the note about the level picked till now goes; not inside the switch's own callback
+            run_on_ui_thread(lambda: self.alive and self.show())
 
 
 class DockScreen(LookScreen):
@@ -1408,6 +1485,9 @@ class SettingsView(MornyeView):
     def open_power(self):
         self.push(PowerScreen(self))
 
+    def open_own_graphics(self, saving):
+        self.push(CutsScreen(self, saving))
+
     def open_dock(self):
         self.push(DockScreen(self))
 
@@ -1449,7 +1529,10 @@ class SettingsView(MornyeView):
             return
         opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
-                  "power": self.open_power, "graphics": self.open_power, "about": self.open_about_player, "updates": self.open_updates,
+                  "power": self.open_power, "graphics": self.open_power,
+                  "gfx_own": lambda: (self.open_power(), self.open_own_graphics(False)),
+                  "saving_own": lambda: (self.open_power(), self.open_own_graphics(True)),
+                  "about": self.open_about_player, "updates": self.open_updates,
                   "backup": self.open_backup, "entries": self.open_entries, "services": self.open_services,
                   "preset": self.open_preset}.get(screen)
         if opener is None:

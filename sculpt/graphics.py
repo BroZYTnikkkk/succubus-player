@@ -15,11 +15,12 @@ from .common import _log, sculpt_method
 
 AUTO = -1
 LOW, MEDIUM, HIGH = 0, 1, 2
-CUSTOM = 9  # power saving only: the five switches of its screen, as before levels existed
+CUSTOM = 9  # an own set: every effect a switch (CutsScreen), for the level and for power saving apart
 
 LEVELS = (LOW, MEDIUM, HIGH)
 # the Russian words are the keys of tr()
 LABELS = {AUTO: "Авто", LOW: "Низкая", MEDIUM: "Средняя", HIGH: "Высокая", CUSTOM: "Свой набор"}
+LEVEL_CUSTOM = "Своя"  # the same CUSTOM in the level's menu ("graphics" is feminine in Russian)
 HINTS = {
     LOW: "Для слабых телефонов: без визуализатора, свечения, частиц, размытия, стекла и видео Canvas. "
          "Цвета обложки и дизайн остаются.",
@@ -27,6 +28,7 @@ HINTS = {
             "пульс полоски и ореол кнопки. Визуализатор рисуется 30 раз в секунду, обложка — в размер экрана. "
             "Фон, стекло и видео остаются.",
     HIGH: "Плеер как задуман: все эффекты, которые включены в настройках.",
+    CUSTOM: "Свой набор: каждый эффект включается отдельно. Шестерёнка справа открывает его.",
 }
 
 # every flag PowerSaver keeps, in the order of its log line
@@ -34,6 +36,21 @@ FLAGS = ("cut_vis", "cut_glow", "cut_particles", "cut_blur", "cut_canvas",
          "cut_motion",    # per-frame blur and smear: lyrics lines, title change, mini player swipe, Canvas swipe
          "cut_beats",     # the seek line's pulse and the play button's breathing halo (vsync loops)
          "cut_tab_glow")  # the glow keeps moving under the tabs (setting glow_under_tabs)
+
+# (flag, title, hint): the switches of an own set, in the order of its screen; the Russian words are tr() keys
+EFFECTS = (
+    ("cut_vis", "Визуализатор", "Столбики в плеере и мини-плеере, ритм полоски."),
+    ("cut_glow", "Свечение", "Фон в такт музыке и ореол кнопки плея."),
+    ("cut_particles", "Частицы", "Частицы на фоне плеера."),
+    ("cut_blur", "Размытие и стекло", "Размытая обложка на фоне, живое стекло, размытие текста и видео."),
+    ("cut_canvas", "Видео Canvas", "Видео Spotify и Яндекс Музыки вместо обложки."),
+    ("cut_motion", "Размытие в движении",
+     "Размытие строк текста, смаз названия при смене песни, свайпы мини-плеера и Canvas. Без размытия выше "
+     "его нет и здесь."),
+    ("cut_beats", "Пульс в такт", "Полоска вздрагивает на ударах, ореол кнопки плея дышит."),
+    ("cut_tab_glow", "Свечение под вкладками", "Фон продолжает двигаться под открытой вкладкой."),
+)
+FPS = (30, 60)  # the visualizer rate an own set picks from
 
 CUTS = {
     LOW: frozenset(FLAGS),
@@ -76,7 +93,7 @@ def chosen(plugin):
         value = int(plugin.get_setting("gfx_level", AUTO))
     except Exception:
         return AUTO
-    return value if value == AUTO or value in LEVELS else AUTO
+    return value if value == AUTO or value == CUSTOM or value in LEVELS else AUTO
 
 
 def level(plugin):
@@ -103,17 +120,65 @@ def saving_choice(plugin):
     return value if value in (LOW, MEDIUM, CUSTOM) else LOW
 
 
+def _prefix(saving):
+    return "power_" if saving else "gfx_"  # power_cut_vis: the keys power saving's five switches always had
+
+
+def _base(plugin, saving):
+    """The level an own set starts from while nothing of it is saved: the one picked now."""
+    if saving:
+        choice = saving_choice(plugin)
+        return LOW if choice == CUSTOM else choice  # its old switches were all on by default
+    current = level(plugin)
+    return device_level() if current == CUSTOM else current
+
+
+def own_set(plugin, saving):
+    """An own set: {flag: cut}, and for the graphics level also "fps" (FPS) and "hd" (the cover read big). What is
+    saved wins; the rest is the level picked now, so the set starts from what the player looks like."""
+    base = _base(plugin, saving)
+    get = plugin.get_setting
+    prefix = _prefix(saving)
+    values = {}
+    for flag, _title, _hint in EFFECTS:
+        saved = get(prefix + flag, None)
+        values[flag] = (flag in CUTS[base]) if saved is None else bool(saved)
+    if not saving:
+        fps = get("gfx_viz_fps", None)
+        values["fps"] = (60 if BARS_FRAME_MS[base] < 33 else 30) if fps is None else int(fps)
+        hd = get("gfx_cover_hd", None)
+        values["hd"] = bool(FULL_COVER_SCALE[base]) if hd is None else bool(hd)
+    return values
+
+
+def save_own(plugin, saving, key=None, value=None):
+    """Saves the whole own set, one value changed, and picks it: from now on it no longer follows a level."""
+    values = own_set(plugin, saving)
+    if key is not None:
+        values[key] = value
+    prefix = _prefix(saving)
+    for flag, _title, _hint in EFFECTS:
+        plugin.set_setting(prefix + flag, bool(values[flag]))
+    if not saving:
+        plugin.set_setting("gfx_viz_fps", int(values["fps"]))
+        plugin.set_setting("gfx_cover_hd", bool(values["hd"]))
+    plugin.set_setting("power_gfx" if saving else "gfx_level", CUSTOM)
+
+
 def effective(plugin, saving):
     """(level, cuts) in force now. Power saving never raises the graphics: it takes the lower of the two levels;
     with its own set, its switches add to the level's cuts and the numbers are Medium's at most."""
     current = level(plugin)
-    cuts = set(CUTS[current])
+    if current == CUSTOM:
+        own = own_set(plugin, False)
+        cuts = {flag for flag in FLAGS if own[flag]}
+    else:
+        cuts = set(CUTS[current])
     if saving:
         choice = saving_choice(plugin)
         if choice == CUSTOM:
-            for key, flag in SAVING_SWITCHES:
-                if bool(plugin.get_setting(key, True)):
-                    cuts.add(flag)
+            own = own_set(plugin, True)
+            cuts |= {flag for flag in FLAGS if own[flag]}
             current = min(current, MEDIUM)
         else:
             current = min(current, choice)
@@ -123,19 +188,27 @@ def effective(plugin, saving):
     return current, cuts
 
 
-def full_cover_side(current, screen_short, big):
-    """The playing cover's longest side in px for the level (hooks.load_full_cover)."""
-    scale = FULL_COVER_SCALE.get(current, 1.8)
+def numbers(plugin, current):
+    """(bars ms, mini ms, cover scale) of the level in force: the tables, or an own set's rate and cover."""
+    if current == CUSTOM:
+        own = own_set(plugin, False)
+        fast = int(own["fps"]) >= 60
+        return (BARS_FRAME_MS[HIGH] if fast else 33, MINI_FRAME_MS[HIGH] if fast else 33,
+                FULL_COVER_SCALE[HIGH] if own["hd"] else 0)
+    return BARS_FRAME_MS[current], MINI_FRAME_MS[current], FULL_COVER_SCALE[current]
+
+
+def full_cover_side(scale, screen_short, big):
+    """The playing cover's longest side in px (hooks.load_full_cover); scale: numbers()[2]."""
     return big if not scale else max(big, int(screen_short * scale))
 
 
 _applied = {}
 
 
-def apply_java(current):
-    """Hands the level's numbers to the DEX; called on every change, cheap when nothing changed."""
-    for key, cls, table in (("bars", "sculpt.Bars", BARS_FRAME_MS), ("mini", "sculpt.MiniViz", MINI_FRAME_MS)):
-        frame_ms = table.get(current, table[HIGH])
+def apply_java(frames):
+    """Hands numbers()' frame delays to the DEX; called on every change, cheap when nothing changed."""
+    for key, cls, frame_ms in (("bars", "sculpt.Bars", frames[0]), ("mini", "sculpt.MiniViz", frames[1])):
         if _applied.get(key) == frame_ms:
             continue
         method = sculpt_method(cls, "frameMs")
