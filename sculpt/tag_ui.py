@@ -210,6 +210,7 @@ class TagWindow:
         self.screen = None
         self.dialog = None
         self.keys = None
+        self.frame = None
 
     def show(self):
         from .common import PANEL_LIBRARY
@@ -225,6 +226,11 @@ class TagWindow:
         frame = FrameLayout(context)
         frame.setBackgroundColor(solid)
         frame.addView(self.screen.view, FrameLayout.LayoutParams(-1, -1))
+        # Android 15 lays a window under the status and navigation bars whatever it asks: they become padding
+        # (BroNik 2026-12-17: the title and Save were under the clock)
+        from .sheets import _Insets
+        frame.setOnApplyWindowInsetsListener(_Insets(frame))
+        self.frame = frame
         dialog = jclass("android.app.Dialog")(context, jclass("android.R$style").Theme_Black_NoTitleBar)
         dialog.setContentView(frame)
         dialog.setOnDismissListener(Dismissed(self.release))
@@ -240,8 +246,10 @@ class TagWindow:
             window.addFlags(-2147483648)  # FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
             window.setStatusBarColor(solid)
             window.setNavigationBarColor(solid)
+            flags = 0x400 | 0x200 | 0x100  # under the status and navigation bars on every Android: _Insets pads the frame
             if ColorUtils.calculateLuminance(solid) > 0.5:
-                window.getDecorView().setSystemUiVisibility(8192 | 16)  # dark status and navigation icons
+                flags |= 8192 | 16  # dark status and navigation icons
+            window.getDecorView().setSystemUiVisibility(flags)
         except Exception as e:
             _log("tags: bars: %s" % e)
         player.tag_window = self
@@ -251,6 +259,9 @@ class TagWindow:
             self.dialog.dismiss()
 
     def release(self):
+        if self.frame is not None:
+            self.frame.setOnApplyWindowInsetsListener(None)
+            self.frame = None
         if self.screen is not None:
             self.screen.dispose()
         self.screen = None
