@@ -706,8 +706,17 @@
   }
   .mini-btn.primary {
     width: 32px; height: 32px;
-    background: var(--primary-container); color: var(--on-primary-container);
+    background: transparent; color: var(--on-primary-container);
+    overflow: hidden;
+    transition: color 0.18s ease;
   }
+  .mini-btn.primary.paused { color: var(--on-surface); }
+  .mini-play-bg {
+    position: absolute; inset: 0; border-radius: 50%;
+    background: var(--primary-container);
+    transform-origin: center; pointer-events: none; z-index: 0;
+  }
+  .mini-btn.primary svg { position: relative; z-index: 1; }
   .mini-btn svg { width: 18px; height: 18px; fill: currentColor; }
 
   /* ================= FLOATING / COMPACT / ATTACHED M3E DOCK ================= */
@@ -1086,6 +1095,7 @@
       <div class="mini-play-ring-wrap">
         <canvas id="mini-ring" width="92" height="92"></canvas>
         <button class="mini-btn primary" id="mini-play" title="Пауза / Воспроизвести">
+          <span class="mini-play-bg" id="mini-play-bg"></span>
           <svg viewBox="0 0 24 24" id="mini-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
         </button>
       </div>
@@ -1331,6 +1341,7 @@ const sCoverX     = new Spring1D(0, 0.8, 380);
 const sWaveAmp    = new Spring1D(6.5, 0.8, 380);
 const sLikeRadius = new Spring1D(22, 0.6, 800);
 const sMiniPlayR  = new Spring1D(10, 0.6, 800);
+const sMiniPlayBg = new Spring1D(1.0, 0.6, 800);
 const sLfPlayR    = new Spring1D(14, 0.6, 800);
 const sMiniSwipeX = new Spring1D(0, 0.8, 380);
 const sDockPos    = new Spring1D(0, 0.8, 380);
@@ -1341,7 +1352,7 @@ const sLyricsOp   = new Spring1D(0, 1.0, 1600);
 const sSheetY     = new Spring1D(100, 0.8, 380);
 const sTabY       = new Spring1D(0, 0.8, 380);
 const allSprings = [sPlayRadius, sPlayCookie, sPlayWidth, sSideWidth, sSideRadius, sCoverScale,
-  sCoverX, sWaveAmp, sLikeRadius, sMiniPlayR, sLfPlayR, sMiniSwipeX, sDockPos,
+  sCoverX, sWaveAmp, sLikeRadius, sMiniPlayR, sMiniPlayBg, sLfPlayR, sMiniSwipeX, sDockPos,
   sSplitRot, sSplitInner, sLyricsY, sLyricsOp, sSheetY, sTabY];
 
 function applySpringMode() {
@@ -1867,6 +1878,8 @@ function togglePlay() {
   sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
+  sMiniPlayBg.target = playing ? 1.0 : 0.0;
+  document.getElementById('mini-play').classList.toggle('paused', !playing);
   sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
 }
 btnPlay.addEventListener('click', togglePlay);
@@ -2170,6 +2183,7 @@ setTimeout(() => updateDockTarget(true), 20);
 
 const cover = document.getElementById('cover');
 const miniPlayBtn = document.getElementById('mini-play');
+const miniPlayBg = document.getElementById('mini-play-bg');
 const lfPlayBtn = document.getElementById('lf-play');
 const lyricsOverlayEl = document.getElementById('lyrics-overlay');
 const sheetEl = document.querySelector('.sheet');
@@ -2229,6 +2243,9 @@ function loop(now) {
   cover.style.transform = `translateX(${sCoverX.value.toFixed(1)}px) scale(${sCoverScale.value.toFixed(4)})`;
   likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
   miniPlayBtn.style.borderRadius = '50%';
+  const bgScale = Math.max(0, sMiniPlayBg.value);
+  miniPlayBg.style.transform = `scale(${bgScale.toFixed(3)})`;
+  miniPlayBg.style.opacity = Math.min(1, bgScale).toFixed(3);
   lfPlayBtn.style.borderRadius = Math.max(10, sLfPlayR.value) + 'px';
   miniLane.style.transform = `translateX(${sMiniSwipeX.value.toFixed(1)}px)`;
   lyricsOverlayEl.style.transform = `translateY(${sLyricsY.value.toFixed(1)}px)`;
