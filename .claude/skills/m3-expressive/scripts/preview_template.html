@@ -1430,7 +1430,6 @@ function syncUIWithConfig() {
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sPlayRadius.target = playTargetRadius();
-  sMiniPlayR.target = cfg.morph ? (playing ? 10 : 17) : 17;
   sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
   applySpringMode();
   updateMiniVisibility();
@@ -1868,7 +1867,6 @@ function togglePlay() {
   sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
-  sMiniPlayR.target = cfg.morph ? (playing ? 10 : 17) : 17;
   sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
 }
 btnPlay.addEventListener('click', togglePlay);
@@ -2074,21 +2072,35 @@ function drawSeek(activeCol, trackCol) {
 }
 
 function drawMiniRing(activeCol, trackCol) {
-  const w = miniRingCanvas.width, h = miniRingCanvas.height, cx = w / 2, cy = h / 2, r = 42;
+  const w = miniRingCanvas.width, h = miniRingCanvas.height, cx = w / 2, cy = h / 2, baseR = 40;
   miniRingCtx.clearRect(0, 0, w, h);
-  miniRingCtx.lineWidth = 6;
+  miniRingCtx.lineWidth = 5;
   miniRingCtx.lineCap = 'round';
-  // Inactive full circle track
-  miniRingCtx.strokeStyle = trackCol;
-  miniRingCtx.beginPath();
-  miniRingCtx.arc(cx, cy, r, 0, Math.PI * 2);
-  miniRingCtx.stroke();
-  // Active progress arc starting from 12 o'clock
   const start = -Math.PI / 2;
-  const end = start + Math.max(0.02, progress) * Math.PI * 2;
+  const span = Math.max(0.02, progress) * Math.PI * 2;
+  const end = start + span;
+  const gap = 0.16;
+
+  // Inactive flat circular arc
+  if (span < Math.PI * 2 - gap * 2) {
+    miniRingCtx.strokeStyle = trackCol;
+    miniRingCtx.beginPath();
+    miniRingCtx.arc(cx, cy, baseR, end + gap, start + Math.PI * 2 - gap);
+    miniRingCtx.stroke();
+  }
+
+  // Active M3E Circular Wavy Progress arc (flattens smoothly when paused)
+  const amp = Math.max(0, sWaveAmp.value) * 0.42;
+  const steps = Math.max(24, Math.ceil(span * 28));
   miniRingCtx.strokeStyle = activeCol;
   miniRingCtx.beginPath();
-  miniRingCtx.arc(cx, cy, r, start, end);
+  for (let i = 0; i <= steps; i++) {
+    const a = start + (i / steps) * span;
+    const r = baseR + Math.sin(a * 10 - phase * 1.1) * amp;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) miniRingCtx.moveTo(x, y); else miniRingCtx.lineTo(x, y);
+  }
   miniRingCtx.stroke();
 }
 
@@ -2216,7 +2228,7 @@ function loop(now) {
   btnNext.style.borderRadius = sr;
   cover.style.transform = `translateX(${sCoverX.value.toFixed(1)}px) scale(${sCoverScale.value.toFixed(4)})`;
   likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
-  miniPlayBtn.style.borderRadius = Math.max(6, sMiniPlayR.value) + 'px';
+  miniPlayBtn.style.borderRadius = '50%';
   lfPlayBtn.style.borderRadius = Math.max(10, sLfPlayR.value) + 'px';
   miniLane.style.transform = `translateX(${sMiniSwipeX.value.toFixed(1)}px)`;
   lyricsOverlayEl.style.transform = `translateY(${sLyricsY.value.toFixed(1)}px)`;
