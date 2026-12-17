@@ -14,6 +14,11 @@ are not added up), or once the listener picks or moves a song of it in the Queue
 becomes a queue of its own. Stopped before that (Telegram's cross, or the chat's music over), it goes, and the queue
 it broke into comes back paused where it was (PlayerResume).
 Chats' queues are kept apart from the library's: at most CHAT_QUEUES_MAX of them, pushing out only each other.
+
+The music of a profile has the profile's person as its chat, the same as the chat with them (and one's own profile
+the same as Saved Messages), so it is a queue of its own, "profile:<dialog>" (chat_key; B29: it took the place of
+that chat's queue). Its songs have the client's local ids, not messages that can be asked again, so it lives until
+a restart only.
 """
 
 import os
@@ -93,11 +98,23 @@ class QueueStore:
                         _log("queue refs: %s" % type(e).__name__)  # the other queues are still saved
             # a guest is not kept: after a restart the queue it broke into is the one that comes back
             active = self.guest_back if self.guest_on() else self.active
+            kept = [e for e in self.entries if not e.get("guest") and not e.get("profile")]
+            if not any(e["key"] == active for e in kept):
+                active = None
             data = {"active": active, "entries": [{k: v for k, v in e.items() if k not in ("java", "loading", "tried")}
-                                                  for e in self.entries if not e.get("guest")]}
+                                                  for e in kept]}
             self.plugin.music._save("queues.json", data)
 
         run_on_work(work)
+
+    @staticmethod
+    def from_profile(message):
+        """A song of a profile's music: the client made the message itself, under a local (negative) id."""
+        return int(message.getId()) < 0 and local_path(message) is None
+
+    def chat_key(self, message):
+        """The queue of a chat's song: the chat's own, or the profile's (B29)."""
+        return ("profile:%d" if self.from_profile(message) else "tg:%d") % message.getDialogId()
 
     @staticmethod
     def ref_of(message):
@@ -234,7 +251,8 @@ class QueueStore:
             if entry.get("mixed"):
                 if controller.getPlaylist().indexOf(message) < 0:
                     return
-            elif path is not None or message.getDialogId() != entry["dialog"]:
+            elif path is not None or message.getDialogId() != entry["dialog"] or \
+                    self.from_profile(message) != bool(entry.get("profile")):
                 return
             entry["current"] = message.getId()
             # the chat's queue may have grown since it started: Telegram loads more of its music as it plays
@@ -306,7 +324,7 @@ class QueueStore:
         message = mixed.get(at)  # not getPlayingMessageObject: inside setPlaylist that is still the song before
         if message is None or local_path(message) is not None:
             return
-        entry = self.find("tg:%d" % message.getDialogId())
+        entry = self.find(self.chat_key(message))
         if entry is None or entry.get("mixed"):
             return
         by_id = {}
@@ -445,9 +463,12 @@ class QueueStore:
         if message is None or local_path(message) is not None or not message.isMusic():
             return
         dialog = message.getDialogId()
-        key = "tg:%d" % dialog
+        key = self.chat_key(message)
         entry = {"key": key, "kind": "telegram", "title": self.chat_title(message), "dialog": dialog,
                  "current": message.getId(), "progress": 0.0, "java": jclass("java.util.ArrayList")(controller.getPlaylist())}
+        if self.from_profile(message):
+            entry["profile"] = True
+            entry["title"] = self.profile_title(message)
         old = self.find(key)
         if self.guard_enabled() and old is not None and old.get("guest") and self.guest_heard_out():
             entry.pop("guest", None)  # another song of the guest chat started after one was heard to its end
@@ -580,6 +601,19 @@ class QueueStore:
         except Exception:
             pass
         return tr("Чат")
+
+    @staticmethod
+    def profile_title(message):
+        try:
+            user = jclass("org.telegram.messenger.MessagesController").getInstance(message.currentAccount).getUser(
+                jclass("java.lang.Long")(message.getDialogId()))
+            if user is not None:
+                if user.self:
+                    return tr("Музыка моего профиля")
+                return tr("Профиль: %s") % jclass("org.telegram.messenger.UserObject").getUserName(user)
+        except Exception:
+            pass
+        return tr("Музыка профиля")
 
     def gone(self):
         self.plugin.bulletin(self.plugin.player.sheet, "info", tr("Песни этой очереди больше недоступны в Telegram."))

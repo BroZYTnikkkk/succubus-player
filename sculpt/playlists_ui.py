@@ -279,7 +279,7 @@ class TelegramSongsScreen(SongsScreen):
         for message in reversed(messages):
             queue.add(message)  # the player walks its list towards the start
         jclass(MEDIA_CONTROLLER).getInstance().setPlaylist(queue, first, 0, False, None)
-        entry = self.owner.plugin.queues.find("tg:%d" % first.getDialogId())
+        entry = self.owner.plugin.queues.find(self.owner.plugin.queues.chat_key(first))
         if entry is not None:
             entry["title"] = TELEGRAM_TITLE
             self.owner.plugin.queues.changed()
