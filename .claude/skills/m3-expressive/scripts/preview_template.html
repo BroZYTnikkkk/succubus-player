@@ -210,15 +210,16 @@
   /* Flush 352px width inside 392px phone (20px margins on both sides) */
   .cover-stage {
     width: 100%; max-width: 352px; aspect-ratio: 1;
-    display: flex; align-items: center; justify-content: center;
+    position: relative; overflow: hidden; border-radius: 28px;
     cursor: grab; touch-action: pan-y;
   }
   .phone.landscape .cover-stage { max-width: 320px; }
 
   .cover {
+    position: absolute; inset: 0;
     width: 100%; height: 100%; border-radius: 28px;
-    overflow: hidden; position: relative;
-    transform-origin: center; will-change: transform;
+    overflow: hidden;
+    transform-origin: center; will-change: transform, opacity;
     background: var(--surface-high);
   }
   .cover svg { width: 100%; height: 100%; display: block; }
@@ -856,7 +857,9 @@
 
       <div class="cover-col">
         <div class="cover-stage" id="cover-stage" title="Свайпните обложку влево/вправо">
+          <div class="cover" id="cover-prev"></div>
           <div class="cover" id="cover"></div>
+          <div class="cover" id="cover-next"></div>
         </div>
       </div>
 
@@ -1427,6 +1430,8 @@ function syncUIWithConfig() {
   document.getElementById('carousel-wrap').classList.toggle('hidden', !cfg.showCarousel);
   document.getElementById('queue-automix-meta').textContent = cfg.automix ? 'AutoMix вкл' : 'AutoMix выкл';
   document.getElementById('cover').style.borderRadius = cfg.coverRadius + 'px';
+  document.getElementById('cover-prev').style.borderRadius = cfg.coverRadius + 'px';
+  document.getElementById('cover-next').style.borderRadius = cfg.coverRadius + 'px';
   document.getElementById('btn-play').classList.toggle('cookie-mode', cfg.playShape === 'Cookie 12');
   document.getElementById('dock').classList.toggle('glass', cfg.glassDock);
   document.getElementById('mini-player').classList.toggle('glass', cfg.glassDock);
@@ -1760,7 +1765,11 @@ function selectTrack(i, syncPalette = false) {
   trackIdx = (i + TRACKS.length) % TRACKS.length;
   const t = TRACKS[trackIdx];
   const art = coverSvg(t.art);
+  const prevT = TRACKS[(trackIdx - 1 + TRACKS.length) % TRACKS.length];
+  const nextT = TRACKS[(trackIdx + 1) % TRACKS.length];
+  document.getElementById('cover-prev').innerHTML = coverSvg(prevT.art);
   document.getElementById('cover').innerHTML = art;
+  document.getElementById('cover-next').innerHTML = coverSvg(nextT.art);
   document.getElementById('lyrics-art').innerHTML = art;
   document.getElementById('mini-cover').innerHTML = art;
   document.getElementById('p-title').textContent = t.title;
@@ -1783,7 +1792,9 @@ function selectTrack(i, syncPalette = false) {
 
 function nextTrack(dir) {
   sMiniSwipeX.value = dir > 0 ? 52 : -52; sMiniSwipeX.target = 0;
-  sCoverX.value = dir > 0 ? 64 : -64; sCoverX.target = 0;
+  const step = (coverStage.clientWidth || 352) + 16;
+  sCoverX.value = dir > 0 ? step : -step;
+  sCoverX.target = 0;
   selectTrack(trackIdx + dir, true);
 }
 
@@ -2182,6 +2193,8 @@ syncUIWithConfig();
 setTimeout(() => updateDockTarget(true), 20);
 
 const cover = document.getElementById('cover');
+const coverPrev = document.getElementById('cover-prev');
+const coverNext = document.getElementById('cover-next');
 const miniPlayBtn = document.getElementById('mini-play');
 const miniPlayBg = document.getElementById('mini-play-bg');
 const lfPlayBtn = document.getElementById('lf-play');
@@ -2240,7 +2253,19 @@ function loop(now) {
   const sr = Math.max(8, sSideRadius.value) + 'px';
   btnPrev.style.borderRadius = sr;
   btnNext.style.borderRadius = sr;
-  cover.style.transform = `translateX(${sCoverX.value.toFixed(1)}px) scale(${sCoverScale.value.toFixed(4)})`;
+  const step = (coverStage.clientWidth || 352) + 16;
+  const cx = sCoverX.value;
+  [
+    [coverPrev, cx - step],
+    [cover, cx],
+    [coverNext, cx + step]
+  ].forEach(([el, x]) => {
+    const dist = Math.min(1, Math.abs(x) / step);
+    const sc = sCoverScale.value * (1 - 0.16 * dist);
+    const op = 1 - 0.35 * dist;
+    el.style.transform = `translateX(${x.toFixed(1)}px) scale(${sc.toFixed(4)})`;
+    el.style.opacity = op.toFixed(3);
+  });
   likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
   miniPlayBtn.style.borderRadius = '50%';
   const bgScale = Math.max(0, sMiniPlayBg.value);
