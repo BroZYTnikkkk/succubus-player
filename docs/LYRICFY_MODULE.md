@@ -5,6 +5,10 @@ Player module: all of its features, none of its code run as is. The old plugin f
 and addons/) stay in the repository only as the reference for what it does; docs/lyricfy-inventory/ lists every
 feature, setting and constant found in them.
 
+Working knowledge base for maintaining and extending `modules/lyricfy/`: see [`docs/lyricfy/`](./lyricfy/README.md)
+([`PITFALLS.md`](./lyricfy/PITFALLS.md), [`KNOWN_FAILURES.md`](./lyricfy/KNOWN_FAILURES.md),
+[`AUDIT.md`](./lyricfy/AUDIT.md), [`BACKLOG.md`](./lyricfy/BACKLOG.md)).
+
 ## Why the rewrite
 
 LyricFy's own screen measured 98% janky frames (median 73 ms) on the phone: a Python thread posts a tick to the UI
