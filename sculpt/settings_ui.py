@@ -1428,7 +1428,7 @@ class EntriesScreen(LookScreen):
                                   tr("Вкладка «Музыка» в нижней панели списка чатов, перед профилем.")),
                                  # the chat search pill is an experiment now: its switch is on the developer screen
                                  ("entry_message", tr("Меню песни в чате"),
-                                  tr("«Играть следующей», «В конец очереди» и «В „Песни из Telegram“» по нажатию на музыку в чате."))):
+                                  tr("«Играть следующей», «В конец очереди» и «В медиатеку» по нажатию на музыку в чате."))):
             switch = self.switch(bool(self.plugin.get_setting(key, True)), lambda on, k=key: self.entry_changed(k, on), title)
             row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
             self.linked(row, key)

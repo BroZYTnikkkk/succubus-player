@@ -61,12 +61,10 @@ class PlaylistsRoot(ExtScreen):
         self.clear_body()
         self.arts = []
         store = self.owner.plugin.playlists
-        if not store.items and not store.telegram:
+        if not store.items:
             self.empty_state()
             return
-        cards = []
-        if store.telegram:
-            cards.append(lambda w, h: self.telegram_card(len(store.telegram), w, h))
+        cards = []  # the songs from chats are in the library now (P-129), under its switch
         for item in store.items:
             cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))
         metrics = self.owner.context.getResources().getDisplayMetrics()

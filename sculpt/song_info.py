@@ -407,7 +407,7 @@ class SongInfoScreen(_info_base()):
             place.setMargins(0, _dp(16), 0, 0)
             self.body.addView(edit, place)
         if not self.path:
-            self.note(self.body, tr("Песня из чата ещё не скачана, поэтому о самом файле пока ничего не известно."), size=14, top=16)
+            self.note(self.body, tr("Песня из чата ещё не скачана: о самом файле пока ничего не известно, а AutoMix сведёт её с соседними попроще."), size=14, top=16)
 
         # what matters
         main = self.plate(tr("Основное"))

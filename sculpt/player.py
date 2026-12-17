@@ -1631,9 +1631,9 @@ class Player:
             if message is None:
                 say(tr("Сначала включи песню."))
             elif store.add_telegram(message):
-                say(tr("Добавлено в «Песни из Telegram»."))
+                say(tr("Добавлено в медиатеку."))
             else:
-                say(tr("Эта песня уже есть в «Песни из Telegram»."))
+                say(tr("Эта песня уже есть в медиатеке."))
 
         def added_to(item):
             say(tr("Добавлено в «%s».") % item["name"])
@@ -1649,14 +1649,14 @@ class Player:
             else:
                 say(tr("Эта песня уже есть в «%s».") % item["name"])
 
-        submenu.addGap()
         if path is None:
-            # songs from chats have a list of their own, so that the two kinds do not mix
-            submenu.add(0, tr("Песни из Telegram"), self.run_later(to_telegram))
-        else:
-            submenu.add(icon("msg_add"), tr("Создать плейлист"), self.run_later(create))
-            for item in store.items:
-                submenu.add(0, item["name"], self.run_later(lambda chosen=item: add_to(chosen)))
+            # a song from a chat goes into the library's songs from Telegram (P-129), not into a playlist
+            menu.add(icon("msg_fave") or icon("msg_add"), tr("В медиатеку"), self.run_later(to_telegram))
+            return
+        submenu.addGap()
+        submenu.add(icon("msg_add"), tr("Создать плейлист"), self.run_later(create))
+        for item in store.items:
+            submenu.add(0, item["name"], self.run_later(lambda chosen=item: add_to(chosen)))
         menu.add(icon("msg_addfolder"), tr("В плейлист"), self.run_later(lambda: menu.openSwipeback(submenu)))
         last = menu.getLast()
         if last is not None:

@@ -10,7 +10,7 @@ from java import dynamic_proxy, jarray, jclass, jfloat
 
 from .i18n import tr
 from . import profiler
-from .common import fenced_scroll, swallow_touches, text_grow, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
+from .common import fenced_scroll, swallow_touches, text_grow, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -1006,7 +1006,16 @@ class SongsScreen(ListScreen):
             self.owner.plugin.bulletin(self.owner.player.sheet, "info", tr("В этом списке нет песен."))
             return
         self.close_keyboard()
-        self.owner.play(self.tracks, random.randrange(len(self.tracks)), self.title_text, source=self.queue_source)
+        self.start_at(random.randrange(len(self.tracks)))
+
+    def start_at(self, index):
+        """The list plays from a song; with songs from Telegram it is a queue of both kinds (tg_library.play_mixed)."""
+        if any("chat" in t for t in self.tracks):
+            from .tg_library import play_mixed
+            self.owner.player.show_tab(PANEL_ACTIVE)
+            play_mixed(self.owner.plugin, self.tracks, index, self.title_text, self.queue_source)
+            return
+        self.owner.play(self.tracks, index, self.title_text, source=self.queue_source)
 
     def close_keyboard(self):
         if self.filter_field is not None:
@@ -1237,10 +1246,14 @@ class SongsScreen(ListScreen):
         track = self.tracks[position]
         path = track["path"]
         owner.bind_more(holder, position)
-        owner.bind_cover(holder["image"], path, 48)
+        if "chat" in track:
+            owner.bind_chat_cover(holder, track, self)
+        else:
+            owner.bind_cover(holder["image"], path, 48)
+            owner.show_badge(holder, False)
         holder["title"].setText(track["title"])
         holder["subtitle"].setText(track["artist"])
-        holder["time"].setText(format_time(track.get("duration", 0)))
+        holder["time"].setText(format_time(track["duration"]) if track.get("duration") else "")  # a chat may not tell it
         playing = path == owner.playing_path()
         # colors change rarely and a row is bound for every step of a scroll: each set is a call into Java
         look = (playing, owner.color("accent"), owner.color("text"), owner.color("textSecondary"))
@@ -1262,7 +1275,15 @@ class SongsScreen(ListScreen):
             self.row_more(index, holder["more"])
 
     def row_more(self, index, view):
-        self.owner.song_menu(view, self.tracks[index])
+        track = self.tracks[index]
+        if "chat" in track:
+            self.owner.chat_song_menu(view, track, self)
+        else:
+            self.owner.song_menu(view, track)
+
+    def message_found(self):
+        """A song from Telegram got its message: the rows show its cover."""
+        self.changed_when_still()
 
     def choosing(self, index):
         """While songs are chosen a tap chooses or lets go: True when it did."""
@@ -1280,7 +1301,7 @@ class SongsScreen(ListScreen):
             # a found song: the search ends and the whole list shows it, so starting it plays the list
             self.leave_filter(self.tracks[index]["path"])
             return
-        self.owner.play(self.tracks, index, self.title_text, source=self.queue_source)
+        self.start_at(index)
 
     def row_long_clicked(self, index, view):
         self.close_keyboard()
@@ -1478,7 +1499,7 @@ class SearchScreen(SongsScreen):
         query = self.query.casefold()
         if not query:
             return []
-        found = [t for t in self.owner.data.tracks
+        found = [t for t in self.owner.library_tracks()
                  if query in t["title"].casefold() or query in t["artist"].casefold() or query in (t.get("album") or "").casefold()]
         # a title that starts with the query, then one with a word that does, then any title that has it,
         # then the authors and albums
@@ -1583,9 +1604,11 @@ class RootScreen(Screen):
         self.chip_views = []
         groups = self.look.groups
         self.empty_look(self.message, ListScreen.EMPTY_ICONS)
+        self.switch_views = []
         if groups == "chips":
             self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
+        self.switch_row = self.source_switch()  # under the search, over "All songs" (BroNik)
         self.nav("all", ("su_all_songs", "su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
@@ -1596,6 +1619,7 @@ class RootScreen(Screen):
         elif groups == "tiles":
             self.tiles()
         self.nav(None, ("su_playlists", "msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
+        self.nav("sources", ("msg_channel", "msg_groups", "msg_contacts"), tr("Каналы и чаты"), owner.open_sources)
         self.colors_changed()
         self.refresh()
 
@@ -1612,6 +1636,7 @@ class RootScreen(Screen):
             plate, words = chip_plate(owner, self.look, False, _dp(self.look.chip_radius))
             chip.setBackground(plate)
             name.setTextColor(words)
+        self.paint_switch()
         for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
             if block is not None and block.get("pill") is not None:
                 frame = jclass("android.graphics.drawable.GradientDrawable")()
@@ -1707,6 +1732,52 @@ class RootScreen(Screen):
             row.addView(chip, place)
             self.chip_views.append((chip, name))
         self.content.addView(scroller, Params(-1, -2))
+
+    SWITCH = (("all", tr("Всё")), ("phone", tr("Телефон")), ("tg", tr("Telegram")))  # "All" first, the default
+
+    def source_switch(self):
+        """Phone / Telegram / All (P-129): which songs "All songs", the search and Shuffle take. Shown once there
+        are songs from Telegram in the library."""
+        owner = self.owner
+        look = self.look
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setPadding(_dp(16), _dp(2), _dp(16), _dp(8))
+        for index, (mode, title) in enumerate(self.SWITCH):
+            chip = jclass("android.widget.LinearLayout")(owner.context)
+            chip.setGravity(17)
+            chip.setForeground(owner.selector(_dp(look.chip_radius)))
+            name = owner.text_view(14, True)
+            name.setText(title)
+            chip.addView(name)
+            chip.setContentDescription(title)
+            self.click(chip, self.switch_to, mode)
+            place = Params(0, _dp(look.chip_h), 1.0)
+            if index:
+                place.setMarginStart(_dp(8))
+            row.addView(chip, place)
+            self.switch_views.append((chip, name, mode))
+        self.content.addView(row, Params(-1, -2))
+        return row
+
+    def switch_to(self, mode):
+        library = getattr(self.owner.plugin, "tg_library", None)
+        if library is None or library.mode() == mode:
+            return
+        library.set_mode(mode)
+        self.paint_switch()
+        self.refresh()
+
+    def paint_switch(self):
+        library = getattr(self.owner.plugin, "tg_library", None)
+        mode = library.mode() if library is not None else "phone"
+        for chip, name, own in getattr(self, "switch_views", ()):
+            chosen = own == mode
+            plate, words = chip_plate(self.owner, self.look, chosen, _dp(self.look.chip_radius))
+            chip.setBackground(plate)
+            name.setTextColor(words)
+            chip.setSelected(chosen)
 
     def nav(self, key, icons, title, action):
         count = self.nav_row(self.content, icons, title, action)
@@ -1887,7 +1958,14 @@ class RootScreen(Screen):
 
     def refresh(self):
         data = self.owner.data
-        has_songs = bool(data.all_tracks)
+        library = getattr(self.owner.plugin, "tg_library", None)
+        saved = library.count() if library is not None else 0
+        self.switch_row.setVisibility(0 if saved else 8)
+        self.paint_switch()  # the mode reads "phone" while nothing was saved, "all" from the first song
+        sources = getattr(self.owner.plugin, "sources", None)
+        pool = sources.total() if sources is not None else 0
+        self.counts["sources"].setText(str(pool) if pool else "")
+        has_songs = bool(data.all_tracks) or saved > 0
         if not has_songs and not data.has_permission():
             self.message.setText(tr("Разреши доступ к музыке на телефоне, чтобы песни появились в медиатеке."))
             self.button.setVisibility(0)
@@ -1899,7 +1977,7 @@ class RootScreen(Screen):
         self.notice.setVisibility(8 if has_songs else 0)
         if not has_songs:
             return
-        self.counts["all"].setText(str(len(data.tracks)))
+        self.counts["all"].setText(str(len(self.owner.library_tracks())))
         favorites = data.favorite_tracks()
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
         self.fill_week()
@@ -2080,6 +2158,9 @@ class LibraryView:
         self.slots = {}
         self.waiters = {}
         self.visible = False
+        self.messages_asked = set()  # songs from Telegram whose message was asked for (want_message)
+        self.messages_wanted = []
+        self.messages_posted = False
         self.ready_paths = set()
         self.ready_posted = False
         self.color_cache = {}
@@ -2678,7 +2759,7 @@ class LibraryView:
         self.push(SearchScreen(self))
 
     def all_screen(self):
-        return SongsScreen(self, tr("Все песни"), lambda: self.data.tracks, "all", "title")
+        return SongsScreen(self, tr("Все песни"), self.library_tracks, "all", "title")
 
     def open_all(self):
         self.push(self.all_screen())
@@ -2762,6 +2843,158 @@ class LibraryView:
         if queues is not None:
             queues.coming_from(source)
         self.data.play(list(tracks), index, title)
+
+    # -- songs from Telegram (P-129) ---------------------------------------------
+
+    def library_tracks(self):
+        """The library's songs by its switch: the phone's, the ones saved from Telegram, or both."""
+        library = getattr(self.plugin, "tg_library", None)
+        mode = library.mode() if library is not None else "phone"
+        if mode == "phone":
+            return self.data.tracks
+        saved = library.tracks()
+        return saved if mode == "tg" else list(self.data.tracks) + saved
+
+    def show_badge(self, holder, shown):
+        """The small mark on a cover: the song is in Telegram, not on the phone (P-123)."""
+        badge = holder.get("badge")
+        if not shown:
+            holder["chat_cover"] = None
+            if badge is not None:
+                badge.setVisibility(8)
+            return
+        if badge is None:
+            badge = jclass("android.widget.ImageView")(self.context)
+            self.set_icon(badge, ("msg_send", "msg_forward"))
+            badge.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+            badge.setPadding(_dp(3), _dp(3), _dp(3), _dp(3))
+            badge.setContentDescription(tr("Песня из Telegram"))
+            place = jclass("android.widget.FrameLayout$LayoutParams")(_dp(18), _dp(18), 8388693)  # bottom end
+            holder["frame"].addView(badge, place)
+            holder["badge"] = badge
+        colors = (self.color("surfaceContainer"), self.color("accent"))
+        if holder.get("badge_colors") != colors:
+            holder["badge_colors"] = colors
+            badge.setBackground(self.rounded(colors[0], _dp(9)))
+            self.tint(badge, colors[1])
+        badge.setVisibility(0)
+
+    def bind_chat_cover(self, holder, track, screen):
+        image = holder["image"]
+        self.slots[image.hashCode()] = None  # a phone cover read late does not land on this row
+        library = getattr(self.plugin, "tg_library", None)
+        message = track.get("message") or (library.message(track["chat"]) if library is not None else None)
+        if message is not None:
+            track["message"] = message
+            if holder.get("chat_cover") != track["path"]:
+                holder["chat_cover"] = track["path"]
+                jclass(PLAYER_COVERS).setCover(image.getImageReceiver(), message, 48, True)
+        else:
+            holder["chat_cover"] = None
+            image.getImageReceiver().clearImage()
+            self.want_message(track["chat"], screen)
+        self.show_badge(holder, True)
+
+    def want_message(self, ref, screen):
+        """Songs from Telegram shown without their message yet: asked for a few at a time, as the rows show."""
+        from . import chat_songs
+        key = chat_songs.key_of(ref)
+        if key in self.messages_asked:
+            return
+        self.messages_asked.add(key)
+        self.messages_wanted.append(ref)
+        if not self.messages_posted:
+            self.messages_posted = True
+            run_on_ui_thread(lambda: self.fetch_messages(screen), 250)
+
+    def fetch_messages(self, screen):
+        from . import chat_songs
+        self.messages_posted = False
+        batch, self.messages_wanted = self.messages_wanted[:200], self.messages_wanted[200:]
+        if not batch:
+            return
+
+        def loaded(found):
+            library = getattr(self.plugin, "tg_library", None)
+            if library is not None:
+                library.found.update(found)
+            if self.messages_wanted and not self.messages_posted:
+                self.messages_posted = True
+                run_on_ui_thread(lambda: self.fetch_messages(screen), 3000)  # Telegram holds back quick requests
+            if screen in self.stack:
+                screen.message_found()
+
+        chat_songs.load(batch, loaded)
+
+    def chat_song_menu(self, anchor, track, screen=None):
+        """⋯ of a song from Telegram in the library's lists."""
+        from . import chat_songs
+        from .tg_library import save_to_phone, with_messages
+        plugin = self.plugin
+        library = plugin.tg_library
+        key = chat_songs.key_of(track["chat"])
+        saved = any(chat_songs.key_of(ref) == key for ref in library.own())
+        in_library = saved or any(chat_songs.key_of(ref) == key for ref in library.refs())
+        menu = self.make_menu(anchor)
+        later = self.player.start_menu()
+
+        def say(text):
+            plugin.bulletin(self.player.sheet, "info", text)
+
+        def with_message(action):
+            with_messages(plugin, [track], lambda kept: action(kept[0]["message"]))
+
+        def put(next_song):
+            def go(message):
+                self.data.insert_message(message, next_song)
+                say(tr("Песня заиграет следующей") if next_song else tr("Песня добавлена в конец очереди"))
+            with_message(go)
+
+        def keep():
+            if plugin.playlists.add_refs([track["chat"]]):
+                say(tr("Добавлено в медиатеку."))
+            else:
+                say(tr("Эта песня уже есть в медиатеке."))
+
+        def forget():
+            library.remove(key)
+            say(tr("Убрано из медиатеки. В Telegram песня осталась."))
+            if screen is not None and screen in self.stack:
+                screen.refresh()
+
+        def skip():
+            sources.skip(track["chat"])
+            say(tr("Эта песня больше не попадёт в подборки. Канал остался источником."))
+            if screen is not None and screen in self.stack:
+                screen.refresh()
+
+        def show_in_chat(message):
+            actions = plugin.sheet_actions(self.player.sheet)
+            if actions is not None:
+                actions.showInChat(message)
+
+        menu.add(self.resource("msg_played"), tr("Играть следующей"), later(lambda: self.menu_action(menu, put, True)))
+        menu.add(self.resource("player_new_queue"), tr("В конец очереди"), later(lambda: self.menu_action(menu, put, False)))
+        if saved:
+            menu.add(self.resource("msg_remove") or self.resource("msg_delete"), tr("Убрать из медиатеки"),
+                     later(lambda: self.menu_action(menu, forget)))
+        elif not in_library:
+            menu.add(self.resource("msg_fave") or self.resource("msg_add"), tr("В медиатеку"),
+                     later(lambda: self.menu_action(menu, keep)))
+        sources = getattr(plugin, "sources", None)
+        if sources is not None and sources.has(track["chat"]):
+            # a song of a chosen chat the person does not want: the chat stays a source, the song is left out
+            menu.add(self.resource("msg_block") or self.resource("msg_cancel"), tr("Не брать эту песню"),
+                     later(lambda: self.menu_action(menu, skip)))
+        menu.add(self.resource("menu_download_round") or self.resource("msg_download"), tr("Сохранить на телефон"),
+                 later(lambda: self.menu_action(menu, with_message, lambda m: save_to_phone(plugin, m, say))))
+        menu.add(self.resource("msg_message"), tr("Показать в чате"),
+                 later(lambda: self.menu_action(menu, with_message, show_in_chat)))
+        self.player.show_menu(menu)
+
+    def open_sources(self):
+        from .sources_ui import SourcesScreen
+        self.push(SourcesScreen(self))
 
     # -- permission --------------------------------------------------------------
 

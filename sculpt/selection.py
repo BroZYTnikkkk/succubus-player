@@ -927,17 +927,17 @@ class Options:
         paths = [t["path"] for t in ordered if "chat" not in t]
         refs = [t["chat"] for t in ordered if "chat" in t]
         if not paths:
-            # songs from chats have a list of their own, so that the two kinds do not mix
+            # songs from chats go into the library's songs from Telegram (P-129)
             added = store.add_refs(refs)
-            self.say(tr("Добавлено в «Песни из Telegram»: %s.") % songs_label(added) if added
-                     else tr("Эти песни уже есть в «Песни из Telegram»."), "saved_messages" if added else "info")
+            self.say(tr("Добавлено в медиатеку: %s.") % songs_label(added) if added
+                     else tr("Эти песни уже есть в медиатеке."), "saved_messages" if added else "info")
             self.finish()
             return
         sheet = Sheet(self.player.context, self.player)
         colors = sheet.colors
         context = self.player.context
         sheet.title(tr("Добавить в плейлисты"))
-        sheet.text((tr("Отметь плейлисты, куда добавить: %s. Песни из чатов попадут в «Песни из Telegram».") if refs
+        sheet.text((tr("Отметь плейлисты, куда добавить: %s. Песни из чатов попадут в медиатеку.") if refs
                     else tr("Отметь плейлисты, куда добавить: %s.")) % songs_label(len(paths)))
         LinearLayout = jclass("android.widget.LinearLayout")
         column = LinearLayout(context)

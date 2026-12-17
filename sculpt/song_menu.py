@@ -510,6 +510,17 @@ class PlayerSongMenu(SongMenu):
             last.setRightIcon(self.icon("msg_arrowright"))
         self.stock("addForwardAndShare", menu, message)
         menu.add(self.icon("menu_download_round", "msg_download"), tr("Сохранить в музыку"), later(lambda: actions.saveToMusic(message)))
+        library = getattr(self.plugin, "tg_library", None)
+        if library is not None and not library.has(message):
+            menu.add(self.icon("msg_fave", "msg_add"), tr("В медиатеку"), later(lambda: self.screen.say(
+                tr("Добавлено в медиатеку.") if self.plugin.playlists.add_telegram(message) else tr("Эта песня уже есть в медиатеке."))))
+        sources = getattr(self.plugin, "sources", None)
+        ref = {"dialog": int(message.getDialogId()), "id": int(message.getId())}
+        if sources is not None and sources.has(ref):
+            def skip():
+                sources.skip(ref)
+                self.screen.say(tr("Эта песня больше не попадёт в подборки. Канал остался источником."))
+            menu.add(self.icon("msg_block", "msg_cancel"), tr("Не брать эту песню"), later(skip))
         menu.add(self.icon("msg_message"), tr("Показать в чате"), later(lambda: actions.showInChat(message)))
 
     def tool_items(self, menu, later):
