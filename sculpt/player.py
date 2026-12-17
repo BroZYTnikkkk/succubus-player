@@ -1979,12 +1979,35 @@ class Player:
         last = menu.getLast()
         if last is not None:
             last.setRightIcon(self.icon_id("msg_arrowright"))
+        self.mixing_row(menu, later)
         try:
             menu.addGap()
             menu.addText(tr("Умное подстраивается под то, что ты слушаешь."), jint(13))
         except Exception:
             pass  # a client without text rows in menus: the bulletin says it when smart is chosen
         self.show_menu(menu)
+
+    def mixing_row(self, menu, later):
+        """"Mix in" (Enhance), the same switch as in Library -> Channels and chats (P-131): only while a source is
+        there to mix in."""
+        sources = getattr(self.plugin, "sources", None)
+        if sources is None:
+            return
+        from .tg_sources import MIX
+        if not any(sources.role(item) == MIX and sources.active(item) for item in sources.items):
+            return
+
+        def flip():
+            menu.dismiss()
+            on = not sources.mixing()
+            sources.set_mixing(on)
+            self.plugin.bulletin(self.sheet, "info", tr("Подмешивание включено: песни каналов иногда попадут в "
+                                                        "бесконечный плейлист и миксы.") if on else
+                                 tr("Подмешивание выключено."))
+
+        menu.addGap()
+        self.checked(menu, sources.mixing(), self.icon_id("msg_retry") or self.icon_id("msg_channel"),
+                     tr("Подмешивание"), later(flip))
 
     def open_sound_sheet(self):
         """The Sound button: transitions and AutoMix in a menu, the phone's equalizer the last row (sound_sheet.py)."""

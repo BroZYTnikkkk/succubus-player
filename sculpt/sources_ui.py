@@ -46,7 +46,7 @@ class SourcesScreen(ListScreen):
         texts = jclass("android.widget.LinearLayout")(owner.context)
         texts.setOrientation(1)
         name = self.label(16, "text")
-        name.setText(tr("Подмешивать песни"))
+        name.setText(tr("Подмешивание"))
         texts.addView(name)
         note = self.label(13, "textSecondary")
         note.setSingleLine(False)
@@ -54,7 +54,7 @@ class SourcesScreen(ListScreen):
         texts.addView(note)
         row.addView(texts, Params(0, -2, 1.0))
         view, listener = make_switch(owner, self.sources.mixing(),
-                                     lambda on: self.guarded(self.sources.set_mixing, bool(on)), tr("Подмешивать песни"))
+                                     lambda on: self.guarded(self.sources.set_mixing, bool(on)), tr("Подмешивание"))
         self.switches.append((view, listener))
         row.addView(view)
         return row
