@@ -218,6 +218,8 @@ python build.py                        # всегда перед установ�
 - Свайп обложки: песня меняется не в касании, а после посадки обложки (`SwipeHook`, `player.landing`). Тяжёлое при смене
   песни — в `song_settled` (через 0,8 с), не в `song_started`. Искать, что тормозит, — `adb shell atrace gfx view sched`:
   видно и RenderThread (загрузку текстур), и второе окно; `gfxinfo` этого не покажет.
+- Свой `VideoPlayer` для звука — только `new VideoPlayer(false, false)`: без аргументов он при старте со звуком шлёт
+  `playerDidStartPlaying`, и `MediaController` ставит играющую песню на паузу (так ломалась смена песни в середине перехода).
 - `LyricsRepository.key` встроен ART — хук на него не срабатывает.
 - `Paint.setShadowLayer` на скруглённом прямоугольнике рисует жёсткую рамку; тень — слоями с затуханием.
 - Вид с текстом, который наклоняется в 3D (`setRotationX/Y`), — только в `LAYER_TYPE_HARDWARE`: в перспективе буквы не берутся из атласа и пересоздаются каждый кадр (карточка статистики: 81 мс на кадр → 15 мс). `BlurMaskFilter` на тексте под пальцем — тоже каждый кадр. Картинка для отправки (`View.draw` в Bitmap) не знает `clipToOutline`: скругление — своим рисованием (`Tilt.snapshot`, `CoverDrawable`).
