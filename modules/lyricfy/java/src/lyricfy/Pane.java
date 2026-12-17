@@ -53,7 +53,7 @@ public final class Pane extends View {
     public static final int P_OFFSET = 11;         // seconds added to the position for the animations
     public static final int P_WHEEL = 12;          // lyrics without timings: 0 mill, 1 barrel, 2 flat
     public static final int P_WHEEL_RADIUS = 13;   // % of the view's height
-    public static final int P_WHEEL_DRIFT = 14;
+    public static final int P_WHEEL_DRIFT = 14;    // reserved for timed-wheel drift (kept for FX index compatibility)
     public static final int P_SWEEP_OUT = 15;      // % of the line after which the sweep dims what was sung
     public static final int P_SWEEP_EARLY = 16;    // % of the line the lighting edge finishes early
     public static final int P_SWEEP_REVERSE = 17;  // dim back by the words' timings
@@ -174,6 +174,7 @@ public final class Pane extends View {
         if (pane == null || pane.getVisibility() != VISIBLE || pane.leaving != null) {
             return;
         }
+        pane.cancelComingIn();
         final float way = host.getHeight() * rise;
         final android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(ms);
@@ -236,12 +237,43 @@ public final class Pane extends View {
         pane.invalidate();
     }
 
+    private static final long HOST_COLOR_MS = 250;
+    private static final int BLUR_CACHE_STEPS = 80;  // 0.5 px steps up to 40 px radius
+    private static final RenderEffect[] BLUR_CACHE =
+            Build.VERSION.SDK_INT >= 31 ? new RenderEffect[BLUR_CACHE_STEPS] : null;
+
+    private static RenderEffect blurEffect(float radius) {
+        if (Build.VERSION.SDK_INT < 31 || radius <= 0.25f) {
+            return null;
+        }
+        final int idx = Math.round(radius * 2f);
+        if (idx > 0 && idx < BLUR_CACHE_STEPS) {
+            RenderEffect cached = BLUR_CACHE[idx];
+            if (cached == null) {
+                final float r = idx * 0.5f;
+                cached = RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL);
+                BLUR_CACHE[idx] = cached;
+            }
+            return cached;
+        }
+        return RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL);
+    }
+
     private android.animation.ValueAnimator leaving;
+    private android.animation.ValueAnimator comingIn;
     private boolean past;           // the last song's lines only (past())
     private boolean fingerDown;
     private boolean browsed;        // a finger moved the last song's lines: they stay where it left them
     private float lift;             // px the lines stand higher (a leaving text)
     private float textFade = 1f;    // the lines' opacity over the backdrop
+
+    private void cancelComingIn() {
+        final android.animation.ValueAnimator anim = comingIn;
+        comingIn = null;
+        if (anim != null) {
+            anim.cancel();
+        }
+    }
 
     /** Lines shown again after a leave or a quiet spell: they come in softly where they belong. */
     private void stopLeaving(boolean soft) {
@@ -250,6 +282,7 @@ public final class Pane extends View {
         if (was != null) {
             was.cancel();
         }
+        cancelComingIn();
         if (textFade >= 0.999f && lift == 0f) {
             return;
         }
@@ -264,13 +297,22 @@ public final class Pane extends View {
         in.setDuration(COME_IN_MS);
         in.setInterpolator(new android.view.animation.DecelerateInterpolator());
         in.addUpdateListener(a -> {
-            if (leaving == null) {
+            if (leaving == null && comingIn == a) {
                 final float f = (float) a.getAnimatedValue();
                 lift = liftFrom * (1f - f);
                 textFade = fadeFrom + (1f - fadeFrom) * f;
                 invalidate();
             }
         });
+        in.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (comingIn == animation) {
+                    comingIn = null;
+                }
+            }
+        });
+        comingIn = in;
         in.start();
     }
 
@@ -347,9 +389,14 @@ public final class Pane extends View {
 
     private static java.lang.reflect.Field hostColor;
     private static boolean hostColorLooked;
+    private long hostColorCheckedAt;
 
     /** Over the client's LyricsView the text takes its colour (it follows the cover); elsewhere the one given. */
-    private void followHost() {
+    private void followHost(long now) {
+        if (hostColorCheckedAt != 0 && now - hostColorCheckedAt < HOST_COLOR_MS) {
+            return;
+        }
+        hostColorCheckedAt = now;
         final android.view.ViewParent parent = getParent();
         if (parent == null) {
             return;
@@ -442,6 +489,13 @@ public final class Pane extends View {
         float x;           // left edge of the layouts
         float pivot;
         int align;         // 0 start, 1 centre, 2 end
+        // cached OnlySweep word maps (rebuilt only when row/reveal changes, never per frame)
+        float[][] sweepPts;
+        double sweepPtsReveal = -1;
+        boolean sweepPtsReady;
+        float[][] bgSweepPts;
+        double bgSweepPtsReveal = -1;
+        boolean bgSweepPtsReady;
         // this frame
         float v;
         float y;
@@ -453,7 +507,16 @@ public final class Pane extends View {
     private final ArrayList<Row> rows = new ArrayList<>();
     private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint smallPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint dividerPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint plainPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint backingPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rulePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dots = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int[] sweepGradColors = new int[4];
+    private final float[] sweepGradStops = new float[4];
+    private Typeface normalFace;
+    private Typeface normalFaceFor;
     private final float density;
     private Lyrics lyrics;
     private String credit;
@@ -540,6 +603,39 @@ public final class Pane extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         LIVE.remove(this);
+        stopTransient(true);
+    }
+
+    private void stopTransient(boolean releaseNodes) {
+        final android.animation.ValueAnimator was = leaving;
+        leaving = null;
+        if (was != null) {
+            was.cancel();
+        }
+        cancelComingIn();
+        animate().cancel();
+        removeCallbacks(watch);
+        removeCallbacks(singleTap);
+        removeCallbacks(scrubTick);
+        holdGeneration++;
+        if (scrubbing) {
+            scrubbing = false;
+            timed = null;
+            if (pausedByScrub && message != null) {
+                MediaController.getInstance().playMessage(message);
+            }
+            pausedByScrub = false;
+        }
+        dragging = false;
+        horizontal = false;
+        fingerDown = false;
+        if (tracker != null) {
+            tracker.recycle();
+            tracker = null;
+        }
+        if (releaseNodes) {
+            discardAll();
+        }
     }
 
     private void discardAll() {
@@ -549,15 +645,20 @@ public final class Pane extends View {
                     node.discardDisplayList();
                 }
             }
+            row.recorded = false;
         }
     }
 
     private void clear() {
-        discardAll();
+        stopTransient(true);
         rows.clear();
         lyrics = null;
+        message = null;
+        creditLayout = null;
         active = -1;
         placed = false;
+        lift = 0f;
+        textFade = 1f;
     }
 
     private void set(Lyrics lyrics, String credit, Typeface face, float textPx, int color) {
@@ -594,6 +695,7 @@ public final class Pane extends View {
         this.face = face;
         this.textPx = textPx;
         this.color = color;
+        hostColorCheckedAt = 0;
         if (!same) {
             lastTarget = Float.NaN;
             active = -1;
@@ -715,6 +817,39 @@ public final class Pane extends View {
                 EXTRAS.put(lyrics, json);
             }
         }
+        // When extras arrive asynchronously (off the UI thread in AyuGram 13.1), refresh any live pane showing them.
+        if (json != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            for (Pane pane : new ArrayList<>(LIVE)) {
+                if (pane.lyrics == lyrics && !pane.rows.isEmpty()) {
+                    pane.refreshExtras();
+                }
+            }
+        }
+    }
+
+    private void refreshExtras() {
+        final float keptScroll = scrollPx;
+        final float keptTarget = lastTarget;
+        final float keptSlack = topSlack;
+        final int keptActive = active;
+        final boolean keptPlaced = placed;
+        final long keptGlideAt = glideAt;
+        final float keptGlideFrom = glideFrom;
+        carryFrom = new ArrayList<>(rows);
+        carryShift = 0;
+        try {
+            rebuild();
+        } finally {
+            carryFrom = null;
+        }
+        scrollPx = keptScroll;
+        lastTarget = keptTarget;
+        topSlack = keptSlack;
+        active = keptActive;
+        placed = keptPlaced;
+        glideAt = keptGlideAt;
+        glideFrom = keptGlideFrom;
+        invalidate();
     }
 
     private void applyExtras() {
@@ -1263,6 +1398,20 @@ public final class Pane extends View {
         paint.setTextSize(size);
         paint.setColor(color);
         smallPaint.setTypeface(face);
+        if (normalFaceFor != face) {
+            normalFaceFor = face;
+            normalFace = Typeface.create(face, Typeface.NORMAL);
+        }
+        dividerPaint.set(paint);
+        dividerPaint.setTypeface(normalFace);
+        dividerPaint.setTextSize(size * 0.5f);
+        plainPaint.set(paint);
+        plainPaint.setTextSize(size * PLAIN_RATIO);
+        backingPaint.set(paint);
+        backingPaint.setTextSize(size * clamp(s(P_BACKING_SCALE), 0.5f, 1.2f));
+        subPaint.set(paint);
+        subPaint.setTypeface(normalFace);
+        subPaint.setTextSize(size * 0.62f);
         final int pad = Math.round(24 * density);
         final int inner = Math.max(1, width - pad * 2);
         // MoreVoices: a second voice goes to the other side only when it sings two lines or more of its own
@@ -1292,14 +1441,11 @@ public final class Pane extends View {
             row.x = pad;
             row.pivot = align == 1 ? inner / 2f : align == 2 ? inner : 0;
             if (row.divider) {
-                final TextPaint p = new TextPaint(paint);
-                p.setTypeface(Typeface.create(face, Typeface.NORMAL));
-                p.setTextSize(size * 0.5f);
                 final int room = Math.max(1, inner - Math.round(2 * DIVIDER_RULE_DP * density));
-                final int wanted = (int) Math.ceil(Layout.getDesiredWidth(row.text, p));
+                final int wanted = (int) Math.ceil(Layout.getDesiredWidth(row.text, dividerPaint));
                 row.align = 1;
                 row.pivot = inner / 2f;
-                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), p, Math.max(1, Math.min(wanted, room)))
+                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), dividerPaint, Math.max(1, Math.min(wanted, room)))
                         .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setMaxLines(1)
                         .setEllipsize(android.text.TextUtils.TruncateAt.END).build();
                 row.height = row.layout.getHeight() + 2 * DIVIDER_PAD_DP * density;
@@ -1308,9 +1454,7 @@ public final class Pane extends View {
                 row.height = 24 * density;
             } else if (row.plain) {
                 // a text without timings in an endless text looks as LyricFy draws such a text (BroNik 2026-12-13)
-                final TextPaint p = new TextPaint(paint);
-                p.setTextSize(size * PLAIN_RATIO);
-                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), p, inner)
+                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), plainPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height = row.layout.getHeight();
             } else {
@@ -1321,17 +1465,12 @@ public final class Pane extends View {
             row.backingLayout = null;
             row.subLayout = null;
             if (row.backing != null) {
-                final TextPaint p = new TextPaint(paint);
-                p.setTextSize(size * clamp(s(P_BACKING_SCALE), 0.5f, 1.2f));
-                row.backingLayout = StaticLayout.Builder.obtain(row.backing, 0, row.backing.length(), p, inner)
+                row.backingLayout = StaticLayout.Builder.obtain(row.backing, 0, row.backing.length(), backingPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height += row.backingLayout.getHeight() + 2 * density;
             }
             if (row.sub != null && !row.sub.isEmpty()) {
-                final TextPaint p = new TextPaint(paint);
-                p.setTypeface(Typeface.create(face, Typeface.NORMAL));
-                p.setTextSize(size * 0.62f);
-                row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), p, inner)
+                row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), subPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height += row.subLayout.getHeight() + 3 * density;
             }
@@ -1387,10 +1526,25 @@ public final class Pane extends View {
             y += 2 * density;
             canvas.save();
             canvas.translate(0, y);
-            row.backingLayout.getPaint().setColor(withAlpha(color, s(P_BACKING_ALPHA)));
-            shadow(row.backingLayout.getPaint());
-            row.backingLayout.draw(canvas);
-            row.backingLayout.getPaint().clearShadowLayer();
+            final float ba = clamp(s(P_BACKING_ALPHA), 0f, 1f);
+            final TextPaint bp = row.backingLayout.getPaint();
+            bp.setShader(null);
+            if (s(P_SHADOW) > 0.01f && ba < 0.99f) {
+                // PIT-10: draw at full alpha inside a layer so shadow does not bleed through translucent glyphs
+                final float padShadow = Math.max(4f, s(P_SHADOW)) * density;
+                canvas.saveLayerAlpha(-padShadow, -padShadow, row.backingLayout.getWidth() + padShadow,
+                        row.backingLayout.getHeight() + padShadow, Math.round(ba * 255));
+                bp.setColor(color);
+                shadow(bp);
+                row.backingLayout.draw(canvas);
+                bp.clearShadowLayer();
+                canvas.restore();
+            } else {
+                bp.setColor(withAlpha(color, ba));
+                shadow(bp);
+                row.backingLayout.draw(canvas);
+                bp.clearShadowLayer();
+            }
             canvas.restore();
             y += row.backingLayout.getHeight();
         }
@@ -1414,11 +1568,10 @@ public final class Pane extends View {
         final float left = pad + (inner - textWidth) / 2f;
         final float mid = row.height / 2f;
         final float gap = 10 * density;
-        final Paint rule = new Paint(Paint.ANTI_ALIAS_FLAG);
-        rule.setColor(withAlpha(color, 0.45f));
-        rule.setStrokeWidth(Math.max(1f, density));
-        canvas.drawLine(pad, mid, left - gap, mid, rule);
-        canvas.drawLine(left + textWidth + gap, mid, pad + inner, mid, rule);
+        rulePaint.setColor(withAlpha(color, 0.45f));
+        rulePaint.setStrokeWidth(Math.max(1f, density));
+        canvas.drawLine(pad, mid, left - gap, mid, rulePaint);
+        canvas.drawLine(left + textWidth + gap, mid, pad + inner, mid, rulePaint);
         canvas.save();
         canvas.translate(left, mid - row.layout.getHeight() / 2f);
         row.layout.getPaint().setShader(null);
@@ -1677,11 +1830,11 @@ public final class Pane extends View {
         if (rows.isEmpty() || getWidth() <= 0) {
             return;
         }
-        followHost();
+        final long now = SystemClock.elapsedRealtime();
+        followHost(now);
         if (laidWidth != getWidth()) {
             layoutRows(getWidth());
         }
-        final long now = SystemClock.elapsedRealtime();
         final float dt = lastFrame > 0 ? Math.min(0.1f, Math.max(0.001f, (now - lastFrame) / 1000f)) : 0.016f;
         lastFrame = now;
         final double p = position();
@@ -1707,7 +1860,7 @@ public final class Pane extends View {
         drawPill(canvas);
         final float height = area();
         final float focusY = s(P_FOCUS) * height;
-        final float depthPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 && now >= userUntil && !scrubbing ? s(P_BLUR_DP) * density : 0f;
+        final float depthPx = on(P_BLUR) && Build.VERSION.SDK_INT >= 31 ? s(P_BLUR_DP) * density : 0f;
         float center = active >= 0 ? active : 0;
         // a text without timings is read as a page: no depth blur while one plays, eased in and out (BroNik 2026-12-13)
         boolean page = false;
@@ -1715,7 +1868,7 @@ public final class Pane extends View {
             final Row sung = rows.get(active);
             page = sung.plain || sung.divider && active + 1 < rows.size() && rows.get(active + 1).plain;
         }
-        final float wantedMix = page ? 0f : 1f;
+        final float wantedMix = (page || now < userUntil || scrubbing) ? 0f : 1f;
         blurMix += (wantedMix - blurMix) * (1f - (float) Math.exp(-dt / 0.25f));
         blurMoving = Math.abs(wantedMix - blurMix) > 0.01f;
         if (!blurMoving) {
@@ -1757,7 +1910,7 @@ public final class Pane extends View {
                     radius = Math.round(radius * 2f) / 2f;
                     if (radius != row.blur) {
                         row.blur = radius;
-                        node.setRenderEffect(radius > 0.25f ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null);
+                        node.setRenderEffect(blurEffect(radius));
                     }
                 }
                 canvas.drawRenderNode(node);
@@ -1770,7 +1923,7 @@ public final class Pane extends View {
                 canvas.restore();
                 canvas.restore();
             }
-            if (synced && row.v > 0.001f && s(P_BRIGHTNESS) != 2) {
+            if (rowHasLit(row)) {
                 drawLit(canvas, row, top, p);
             }
         }
@@ -1787,11 +1940,35 @@ public final class Pane extends View {
         }
         canvas.restore();
         removeCallbacks(watch);
-        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished() || playing) {
+        final boolean hiddenLines = textFade <= 0.001f && leaving == null && comingIn == null;
+        final boolean frozenPast = past && browsed && leaving == null && comingIn == null;
+        final boolean staticSynced = synced && s(P_BRIGHTNESS) == 2
+                && (active < 0 || active >= rows.size() || !rows.get(active).blank);
+        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished()
+                || (playing && !hiddenLines && !frozenPast && !staticSynced)) {
             postInvalidateOnAnimation();
+        } else if (playing && staticSynced && !hiddenLines && !frozenPast) {
+            long delay = WATCH_MS;
+            if (active + 1 < rows.size()) {
+                final double untilNext = (rows.get(active + 1).start - p) * 1000.0 / Math.max(0.25, speed);
+                if (untilNext > 0 && untilNext < delay) {
+                    delay = Math.max(16L, (long) Math.floor(untilNext));
+                }
+            }
+            postDelayed(watch, delay);
         } else {
             postDelayed(watch, WATCH_MS);  // still: only a look at the player now and then
         }
+    }
+
+    private boolean rowHasLit(Row row) {
+        if (!synced || row.v <= 0.001f || s(P_BRIGHTNESS) == 2 || row.blank || row.divider || row.plain || row.layout == null) {
+            return false;
+        }
+        if (s(P_BRIGHTNESS) == 1) {
+            return true;
+        }
+        return on(P_WORD_FADE) && (row.wordStart != null || (row.backingLayout != null && row.bgStart != null));
     }
 
     private static final long WATCH_MS = 200;
@@ -1849,7 +2026,8 @@ public final class Pane extends View {
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
             row.v = i >= from && i < to && !row.divider && !row.plain ? morph(i, p) : 0f;
-            row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider || row.plain ? 1f : inactiveScale + (1f - inactiveScale) * row.v;
+            final float scaleV = s(P_BRIGHTNESS) == 2 ? (row.v >= 0.5f ? 1f : 0f) : row.v;
+            row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider || row.plain ? 1f : inactiveScale + (1f - inactiveScale) * scaleV;
             row.scaleX = row.scale;
             row.y = y;
             row.laidY = y;
@@ -2160,25 +2338,30 @@ public final class Pane extends View {
                     final StaticLayout back = row.backingLayout;
                     final TextPaint paint = back.getPaint();
                     final int saved = target.save();
-                    target.translate(0, layout.getHeight() + 2 * density);
-                    drawSweepLayout(target, back, paint, p, row.start, row.end, row.backing,
-                            row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, backAlpha);
-                    target.restoreToCount(saved);
-                    paint.setShader(null);
-                    paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
+                    try {
+                        target.translate(0, layout.getHeight() + 2 * density);
+                        drawSweepBacking(target, row, back, paint, p, backAlpha);
+                    } finally {
+                        target.restoreToCount(saved);
+                        paint.setShader(null);
+                        paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
+                    }
                 } else if (row.bgStart != null && on(P_WORD_FADE)) {
                     final StaticLayout back = row.backingLayout;
                     final TextPaint paint = back.getPaint();
                     final int saved = target.save();
-                    target.translate(0, layout.getHeight() + 2 * density);
-                    double end = row.start;
-                    for (double e : row.bgEnd) {
-                        end = Math.max(end, e);
+                    try {
+                        target.translate(0, layout.getHeight() + 2 * density);
+                        double end = row.start;
+                        for (double e : row.bgEnd) {
+                            end = Math.max(end, e);
+                        }
+                        drawWords(target, back, paint, p, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, end, backAlpha);
+                    } finally {
+                        target.restoreToCount(saved);
+                        paint.setShader(null);
+                        paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
                     }
-                    drawWords(target, back, paint, p, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, end, backAlpha);
-                    target.restoreToCount(saved);
-                    paint.setShader(null);
-                    paint.setColor(withAlpha(color, s(P_BACKING_ALPHA)));
                 }
             }
         } finally {
@@ -2197,7 +2380,7 @@ public final class Pane extends View {
             } finally {
                 row.glow.endRecording();
             }
-            row.glow.setAlpha(0.8f);
+            row.glow.setAlpha(0.8f * row.v);
             canvas.translate(-pad, -pad);
             canvas.drawRenderNode(row.glow);
             canvas.drawRenderNode(row.lit);
@@ -2208,7 +2391,8 @@ public final class Pane extends View {
     private void drawWords(Canvas canvas, Layout layout, TextPaint lit, double p, double[] wordStart, double[] wordEnd,
                            int[] wordFrom, int[] wordTo, double vocalEnd, float v) {
         final int n = wordStart.length;
-        int solidTo = 0;  // characters before this are fully lit
+        int solidFrom = -1;  // contiguous finished range [solidFrom, solidTo) so an active ramp is never overwritten
+        int solidTo = -1;
         for (int w = 0; w < n; w++) {
             final double t = wordStart[w];
             if (p < t) {
@@ -2223,16 +2407,24 @@ public final class Pane extends View {
             final int a = wordFrom[w];
             final int b = wordTo[w];
             if (p >= t + window) {
-                solidTo = Math.max(solidTo, b);
+                if (solidFrom < 0) {
+                    solidFrom = w == 0 ? 0 : a;
+                    solidTo = b;
+                } else {
+                    solidTo = Math.max(solidTo, b);
+                }
                 continue;
             }
-            // the word being lit: letter by letter (char ramp) or as a whole
-            drawSolid(canvas, layout, lit, 0, solidTo, v);
-            solidTo = -1;
+            // the word being lit: flush completed range before it, then draw its ramp
+            if (solidFrom >= 0 && solidTo > solidFrom) {
+                drawSolid(canvas, layout, lit, solidFrom, solidTo, v);
+                solidFrom = -1;
+                solidTo = -1;
+            }
             drawRamp(canvas, layout, lit, a, b, t, window, p, v);
         }
-        if (solidTo > 0) {
-            drawSolid(canvas, layout, lit, 0, solidTo, v);
+        if (solidFrom >= 0 && solidTo > solidFrom) {
+            drawSolid(canvas, layout, lit, solidFrom, solidTo, v);
         }
     }
 
@@ -2242,12 +2434,24 @@ public final class Pane extends View {
         }
         lit.setShader(null);
         lit.setColor(withAlpha(color, v));
-        forEachSegment(layout, from, to, (line, left, right) -> {
+        final int first = layout.getLineForOffset(from);
+        final int last = layout.getLineForOffset(Math.max(from, to - 1));
+        for (int line = first; line <= last; line++) {
+            final int a = Math.max(from, layout.getLineStart(line));
+            final int b = Math.min(to, layout.getLineEnd(line));
+            if (b <= a) {
+                continue;
+            }
+            final float x0 = layout.getPrimaryHorizontal(a);
+            final float x1 = b >= layout.getLineEnd(line)
+                    ? (layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
+                            ? layout.getLineLeft(line) : layout.getLineRight(line))
+                    : layout.getPrimaryHorizontal(b);
             canvas.save();
-            clipLine(canvas, layout, line, left, right);
+            clipLine(canvas, layout, line, Math.min(x0, x1), Math.max(x0, x1));
             layout.draw(canvas);
             canvas.restore();
-        });
+        }
     }
 
     /** A lit part of one line of the layout. Where it reaches the line's own edge it reaches past it by the glow, so
@@ -2265,11 +2469,31 @@ public final class Pane extends View {
         final int n = Math.max(1, b - a);
         final int curve = (int) s(P_CURVE);
         final boolean letters = on(P_CHAR_RAMP) && n > 1;
-        final double d = letters ? window * clamp(s(P_CHAR_RAMP_PCT), 5, 100) / 100.0 : window;
-        final double step = letters ? (window - d) / (n - 1) : 0;
-        forEachSegment(layout, a, b, (line, left, right) -> {
+        if (!letters) {
+            final double u = (p - t) / Math.max(1e-3, window);
+            final float wordAlpha = v * shape((float) u, curve);
+            if (wordAlpha > 0.003f) {
+                drawSolid(canvas, layout, lit, a, b, wordAlpha);
+            }
+            return;
+        }
+        final double d = window * clamp(s(P_CHAR_RAMP_PCT), 5, 100) / 100.0;
+        final double step = (window - d) / (n - 1);
+        final int first = layout.getLineForOffset(a);
+        final int last = layout.getLineForOffset(Math.max(a, b - 1));
+        for (int line = first; line <= last; line++) {
             final int lineStart = Math.max(a, layout.getLineStart(line));
             final int lineEnd = Math.min(b, layout.getLineEnd(line));
+            if (lineEnd <= lineStart) {
+                continue;
+            }
+            final float x0 = layout.getPrimaryHorizontal(lineStart);
+            final float x1 = lineEnd >= layout.getLineEnd(line)
+                    ? (layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
+                            ? layout.getLineLeft(line) : layout.getLineRight(line))
+                    : layout.getPrimaryHorizontal(lineEnd);
+            final float left = Math.min(x0, x1);
+            final float right = Math.max(x0, x1);
             final int count = Math.max(1, lineEnd - lineStart);
             final int[] colors = new int[count + 1];
             final float[] stops = new float[count + 1];
@@ -2296,30 +2520,52 @@ public final class Pane extends View {
             layout.draw(canvas);
             canvas.restore();
             lit.setShader(null);
-        });
+        }
     }
 
     // OnlySweep: the line lights up from one edge, following its words when it has them
     private void drawSweep(Canvas canvas, Row row, Layout layout, TextPaint lit, double p) {
-        drawSweepLayout(canvas, layout, lit, p, row.start, row.end, row.text,
-                row.wordStart, row.wordEnd, row.wordFrom, row.wordTo, row.v);
+        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
+        final double reveal = Math.max(0.06, base * (1 - s(P_SWEEP_EARLY) / 100.0));
+        float[][] points = null;
+        if (on(P_WORD_FADE) && row.wordStart != null) {
+            if (!row.sweepPtsReady || Math.abs(row.sweepPtsReveal - reveal) > 1e-6) {
+                row.sweepPts = sweepPoints(row.text, row.start, row.wordStart, row.wordEnd, row.wordFrom, row.wordTo, reveal);
+                row.sweepPtsReveal = reveal;
+                row.sweepPtsReady = true;
+            }
+            points = row.sweepPts;
+        }
+        drawSweepLayout(canvas, layout, lit, p, row.start, base, reveal, row.text, points, row.v);
+    }
+
+    private void drawSweepBacking(Canvas canvas, Row row, Layout layout, TextPaint lit, double p, float alpha) {
+        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
+        final double reveal = Math.max(0.06, base * (1 - s(P_SWEEP_EARLY) / 100.0));
+        float[][] points = null;
+        if (on(P_WORD_FADE) && row.bgStart != null) {
+            if (!row.bgSweepPtsReady || Math.abs(row.bgSweepPtsReveal - reveal) > 1e-6) {
+                row.bgSweepPts = sweepPoints(row.backing, row.start, row.bgStart, row.bgEnd, row.bgFrom, row.bgTo, reveal);
+                row.bgSweepPtsReveal = reveal;
+                row.bgSweepPtsReady = true;
+            }
+            points = row.bgSweepPts;
+        }
+        drawSweepLayout(canvas, layout, lit, p, row.start, base, reveal, row.backing, points, alpha);
     }
 
     private void drawSweepLayout(Canvas canvas, Layout layout, TextPaint lit, double p,
-                                 double rowStart, double rowEnd, String text,
-                                 double[] wordStart, double[] wordEnd, int[] wordFrom, int[] wordTo, float alpha) {
+                                 double rowStart, double base, double reveal, String text,
+                                 float[][] points, float alpha) {
         if (text == null || text.isEmpty()) {
             return;
         }
-        final double base = Math.max(0.1, Math.min(8.0, rowEnd - rowStart));
-        final double reveal = Math.max(0.06, base * (1 - s(P_SWEEP_EARLY) / 100.0));
         final double dimDelay = base * s(P_SWEEP_OUT) / 100.0;
         final double dimDuration = Math.max(0.06, base * (1 - s(P_SWEEP_OUT) / 100.0));
         final double elapsed = p - rowStart;
         final float rt = (float) (elapsed / reveal);
         float revealFrac;
         float dimFrac = 0f;
-        final float[][] points = wordStart != null ? sweepPoints(text, rowStart, wordStart, wordEnd, wordFrom, wordTo, reveal) : null;
         if (points != null) {
             revealFrac = evalPoints(points, rt);
             if (on(P_SWEEP_REVERSE)) {
@@ -2376,8 +2622,15 @@ public final class Pane extends View {
                 final int endColor = lead > 0.5f ? clear : c;
                 final float x0 = rtl ? right - from : left + from;
                 final float x1 = rtl ? right - to : left + to;
-                lit.setShader(new LinearGradient(x0, 0, x1, 0, new int[]{startColor, c, c, endColor},
-                        new float[]{0, fullFrom, fullTo, 1}, Shader.TileMode.CLAMP));
+                sweepGradColors[0] = startColor;
+                sweepGradColors[1] = c;
+                sweepGradColors[2] = c;
+                sweepGradColors[3] = endColor;
+                sweepGradStops[0] = 0f;
+                sweepGradStops[1] = fullFrom;
+                sweepGradStops[2] = fullTo;
+                sweepGradStops[3] = 1f;
+                lit.setShader(new LinearGradient(x0, 0, x1, 0, sweepGradColors, sweepGradStops, Shader.TileMode.CLAMP));
             } else {
                 lit.setShader(null);
             }
@@ -2498,27 +2751,6 @@ public final class Pane extends View {
         return 1f;
     }
 
-    private interface Segment {
-        void run(int line, float left, float right);
-    }
-
-    /** The parts of characters [from, to) on each line of the layout, as horizontal extents. */
-    private static void forEachSegment(Layout layout, int from, int to, Segment segment) {
-        final int first = layout.getLineForOffset(from);
-        final int last = layout.getLineForOffset(Math.max(from, to - 1));
-        for (int line = first; line <= last; line++) {
-            final int a = Math.max(from, layout.getLineStart(line));
-            final int b = Math.min(to, layout.getLineEnd(line));
-            if (b <= a) {
-                continue;
-            }
-            float x0 = layout.getPrimaryHorizontal(a);
-            float x1 = b >= layout.getLineEnd(line) ? (layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
-                    ? layout.getLineLeft(line) : layout.getLineRight(line)) : layout.getPrimaryHorizontal(b);
-            segment.run(line, Math.min(x0, x1), Math.max(x0, x1));
-        }
-    }
-
     // -- touch (LFy Gestures): the finger scrolls; a tap on a line seeks there, a double tap pauses; a swipe changes the
     // song; holding the current line and dragging steps through the lines
 
@@ -2562,7 +2794,7 @@ public final class Pane extends View {
     private final Runnable scrubTick = new Runnable() {
         @Override
         public void run() {
-            if (!scrubbing) {
+            if (!scrubbing || timed == null || timed.length == 0 || rows.isEmpty()) {
                 return;
             }
             final long now = SystemClock.elapsedRealtime();
@@ -2576,7 +2808,7 @@ public final class Pane extends View {
             while (scrubPos <= notch - 1) {
                 notch--;
             }
-            if (notch != before) {
+            if (notch != before && notch >= 0 && notch < timed.length && timed[notch] >= 0 && timed[notch] < rows.size()) {
                 seekRow(timed[notch]);
                 if (on(P_HAPTIC)) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
@@ -2650,14 +2882,20 @@ public final class Pane extends View {
                     holdGeneration++;
                     if (on(P_SWIPE) && Math.abs(dx) > Math.abs(dyTotal) * 1.5f) {
                         horizontal = true;
-                        getParent().requestDisallowInterceptTouchEvent(true);
+                        final android.view.ViewParent parent = getParent();
+                        if (parent != null) {
+                            parent.requestDisallowInterceptTouchEvent(true);
+                        }
                         return true;
                     }
                     if (dyTotal > 0 && scrollPx <= 0.5f) {
                         return false;  // pulling down at the top: the sheet closes
                     }
                     dragging = true;
-                    getParent().requestDisallowInterceptTouchEvent(true);
+                    final android.view.ViewParent parent = getParent();
+                    if (parent != null) {
+                        parent.requestDisallowInterceptTouchEvent(true);
+                    }
                 }
                 if (dragging) {
                     scrollPx = Math.max(-area() * 0.3f, scrollPx - dy);
@@ -2748,7 +2986,7 @@ public final class Pane extends View {
         float bestD = Float.MAX_VALUE;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
-            if (row.blank) {
+            if (row.blank || row.divider || row.plain) {
                 continue;
             }
             final float top = row.y - scrollPx;
@@ -2777,7 +3015,7 @@ public final class Pane extends View {
         }
         final double duration = message.getDuration();
         final Row row = rows.get(i);
-        if (duration <= 0 || row.blank || row.past) {
+        if (duration <= 0 || row.blank || row.divider || row.plain || row.past) {
             return;  // the last song's lines in an endless text: no way back to them (BroNik 2026-12-13)
         }
         MediaController.getInstance().seekToProgress(message, (float) Math.max(0, Math.min(1, row.start / duration)));
@@ -2821,7 +3059,8 @@ public final class Pane extends View {
     private void enterScrub(float y) {
         final ArrayList<Integer> list = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            if (!rows.get(i).blank) {
+            final Row row = rows.get(i);
+            if (!row.blank && !row.divider && !row.plain && !row.past) {
                 list.add(i);
             }
         }
@@ -2839,10 +3078,14 @@ public final class Pane extends View {
         }
         scrubbing = true;
         pausedByScrub = false;
+        blurMix = 0f;
         scrubPos = notch;
         scrubStartY = scrubY = y;
         scrubTickAt = SystemClock.elapsedRealtime();
-        getParent().requestDisallowInterceptTouchEvent(true);
+        final android.view.ViewParent parent = getParent();
+        if (parent != null) {
+            parent.requestDisallowInterceptTouchEvent(true);
+        }
         if (on(P_HAPTIC)) {
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         }
@@ -2855,6 +3098,7 @@ public final class Pane extends View {
 
     private void exitScrub() {
         scrubbing = false;
+        timed = null;
         removeCallbacks(scrubTick);
         if (pausedByScrub && message != null) {
             MediaController.getInstance().playMessage(message);
@@ -2884,7 +3128,11 @@ public final class Pane extends View {
         if (!scrubbing || timed == null || notch < 0 || notch >= timed.length) {
             return;
         }
-        final Row row = rows.get(timed[notch]);
+        final int rowIndex = timed[notch];
+        if (rowIndex < 0 || rowIndex >= rows.size()) {
+            return;
+        }
+        final Row row = rows.get(rowIndex);
         if (row.layout == null) {
             return;
         }

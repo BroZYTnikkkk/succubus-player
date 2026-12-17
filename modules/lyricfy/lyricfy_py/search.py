@@ -38,7 +38,47 @@ UA_MOBILE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gec
 
 _session = None
 _session_lock = threading.Lock()
+_pool_lock = threading.Lock()
+_search_pool = None
+_sub_pool = None
 _cooldown = {}  # service -> time until which it is skipped (429, a dead server)
+
+
+def _get_search_pool():
+    global _search_pool
+    with _pool_lock:
+        if _search_pool is None:
+            _search_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="lyricfy-search")
+        return _search_pool
+
+
+def _get_sub_pool():
+    global _sub_pool
+    with _pool_lock:
+        if _sub_pool is None:
+            _sub_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="lyricfy-sub")
+        return _sub_pool
+
+
+def close():
+    """Closes the HTTP session and shuts down shared worker pools on module teardown."""
+    global _session, _search_pool, _sub_pool
+    with _session_lock:
+        session, _session = _session, None
+    if session is not None:
+        try:
+            session.close()
+        except Exception:
+            pass
+    with _pool_lock:
+        sp, _search_pool = _search_pool, None
+        sub, _sub_pool = _sub_pool, None
+    for pool in (sp, sub):
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False)
+            except Exception:
+                pass
 
 
 def _http():
@@ -120,13 +160,22 @@ def lrclib(track):
                {"q": re.sub(r"[(\[][^)\]]*[)\]]", "", track.title).strip()}]
     found = {}
 
+    found_lock = threading.Lock()
+
     def one(params):
         for item in _json(get(base + "/search", params={k: v for k, v in params.items() if v})) or []:
             if isinstance(item, dict) and item.get("id") is not None:
-                found[item["id"]] = item
+                with found_lock:
+                    found[item["id"]] = item
 
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(one, [q for q in queries if any(q.values())]))
+    active = [q for q in queries if any(q.values())]
+    pool = _get_sub_pool()
+    futures = [pool.submit(one, q) for q in active]
+    for fut in futures:
+        try:
+            fut.result(timeout=TIMEOUT * 3)
+        except Exception:
+            pass
     best, best_score = None, 55.0
     for item in found.values():
         name, who = item.get("trackName") or "", item.get("artistName") or ""
@@ -393,18 +442,24 @@ def _from_lyricfy_model(data):
     {s: first char, e: last char, t: start s, d: duration s}."""
     lines = []
     for item in data.get("lines") or []:
-        text = str(item.get("text") or "")
+        raw_text = str(item.get("text") or "")
+        lead = len(raw_text) - len(raw_text.lstrip())
+        text = raw_text.strip()
         words = []
         for w in item.get("words") or []:
             start = float(w.get("t", -1))
             if start < 0:
                 continue
             duration = w.get("d")
-            words.append((start, start + float(duration) if duration else None, int(w.get("s", 0)), int(w.get("e", 0))))
+            a = max(0, int(w.get("s", 0)) - lead)
+            b = min(len(text), int(w.get("e", 0)) - lead)
+            if b <= a:
+                continue
+            words.append((start, start + float(duration) if duration else None, a, b))
         for i, (start, end, a, b) in enumerate(words):
             if end is None:
                 words[i] = (start, words[i + 1][0] if i + 1 < len(words) else item.get("end"), a, b)
-        lines.append(model.Line(item.get("time"), text.strip(), words if text.strip() == text else [], end=item.get("end"),
+        lines.append(model.Line(item.get("time"), text, words, end=item.get("end"),
                                 voice=1 if int(item.get("voice") or 0) % 2 else 0, bg=bool(item.get("bg"))))
     return model._finish(lines, "LyricFy")
 
@@ -445,9 +500,34 @@ SERVICES = {"server": server, "kugou": kugou, "binilyrics": binilyrics, "binimum
 
 # -- the race
 
+def _tier(song):
+    """3: syllable-level, 2: word-level, 1: line-level, 0: plain text."""
+    if not song.synced:
+        return 0
+    if not song.words:
+        return 1
+    timed_lines = 0
+    syl_lines = 0
+    for line in song.lines:
+        if not line.words or not line.text:
+            continue
+        timed_lines += 1
+        text = line.text
+        for i in range(1, len(line.words)):
+            pa, pb = line.words[i - 1][2], line.words[i - 1][3]
+            a, b = line.words[i][2], line.words[i][3]
+            if a >= pb and not any(c.isspace() for c in text[pb:a]):
+                left = text[pa:pb]
+                right = text[a:b]
+                if any(c.isalnum() for c in left) and any(c.isalnum() for c in right):
+                    syl_lines += 1
+                    break
+    return 3 if timed_lines > 0 and syl_lines * 5 >= timed_lines else 2
+
+
 def judge(track, song):
-    """(sure, tier, score): tier 2 words, 1 lines, 0 plain text."""
-    tier = 2 if song.words else 1 if song.synced else 0
+    """(sure, tier, score): tier 3 syllables, 2 words, 1 lines, 0 plain text."""
+    tier = _tier(song)
     value = confidence(track, song.title or track.title, song.artist or track.artist, song.synced)
     if song.source == "Genius":
         value -= 0.1
@@ -469,10 +549,9 @@ class Race:
         self.done = threading.Event()
         self.lock = threading.Condition()
         self.delivered = None
-        self.pool = ThreadPoolExecutor(max(2, len(self.order)), thread_name_prefix="lyricfy-search")
+        pool = _get_search_pool()
         for name in self.order:
-            self.pool.submit(self._run, name)
-        self.pool.shutdown(wait=False)
+            pool.submit(self._run, name)
 
     def _run(self, name):
         try:
@@ -506,7 +585,8 @@ class Race:
             if is_sure:
                 sure.append((-tier, position, name, song))
             elif not sure_only:
-                unsure.append((value + (0.60 if tier == 2 else 0.25 if tier == 1 else 0), name, song))
+                bonus = 0.75 if tier == 3 else 0.60 if tier == 2 else 0.25 if tier == 1 else 0
+                unsure.append((value + bonus, name, song))
         if sure:
             _, _, name, song = min(sure, key=lambda s: (s[0], s[1]))
             return name, song, True
@@ -565,7 +645,7 @@ class Race:
         if self.delivered is None:
             return None
         d_name, d_song, _ = self.delivered
-        d_tier = 2 if d_song.words else 1 if d_song.synced else 0
+        d_tier = _tier(d_song)
         d_position = self.order.index(d_name)
 
         def better():

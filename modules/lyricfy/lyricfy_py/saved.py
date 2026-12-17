@@ -166,32 +166,49 @@ def _decode(data, ext):
     return data.decode("utf-8", errors="replace")
 
 
+def _current_account():
+    try:
+        from java import jclass
+        return int(jclass("org.telegram.messenger.UserConfig").selectedAccount)
+    except Exception:
+        return -1
+
+
 def refresh(log=lambda text: None, wait=False):
     """Reads the list of files again in the background when it is older than LIST_TTL. wait: also wait for it, when
     there is no list yet at all (the first look-up after start)."""
+    account = _current_account()
     with _lock:
+        if _listed.get("account") not in (None, account):
+            _listed["files"] = []
+            _listed["at"] = 0.0
+            _listed["seen"] = False
         stale = time.time() - _listed["at"] > LIST_TTL and not _listed.get("busy")
         if stale:
             _listed["busy"] = True
             _listed["done"] = threading.Event()
         done = _listed.get("done")
+        seen = bool(_listed.get("seen"))
 
     def work():
         try:
             files = _list_files(log)
             with _lock:
-                _listed["files"], _listed["at"] = files, time.time()
+                _listed["files"], _listed["at"], _listed["account"] = files, time.time(), account
         except Exception as e:
             log("saved messages: %s" % e)
             with _lock:
                 _listed["at"] = time.time()  # not again at once: the next try after LIST_TTL
         finally:
-            _listed["busy"] = False
-            _listed["done"].set()
+            with _lock:
+                _listed["busy"] = False
+                ev = _listed.get("done")
+            if ev is not None:
+                ev.set()
 
     if stale:
         threading.Thread(target=work, name="lyricfy-saved", daemon=True).start()
-    if wait and done is not None and not _listed.get("seen"):
+    if wait and done is not None and not seen:
         done.wait(PAGE_TIMEOUT * 2)
 
 
@@ -199,8 +216,8 @@ def find(track, log=lambda text: None):
     """The song's lyrics from a file in Saved Messages, or None. The list of files is read in the background
     (refresh): a look-up waits for it only the first time."""
     refresh(log, wait=True)
-    _listed["seen"] = True
     with _lock:
+        _listed["seen"] = True
         files = list(_listed["files"])
     best = None
     for name, date, message, document in files:
@@ -225,4 +242,14 @@ def find(track, log=lambda text: None):
 
 def forget():
     """A new file may have been saved: the list is read again at the next look-up."""
-    _listed["at"] = 0.0
+    with _lock:
+        _listed["at"] = 0.0
+
+
+def close():
+    """Releases retained Java MessageObject/Document references on module teardown."""
+    with _lock:
+        _listed["files"] = []
+        _listed["at"] = 0.0
+        _listed["seen"] = False
+        _listed["account"] = None

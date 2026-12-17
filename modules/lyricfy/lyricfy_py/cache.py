@@ -2,6 +2,7 @@
 found is still there. <external cache>/lyricfy/lyrics_cache/<sha256 of the cache key>.ttml; a copy under
 Download/LyricFy/"Artist - Title.ttml" when the user wants one."""
 
+import copy
 import hashlib
 import os
 import re
@@ -30,11 +31,17 @@ class Cache:
     def path(self, key):
         return os.path.join(self.folder, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".ttml")
 
+    def peek_ram(self, key):
+        """Returns a shallow copy of the song if already in RAM (no disk I/O), else None."""
+        with self.lock:
+            song = self.ram.get(key)
+        return copy.copy(song) if song is not None else None
+
     def get(self, key):
         with self.lock:
             song = self.ram.get(key)
         if song is not None:
-            return song
+            return copy.copy(song)
         path = self.path(key)
         try:
             with open(path, encoding="utf-8") as f:
@@ -56,7 +63,7 @@ class Cache:
         song.title = meta.get("title") or ""
         song.saved_at = saved_at
         self._remember(key, song)
-        return song
+        return copy.copy(song)
 
     def _remember(self, key, song):
         with self.lock:
@@ -72,9 +79,17 @@ class Cache:
         os.makedirs(self.folder, exist_ok=True)
         path = self.path(key)
         tmp = "%s.tmp.%d" % (path, threading.get_ident())
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
         if self.public_copy():
             self._export(song, text)
 

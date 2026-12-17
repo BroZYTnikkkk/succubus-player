@@ -50,6 +50,63 @@ DEFAULTS = {
 }
 
 _state = {}
+_PROXY_CLASSES = {}
+
+
+def _same_java(a, b):
+    """Compares two Java objects safely across Chaquopy wrappers (PIT-30)."""
+    if a is b:
+        return True
+    if a is None or b is None:
+        return False
+    try:
+        return bool(a.equals(b))
+    except Exception:
+        return _identity_of(a) == _identity_of(b)
+
+
+def _proxy_class(key, iface_name, method_name, default_ret=None):
+    """Module-level cached dynamic_proxy class factory (PIT-02: never define proxy classes per call)."""
+    cls = _PROXY_CLASSES.get(key)
+    if cls is None:
+        from java import dynamic_proxy, jclass
+        iface = jclass(iface_name)
+
+        class _Proxy(dynamic_proxy(iface)):
+            def __init__(self, cb):
+                super().__init__()
+                self._cb = cb
+
+        def _invoke(self, *args):
+            cb = getattr(self, "_cb", None)
+            if cb is not None:
+                res = cb(*args)
+                return default_ret if res is None and default_ret is not None else res
+            return default_ret
+
+        setattr(_Proxy, method_name, _invoke)
+        cls = _PROXY_CLASSES[key] = _Proxy
+    return cls
+
+
+def _proxy_long_click(cb):
+    return _proxy_class("long_click", "android.view.View$OnLongClickListener", "onLongClick", True)(cb)
+
+
+def _proxy_touch(cb):
+    return _proxy_class("touch", "android.view.View$OnTouchListener", "onTouch", False)(cb)
+
+
+def _proxy_runnable(cb):
+    return _proxy_class("runnable", "java.lang.Runnable", "run")(cb)
+
+
+def _proxy_dismiss(cb):
+    return _proxy_class("dismiss", "android.content.DialogInterface$OnDismissListener", "onDismiss")(cb)
+
+
+def _proxy_click(cb):
+    return _proxy_class("click", "android.view.View$OnClickListener", "onClick")(cb)
 
 
 def app_class(name):
@@ -99,19 +156,32 @@ def setup(api):
 
 def teardown():
     lyricfy = _state.pop("lyricfy", None)
+    viewer = _state.pop("viewer", None)
+    link = _state.pop("link", None)
     if lyricfy is not None:
         lyricfy.closed = True
+        lyricfy.found.clear()
+        lyricfy.temporary.clear()
         bar = getattr(lyricfy, "bar", None)
         if bar is not None:
             from android_utils import run_on_ui_thread
             run_on_ui_thread(bar.remove_all)
-    link = _state.pop("link", None)
-    if link is not None:
-        link.detach()
-    viewer = _state.pop("viewer", None)
     if viewer is not None:
         from android_utils import run_on_ui_thread
-        run_on_ui_thread(viewer["dialog"].dismiss)
+
+        def close_v():
+            _close_viewer(lyricfy, viewer)
+            try:
+                viewer["dialog"].dismiss()
+            except Exception:
+                pass
+
+        run_on_ui_thread(close_v)
+    if link is not None:
+        link.saved.clear()
+        link.detach()
+    search.close()
+    saved.close()
 
 
 class Pane:
@@ -211,17 +281,62 @@ class LyricFy:
 
     # -- the look-up
 
+    def token_flags(self):
+        """(need_predict, need_sounds) from the pane's current FX settings."""
+        try:
+            from .lyricfy_py.settings import FX_DEFAULTS, P_PREDICT, P_SOUNDS
+            values = self.fx()
+            pred = values[P_PREDICT] if len(values) > P_PREDICT else FX_DEFAULTS[P_PREDICT]
+            sounds = values[P_SOUNDS] if len(values) > P_SOUNDS else FX_DEFAULTS[P_SOUNDS]
+            return bool(pred), bool(sounds)
+        except Exception:
+            return False, False
+
+    def give_tokens(self, song):
+        need_predict, need_sounds = self.token_flags()
+        if not need_predict and not need_sounds:
+            return
+        try:
+            tokens.give(song, self.pane, self.api.log, need_predict=need_predict, need_sounds=need_sounds)
+        except Exception as e:
+            self.api.log("syllables: %s" % e)
+
     def find(self, title, artist, duration, cache_only=False):
         """{"ttml", "plain", "source", "words", "synced"} or None. Blocks: call off the UI thread."""
         song = self.song(title, artist, duration, cache_only)
         if song is None:
             return None
-        try:
-            tokens.give(song, self.pane, self.api.log)  # LyricFy's own syllables for Predict, before the pane reads it
-        except Exception as e:
-            self.api.log("syllables: %s" % e)
+        self.give_tokens(song)
         return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % tr(song.source or "?"),
                 "words": bool(song.words), "synced": bool(song.synced)}
+
+    def _prepare_song(self, song, track, key):
+        if song is None or song.rank() == 0:
+            return None
+        try:
+            song = voices.apply(song, bool(self.setting("brackets")), bool(self.setting("same_time")),
+                                bool(self.setting("autosync")), track.duration)
+        except Exception as e:
+            self.api.log("voices: %s" % e)
+        shift = self.offset(key)
+        if shift:
+            song = model.shifted(song, shift)
+        song.title = song.title or track.title
+        song.artist = song.artist or track.display_artist
+        return song
+
+    def song_ram(self, title, artist, duration):
+        """Pure-RAM song lookup (zero disk I/O): safe on the UI thread for AyuGram extras fast path."""
+        if not title or self.closed:
+            return None
+        track = Track(title, artist or "", duration)
+        key = track.cache_key
+        song = self.temporary.get(key) or self.liked.peek_ram(key) or self.cache.peek_ram(key)
+        if song is None:
+            return None
+        if fingerprint(song) in self.choices.blocked(key):
+            return None
+        return self._prepare_song(song, track, key)
 
     def export(self, title, artist, duration):
         """The song's lyrics as text to keep in its file: {"plain", "lrc" (None unsynced), "words" (Enhanced LRC, None
@@ -250,19 +365,7 @@ class LyricFy:
             song = None
         if song is None and not cache_only:
             song = self.look(track)
-        if song is None or song.rank() == 0:
-            return None
-        try:
-            song = voices.apply(song, bool(self.setting("brackets")), bool(self.setting("same_time")),
-                                bool(self.setting("autosync")), track.duration)
-        except Exception as e:
-            self.api.log("voices: %s" % e)
-        shift = self.offset(key)
-        if shift:
-            song = model.shifted(song, shift)
-        song.title = song.title or track.title
-        song.artist = song.artist or track.display_artist
-        return song
+        return self._prepare_song(song, track, key)
 
     def beside(self, track):
         """The lyrics in a .lrc file named as the playing song's file, beside it (a bilingual one: the second line of
@@ -449,8 +552,10 @@ class LyricFy:
         race = search.Race(track, self.order(), 0.0, str(self.setting("server_url") or ""),
                            bool(self.setting("server")))
         candidates += race.everything()
-        self.found = {k: v for k, v in self.found.items() if time.time() - v[0] < 900}
-        self.found[key] = (time.time(), candidates)
+        now = time.time()
+        fresh = sorted(((k, v) for k, v in self.found.items() if now - v[0] < 900), key=lambda kv: kv[1][0])[-19:]
+        self.found = dict(fresh)
+        self.found[key] = (now, candidates)
         return candidates
 
     def choose(self, action, title, artist, duration):
@@ -580,6 +685,7 @@ class PaneLink:
         self.lyrics = None  # the playing song's own text, what the save button writes
         self.shown = None  # the client's Lyrics on the screen now (the player's endless text holds more songs)
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
+        self.extras_seq = 0  # monotonic counter cancelling stale async extras workers on AyuGram 13.1
 
     def settings_changed(self):
         """The player's settings changed (sculpt/plugin.py): its lyrics alignment is the pane's too."""
@@ -613,9 +719,9 @@ class PaneLink:
         synced = bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics))
         size = float(utils.dp(SYNCED_TEXT_DP if synced else PLAIN_TEXT_DP))
         color = int(self.field("textColor").getInt(view))
+        self.shown = lyrics
         if synced:
             self.send_extras(lyrics)
-        self.shown = lyrics
         self.offer_save(self.own_text(lyrics))
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
@@ -701,6 +807,8 @@ class PaneLink:
             over_liked = Track(*query).cache_key in self.lyricfy.temporary
 
             def saved():
+                if len(self.saved) >= 256:
+                    self.saved.clear()
                 self.saved.add(mark)
                 if over_liked:  # a text asked for over the pinned one: saved, it is the pinned one from now on
                     self.lyricfy.choose("like", *query)
@@ -732,34 +840,66 @@ class PaneLink:
 
     def send_extras(self, lyrics):
         """exteraGram 13.1 (AyuGram) keeps only a line's text and start: the words' timings, the second voice and the
-        backing lines are taken from LyricFy's own copy of the song, matched line by line."""
+        backing lines are taken from LyricFy's own copy of the song, matched line by line.
+        Uses pure-RAM fast path on the UI thread; disk reads and TTML parsing run off the UI thread (PERF-01)."""
         self.extras = None
         if not legacy_lines():
             return
         try:
             query = _playing_query()
-            # the player's endless text shows the same song's text again and again (the next song joined, the last
-            # one gone): while the client's own text of the song is the same object, LyricFy's copy is the one read
-            # before, and the screen does not wait for it again
             own = self.own_text(lyrics)
             stamp = (query, _identity_of(own))
+            lines = lyrics.lines
+            client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
+            part = own_part([text for _, text in client])
+            hit = False
+            song = None
             if self.song_kept is not None and self.song_kept[0] == stamp:
                 song = self.song_kept[1]
+                hit = True
+            elif query is None:
+                hit = True
             else:
-                found = self.lyricfy.find(*query, cache_only=True) if query is not None else None
-                song = None
-                if found and found.get("synced") and found.get("ttml"):
-                    song = model.parse_ttml(found["ttml"], found.get("source", ""))
+                song = self.lyricfy.song_ram(*query)
+                if song is not None:
+                    hit = True
+            self.extras_seq += 1
+            seq = self.extras_seq
+            if hit:
                 self.song_kept = (stamp, song)
-            json_text = None
-            if song is not None:
-                lines = lyrics.lines
-                client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
-                matched = extras_for(song, client, own_part([text for _, text in client]))
-                if matched is not None:
-                    json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
+                json_text = None
+                if song is not None:
+                    matched = extras_for(song, client, part)
+                    if matched is not None:
+                        json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
+                        self.extras = matched
+                self.pane().extras(lyrics, json_text)
+                return
+            self.pane().extras(lyrics, None)
+            from android_utils import run_on_ui_thread
+
+            def work():
+                try:
+                    loaded = self.lyricfy.song(*query, cache_only=True)
+                    if loaded is not None:
+                        self.lyricfy.give_tokens(loaded)
+                    matched = extras_for(loaded, client, part) if loaded is not None else None
+                    json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":")) if matched is not None else None
+                except Exception as e:
+                    self.api.log("extras async: %s" % e)
+                    return
+
+                def commit():
+                    if self.lyricfy.closed or seq != self.extras_seq or not _same_java(self.shown, lyrics):
+                        return
+                    self.song_kept = (stamp, loaded)
                     self.extras = matched
-            self.pane().extras(lyrics, json_text)
+                    if json_text is not None:
+                        self.pane().extras(lyrics, json_text)
+
+                run_on_ui_thread(commit)
+
+            threading.Thread(target=work, name="lyricfy-extras", daemon=True).start()
         except Exception as e:
             self.api.log("extras: %s" % e)
 
@@ -996,27 +1136,40 @@ class ChoiceBar:
 
     def put(self, host, color, bottom_dp):
         try:
-            entry = self.bars.get(host.hashCode())
-            if entry is None or entry[0] is not host:
-                entry = self.bars[host.hashCode()] = self._make(host, bottom_dp)
-            _, bar, heart, plate, buttons = entry
+            key = _identity_of(host)
+            entry = self.bars.get(key)
+            if entry is None or not _same_java(entry[0], host):
+                if entry is not None:
+                    try:
+                        entry[0].removeView(entry[1])
+                    except Exception:
+                        pass
+                entry = self.bars[key] = self._make(host, bottom_dp)
+            _, bar, heart, plate, buttons, _ = entry
             from java import jclass
             ColorUtils = jclass("androidx.core.graphics.ColorUtils")
             soft = ColorUtils.setAlphaComponent(int(color), 0xB4)
+            self.bars[key] = (entry[0], bar, heart, plate, buttons, soft)
+            mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
             for button, icon in buttons:
                 if icon:
-                    button.setColorFilter(soft, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
+                    button.setColorFilter(soft, mode)
                 else:
                     button.setTextColor(soft)
             plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
             bar.setVisibility(0)
             bar.bringToFront()
-            save = self.saves.get(host.hashCode())
-            if save is None or save[0] is not host:
-                save = self.saves[host.hashCode()] = self._make_save(host, bottom_dp)
+            save = self.saves.get(key)
+            if save is None or not _same_java(save[0], host):
+                if save is not None:
+                    try:
+                        save[0].removeView(save[1])
+                    except Exception:
+                        pass
+                save = self.saves[key] = self._make_save(host, bottom_dp)
             _, button, save_plate, icon = save
             if icon:
-                button.setColorFilter(soft, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
+                button.setColorFilter(soft, mode)
             else:
                 button.setTextColor(soft)
             save_plate.setColor(ColorUtils.setAlphaComponent(int(color), 0x1A))
@@ -1065,10 +1218,10 @@ class ChoiceBar:
         params.bottomMargin = int(utils.dp(bottom_dp))
         params.setMarginEnd(int(utils.dp(10)))
         host.addView(bar, params)
-        return host, bar, heart, plate, buttons
+        return host, bar, heart, plate, buttons, None
 
     def _make_save(self, host, bottom_dp):
-        from java import jclass, dynamic_proxy
+        from java import jclass
         from android_utils import OnClickListener
         context = host.getContext()
         utils = jclass("org.telegram.messenger.AndroidUtilities")
@@ -1089,14 +1242,7 @@ class ChoiceBar:
         button.setBackground(plate)
         button.setForeground(ripple)
         button.setOnClickListener(OnClickListener(lambda v: self.save_tap and self.save_tap()))
-
-        class Hold(dynamic_proxy(jclass("android.view.View$OnLongClickListener"))):
-            def onLongClick(inner, view):
-                if self.save_hold is not None:
-                    self.save_hold()
-                return True
-
-        button.setOnLongClickListener(Hold())
+        button.setOnLongClickListener(_proxy_long_click(lambda *a: (self.save_hold() if self.save_hold is not None else None, True)[1]))
         params = jclass("android.widget.FrameLayout$LayoutParams")(int(utils.dp(40)), int(utils.dp(36)))
         params.gravity = 0x50 | 0x800005  # BOTTOM | END, right over the bar's last button
         params.bottomMargin = int(utils.dp(bottom_dp + 36 + 6))
@@ -1108,23 +1254,29 @@ class ChoiceBar:
     def offer_save(self, on, tap, hold):
         """The save button shows while the playing song's text can be written into it (PaneLink.offer_save)."""
         self.save_on, self.save_tap, self.save_hold = bool(on), tap, hold
-        for host, button, _, _ in self.saves.values():
-            bar = self.bars.get(host.hashCode())
+        for host, button, _, _ in list(self.saves.values()):
+            bar = self.bars.get(_identity_of(host))
             shown = bar is not None and bar[1].getVisibility() == 0
             button.setVisibility(0 if on and shown else 8)
 
     def views(self):
         """The bars shown now, for the player to fade while the lyrics are read."""
-        shown = [entry[1] for entry in self.bars.values() if entry[1].getVisibility() == 0]
-        return shown + [entry[1] for entry in self.saves.values() if entry[1].getVisibility() == 0]
+        shown = [entry[1] for entry in list(self.bars.values()) if entry[1].getVisibility() == 0]
+        return shown + [entry[1] for entry in list(self.saves.values()) if entry[1].getVisibility() == 0]
 
     def update_heart(self):
         query = _playing_query()
         liked = bool(query) and self.lyricfy.is_liked(*query)
-        for _, _, (heart, icon), _, _ in self.bars.values():
+        mode = None
+        for _, _, (heart, icon), _, _, soft in list(self.bars.values()):
             if icon:
                 context = heart.getContext()
                 heart.setImageResource((_icon(context, ICON_LIKED) if liked else 0) or _icon(context, ICON_LIKE))
+                if soft is not None:  # PIT-24: re-apply color filter after swapping drawable resource
+                    if mode is None:
+                        from java import jclass
+                        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+                    heart.setColorFilter(soft, mode)
             else:
                 heart.setText(GLYPH_LIKED if liked else GLYPH_LIKE)
             heart.setContentDescription(tr("Текст закреплён") if liked else tr("Закрепить текст"))
@@ -1213,14 +1365,16 @@ class ChoiceBar:
             self.api.log("toast: %s" % e)
 
     def hide(self, host):
+        key = _identity_of(host)
         for entries in (self.bars, self.saves):
-            entry = entries.get(host.hashCode())
-            if entry is not None and entry[0] is host:
+            entry = entries.get(key)
+            if entry is not None and _same_java(entry[0], host):
                 entry[1].setVisibility(8)
 
     def remove(self, host):
+        key = _identity_of(host)
         for entries in (self.bars, self.saves):
-            entry = entries.pop(host.hashCode(), None)
+            entry = entries.pop(key, None)
             if entry is not None:
                 try:
                     entry[0].removeView(entry[1])
@@ -1243,6 +1397,52 @@ WHITE = 0xFFFFFFFF - 0x100000000
 BLACK = 0xFF000000 - 0x100000000
 
 
+def _close_viewer(lyricfy, viewer=None):
+    """Idempotently releases every view, callback, bitmap reference and bar held by the full-screen viewer (LEAK-01)."""
+    if viewer is None:
+        viewer = _state.get("viewer")
+    if viewer is None or viewer.get("closed"):
+        return
+    viewer["closed"] = True
+    if _state.get("viewer") is viewer:
+        _state.pop("viewer", None)
+    fade = viewer.get("fade")
+    if fade is not None:
+        try:
+            fade.stop()
+        except Exception:
+            pass
+    note = viewer.get("note")
+    if note is not None:
+        try:
+            note.animate().cancel()
+        except Exception:
+            pass
+    close_btn = viewer.get("close")
+    if close_btn is not None:
+        try:
+            close_btn.setOnClickListener(None)
+        except Exception:
+            pass
+    cover = viewer.get("cover")
+    if cover is not None:
+        try:
+            cover.setImageBitmap(None)  # PIT-20: detach only, never recycle()
+        except Exception:
+            pass
+    viewer["bitmap"] = None
+    root = viewer.get("root")
+    if root is not None and lyricfy is not None:
+        try:
+            lyricfy.pane.remove(root)
+        except Exception:
+            pass
+        try:
+            lyricfy.bar.remove(root)
+        except Exception:
+            pass
+
+
 def open_viewer(api, lyricfy):
     """"Свой экран": the lyrics of the player's lyrics screen, full screen over the song's blurred cover (LFy
     VisualFeatures' backdrop: the pane darkens it, adds a vignette and grain). It follows the player to the next song."""
@@ -1250,11 +1450,18 @@ def open_viewer(api, lyricfy):
     player = api.player()
     effects = getattr(player, "effects", None) if player is not None else None
     view = effects.view() if effects is not None else None
-    link = PaneLink(api, lyricfy)
+    link = _state.get("link") or PaneLink(api, lyricfy)
     lyrics = link.field("lyrics").get(view) if view is not None else None
     if lyrics is None:
         api.log("viewer: no lyrics on the player's screen")
         return
+    old = _state.get("viewer")
+    if old is not None:
+        _close_viewer(lyricfy, old)
+        try:
+            old["dialog"].dismiss()
+        except Exception:
+            pass
     context = view.getContext()
     Dialog = jclass("android.app.Dialog")
     dialog = Dialog(context, jclass("android.R$style").Theme_Black_NoTitleBar_Fullscreen)
@@ -1263,58 +1470,77 @@ def open_viewer(api, lyricfy):
     cover = jclass("android.widget.ImageView")(context)
     cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
     root.addView(cover, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
-    _state["viewer"] = {"root": root, "cover": cover, "dialog": dialog, "bitmap": None}
-    _viewer_cover(effects)
+    viewer = {"root": root, "cover": cover, "dialog": dialog, "bitmap": None, "closed": False}
+    _state["viewer"] = viewer
+    _viewer_cover(effects, viewer)
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
     # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
     lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
-    _state["viewer"]["close"] = _close_button(root, dialog, utils)
+    viewer["close"] = _close_button(root, dialog, utils)
     lyricfy.bar.put(root, WHITE, 44)
-    fade = _state["viewer"]["fade"] = ViewerFade(api, lyricfy, root, dialog)
+    fade = viewer["fade"] = ViewerFade(api, lyricfy, root, dialog)
     fade.front()
     dialog.setContentView(root)
-    _sleep_player(player, view, dialog)
+    _sleep_player(player, view, dialog, lyricfy, viewer)
     dialog.show()
     fade.restart()
 
 
 class ViewerFade:
-    """The viewer's "×" and ↻ ♡ ⊖ fade after the player's immersive_delay (Settings -> Lyrics -> "Прятать кнопки над
-    текстом"). A clear view on top of everything takes the first touch while they are hidden: it only brings them
-    back, the line under the finger is not played. While they show, it lets every touch through."""
+    """The viewer's "×", save button and ↻ ♡ ⊖ fade after the player's immersive_delay (Settings -> Lyrics -> "Прятать
+    кнопки над текстом"). A clear view on top of everything takes the first touch while they are hidden: it only brings
+    them back, the line under the finger is not played. While they show, it lets every touch through."""
 
     FADE_MS = 260
 
     def __init__(self, api, lyricfy, root, dialog):
-        from java import dynamic_proxy, jclass
+        from java import jclass
         self.api = api
         self.lyricfy = lyricfy
         self.root = root
         self.dialog = dialog
         self.hidden = False
-        fade = self
+        self.stopped = False
 
-        class Touch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
-            def onTouch(self, view, event):
-                try:
-                    return fade.touch(event)
-                except Exception as e:
-                    fade.api.log("viewer fade: %s" % e)
-                    return False
+        def on_touch(*args):
+            if self.stopped or len(args) < 2:
+                return False
+            try:
+                return self.touch(args[1])
+            except Exception as e:
+                self.api.log("viewer fade: %s" % e)
+                return False
 
-        class Hide(dynamic_proxy(jclass("java.lang.Runnable"))):
-            def run(self):
-                try:
-                    fade.hide()
-                except Exception as e:
-                    fade.api.log("viewer fade: %s" % e)
+        def on_hide(*args):
+            if self.stopped:
+                return
+            try:
+                self.hide()
+            except Exception as e:
+                self.api.log("viewer fade: %s" % e)
 
-        self.timer = Hide()
+        self.timer = _proxy_runnable(on_hide)
         self.catcher = jclass("android.view.View")(root.getContext())
-        self.listener = Touch()
+        self.listener = _proxy_touch(on_touch)
         self.catcher.setOnTouchListener(self.listener)
         root.addView(self.catcher, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+
+    def stop(self):
+        self.stopped = True
+        try:
+            self.root.removeCallbacks(self.timer)
+        except Exception:
+            pass
+        try:
+            self.catcher.setOnTouchListener(None)
+        except Exception:
+            pass
+        for view in self.views():
+            try:
+                view.animate().cancel()
+            except Exception:
+                pass
 
     def delay(self):
         try:
@@ -1325,37 +1551,46 @@ class ViewerFade:
     def views(self):
         viewer = _state.get("viewer") or {}
         found = [viewer.get("close")]
-        entry = self.lyricfy.bar.bars.get(self.root.hashCode())
-        if entry is not None and entry[0] is self.root:
-            found.append(entry[1])
+        key = _identity_of(self.root)
+        for entries in (self.lyricfy.bar.bars, self.lyricfy.bar.saves):
+            entry = entries.get(key)
+            if entry is not None and _same_java(entry[0], self.root):
+                found.append(entry[1])
         return [v for v in found if v is not None]
 
     def front(self):
         """Above the pane and the buttons, which are put in again with the next song."""
-        self.catcher.bringToFront()
+        if not self.stopped:
+            self.catcher.bringToFront()
 
     def restart(self):
+        if self.stopped:
+            return
         self.root.removeCallbacks(self.timer)
         if self.hidden:
             self.show()
         if self.delay() > 0:
-            self.root.postDelayed(self.timer, self.delay() * 1000)
+            self.root.postDelayed(self.timer, int(self.delay() * 1000))
 
     def hide(self):
-        if not self.dialog.isShowing() or self.delay() <= 0:
+        if self.stopped or not self.dialog.isShowing() or self.delay() <= 0:
             return
         self.hidden = True
         for view in self.views():
             view.animate().cancel()
-            view.animate().alpha(0.0).setDuration(self.FADE_MS).start()
+            view.animate().alpha(0.0).setDuration(int(self.FADE_MS)).start()
 
     def show(self):
+        if self.stopped:
+            return
         self.hidden = False
         for view in self.views():
             view.animate().cancel()
-            view.animate().alpha(1.0).setDuration(self.FADE_MS // 2).start()
+            view.animate().alpha(1.0).setDuration(int(self.FADE_MS // 2)).start()
 
     def touch(self, event):
+        if self.stopped:
+            return False
         if not self.hidden:
             self.restart()  # a touch keeps the buttons up a while longer
             return False  # and goes on to the lines and the buttons
@@ -1364,31 +1599,33 @@ class ViewerFade:
         return True  # the whole touch only woke the buttons
 
 
-def _sleep_player(player, view, dialog):
+def _sleep_player(player, view, dialog, lyricfy, viewer):
     """The player under the viewer stops drawing: its lyrics screen and its layer (the bars, the backdrop, every
     plugin's draw hook) went on at the screen's full rate behind the viewer, which covers all of it. They wake when
     the viewer closes."""
-    from java import dynamic_proxy, jclass
     was = int(view.getVisibility())
     view.setVisibility(4)  # INVISIBLE: the pane under it is not drawn, and its frames stop asking for more
     player.viewer_open = True
 
-    class Wake(dynamic_proxy(jclass("android.content.DialogInterface$OnDismissListener"))):
-        def onDismiss(self, dialog_interface):
-            try:
-                player.viewer_open = False
-                if int(view.getVisibility()) == 4:
-                    view.setVisibility(was)
-                player.layout.invalidate()
-            except Exception:
-                pass
+    def on_dismiss(*args):
+        try:
+            _close_viewer(lyricfy, viewer)
+        except Exception:
+            pass
+        try:
+            player.viewer_open = False
+            if int(view.getVisibility()) == 4:
+                view.setVisibility(was)
+            player.layout.invalidate()
+        except Exception:
+            pass
 
-    dialog.setOnDismissListener(Wake())
+    dialog.setOnDismissListener(_proxy_dismiss(on_dismiss))
 
 
 def _close_button(root, dialog, utils):
     """A round "×" in the top corner: the viewer had only the back gesture to leave by."""
-    from java import dynamic_proxy, jclass
+    from java import jclass
     context = root.getContext()
     resources = context.getResources()
     icon = 0
@@ -1397,12 +1634,11 @@ def _close_button(root, dialog, utils):
         if icon:
             break
 
-    class Close(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
-        def onClick(self, view):
-            try:
-                dialog.dismiss()
-            except Exception:
-                pass
+    def on_close(*args):
+        try:
+            dialog.dismiss()
+        except Exception:
+            pass
 
     button = jclass("android.widget.ImageView")(context)
     if icon:
@@ -1416,7 +1652,7 @@ def _close_button(root, dialog, utils):
     circle.setColor(0x55000000)
     button.setBackground(circle)
     button.setContentDescription(tr("Закрыть"))
-    button.setOnClickListener(Close())
+    button.setOnClickListener(_proxy_click(on_close))
     params = jclass("android.widget.FrameLayout$LayoutParams")(side, side)
     params.gravity = 0x30 | 0x800005  # TOP | END
     params.topMargin = int(utils.dp(10))
@@ -1507,9 +1743,13 @@ def viewer_state(link, view):
         viewer["fade"].front()
 
 
-def _viewer_cover(effects):
+def _viewer_cover(effects, expected=None, require_showing=False):
     viewer = _state.get("viewer")
-    if viewer is None or effects is None:
+    if viewer is None or viewer.get("closed") or effects is None:
+        return
+    if expected is not None and viewer is not expected:
+        return
+    if require_showing and not viewer["dialog"].isShowing():
         return
     try:
         effects.refresh_backdrop(force=True)
@@ -1518,7 +1758,7 @@ def _viewer_cover(effects):
     except Exception:
         pass
     bitmap = getattr(effects, "backdrop", None)
-    if bitmap is not None and bitmap is not viewer["bitmap"]:
+    if bitmap is not None and not _same_java(bitmap, viewer["bitmap"]):
         viewer["bitmap"] = bitmap
         viewer["cover"].setImageBitmap(bitmap)
 
@@ -1528,8 +1768,8 @@ def follow_viewer(api, lyricfy, lyrics):
     viewer = _state.get("viewer")
     if viewer is None:
         return
-    if not viewer["dialog"].isShowing():
-        _state.pop("viewer", None)
+    if viewer.get("closed") or not viewer["dialog"].isShowing():
+        _close_viewer(lyricfy, viewer)
         return
     from java import jclass
     utils = jclass("org.telegram.messenger.AndroidUtilities")
@@ -1548,4 +1788,4 @@ def follow_viewer(api, lyricfy, lyrics):
     effects = getattr(player, "effects", None) if player is not None else None
     from android_utils import run_on_ui_thread
     for delay in (300, 1200):
-        run_on_ui_thread(lambda: _viewer_cover(effects), delay=delay)
+        run_on_ui_thread(lambda v=viewer: _viewer_cover(effects, v, require_showing=True), delay=delay)

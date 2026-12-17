@@ -45,11 +45,16 @@ def spans(text, log):
     return out or None
 
 
-def give(song, pane, log):
-    """Hands the cuts of every line of song to the pane's Predict, keyed by the line's text."""
+def give(song, pane, log, need_predict=True, need_sounds=False):
+    """Hands the cuts of needed lines of song to the pane's Predict, keyed by the line's text.
+    Skipped entirely when both Predict and syllable highlighting are disabled."""
+    if not need_predict and not need_sounds:
+        return
     from java import jarray, jint
     seen = set()
     for line in song.lines:
+        if line.words and not need_sounds:
+            continue
         for text in (line.text, (line.text or "").strip()):
             if not text or text in seen:
                 continue

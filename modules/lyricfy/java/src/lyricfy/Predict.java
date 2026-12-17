@@ -15,7 +15,7 @@ final class Predict {
     static final double CURVE_POWER = 0.5;     // later sounds of a line last longer
     static final double BLOCK_GAP = 2.5;       // a longer gap between lines starts a new block
     static final double LAST_WINDOW = 2.5;     // the last line's window
-    static final double SOUND_GAP_SHARE = 0.15;
+    static final double SOUND_GAP_SHARE = 0.0; // E5 disabled: uniform inter-sound micro-gaps hurt perceptual timing
     static final int MIN_BLOCK_LINES = 4;
 
     private Predict() {
@@ -29,9 +29,16 @@ final class Predict {
     private static final String[] ONSETS = {"bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "sc", "sk",
             "sl", "sm", "sn", "sp", "st", "sw", "tr", "tw", "th", "ch", "sh", "ph", "wh", "wr", "qu", "kn"};
 
-    // LyricFy's own tokenizer (the module's lyricfy_py/tokens.py) for the lines of the songs it found, by text
-    private static final java.util.concurrent.ConcurrentHashMap<String, int[][]> GIVEN =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    // LyricFy's own tokenizer (the module's lyricfy_py/tokens.py) for the lines of the songs it found, by text.
+    // Bounded LRU so long listening sessions never grow unboundedly in JVM heap.
+    private static final int GIVEN_MAX = 512;
+    private static final java.util.Map<String, int[][]> GIVEN =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, int[][]>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, int[][]> eldest) {
+                    return size() > GIVEN_MAX;
+                }
+            });
 
     static void give(String text, int[] spans) {
         if (text == null || spans == null || spans.length < 3 || spans.length % 3 != 0) {
@@ -47,9 +54,6 @@ final class Predict {
             }
             cut[k] = new int[]{start, end, spans[3 * k + 2]};
             last = end;
-        }
-        if (GIVEN.size() > 4000) {
-            GIVEN.clear();
         }
         GIVEN.put(text, cut);
     }
