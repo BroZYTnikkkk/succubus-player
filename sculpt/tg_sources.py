@@ -3,7 +3,9 @@
 """Channels and chats the user chose as a source of music (P-129, step 1), found with Telegram's own search for
 music only. Each has a role (BroNik 2026-12-17): LIBRARY, its songs are part of the library (tg_library), or MIX,
 its songs are mixed into the endless playlist and some mixes, and only while the switch "Mix in" is on (off at
-first, like an "enhance"). A song the person does not want is left out of its source for good (skip). Only
+first, like an "enhance"). A source can be switched off without being removed, like a module (P-132). A song the
+person does not want is left out of its source for good (skip), and a song the library already has (on the phone or
+saved from Telegram) is not taken again (P-133, same_song). Only
 references to the messages are kept (chat_songs.ref_of); nothing is downloaded. Telegram holds back many requests in a row, so a
 source is read in pages with a pause between them, and its new songs come with the client's updates."""
 
@@ -23,6 +25,8 @@ STALE_S = 6 * 3600  # a source is looked at for new songs this often, besides th
 OPEN_STALE_S = 10 * 60  # ... and when its screen opens
 MIX, LIBRARY = "mix", "library"  # a source's role
 MIX_KEY = "sources_mix"  # the setting: songs of MIX sources are mixed in
+SAME_LENGTH_S = 3  # two songs of one name are one song when their lengths differ by this much at most
+NEAR_LENGTH_S = 1  # ... and so are names one inside the other ("Song" and "Song (prod. X)") when this close
 KEEP_MESSAGES = 1500  # messages kept in memory from the search, so a song of the pool plays without asking again
 
 
@@ -46,6 +50,9 @@ class Sources:
         self.observers = []
         self.listeners = []  # screens told when a source changes: callable()
         self.library_cache = None
+        self.kept_cache = {}  # dialog -> the source's songs that count (kept)
+        self.index_key = None  # what the library index below was built from
+        self.index = {}
 
     # -- the list
 
@@ -90,11 +97,48 @@ class Sources:
         self.changed()
 
     def refs(self, item):
-        """The source's songs as chat_songs keeps them, the newest first; the ones left out (skip) are not."""
+        """The source's songs as chat_songs keeps them, the newest first; not the ones left out (skip) or already in
+        the library (kept)."""
         base = {"account": item["account"], "dialog": item["dialog"], "channel": item["channel"], "hash": item["hash"]}
-        skipped = set(item.get("skipped") or ())
         return [dict(base, id=song["id"], title=song.get("title") or "", artist=song.get("artist") or "",
-                     duration=song.get("duration") or 0) for song in item["songs"] if song["id"] not in skipped]
+                     duration=song.get("duration") or 0) for song in self.kept(item)]
+
+    def kept(self, item):
+        """The songs of a source that count: not left out, not ones the library already has."""
+        self._check_index()
+        dialog = item["dialog"]
+        songs = self.kept_cache.get(dialog)
+        if songs is None:
+            skipped = set(item.get("skipped") or ())
+            index = self.index
+            songs = [song for song in item["songs"] if song["id"] not in skipped
+                     and not same_song(index, song.get("title"), song.get("artist"), song.get("duration"))]
+            self.kept_cache[dialog] = songs
+        return songs
+
+    def doubles(self, item):
+        """How many songs of a source the library already has."""
+        skipped = set(item.get("skipped") or ())
+        return len(item["songs"]) - len(skipped & {song["id"] for song in item["songs"]}) - len(self.kept(item))
+
+    def _check_index(self):
+        """The library's songs by author, built again when the library or the saved Telegram songs change."""
+        music = getattr(self.plugin, "music", None)
+        store = getattr(self.plugin, "playlists", None)
+        own = list(getattr(store, "telegram", None) or ())
+        tracks = getattr(music, "all_tracks", None) or ()
+        key = (getattr(music, "revision", 0), len(tracks), len(own))
+        if key == self.index_key:
+            return
+        self.index_key = key
+        self.kept_cache = {}
+        self.library_cache = None
+        index = {}
+        for track in tracks:
+            _index_add(index, track.get("title"), track.get("artist"), track.get("duration"))
+        for ref in own:
+            _index_add(index, ref.get("title"), ref.get("artist"), ref.get("duration"))
+        self.index = index
 
     def has(self, ref):
         """True for a song of a chosen chat that is not left out."""
@@ -112,6 +156,24 @@ class Sources:
             skipped.append(ref["id"])
         self.save()
         self.changed()
+
+    @staticmethod
+    def active(item):
+        """Switched on: a source switched off gives no songs but keeps its role and left-out songs (P-132)."""
+        return not item.get("off")
+
+    def set_active(self, dialog, on):
+        item = self.find(dialog)
+        if item is None or self.active(item) == bool(on):
+            return
+        if on:
+            item.pop("off", None)
+        else:
+            item["off"] = True
+        self.save()
+        self.changed()
+        if on:
+            self.kick(STALE_S)
 
     @staticmethod
     def role(item):
@@ -134,7 +196,7 @@ class Sources:
 
     def mixed_items(self):
         """The sources whose songs are mixed in now: MIX ones while the switch is on."""
-        return [item for item in self.items if self.role(item) == MIX] if self.mixing() else []
+        return [item for item in self.items if self.role(item) == MIX and self.active(item)] if self.mixing() else []
 
     def pool(self):
         """The songs to mix in, for random picks."""
@@ -144,20 +206,25 @@ class Sources:
         return refs
 
     def pool_size(self):
-        return sum(len(item["songs"]) - len(item.get("skipped") or ()) for item in self.mixed_items())
+        return sum(len(self.kept(item)) for item in self.mixed_items())
 
     def library_refs(self):
         """The songs of LIBRARY sources: part of the library (tg_library.refs)."""
+        self._check_index()
         if self.library_cache is None:
-            refs = []
+            refs, seen = [], {}
             for item in self.items:
-                if self.role(item) == LIBRARY:
-                    refs.extend(self.refs(item))
+                if self.role(item) == LIBRARY and self.active(item):
+                    for ref in self.refs(item):
+                        # the same song in two sources of the library counts once
+                        if not same_song(seen, ref["title"], ref["artist"], ref["duration"]):
+                            _index_add(seen, ref["title"], ref["artist"], ref["duration"])
+                            refs.append(ref)
             self.library_cache = refs
         return self.library_cache
 
     def total(self):
-        return sum(len(item["songs"]) - len(item.get("skipped") or ()) for item in self.items)
+        return sum(len(self.kept(item)) for item in self.items if self.active(item))
 
     def busy(self, item):
         return item.get("phase") is not None
@@ -167,12 +234,14 @@ class Sources:
     def save(self):
         self.dirty = False
         self.library_cache = None
+        self.kept_cache = {}
         data = {"version": VERSION, "items": [{k: v for k, v in item.items() if k not in ("phase", "cursor", "new", "pages")}
                                               for item in self.items]}
         run_on_work(lambda: self.plugin.music._save(FILE, data))
 
     def changed(self):
         self.library_cache = None
+        self.kept_cache = {}
         for listener in list(self.listeners):
             try:
                 listener()
@@ -185,7 +254,7 @@ class Sources:
         """Starts reading what needs it: sources never read to their end, and those not looked at for `stale` s."""
         now = _now()
         for item in self.items:
-            if item.get("phase") is not None:
+            if item.get("phase") is not None or not self.active(item):
                 continue
             if not item.get("full"):
                 item["phase"] = "old"
@@ -400,3 +469,37 @@ class Sources:
         self.observers = []
         if self.dirty:
             self.save()
+
+
+def _name(title, artist):
+    """(author, title) folded for comparing: no "(Official Audio)", "feat.", track number or file extension; a title
+    "Author - Title" without an author gives both."""
+    from .cover_search import clean, fold
+    title, artist = clean(title or "", artist or "")
+    return fold(artist), fold(title)
+
+
+def _index_add(index, title, artist, duration):
+    artist, title = _name(title, artist)
+    if title:
+        index.setdefault(artist, []).append((title, int(duration or 0)))
+
+
+def same_song(index, title, artist, duration):
+    """The index (_index_add) holds this song (BroNik 2026-12-17): the same author and name and nearly the same
+    length. One name with another length is another song (NF "The Search" and its edit without the intro); names one
+    inside the other ("Song", "Song (prod. X)") are one song when the lengths agree to a second."""
+    artist, title = _name(title, artist)
+    if not title:
+        return False
+    duration = int(duration or 0)
+    for other, length in index.get(artist, ()):
+        apart = abs(duration - length) if duration and length else None
+        if other == title:
+            if apart is None or apart <= SAME_LENGTH_S:
+                return True
+        elif apart is not None and apart <= NEAR_LENGTH_S:
+            short, long_ = (title, other) if len(title) < len(other) else (other, title)
+            if len(short) >= 4 and long_.startswith(short):
+                return True
+    return False

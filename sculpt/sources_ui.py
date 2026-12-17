@@ -2,7 +2,7 @@
 
 """Library -> "Channels and chats" (P-129, step 1): the chats and channels the player takes songs from, each either
 part of the library or mixed into the endless playlist and mixes (tg_sources: LIBRARY, MIX), with the switch
-"Mix in" over the list. A source is added with the client's own chat picker, its role asked first; its songs are
+"Mix in" over the list and a switch on every source, to turn it off without removing it. A source is added with the client's own chat picker, its role asked first; its songs are
 read by tg_sources.Sources, nothing is downloaded. A source opens as a list of its songs, newest first."""
 
 from java import jclass
@@ -83,10 +83,15 @@ class SourcesScreen(ListScreen):
 
     def status(self, item):
         from .tg_sources import LIBRARY
-        count = len(item["songs"]) - len(item.get("skipped") or ())
+        count = len(self.sources.kept(item))
         words = songs_label(count) if count or item.get("full") else ""
+        if not self.sources.active(item):
+            return (words + " · " if words else "") + tr("выключен")
         role = tr("в медиатеке") if self.sources.role(item) == LIBRARY else tr("для подмешивания")
         words = (words + " · " if words else "") + role
+        doubles = self.sources.doubles(item)
+        if doubles:
+            words += ", " + tr("%d уже есть") % doubles
         if self.sources.busy(item):
             words = (words + ", " if words else "") + tr("ищу песни…")
         elif item.get("error"):
@@ -106,9 +111,43 @@ class SourcesScreen(ListScreen):
         holder["title"].setText(item.get("title") or tr("Чат"))
         holder["subtitle"].setText(self.status(item))
         holder["time"].setText("")
-        holder["title"].setTextColor(owner.color("text"))
+        on = self.sources.active(item)
+        holder["title"].setTextColor(owner.color("text" if on else "textSecondary"))
         holder["subtitle"].setTextColor(owner.color("textSecondary"))
+        holder["image"].setAlpha(1.0 if on else 0.45)
+        self.bind_switch(holder, on)
         return convert
+
+    def bind_switch(self, holder, on):
+        """The source's own switch, as on a module (BroNik 2026-12-17): off keeps it in the list with its role."""
+        switch = holder.get("switch")
+        if switch is None:
+            from .ext_ui import make_switch
+            row = holder["more"].getParent()
+            switch, listener = make_switch(self.owner, on, lambda value, h=holder: self.flip(h, value),
+                                           tr("Источник включён"))
+            self.switches.append((switch, listener))
+            place = jclass("android.widget.LinearLayout$LayoutParams")(_dp(46), _dp(32))
+            place.setMarginStart(_dp(4))
+            row.addView(switch, row.indexOfChild(holder["more"]), place)
+            holder["switch"] = switch
+        if holder.get("switch_on") != on:
+            holder["binding"] = True
+            try:
+                switch.setChecked(bool(on), False)
+            except Exception:
+                switch.setChecked(bool(on))
+            holder["binding"] = False
+        holder["switch_on"] = on
+
+    def flip(self, holder, on):
+        if holder.get("binding"):
+            return
+        index = holder.get("index", -1)
+        if not 0 <= index < len(self.items):
+            return
+        holder["switch_on"] = bool(on)
+        self.guarded(self.sources.set_active, self.items[index]["dialog"], bool(on))
 
     @staticmethod
     def bind_avatar(image, item):
