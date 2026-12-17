@@ -65,48 +65,104 @@ def _same_java(a, b):
         return _identity_of(a) == _identity_of(b)
 
 
-def _proxy_class(key, iface_name, method_name, default_ret=None):
-    """Module-level cached dynamic_proxy class factory (PIT-02: never define proxy classes per call)."""
-    cls = _PROXY_CLASSES.get(key)
+def _proxy_long_click(cb):
+    """Cached OnLongClickListener dynamic_proxy (PIT-02: method must live in class body for Chaquopy)."""
+    cls = _PROXY_CLASSES.get("long_click")
     if cls is None:
         from java import dynamic_proxy, jclass
-        iface = jclass(iface_name)
 
-        class _Proxy(dynamic_proxy(iface)):
-            def __init__(self, cb):
+        class _OnLongClick(dynamic_proxy(jclass("android.view.View$OnLongClickListener"))):
+            def __init__(self, fn):
                 super().__init__()
-                self._cb = cb
+                self._fn = fn
 
-        def _invoke(self, *args):
-            cb = getattr(self, "_cb", None)
-            if cb is not None:
-                res = cb(*args)
-                return default_ret if res is None and default_ret is not None else res
-            return default_ret
+            def onLongClick(self, *args):
+                fn = getattr(self, "_fn", None)
+                if fn is None:
+                    return True
+                res = fn(*args)
+                return True if res is None else bool(res)
 
-        setattr(_Proxy, method_name, _invoke)
-        cls = _PROXY_CLASSES[key] = _Proxy
-    return cls
-
-
-def _proxy_long_click(cb):
-    return _proxy_class("long_click", "android.view.View$OnLongClickListener", "onLongClick", True)(cb)
+        cls = _PROXY_CLASSES["long_click"] = _OnLongClick
+    return cls(cb)
 
 
 def _proxy_touch(cb):
-    return _proxy_class("touch", "android.view.View$OnTouchListener", "onTouch", False)(cb)
+    cls = _PROXY_CLASSES.get("touch")
+    if cls is None:
+        from java import dynamic_proxy, jclass
+
+        class _OnTouch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+            def __init__(self, fn):
+                super().__init__()
+                self._fn = fn
+
+            def onTouch(self, *args):
+                fn = getattr(self, "_fn", None)
+                if fn is None:
+                    return False
+                res = fn(*args)
+                return False if res is None else bool(res)
+
+        cls = _PROXY_CLASSES["touch"] = _OnTouch
+    return cls(cb)
 
 
 def _proxy_runnable(cb):
-    return _proxy_class("runnable", "java.lang.Runnable", "run")(cb)
+    cls = _PROXY_CLASSES.get("runnable")
+    if cls is None:
+        from java import dynamic_proxy, jclass
+
+        class _Runnable(dynamic_proxy(jclass("java.lang.Runnable"))):
+            def __init__(self, fn):
+                super().__init__()
+                self._fn = fn
+
+            def run(self, *args):
+                fn = getattr(self, "_fn", None)
+                if fn is not None:
+                    fn(*args)
+
+        cls = _PROXY_CLASSES["runnable"] = _Runnable
+    return cls(cb)
 
 
 def _proxy_dismiss(cb):
-    return _proxy_class("dismiss", "android.content.DialogInterface$OnDismissListener", "onDismiss")(cb)
+    cls = _PROXY_CLASSES.get("dismiss")
+    if cls is None:
+        from java import dynamic_proxy, jclass
+
+        class _OnDismiss(dynamic_proxy(jclass("android.content.DialogInterface$OnDismissListener"))):
+            def __init__(self, fn):
+                super().__init__()
+                self._fn = fn
+
+            def onDismiss(self, *args):
+                fn = getattr(self, "_fn", None)
+                if fn is not None:
+                    fn(*args)
+
+        cls = _PROXY_CLASSES["dismiss"] = _OnDismiss
+    return cls(cb)
 
 
 def _proxy_click(cb):
-    return _proxy_class("click", "android.view.View$OnClickListener", "onClick")(cb)
+    cls = _PROXY_CLASSES.get("click")
+    if cls is None:
+        from java import dynamic_proxy, jclass
+
+        class _OnClick(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
+            def __init__(self, fn):
+                super().__init__()
+                self._fn = fn
+
+            def onClick(self, *args):
+                fn = getattr(self, "_fn", None)
+                if fn is not None:
+                    fn(*args)
+
+        cls = _PROXY_CLASSES["click"] = _OnClick
+    return cls(cb)
 
 
 def app_class(name):
