@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.8.10",
+   "version": "1.9.0",
    "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
@@ -23,18 +23,18 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "79e0deef792315e98c54a67455484810899a524051f4d71313f3caa75a3d4cfb",
-     "size": 72484
+     "sha256": "8b7470bf419b0af860a4e6d0063dfd81b1f96e2d47b0fcc98d6bffe5e5e9d8e8",
+     "size": 76944
     },
     {
      "name": "module.json",
-     "sha256": "300d9c24276b6652368f474aaaabc19596d14cc78b6afb727d5c1b840e21d026",
-     "size": 1174
+     "sha256": "34b18ddfb19f742db44f0a7e18eebdcdadfba66209abf31f21634791bc3a412e",
+     "size": 1173
     },
     {
      "name": "succubus.py",
-     "sha256": "a4f5f4dc5d84e7ec372d7bf7ca84c98f13a8bf20f204e194ba53360e1a3fd920",
-     "size": 82564
+     "sha256": "795ed6ca4dd6d2ed03a9b64659a7bf9b7954d5477f88096661746bd466ba08ec",
+     "size": 92454
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -53,8 +53,8 @@
     },
     {
      "name": "lyricfy_py/model.py",
-     "sha256": "29a737f149404f4e42740db4eb8b47280a20d5993133a8dd503e619400764761",
-     "size": 25106
+     "sha256": "c35f5ca0d475574348c0d30af6781b9fd5b1f6b1ccdd5f8e290c9f15b33a775c",
+     "size": 25706
     },
     {
      "name": "lyricfy_py/saved.py",
@@ -63,13 +63,13 @@
     },
     {
      "name": "lyricfy_py/search.py",
-     "sha256": "b83f797dc5edf24aaacaa7232c1d2b9fbc3c1fc5e8bbeeb2e9539755275a95e8",
-     "size": 31346
+     "sha256": "703b9d908b1363f1847006973748e52e9a1f484c02c4e5fb2fcf2c4f16133cb7",
+     "size": 32210
     },
     {
      "name": "lyricfy_py/settings.py",
-     "sha256": "dce9e8a2d8ed1fdb0a3e22643612a3b7f199e27800aaa7d34eeed6b9e32bb555",
-     "size": 20499
+     "sha256": "8271cf8ac50c49e823a17a634b4cdeb99ea097fe015d1343a1787c028b368d9e",
+     "size": 26247
     },
     {
      "name": "lyricfy_py/syllables.py",
@@ -93,11 +93,11 @@
     },
     {
      "name": "lyricfy_py/words.py",
-     "sha256": "522cb590898b8b442cf4eb725582c38320dc813fb79a836a9f12b1a3ed866bb8",
-     "size": 29738
+     "sha256": "d78bca21fee92193443653ed0d17d96d78cdf97cae5fd8dce2f709596cd825dc",
+     "size": 35457
     }
    ],
-   "signature": "MEUCIQC6smnVuYZ1I9sXGbATPe4I3JbZbT11EIpQGCjGHxwlpgIgKXCQW2zEQ3FH6MlorGYcuhSb9SBGKWe//D5jmrOCvjo="
+   "signature": "MEUCIE8p60IeOxOWGtrAhv2U0DSxaS3RTm9xWilOOXf6lF7QAiEAqwkIzzUrg6nptwlHL8j7roM9Pv5M2UFWfzCD0VVakhQ="
   },
   {
    "id": "mornye_link",

@@ -236,7 +236,9 @@ def parse_plain(text, source=""):
 _P = re.compile(r"<p\b([^>]*)>(.*?)</p>", re.DOTALL)
 _ATTR = re.compile(r"([\w:-]+)\s*=\s*\"([^\"]*)\"")
 _TAG = re.compile(r"<(/?)(\w+:?\w*)\b([^>]*?)(/?)>")
-_AGENT = re.compile(r"<ttm:agent\b([^>]*)>", re.IGNORECASE)
+_AGENT = re.compile(r"<ttm:agent\b([^>]*?)(?:/>|>(.*?)</ttm:agent>|>)", re.IGNORECASE | re.DOTALL)
+_AGENT_NAME = re.compile(r"<ttm:name\b[^>]*>(.*?)</ttm:name>", re.IGNORECASE | re.DOTALL)
+_GROUP_NAMES = frozenset(("all", "both", "chorus", "ensemble", "group", "хор", "вместе", "все"))
 
 
 def ttml_time(value):
@@ -306,7 +308,14 @@ def parse_ttml(text, source=""):
     for match in _AGENT.finditer(text or ""):
         a = _attrs(match.group(1))
         if a.get("id"):
-            agents[a["id"]] = a.get("type", "person")
+            kind = (a.get("type") or "person").strip().lower()
+            if kind != "group" and match.group(2):
+                nm = _AGENT_NAME.search(match.group(2))
+                if nm is not None:
+                    label = html.unescape(re.sub(r"<[^>]+>", "", nm.group(1))).strip().lower()
+                    if label in _GROUP_NAMES:
+                        kind = "group"
+            agents[a["id"]] = kind
     persons = [key for key, kind in agents.items() if kind == "person"]
     timing = re.search(r"itunes:timing=\"(\w+)\"", text or "")
     any_time = False
@@ -316,7 +325,7 @@ def parse_ttml(text, source=""):
         begin, end = ttml_time(a.get("begin")), ttml_time(a.get("end"))
         agent = a.get("agent")
         group = agent is not None and agents.get(agent) == "group"
-        voice = persons.index(agent) % 2 if agent in persons else 0
+        voice = persons.index(agent) if agent in persons else 0
         pieces = _walk_p(match.group(2))
         main = [(s, e, t) for s, e, t, bg in pieces if not bg]
         back = [(s, e, t) for s, e, t, bg in pieces if bg]

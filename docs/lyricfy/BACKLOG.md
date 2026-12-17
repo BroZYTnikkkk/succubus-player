@@ -1,6 +1,6 @@
 # LyricFy Module Backlog & Porting Roadmap
 
-Consolidated cleanroom backlog adapted from legacy `LyricFyProject` open tasks, design plans, and `docs/lyricfy-inventory/`, cross-checked against `modules/lyricfy/` (v1.8.9 after Phase 1 stabilization).
+Consolidated cleanroom backlog adapted from legacy `LyricFyProject` open tasks, design plans, and `docs/lyricfy-inventory/`, cross-checked against `modules/lyricfy/` (v1.9.0 after Phase 1 stabilization and Phase 2 feature parity).
 
 > **Principle:** Port functionality cleanly into `modules/lyricfy/` (Java DEX for all per-frame work; Python off the UI thread). Do **not** copy legacy `.plugin` code or revive multi-addon plugins.
 
@@ -20,22 +20,22 @@ Tracked in detail in [`AUDIT.md`](./AUDIT.md) (implemented and unit-verified in 
 Features present in legacy LyricFy / add-ons (`docs/lyricfy-inventory/`) not yet ported or only half-wired in `modules/lyricfy/`:
 
 ### Core & Display (`Pane.java` + `settings.py` + `voices.py`)
-- [ ] **Text case options**: `capitalize_first_letter` (first character of each line uppercase) and `all_caps` (with optional `all_caps_exclude_backing` so backing vocals keep normal case).
-- [ ] **Automatic music-gap pause rows**: insert synthetic pause rows (`♪` / 3-dot pulse) when gap between consecutive timed lines is `>= 5.0 s` (currently only explicit blank lines from client `Lyrics` become pause rows).
-- [ ] **Pause glyph animation parity**: ensure pause indicator animation obeys configured lit/hold/tail timeline across all brightness modes (including "None").
-- [ ] **Configurable scroll timings**: expose `free_scroll_return_sec` (currently hardcoded `USER_SCROLL_MS = 3000`) and `scroll_offset_sec` (early scroll lead before line start).
-- [ ] **Expose already-implemented hidden `Pane.java` tuning knobs** (keep UI clean via an "Advanced" collapsible/sub-section so defaults stay simple):
+- [x] **Text case options** (`v1.9.0`): `P_CAP_FIRST` (first letter of each line uppercase) and `P_ALL_CAPS` (with `P_ALL_CAPS_NO_BG` to keep backing vocals in normal case), implemented 1:1 char-preserving in `Pane.java` so word offsets never shift.
+- [x] **Automatic music-gap pause rows** (`v1.9.0`): `P_AUTO_PAUSE` inserts synthetic pause rows (`row.synthetic`, `row.blank`) for intro and inter-line silences `>= 5.0 s`, skipped transparently by endless-text continuity and `carryWords()`.
+- [x] **Pause glyph animation parity** (`v1.9.0`): full-duration pause timeline (no 8-second cutoff on long interludes), configurable `P_PAUSE_LIT_MS`/`P_PAUSE_DIM_MS`/`P_PAUSE_LIT_CURVE`/`P_PAUSE_DIM_CURVE`, animating in all brightness modes including None (`P_BRIGHTNESS == 2`).
+- [x] **Configurable scroll timings** (`v1.9.0`): exposed `P_FREE_SCROLL_SEC` (0..15 s return delay after touch, default 3 s) and `P_SCROLL_OFFSET` (-0.5..+1.0 s early scroll lead without shifting highlight/word timing).
+- [x] **Expose already-implemented hidden `Pane.java` tuning knobs** (`v1.9.0`, gated behind `advanced_fx` toggle so defaults stay clean):
   - Sweep: `P_SWEEP_WORD_CURVE`, `P_SWEEP_EARLY`, `P_SWEEP_REVERSE`, `P_SWEEP_SOFT_DP`.
-  - Fade/Morph: `P_CHAR_RAMP_PCT`, `P_DECELERATE`, `P_BLUR_DP`, `P_GAP_DP`.
-  - Wheel (untimed): `P_WHEEL_RADIUS` + wire `P_WHEEL_DRIFT` (reserved slot).
-  - Gestures/Scrub: pill padding/corner radius; separate active vs inactive shadow radius if needed.
-- [ ] **MoreVoices 3rd voice / ensemble center alignment**: carry `group` / `voice >= 2` metadata through `extras` (and TTML agent mapping) so ensemble/chorus lines align centered in `Pane.java`.
+  - Fade/Morph: `P_CHAR_RAMP_PCT`, `P_UNFILLED_ALPHA`, `P_DECELERATE`, `P_BLUR_DP`, `P_GAP_DP`.
+  - Wheel (untimed): `P_WHEEL_RADIUS` + wired `P_WHEEL_DRIFT` (per-line reading drift share, zero per-frame allocations).
+  - Gestures/Scrub: `P_PILL_PAD_DP`, `P_PILL_RADIUS_PCT`.
+- [x] **MoreVoices 3rd voice / ensemble center alignment** (`v1.9.0`): preserved `voice >= 2` and `group` across `model.py` (`parse_ttml` + `<ttm:name>` ensemble matching), `search.py` (`_from_lyricfy_model`), `succubus.py` (`extras_for` 6-field payload + zero-overhead `rich_mode` meta pass), and `Pane.java` (`layoutRowsTimed` centering `row.group || row.voice >= 2`).
 
 ### Search & Cache (`search.py`, `cache.py`, `succubus.py`)
 - [x] **4-tier quality priority** (`v1.8.9`): upgrade `search.judge()` from `word > line > plain` to **`syllable > word > line > plain`** (detect sub-word/syllable spans vs whole-word spans).
-- [ ] **Offline cache upgrade & next-track preload**:
-  - When a cached track is only line-synced or plain, opportunistically check higher-tier sources in the background (with cooldown) and silently upgrade cache.
-  - Preload lyrics for the next track in the playback queue in the background so track transitions are instant.
+- [x] **Offline cache upgrade & next-track preload** (`v1.9.0`):
+  - `cache_upgrade` (default `True`, 24 h cooldown persisted to bounded `upgrade_tried.json` max 500 keys): when a cached track is only line-synced or plain (`tier < 2`) and not user-chosen/pinned, opportunistically queries higher-tier providers off the UI thread and silently upgrades cache + refreshes screen.
+  - Next-track RAM prewarm (`LyricFy.prewarm_next`): complements host `sculpt/lyrics_next.py` (which owns network look-ahead) with zero-network disk->RAM cache warming so track switches hit `song_ram()` in 0 ms.
 - [ ] **VPS search ceiling analysis** (non-blocking): ~35% of listened tracks have no word-level source on any provider — motivates Phase 3–4 (Predict improvements & Plan B).
 
 ---

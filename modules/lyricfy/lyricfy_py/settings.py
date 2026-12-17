@@ -14,21 +14,28 @@ FX_DEFAULTS = [0, 0, 30, 1, 350, 1, 1, 60, 0, 1500, 2.6, 0, 0, 150, 35, 60, 10, 
                0.92, 0.38, 1, 4.8, 0, 1, 0.6, 0.4, 16, 1, 1, 0.45,
                0, 0, 0.8,
                0, 1, 1, 1, 400, 1, 1, 1, 0, 0.1, 1,
-               52, 0, 35, 4]
-P_BRIGHTNESS, P_ANCHOR, P_HOLD, P_CURVE, P_FADE_OUT_MS, P_WORD_FADE, P_CHAR_RAMP = 0, 1, 2, 3, 4, 5, 6
-P_SCROLL, P_SLIDE_MS, P_OFFSET, P_WHEEL = 8, 9, 11, 12
-P_SWEEP_OUT, P_SWEEP_SOFT, P_SWEEP_CURVE = 15, 18, 20
+               52, 0, 35, 4,
+               0, 0, 1, 1, 3, 0, 0, 0, 0, 0, 12, 80]
+P_BRIGHTNESS, P_ANCHOR, P_HOLD, P_CURVE, P_FADE_OUT_MS, P_WORD_FADE, P_CHAR_RAMP, P_CHAR_RAMP_PCT = 0, 1, 2, 3, 4, 5, 6, 7
+P_SCROLL, P_SLIDE_MS, P_DECELERATE, P_OFFSET, P_WHEEL, P_WHEEL_RADIUS, P_WHEEL_DRIFT = 8, 9, 10, 11, 12, 13, 14
+P_SWEEP_OUT, P_SWEEP_EARLY, P_SWEEP_REVERSE, P_SWEEP_SOFT, P_SWEEP_SOFT_DP, P_SWEEP_CURVE, P_SWEEP_WORD_CURVE = 15, 16, 17, 18, 19, 20, 21
 P_INACTIVE_SCALE, P_INACTIVE_ALPHA, P_BLUR, P_BLUR_DP = 22, 23, 24, 25
-P_ALIGN, P_DUET, P_BACKING_ALPHA, P_FOCUS, P_GLOW, P_TEXT_SCALE = 26, 27, 28, 29, 31, 32
+P_ALIGN, P_DUET, P_BACKING_ALPHA, P_FOCUS, P_GAP_DP, P_GLOW, P_TEXT_SCALE, P_UNFILLED_ALPHA = 26, 27, 28, 29, 30, 31, 32, 33
 P_PREDICT, P_SOUNDS, P_BACKING_SCALE = 34, 35, 36
 P_DOUBLE_SEEK, P_TAP_PAUSE, P_SWIPE, P_SCRUB, P_SCRUB_HOLD_MS, P_SCRUB_SPEED = 37, 38, 39, 40, 41, 42
 P_HAPTIC, P_SCRUB_FLAT, P_PILL_OUTLINE, P_PILL_ALPHA, P_WIDE_TAP = 43, 44, 45, 46, 47
 P_VIGNETTE, P_DIM, P_GRAIN, P_SHADOW = 48, 49, 50, 51
+P_CAP_FIRST, P_ALL_CAPS, P_ALL_CAPS_NO_BG, P_AUTO_PAUSE = 52, 53, 54, 55
+P_FREE_SCROLL_SEC, P_SCROLL_OFFSET = 56, 57
+P_PAUSE_LIT_MS, P_PAUSE_DIM_MS, P_PAUSE_LIT_CURVE, P_PAUSE_DIM_CURVE = 58, 59, 60, 61
+P_PILL_PAD_DP, P_PILL_RADIUS_PCT = 62, 63
 
 WAITS = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
 OFFSETS = (-1.0, -0.5, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.5, 1.0)  # players before 0.74.5: no field to type in
 CURVES = ("Линейная", "Синус", "Плавная", "Квадрат", "Куб", "Четвёртая степень", "Круговая")
 SWEEP_CURVES = ("Круговая", "Квадрат", "Куб", "Четвёртая степень", "Экспонента", "Синус", "Линейная")
+SWEEP_WORD_CURVES = ("Вокальная", "Линейная", "Сглаженная", "Затухание", "По кривой заливки")
+PAUSE_CURVES = ("Сглаженная", "Линейная", "Разгон", "Затухание")
 
 # (title, index, [(label, value)])
 # under "Анимация строки" while it is on (P_BRIGHTNESS 2 is the switch's "off")
@@ -50,6 +57,10 @@ SCROLL_CHOICES = (
 SLIDE_CHOICES = (
     ("Скорость прокрутки, мс", P_SLIDE_MS, [(str(v), v) for v in (600, 1000, 1500, 2200)]),
 )
+SCROLL_TIMING_CHOICES = (
+    ("Возврат после прокрутки, с", P_FREE_SCROLL_SEC, [("Сразу", 0)] + [(str(v), v) for v in (1, 2, 3, 5, 8, 10, 15)]),
+    ("Опережение прокрутки, с", P_SCROLL_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.4, 0.7, 1.0)]),
+)
 VIEW_CHOICES = (
     ("Текст без таймингов", P_WHEEL, [("Мельница", 0), ("Барабан", 1), ("Плоско", 2)]),
     ("Размер текста", P_TEXT_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)]),
@@ -58,6 +69,14 @@ VIEW_CHOICES = (
     ("Где текущая строка", P_FOCUS, [("Выше", 0.3), ("Чуть выше центра", 0.4), ("По центру", 0.5)]),
     ("Сдвиг анимаций, с", P_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.5)]),
 )  # the alignment is the player's "Выравнивание текста" (succubus.LyricFy.configure_pane)
+VIEW_TOGGLES = (
+    ("Паузы при проигрыше", "Показывать три точки в паузах дольше 5 секунд.", P_AUTO_PAUSE),
+    ("Заглавная в начале строки", "Первая буква каждой строки становится заглавной.", P_CAP_FIRST),
+    ("Все буквы заглавные", "Отображать строки текста прописными буквами.", P_ALL_CAPS),
+)
+ALL_CAPS_BG_TOGGLE = (
+    ("Кроме бэк-вокала", "Оставлять бэк-вокал в обычном регистре.", P_ALL_CAPS_NO_BG),
+)
 # effects that are only on or off: (title, note, index)
 ON_OFF_EFFECTS = (
     ("Слова по их таймингам", "Каждое слово загорается в своё время, а не вся строка сразу.", P_WORD_FADE),
@@ -75,7 +94,7 @@ AUTOSYNC_HINT = ("Строки идут по песне, каждая по до�
 # Predict and AutoSync are experiments: their switches are on the player's developer screen (experimental())
 VOICE_TOGGLES = (
     ("Подсветка по слогам", "Слоги вместо целых слов: и у угаданных, и у настоящих таймингов.", P_SOUNDS),
-    ("Второй голос с другой стороны", "Дуэт: строки второго голоса у другого края, если у него их две и больше.",
+    ("Второй голос с другой стороны", "Дуэт: второй голос у другого края, третий и хор — по центру.",
      P_DUET),
 )
 VOICE_CHOICES = (
@@ -111,6 +130,43 @@ VIEWER_EFFECTS = (
      ("Сила виньетки", [("Слабая", 30), ("Обычная", 52), ("Сильная", 75), ("Максимум", 100)])),
     ("Зерно", "Плёночный шум поверх обложки.", P_GRAIN, 35,
      ("Сила зерна", [("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)])),
+)
+# advanced fine-tuning groups (behind advanced_fx switch)
+ADV_SWEEP_CHOICES = (
+    ("Кривая пословной заливки", P_SWEEP_WORD_CURVE, [(label, i) for i, label in enumerate(SWEEP_WORD_CURVES)]),
+    ("Запас края заливки, %", P_SWEEP_EARLY, [(str(v), v) for v in (0, 5, 10, 15, 25)]),
+)
+ADV_SWEEP_SOFT_CHOICE = (
+    ("Ширина мягкого края, dp", P_SWEEP_SOFT_DP, [(str(v), v) for v in (16, 28, 40, 60, 80)]),
+)
+ADV_CHAR_RAMP_CHOICE = (
+    ("Проявление буквы, % слова", P_CHAR_RAMP_PCT, [(str(v), v) for v in (20, 40, 60, 80, 100)]),
+)
+ADV_UNFILLED_CHOICE = (
+    ("Яркость неспетых слов", P_UNFILLED_ALPHA, PERCENT((0.25, 0.35, 0.45, 0.6, 0.75))),
+)
+ADV_DECEL_CHOICE = (
+    ("Резкость замедления прокрутки", P_DECELERATE, [("%g" % v, v) for v in (1.2, 1.8, 2.6, 3.5, 4.5)]),
+)
+ADV_BLUR_CHOICE = (
+    ("Сила размытия, dp", P_BLUR_DP, [("%g" % v, v) for v in (2.0, 3.2, 4.8, 7.0, 10.0)]),
+)
+ADV_GAP_CHOICE = (
+    ("Отступ между строками, dp", P_GAP_DP, [(str(v), v) for v in (8, 12, 16, 22, 28)]),
+)
+ADV_WHEEL_CHOICES = (
+    ("Радиус мельницы, %", P_WHEEL_RADIUS, [("%d%%" % v, v) for v in (80, 110, 150, 220, 350)]),
+    ("Дрейф колеса на строке, %", P_WHEEL_DRIFT, [("%d%%" % v, v) for v in (15, 35, 55, 75, 100)]),
+)
+ADV_PAUSE_CHOICES = (
+    ("Загорание паузы, мс", P_PAUSE_LIT_MS, [("Авто", 0)] + [(str(v), v) for v in (200, 400, 700, 1000, 1500)]),
+    ("Угасание паузы, мс", P_PAUSE_DIM_MS, [("Авто", 0)] + [(str(v), v) for v in (200, 400, 700, 1000, 1500)]),
+    ("Кривая загорания паузы", P_PAUSE_LIT_CURVE, [(label, i) for i, label in enumerate(PAUSE_CURVES)]),
+    ("Кривая угасания паузы", P_PAUSE_DIM_CURVE, [(label, i) for i, label in enumerate(PAUSE_CURVES)]),
+)
+ADV_PILL_CHOICES = (
+    ("Отступ плашки, dp", P_PILL_PAD_DP, [(str(v), v) for v in (6, 9, 12, 16, 20)]),
+    ("Скругление плашки", P_PILL_RADIUS_PCT, [("%d%%" % v, v) for v in (0, 35, 60, 80, 100)]),
 )
 
 
@@ -205,10 +261,14 @@ def _effects(api, lyricfy, ui):
         choices(SCROLL_CHOICES)
         if int(values[P_SCROLL]) == 0:
             choices(SLIDE_CHOICES)
+    choices(SCROLL_TIMING_CHOICES)
     strong(SHADOW_EFFECT)
 
     ui.section("LyricFy: вид")
     choices(VIEW_CHOICES)
+    toggles(VIEW_TOGGLES, refresh=True)
+    if values[P_ALL_CAPS] >= 0.5:
+        toggles(ALL_CAPS_BG_TOGGLE)
 
     ui.section("LyricFy: слова и голоса")
     toggles(VOICE_TOGGLES)
@@ -224,6 +284,32 @@ def _effects(api, lyricfy, ui):
     ui.note("Экран LyricFy на весь экран (кнопка в углу текста): обложка под строками и эффекты поверх неё.")
     for effect in VIEWER_EFFECTS:
         strong(effect)
+
+    ui.section("LyricFy: тонкая настройка")
+    adv = bool(lyricfy.setting("advanced_fx"))
+    ui.toggle("Тонкая настройка эффектов", "Дополнительные параметры заливки, размытия, колеса, пауз и плашки.",
+              adv, lambda on: (api.set("advanced_fx", bool(on)), ui.refresh()))
+    if adv:
+        if int(values[P_BRIGHTNESS]) == 1:
+            choices(ADV_SWEEP_CHOICES)
+            switch("Обратная заливка по словам", "Гасить спетые слова по их таймингам, а не равномерно.",
+                   P_SWEEP_REVERSE, 0, 1)
+            if values[P_SWEEP_SOFT] >= 0.5:
+                choices(ADV_SWEEP_SOFT_CHOICE)
+        elif int(values[P_BRIGHTNESS]) == 0 and values[P_WORD_FADE] >= 0.5 and values[P_CHAR_RAMP] >= 0.5:
+            choices(ADV_CHAR_RAMP_CHOICE)
+        if int(values[P_BRIGHTNESS]) != 2:
+            choices(ADV_UNFILLED_CHOICE)
+        if int(values[P_SCROLL]) == 0:
+            choices(ADV_DECEL_CHOICE)
+        if values[P_BLUR] >= 0.5:
+            choices(ADV_BLUR_CHOICE)
+        choices(ADV_GAP_CHOICE)
+        if int(values[P_WHEEL]) != 2:
+            choices(ADV_WHEEL_CHOICES)
+        choices(ADV_PAUSE_CHOICES)
+        if values[P_SCRUB] >= 0.5:
+            choices(ADV_PILL_CHOICES)
 
 
 def _search(api, lyricfy, ui):
@@ -256,6 +342,8 @@ def _search(api, lyricfy, ui):
               "раньше поиска. Две строки с одним временем — строка и её перевод.", get("beside"), setter("beside"))
     ui.toggle("Повторять поиск в фоне", "Если текста нет нигде: ещё 6 попыток за 6 минут, с другими формами названия.",
               get("retry"), setter("retry"))
+    ui.toggle("Улучшать тексты в кэше", "Раз в сутки проверять в фоне, появился ли текст по словам вместо построчного "
+              "или обычного.", get("cache_upgrade"), setter("cache_upgrade"))
     ui.toggle("Копия в Загрузки", "Каждый найденный текст ещё и в Download/LyricFy как .ttml.",
               get("public_copy"), setter("public_copy"))
 

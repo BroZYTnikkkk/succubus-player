@@ -53,7 +53,7 @@ public final class Pane extends View {
     public static final int P_OFFSET = 11;         // seconds added to the position for the animations
     public static final int P_WHEEL = 12;          // lyrics without timings: 0 mill, 1 barrel, 2 flat
     public static final int P_WHEEL_RADIUS = 13;   // % of the view's height
-    public static final int P_WHEEL_DRIFT = 14;    // reserved for timed-wheel drift (kept for FX index compatibility)
+    public static final int P_WHEEL_DRIFT = 14;    // % drift across a line during untimed wheel scroll (5..100)
     public static final int P_SWEEP_OUT = 15;      // % of the line after which the sweep dims what was sung
     public static final int P_SWEEP_EARLY = 16;    // % of the line the lighting edge finishes early
     public static final int P_SWEEP_REVERSE = 17;  // dim back by the words' timings
@@ -95,19 +95,33 @@ public final class Pane extends View {
     public static final int P_DIM = 49;            // 0..230 of black over the cover, the viewer only
     public static final int P_GRAIN = 50;          // 0..100, the viewer only
     public static final int P_SHADOW = 51;         // radius of the shadow under the text, 0: none
-    public static final int COUNT = 52;
+    // Phase 2: text case, auto music-gap pauses, scroll timings, pause glyph timeline, scrub pill tuning
+    public static final int P_CAP_FIRST = 52;      // capitalize first letter of each lyric line
+    public static final int P_ALL_CAPS = 53;       // render lyric lines in ALL CAPS
+    public static final int P_ALL_CAPS_NO_BG = 54; // exclude backing vocals from ALL CAPS
+    public static final int P_AUTO_PAUSE = 55;     // insert synthetic pause rows on music gaps >= 5 s
+    public static final int P_FREE_SCROLL_SEC = 56;// seconds before auto-scroll returns after touch (0..15)
+    public static final int P_SCROLL_OFFSET = 57;  // early scroll lead in seconds (-2..2)
+    public static final int P_PAUSE_LIT_MS = 58;   // pause glyph fade-in duration ms (0 = auto)
+    public static final int P_PAUSE_DIM_MS = 59;   // pause glyph fade-out duration ms (0 = auto)
+    public static final int P_PAUSE_LIT_CURVE = 60;// 0 smoothstep, 1 linear, 2 ease-in, 3 ease-out
+    public static final int P_PAUSE_DIM_CURVE = 61;// 0 smoothstep, 1 linear, 2 ease-in, 3 ease-out
+    public static final int P_PILL_PAD_DP = 62;    // scrub pill horizontal padding dp (vertical = 2/3)
+    public static final int P_PILL_RADIUS_PCT = 63;// scrub pill corner roundness % (0..100)
+    public static final int COUNT = 64;
 
     private static final float[] DEFAULTS = {
             0, 0, 30, 1, 350, 1, 1, 60, 0, 1500, 2.6f, 0, 0, 150, 35, 60, 10, 1, 0, 40, 0, 0,
             0.92f, 0.38f, 1, 4.8f, 0, 1, 0.6f, 0.4f, 16, 1, 1, 0.45f,
             0, 0, 0.8f,
             0, 1, 1, 1, 400, 1, 1, 1, 0, 0.1f, 1,
-            52, 0, 35, 4};
+            52, 0, 35, 4,
+            0, 0, 1, 1, 3, 0, 0, 0, 0, 0, 12, 80};
     private static final float[] SETTINGS = DEFAULTS.clone();
     private static final ArrayList<Pane> LIVE = new ArrayList<>();
 
     private static final int TAG = 0x4c794679;  // "LyFy": the pane on a host view
-    private static final long USER_SCROLL_MS = 3000;
+    private static final double MUSIC_GAP = 5.0;  // seconds of silence before inserting an automatic pause row
     private static final float TARGET_JUMP_PX = 40f;  // more than the sung line drifts in a frame
     private static final long SAMPLE_MS = 40;
     private static final int WINDOW_BACK = 8;
@@ -452,14 +466,20 @@ public final class Pane extends View {
         return SETTINGS[index] != 0;
     }
 
+    private static long userScrollMs() {
+        return Math.round(clamp(s(P_FREE_SCROLL_SEC), 0f, 15f) * 1000f);
+    }
+
     // -- one line of the lyrics
 
     private static final class Row {
         String text;
         boolean blank;
+        boolean synthetic; // auto-inserted music-gap pause row (not present in lyrics.lines)
         boolean divider;   // the line between two songs of an endless text (Succubus Player's lyrics_next.py)
         boolean plain;     // a line of a text without timings in an endless text: spread over its song, never lit
         boolean past;      // a line of the last song in an endless text: a tap does not go back to it
+        boolean group;     // ensemble / chorus voice (aligned centered when duet alignment is enabled)
         float drum = 1f;   // a plain line's brightness on the drum, as frameWheel gives a text without timings
         float laidY;       // where the frame laid it, before the drum moved a plain line
         double start;      // seconds
@@ -682,7 +702,9 @@ public final class Pane extends View {
         // the same lines on another clock (the song changed under an endless text) or the same lines less the top
         // ones: the scroll goes on as it went, a glide included, instead of starting over
         final boolean goOn = k > 0 || retimed;
-        final int keptActive = active >= k ? active - k : -1;
+        final int activeRaw = active >= 0 && active < rows.size() ? countRawBefore(active) : -1;
+        final boolean activeWasSynth = active >= 0 && active < rows.size() && rows.get(active).synthetic;
+        final int droppedRaw = k > 0 ? countRawBefore(k) : 0;
         final long keptGlideAt = glideAt;
         final float keptTarget = lastTarget;
         final float keptGlideFrom = glideFrom - dropped;
@@ -725,7 +747,7 @@ public final class Pane extends View {
             scrollPx -= dropped;
             lastTarget = keptTarget - dropped;  // the lines moved up with the scroll: no jump to glide
             topSlack = Math.max(0, -scrollPx);
-            active = keptActive;
+            active = activeRaw >= droppedRaw ? rowIndexForRaw(activeRaw - droppedRaw, activeWasSynth) : -1;
             glideAt = keptGlideAt;
             glideFrom = keptGlideFrom;
             placed = true;
@@ -738,6 +760,34 @@ public final class Pane extends View {
         }
     }
 
+    private int countRawBefore(int rowIndex) {
+        int raw = 0;
+        final int limit = Math.min(rowIndex, rows.size());
+        for (int i = 0; i < limit; i++) {
+            if (!rows.get(i).synthetic) {
+                raw++;
+            }
+        }
+        return raw;
+    }
+
+    private int rowIndexForRaw(int rawIndex, boolean preferSynthBefore) {
+        if (rawIndex < 0) {
+            return -1;
+        }
+        int seen = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).synthetic) {
+                continue;
+            }
+            if (seen == rawIndex) {
+                return preferSynthBefore && i > 0 && rows.get(i - 1).synthetic ? i - 1 : i;
+            }
+            seen++;
+        }
+        return -1;
+    }
+
     /** True when the new text starts with the shown lines (other times, the past song's mark, the next song's lines
      *  added below are all right), or with them down to the lit one and a little past it: what changed lies below the
      *  sung line (the player's endless text, the next song's lines or the change into it made anew when AutoMix plans
@@ -747,36 +797,65 @@ public final class Pane extends View {
             return false;
         }
         int same = 0;
-        final int n = Math.min(lines.size(), rows.size());
-        while (same < n && unpast(shownText(lines.get(same).text)).equals(unpast(rows.get(same).text))) {
-            same++;
+        int rawLit = -1;
+        int totalRaw = 0;
+        boolean matched = true;
+        for (int r = 0; r < rows.size(); r++) {
+            if (r == lit) {
+                rawLit = totalRaw;
+            }
+            final Row row = rows.get(r);
+            if (row.synthetic) {
+                continue;
+            }
+            totalRaw++;
+            if (matched) {
+                if (same < lines.size() && unpast(shownText(lines.get(same).text)).equals(unpast(row.text))) {
+                    same++;
+                } else {
+                    matched = false;
+                }
+            }
         }
-        return same == rows.size() || (lit >= 0 && same > lit + 1);
+        return totalRaw > 0 && (same == totalRaw || (rawLit >= 0 && same > rawLit + 1));
     }
 
     private static String unpast(String text) {
         return text.startsWith(PAST) ? text.substring(PAST.length()) : text;
     }
 
-    /** How many lines at the top of the shown text the new one starts without (it goes on with the rest), else 0.
-     *  The rest has to match down to the line after the lit one, not only a few lines: repeated lines (a chorus)
-     *  match in many places. */
+    /** How many rows at the top of the shown text the new one starts without (it goes on with the rest), else 0.
+     *  Skips synthetic pause rows when comparing against lyrics.lines so endless scroll stays exact. */
     private int droppedAbove(ArrayList<Lyrics.Line> lines, int lit) {
         if (lines.isEmpty() || rows.size() < 2) {
             return 0;
         }
+        final int[] rawIdx = new int[rows.size()];
+        int rawCount = 0;
+        int rawLit = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            if (i == lit) {
+                rawLit = rawCount;
+            }
+            if (!rows.get(i).synthetic) {
+                rawIdx[rawCount++] = i;
+            }
+        }
+        if (rawCount < 2) {
+            return 0;
+        }
         final int window = Math.min(4, lines.size());
-        for (int k = 1; k + window <= rows.size(); k++) {
-            final int need = Math.min(Math.min(rows.size() - k, lines.size()), Math.max(window, lit - k + 2));
+        for (int rk = 1; rk + window <= rawCount; rk++) {
+            final int need = Math.min(Math.min(rawCount - rk, lines.size()), Math.max(window, rawLit - rk + 2));
             boolean match = true;
             boolean words = false;
             for (int m = 0; m < need && match; m++) {
                 final String text = unpast(shownText(lines.get(m).text));
-                match = text.equals(unpast(rows.get(k + m).text));
+                match = text.equals(unpast(rows.get(rawIdx[rk + m]).text));
                 words |= !text.trim().isEmpty();
             }
             if (match && words) {
-                return k;
+                return rawIdx[rk];
             }
         }
         return 0;
@@ -797,14 +876,15 @@ public final class Pane extends View {
 
     /** Voices, backing line, translation and word timings: lyrics lines of exteraGram 13.2 on. */
     private static final boolean RICH = hasField(Lyrics.Line.class, "voice");
-    // exteraGram 13.1 (AyuGram): what its lines cannot hold, from LyricFy's own copy of the song (succubus.py)
+    private static final boolean HAS_GET_END = hasMethod(Lyrics.Line.class, "getEnd");
+    // exteraGram 13.1 (AyuGram) words/voices/backing, plus 3rd voice / ensemble metadata on 13.2 (succubus.py)
     private static final java.util.WeakHashMap<Object, String> EXTRAS = new java.util.WeakHashMap<>();
     private ArrayList<Row> carryFrom;  // the lines shown before, while a text that goes on from them is laid (set)
     private int carryShift;            // how many of them the new text starts without
 
     /**
-     * For a client without word timings: per line of these lyrics, [voice, [[start ms, end ms, from, to]...],
-     * backing text or null, [[...] the backing's words]] or null, as JSON, one entry per line of lyrics.lines.
+     * Per line of these lyrics: [voice, [[start ms, end ms, from, to]...], backing text or null,
+     * [[...] the backing's words], end ms or null, group (0|1)] or null, as JSON, one entry per line of lyrics.lines.
      */
     public static void extras(Object lyrics, String json) {
         if (lyrics == null) {
@@ -831,7 +911,8 @@ public final class Pane extends View {
         final float keptScroll = scrollPx;
         final float keptTarget = lastTarget;
         final float keptSlack = topSlack;
-        final int keptActive = active;
+        final int activeRaw = active >= 0 && active < rows.size() ? countRawBefore(active) : -1;
+        final boolean activeWasSynth = active >= 0 && active < rows.size() && rows.get(active).synthetic;
         final boolean keptPlaced = placed;
         final long keptGlideAt = glideAt;
         final float keptGlideFrom = glideFrom;
@@ -845,7 +926,7 @@ public final class Pane extends View {
         scrollPx = keptScroll;
         lastTarget = keptTarget;
         topSlack = keptSlack;
-        active = keptActive;
+        active = activeRaw >= 0 ? rowIndexForRaw(activeRaw, activeWasSynth) : -1;
         placed = keptPlaced;
         glideAt = keptGlideAt;
         glideFrom = keptGlideFrom;
@@ -871,7 +952,26 @@ public final class Pane extends View {
                     continue;
                 }
                 final Row row = rows.get(i);
-                row.voice = entry.optInt(0, 0);
+                final int voice = entry.optInt(0, 0);
+                final boolean group = entry.length() > 5 && entry.optInt(5, 0) != 0;
+                if (RICH) {
+                    // exteraGram 13.2 already supplies words/backing/translation; enrich only 3rd+ voice, ensemble & end.
+                    if (voice >= 2) {
+                        row.voice = voice;
+                    }
+                    if (group) {
+                        row.group = true;
+                    }
+                    if (row.ownEnd <= row.start && entry.length() > 4 && !entry.isNull(4)) {
+                        final double endSec = entry.optDouble(4, 0) / 1000.0;
+                        if (endSec > row.start) {
+                            row.ownEnd = endSec;
+                        }
+                    }
+                    continue;
+                }
+                row.voice = voice;
+                row.group = group;
                 final org.json.JSONArray words = entry.optJSONArray(1);
                 if (words != null && words.length() > 0) {
                     final int n = words.length();
@@ -914,16 +1014,25 @@ public final class Pane extends View {
         if (old == null) {
             return;
         }
-        for (int i = 0; i < rows.size() && i + carryShift < old.size(); i++) {
+        int oldIdx = carryShift;
+        for (int i = 0; i < rows.size(); i++) {
+            while (oldIdx < old.size() && old.get(oldIdx).synthetic) {
+                oldIdx++;
+            }
+            if (oldIdx >= old.size()) {
+                break;
+            }
             final Row row = rows.get(i);
-            final Row was = old.get(i + carryShift);
+            final Row was = old.get(oldIdx++);
             if (row.divider || was.divider || row.wordStart != null || row.backing != null
-                    || (was.wordStart == null && was.backing == null) || !unpast(row.text).equals(unpast(was.text))) {
+                    || (was.wordStart == null && was.backing == null && !was.group && was.voice < 2)
+                    || !unpast(row.text).equals(unpast(was.text))) {
                 continue;
             }
             final double dt = row.start - was.start;
             final int dc = row.text.length() - was.text.length();  // the last song's mark came before the words
             row.voice = was.voice;
+            row.group = was.group;
             if (was.wordStart != null) {
                 row.wordStart = moved(was.wordStart, dt);
                 row.wordEnd = moved(was.wordEnd, dt);
@@ -979,8 +1088,26 @@ public final class Pane extends View {
         }
     }
 
+    private static boolean hasMethod(Class<?> type, String name) {
+        try {
+            type.getMethod(name);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     private static void rich(Row row, Lyrics.Line line) {
         row.voice = line.voice;
+        if (HAS_GET_END) {
+            try {
+                final long endMs = line.getEnd();
+                if (endMs > line.time) {
+                    row.ownEnd = endMs / 1000.0;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         row.backing = line.background != null && line.background.text != null && !line.background.text.isEmpty() ? line.background.text : null;
         row.sub = line.translation != null ? line.translation : line.romanization;
         if (row.backing != null && line.background.words != null && line.background.words.length > 0) {
@@ -1036,8 +1163,8 @@ public final class Pane extends View {
             }
             rows.add(row);
         }
+        applyExtras();
         if (!RICH) {
-            applyExtras();
             carryWords();
         }
         // a line lives at least until the next one that starts later, and stays alive through its own words/backing/TTML end
@@ -1074,6 +1201,9 @@ public final class Pane extends View {
             }
             row.end = end;
         }
+        if (synced && on(P_AUTO_PAUSE)) {
+            insertAutoPauses();
+        }
         if (synced) {
             predict();
         }
@@ -1103,6 +1233,83 @@ public final class Pane extends View {
         }
         requestLayout();
         invalidate();
+    }
+
+    /** Inserts synthetic music-gap pause rows when an intro or inter-line silence is >= MUSIC_GAP (5 s). */
+    private void insertAutoPauses() {
+        if (rows.isEmpty()) {
+            return;
+        }
+        final ArrayList<Row> out = new ArrayList<>(rows.size() + 8);
+        final Row first = rows.get(0);
+        if (!first.blank && !first.divider && !first.plain && !first.past && first.start >= MUSIC_GAP) {
+            final Row intro = new Row();
+            intro.text = "";
+            intro.blank = true;
+            intro.synthetic = true;
+            intro.start = 0.0;
+            intro.end = first.start;
+            intro.vocalEnd = first.start;
+            out.add(intro);
+        }
+        double sangUntil = -1e9;
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            out.add(row);
+            if (row.divider || row.plain) {
+                sangUntil = -1e9;
+                continue;
+            }
+            if (row.blank) {
+                sangUntil = Math.max(sangUntil, row.end);
+                continue;
+            }
+            double explicitEnd = row.ownEnd > row.start ? row.ownEnd : -1.0;
+            if (row.wordEnd != null) {
+                for (double e : row.wordEnd) {
+                    if (e > explicitEnd) {
+                        explicitEnd = e;
+                    }
+                }
+            }
+            if (row.bgEnd != null) {
+                for (double e : row.bgEnd) {
+                    if (e > explicitEnd) {
+                        explicitEnd = e;
+                    }
+                }
+            }
+            final double estEnd = explicitEnd > row.start
+                    ? explicitEnd
+                    : row.start + Math.min(10.0, Math.max(2.0, unpast(row.text).length() / 7.0));
+            sangUntil = Math.max(sangUntil, estEnd);
+            if (i + 1 >= rows.size()) {
+                continue;
+            }
+            final Row next = rows.get(i + 1);
+            if (next.blank || next.divider || next.plain || next.start <= row.start + 0.01) {
+                continue;
+            }
+            if (next.start - sangUntil >= MUSIC_GAP) {
+                // Trim preceding row end so it dims cleanly when singing ends and the pause dots take over.
+                if (sangUntil > row.start && sangUntil < row.end) {
+                    row.end = sangUntil;
+                }
+                final Row pause = new Row();
+                pause.text = "";
+                pause.blank = true;
+                pause.synthetic = true;
+                pause.past = row.past && next.past;
+                pause.start = sangUntil;
+                pause.end = next.start;
+                pause.vocalEnd = next.start;
+                out.add(pause);
+            }
+        }
+        if (out.size() != rows.size()) {
+            rows.clear();
+            rows.addAll(out);
+        }
     }
 
     // -- LFy Predict: words guessed for lines that only have a start; syllables for every line when asked
@@ -1414,12 +1621,14 @@ public final class Pane extends View {
         subPaint.setTextSize(size * 0.62f);
         final int pad = Math.round(24 * density);
         final int inner = Math.max(1, width - pad * 2);
-        // MoreVoices: a second voice goes to the other side only when it sings two lines or more of its own
+        // MoreVoices: 1st voice left, 2nd voice right (when >= 2 solo lines), 3rd+ / ensemble centered
         int first = 0;
         int second = 0;
         for (Row row : rows) {
             if (!row.blank && !row.divider) {
-                if (row.voice == Lyrics.VOICE_SECOND) {
+                if (row.group || row.voice >= 2) {
+                    // ensemble / 3rd+ voice does not count as solo 1st or 2nd
+                } else if (row.voice == Lyrics.VOICE_SECOND) {
                     second++;
                 } else {
                     first++;
@@ -1429,8 +1638,14 @@ public final class Pane extends View {
         final boolean duet = on(P_DUET) && first >= 2 && second >= 2;
         for (Row row : rows) {
             int align = (int) s(P_ALIGN);
-            if (duet) {
-                align = row.voice == Lyrics.VOICE_SECOND ? 2 : 0;
+            if (synced && on(P_DUET)) {
+                if (row.group || row.voice >= 2) {
+                    if (duet || first >= 2) {
+                        align = 1;
+                    }
+                } else if (duet) {
+                    align = row.voice == Lyrics.VOICE_SECOND ? 2 : 0;
+                }
             }
             if (!synced) {
                 align = (int) s(P_ALIGN);
@@ -1454,18 +1669,21 @@ public final class Pane extends View {
                 row.height = 24 * density;
             } else if (row.plain) {
                 // a text without timings in an endless text looks as LyricFy draws such a text (BroNik 2026-12-13)
-                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), plainPaint, inner)
+                final String shown = applyCase(row.text, false);
+                row.layout = StaticLayout.Builder.obtain(shown, 0, shown.length(), plainPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height = row.layout.getHeight();
             } else {
-                row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), paint, inner)
+                final String shown = applyCase(row.text, false);
+                row.layout = StaticLayout.Builder.obtain(shown, 0, shown.length(), paint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height = row.layout.getHeight();
             }
             row.backingLayout = null;
             row.subLayout = null;
             if (row.backing != null) {
-                row.backingLayout = StaticLayout.Builder.obtain(row.backing, 0, row.backing.length(), backingPaint, inner)
+                final String shownBg = applyCase(row.backing, true);
+                row.backingLayout = StaticLayout.Builder.obtain(shownBg, 0, shownBg.length(), backingPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).build();
                 row.height += row.backingLayout.getHeight() + 2 * density;
             }
@@ -1485,6 +1703,46 @@ public final class Pane extends View {
         } else {
             creditLayout = null;
         }
+    }
+
+    /** 1:1 char-preserving text case transform so wordFrom/wordTo offsets never shift. */
+    private static String applyCase(String text, boolean isBacking) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        final boolean allCaps = on(P_ALL_CAPS) && !(isBacking && on(P_ALL_CAPS_NO_BG));
+        final boolean capFirst = on(P_CAP_FIRST);
+        if (!allCaps && !capFirst) {
+            return text;
+        }
+        final int len = text.length();
+        char[] buf = null;
+        if (allCaps) {
+            for (int i = 0; i < len; i++) {
+                final char ch = text.charAt(i);
+                final char up = Character.toUpperCase(ch);
+                if (up != ch) {
+                    if (buf == null) {
+                        buf = text.toCharArray();
+                    }
+                    buf[i] = up;
+                }
+            }
+            return buf != null ? new String(buf) : text;
+        }
+        for (int i = 0; i < len; i++) {
+            final char ch = text.charAt(i);
+            if (Character.isLetter(ch)) {
+                final char up = Character.toUpperCase(ch);
+                if (up != ch) {
+                    buf = text.toCharArray();
+                    buf[i] = up;
+                    return new String(buf);
+                }
+                break;
+            }
+        }
+        return text;
     }
 
     private void record(Row row) {
@@ -1868,7 +2126,7 @@ public final class Pane extends View {
             final Row sung = rows.get(active);
             page = sung.plain || sung.divider && active + 1 < rows.size() && rows.get(active + 1).plain;
         }
-        final float wantedMix = (page || now < userUntil || scrubbing) ? 0f : 1f;
+        final float wantedMix = (page || now < userUntil || dragging || !flinger.isFinished() || scrubbing) ? 0f : 1f;
         blurMix += (wantedMix - blurMix) * (1f - (float) Math.exp(-dt / 0.25f));
         blurMoving = Math.abs(wantedMix - blurMix) > 0.01f;
         if (!blurMoving) {
@@ -1882,12 +2140,12 @@ public final class Pane extends View {
             if (bottom < -height * 0.25f || top > height * 1.25f) {
                 continue;
             }
-            final float alpha = alphaOf(row, i);
-            if (alpha <= 0.003f) {
-                continue;
-            }
             if (row.blank) {
                 drawPause(canvas, row, top, p);
+                continue;
+            }
+            final float alpha = alphaOf(row, i);
+            if (alpha <= 0.003f) {
                 continue;
             }
             if (hardware) {
@@ -1942,17 +2200,26 @@ public final class Pane extends View {
         removeCallbacks(watch);
         final boolean hiddenLines = textFade <= 0.001f && leaving == null && comingIn == null;
         final boolean frozenPast = past && browsed && leaving == null && comingIn == null;
-        final boolean staticSynced = synced && s(P_BRIGHTNESS) == 2
-                && (active < 0 || active >= rows.size() || !rows.get(active).blank);
+        final int litActive = synced ? indexAt(p) : -1;
+        final boolean pausePlaying = (active >= 0 && active < rows.size() && rows.get(active).blank)
+                || (litActive >= 0 && litActive < rows.size() && rows.get(litActive).blank);
+        final boolean staticSynced = synced && s(P_BRIGHTNESS) == 2 && !pausePlaying;
         if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished()
                 || (playing && !hiddenLines && !frozenPast && !staticSynced)) {
             postInvalidateOnAnimation();
         } else if (playing && staticSynced && !hiddenLines && !frozenPast) {
             long delay = WATCH_MS;
+            final double rate = Math.max(0.25, speed);
+            if (litActive + 1 < rows.size()) {
+                final double untilLit = (rows.get(litActive + 1).start - p) * 1000.0 / rate;
+                if (untilLit > 0 && untilLit < delay) {
+                    delay = Math.max(16L, (long) Math.floor(untilLit));
+                }
+            }
             if (active + 1 < rows.size()) {
-                final double untilNext = (rows.get(active + 1).start - p) * 1000.0 / Math.max(0.25, speed);
-                if (untilNext > 0 && untilNext < delay) {
-                    delay = Math.max(16L, (long) Math.floor(untilNext));
+                final double untilScroll = (rows.get(active + 1).start - (p + s(P_SCROLL_OFFSET))) * 1000.0 / rate;
+                if (untilScroll > 0 && untilScroll < delay) {
+                    delay = Math.max(16L, (long) Math.floor(untilScroll));
                 }
             }
             postDelayed(watch, delay);
@@ -2016,25 +2283,35 @@ public final class Pane extends View {
     /** Places the lines for this frame and scrolls; true while something still moves without the song moving. */
     private boolean frameSynced(double p, long now) {
         final float inactiveScale = s(P_INACTIVE_SCALE);
-        final int current = indexAt(p);
-        final int from = Math.max(0, (current < 0 ? 0 : current) - WINDOW_BACK);
-        final int to = Math.min(rows.size(), (current < 0 ? 0 : current) + WINDOW_FORWARD);
+        final double scrollOffset = s(P_SCROLL_OFFSET);
+        final boolean offsetScroll = Math.abs(scrollOffset) > 1e-4;
+        final double pScroll = p + scrollOffset;
+        final int litCurrent = indexAt(p);
+        final int current = offsetScroll ? indexAt(pScroll) : litCurrent;
+        final int lo = litCurrent < 0 ? (current < 0 ? 0 : current)
+                : (current < 0 ? litCurrent : Math.min(litCurrent, current));
+        final int hi = Math.max(0, Math.max(litCurrent, current));
+        final int from = Math.max(0, lo - WINDOW_BACK);
+        final int to = Math.min(rows.size(), hi + WINDOW_FORWARD);
+        final int style = (int) s(P_SCROLL);
         float y = 0;
         final float gap = s(P_GAP_DP) * density;
         float weight = 0;
         float weighted = 0;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
-            row.v = i >= from && i < to && !row.divider && !row.plain ? morph(i, p) : 0f;
+            final boolean inWin = i >= from && i < to && !row.divider && !row.plain;
+            row.v = inWin ? morph(i, p) : 0f;
             final float scaleV = s(P_BRIGHTNESS) == 2 ? (row.v >= 0.5f ? 1f : 0f) : row.v;
             row.scale = scrubbing && on(P_SCRUB_FLAT) || row.divider || row.plain ? 1f : inactiveScale + (1f - inactiveScale) * scaleV;
             row.scaleX = row.scale;
             row.y = y;
             row.laidY = y;
             y += row.height * row.scale + gap;
-            if (row.v > 0.001f) {
-                weight += row.v;
-                weighted += row.v * (row.y + row.height * row.scale / 2f);
+            final float sv = style == 1 && offsetScroll ? (inWin ? morph(i, pScroll) : 0f) : row.v;
+            if (sv > 0.001f) {
+                weight += sv;
+                weighted += sv * (row.y + row.height * row.scale / 2f);
             }
         }
         final float content = y;
@@ -2051,14 +2328,15 @@ public final class Pane extends View {
             final Row next = rows.get(current + 1);
             final double span = next.start - anchorRow.start;
             if (span > 1e-3) {
-                final float f = (float) Math.max(0, Math.min(1, (p - anchorRow.start) / span));
+                final float f = (float) Math.max(0, Math.min(1, (pScroll - anchorRow.start) / span));
                 anchorY += (next.y + next.height * next.scale / 2f - anchorY) * f;
             }
         }
         // after the past song went, the lines may stand lower than the top allows, until the song brings them there
         topSlack = Math.min(topSlack, Math.max(0, focusY - anchorY));
         final float kineticTarget = clamp(anchorY - focusY, -topSlack, maxScroll);
-        if (!flinger.isFinished()) {
+        final boolean flinging = !flinger.isFinished();
+        if (flinging) {
             flinger.computeScrollOffset();
             final int flung = flinger.getCurrY();
             scrollPx = clamp(flung, 0, maxScroll);
@@ -2066,14 +2344,13 @@ public final class Pane extends View {
             if (flung >= maxScroll || flung <= 0) {
                 flinger.forceFinished(true);
             }
-            userUntil = Math.max(userUntil, now + USER_SCROLL_MS);  // the lines go back to the sung one after it stops
+            userUntil = Math.max(userUntil, now + userScrollMs());  // the lines go back to the sung one after it stops
         }
-        if (dragging || now < userUntil || (past && browsed)) {
+        if (dragging || flinging || now < userUntil || (past && browsed)) {
             active = current;
             placed = true;
             return true;
         }
-        final int style = (int) s(P_SCROLL);
         if (style == 2) {
             scrollPx = kineticTarget;
             active = current;
@@ -2197,16 +2474,44 @@ public final class Pane extends View {
     private boolean frameWheel(double p, float dt) {
         float y = 0;
         final float gap = s(P_GAP_DP) * density;
+        float totalWeight = 0f;
         for (Row row : rows) {
             row.y = y;
             y += row.height + gap;
+            totalWeight += row.text != null ? Math.max(4, row.text.length()) : 4;
         }
         final float content = y;
         final float height = area();
         final double duration = message != null ? message.getDuration() : 0;
         final float fraction = duration > 0 ? (float) Math.max(0, Math.min(1, p / duration)) : 0f;
-        final float target = clamp(fraction * content - height * 0.5f + height * 0.15f, -height * 0.4f, Math.max(0, content - height * 0.5f));
-        if (!flinger.isFinished()) {
+        // drift share (P_WHEEL_DRIFT): holds each line calmly near focus while read, then glides to the next
+        final float drift = clamp(s(P_WHEEL_DRIFT), 5, 100) / 100f;
+        final float targetPos = fraction * Math.max(1f, totalWeight);
+        float acc = 0f;
+        float focusRowY = rows.get(0).y + rows.get(0).height / 2f;
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            final float w = row.text != null ? Math.max(4, row.text.length()) : 4;
+            if (targetPos <= acc + w || i == rows.size() - 1) {
+                final float curCenter = row.y + row.height / 2f;
+                if (i + 1 < rows.size()) {
+                    final float u = clamp((targetPos - acc) / Math.max(1f, w), 0f, 1f);
+                    final float seg = u < 0.75f
+                            ? (u / 0.75f) * drift
+                            : drift + (1f - drift) * ((u - 0.75f) / 0.25f);
+                    final Row next = rows.get(i + 1);
+                    final float nextCenter = next.y + next.height / 2f;
+                    focusRowY = curCenter + (nextCenter - curCenter) * seg;
+                } else {
+                    focusRowY = curCenter;
+                }
+                break;
+            }
+            acc += w;
+        }
+        final float target = clamp(focusRowY - height * 0.5f, -height * 0.4f, Math.max(0, content - height * 0.5f));
+        final boolean flinging = !flinger.isFinished();
+        if (flinging) {
             flinger.computeScrollOffset();
             final float end = Math.max(0, content - height * 0.5f);
             final int flung = flinger.getCurrY();
@@ -2214,10 +2519,10 @@ public final class Pane extends View {
             if (flung >= end || flung <= 0) {
                 flinger.forceFinished(true);  // as in frameSynced: a tap after it must not only stop it
             }
-            userUntil = Math.max(userUntil, SystemClock.elapsedRealtime() + USER_SCROLL_MS);
+            userUntil = Math.max(userUntil, SystemClock.elapsedRealtime() + userScrollMs());
         }
         boolean moving = false;
-        if (!dragging && SystemClock.elapsedRealtime() >= userUntil && !(past && browsed)) {
+        if (!dragging && !flinging && SystemClock.elapsedRealtime() >= userUntil && !(past && browsed)) {
             final float err = target - scrollPx;
             if (err > 1f) {
                 final float desired = Math.min(err / 0.6f, Math.max(0.9f * height, err));
@@ -2256,23 +2561,31 @@ public final class Pane extends View {
         return moving || wheelVelocity > 0.5f;
     }
 
-    /** A pause between lines: three dots that light up and dim with the pause (AnimFeatures' glyph timeline). */
+    /** A pause between lines: three dots that light up and dim over the full pause (AnimFeatures' glyph timeline). */
     private void drawPause(Canvas canvas, Row row, float top, double p) {
-        final double base = Math.max(0.1, Math.min(8.0, row.end - row.start));
-        final double auto = Math.max(0.06, base * (1 - s(P_SWEEP_OUT) / 100.0));
+        final double dur = Math.max(0.1, row.end - row.start);
+        final double auto = Math.max(0.06, Math.min(8.0, dur) * (1.0 - s(P_SWEEP_OUT) / 100.0));
+        final float litCfg = s(P_PAUSE_LIT_MS);
+        final float dimCfg = s(P_PAUSE_DIM_MS);
+        final double litDur = litCfg > 0 ? clamp(litCfg, 60f, 8000f) / 1000.0 : auto;
+        final double dimDur = dimCfg > 0 ? clamp(dimCfg, 60f, 8000f) / 1000.0 : auto;
+        final double dimStart = Math.max(litDur, dur - dimDur);
         final double t = p - row.start;
         float lit;
-        if (t < 0 || t > base) {
+        if (t < 0 || t > dur) {
             lit = 0f;
-        } else if (t < auto) {
-            lit = smooth((float) (t / auto));
-        } else if (t > base - auto) {
-            lit = smooth((float) ((base - t) / auto));
+        } else if (t < litDur) {
+            lit = pauseCurve((float) (t / Math.max(0.01, litDur)), (int) s(P_PAUSE_LIT_CURVE));
+        } else if (t > dimStart) {
+            lit = pauseCurve((float) ((dur - t) / Math.max(0.01, dur - dimStart)), (int) s(P_PAUSE_DIM_CURVE));
         } else {
             lit = 1f;
         }
         final float dim = s(P_INACTIVE_ALPHA);
         final float alpha = dim + (1f - dim) * lit;
+        if (alpha <= 0.003f) {
+            return;
+        }
         final float r = 4.5f * density * (0.8f + 0.25f * lit);
         final float spacing = 16 * density;
         final float cy = top + row.height / 2f;
@@ -2281,6 +2594,20 @@ public final class Pane extends View {
         dots.setColor(withAlpha(color, alpha));
         for (int k = 0; k < 3; k++) {
             canvas.drawCircle(x0 + k * spacing, cy, r, dots);
+        }
+    }
+
+    private static float pauseCurve(float t, int mode) {
+        t = clamp(t, 0, 1);
+        switch (mode) {
+            case 1:
+                return t;
+            case 2:
+                return t * t;
+            case 3:
+                return 1f - (1f - t) * (1f - t);
+            default:
+                return t * t * (3f - 2f * t);
         }
     }
 
@@ -2899,7 +3226,7 @@ public final class Pane extends View {
                 }
                 if (dragging) {
                     scrollPx = Math.max(-area() * 0.3f, scrollPx - dy);
-                    userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
+                    userUntil = SystemClock.elapsedRealtime() + userScrollMs();
                     glideAt = -1;
                     invalidate();
                 }
@@ -2919,7 +3246,7 @@ public final class Pane extends View {
                 } else if (dragging) {
                     tracker.computeCurrentVelocity(1000);
                     flinger.fling(0, Math.round(scrollPx), 0, -Math.round(tracker.getYVelocity()), 0, 0, 0, Integer.MAX_VALUE);
-                    userUntil = SystemClock.elapsedRealtime() + USER_SCROLL_MS;
+                    userUntil = SystemClock.elapsedRealtime() + userScrollMs();
                     invalidate();
                 } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * density) {
                     tap(y);
@@ -3144,11 +3471,14 @@ public final class Pane extends View {
         }
         final float top = row.y - scrollPx;
         final float pivot = row.x + row.pivot;
-        final float l = pivot + (row.x + left - pivot) * row.scaleX - 12 * density;
-        final float r = pivot + (row.x + right - pivot) * row.scaleX + 12 * density;
-        final float b = top + row.layout.getHeight() * row.scale + 8 * density;
-        pill.set(Math.max(0, l), Math.max(0, top - 8 * density), Math.min(getWidth(), r), b);
-        final float radius = Math.min(pill.height() / 2f, (row.layout.getLineBottom(0) * row.scale + 16 * density) / 2f) * 0.8f;
+        final float hPad = clamp(s(P_PILL_PAD_DP), 4f, 28f) * density;
+        final float vPad = hPad * (2f / 3f);
+        final float radPct = clamp(s(P_PILL_RADIUS_PCT), 0f, 100f) / 100f;
+        final float l = pivot + (row.x + left - pivot) * row.scaleX - hPad;
+        final float r = pivot + (row.x + right - pivot) * row.scaleX + hPad;
+        final float b = top + row.layout.getHeight() * row.scale + vPad;
+        pill.set(Math.max(0, l), Math.max(0, top - vPad), Math.min(getWidth(), r), b);
+        final float radius = Math.min(pill.height() / 2f, (row.layout.getLineBottom(0) * row.scale + 2f * vPad) / 2f) * radPct;
         final float fillAlpha = clamp(s(P_PILL_ALPHA), 0, 1);
         if (fillAlpha > 0f) {
             pillPaint.setStyle(Paint.Style.FILL);

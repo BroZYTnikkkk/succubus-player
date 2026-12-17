@@ -440,6 +440,21 @@ def genius(track):
 def _from_lyricfy_model(data):
     """LyricFy's own lyrics model v2 (its server answers with it): lines with time/end/voice/text/bg and words
     {s: first char, e: last char, t: start s, d: duration s}."""
+    ensemble_ids = set()
+    fmt = str(data.get("format") or "").strip().lower()
+    for idx, v in enumerate(data.get("voices") or []):
+        if not isinstance(v, dict):
+            continue
+        try:
+            vid = int(v.get("id", idx))
+        except (TypeError, ValueError):
+            vid = idx
+        vtype = str(v.get("type") or "").strip().lower()
+        vname = str(v.get("name") or "").strip().lower()
+        flag = v.get("flag")
+        if (vtype == "group" or bool(v.get("group") or v.get("ensemble"))
+                or vname in model._GROUP_NAMES or (flag == 2 and fmt != "lys")):
+            ensemble_ids.add(vid)
     lines = []
     for item in data.get("lines") or []:
         raw_text = str(item.get("text") or "")
@@ -459,8 +474,14 @@ def _from_lyricfy_model(data):
         for i, (start, end, a, b) in enumerate(words):
             if end is None:
                 words[i] = (start, words[i + 1][0] if i + 1 < len(words) else item.get("end"), a, b)
-        lines.append(model.Line(item.get("time"), text, words, end=item.get("end"),
-                                voice=1 if int(item.get("voice") or 0) % 2 else 0, bg=bool(item.get("bg"))))
+        try:
+            voice = max(0, int(item.get("voice") or 0))
+        except (TypeError, ValueError):
+            voice = 0
+        line = model.Line(item.get("time"), text, words, end=item.get("end"),
+                          voice=voice, bg=bool(item.get("bg")))
+        line.group = bool(item.get("group") or item.get("ensemble") or (voice in ensemble_ids))
+        lines.append(line)
     return model._finish(lines, "LyricFy")
 
 

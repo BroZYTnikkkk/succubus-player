@@ -146,9 +146,9 @@ WORDS = {
         "Склади замість цілих слів: і в угаданих, і в справжніх таймінгів.",
         "Syllables instead of whole words, for both guessed and real timings."),
     "Второй голос с другой стороны": ("Другий голос з іншого боку", "Second voice on the other side"),
-    "Дуэт: строки второго голоса у другого края, если у него их две и больше.": (
-        "Дует: рядки другого голосу біля іншого краю, якщо в нього їх два й більше.",
-        "Duet: the second voice's lines go to the other edge when it has two or more."),
+    "Дуэт: второй голос у другого края, третий и хор — по центру.": (
+        "Дует: другий голос біля іншого краю, третій і хор — по центру.",
+        "Duet: second voice on the other edge, third voice and chorus centered."),
     "Яркость бэк-вокала": ("Яскравість бек-вокалу", "Backing vocals brightness"),
     "Размер бэк-вокала": ("Розмір бек-вокалу", "Backing vocals size"),
     # gestures
@@ -326,6 +326,61 @@ WORDS = {
     "Сдвиг текста: %s": ("Зсув тексту: %s", "Lyrics shift: %s"),
     "Готово": ("Готово", "Done"),
     "Закрыть": ("Закрити", "Close"),
+    # phase 2: scroll timings, case, auto-pauses, cache upgrade, advanced fx
+    "Возврат после прокрутки, с": ("Повернення після прокручування, с", "Return after manual scroll, s"),
+    "Сразу": ("Одразу", "Immediately"),
+    "Опережение прокрутки, с": ("Випередження прокручування, с", "Scroll lead offset, s"),
+    "Паузы при проигрыше": ("Паузи на програші", "Instrumental pause dots"),
+    "Показывать три точки в паузах дольше 5 секунд.": (
+        "Показувати три крапки в паузах довших за 5 секунд.",
+        "Show three dots during music breaks longer than 5 seconds."),
+    "Заглавная в начале строки": ("Велика літера на початку рядка", "Capitalize first letter"),
+    "Первая буква каждой строки становится заглавной.": (
+        "Перша літера кожного рядка стає великою.",
+        "Capitalize the first letter of every lyric line."),
+    "Все буквы заглавные": ("Усі літери великі", "All caps"),
+    "Отображать строки текста прописными буквами.": (
+        "Відображати рядки тексту великими літерами.",
+        "Render lyric lines in uppercase."),
+    "Кроме бэк-вокала": ("Крім бек-вокалу", "Exclude backing vocals"),
+    "Оставлять бэк-вокал в обычном регистре.": (
+        "Залишати бек-вокал у звичайному регістрі.",
+        "Keep backing vocals in their original letter case."),
+    "Улучшать тексты в кэше": ("Покращувати тексти в кеші", "Upgrade cached lyrics"),
+    "Раз в сутки проверять в фоне, появился ли текст по словам вместо построчного или обычного.": (
+        "Раз на добу перевіряти у фоні, чи з’явився текст за словами замість порядкового або звичайного.",
+        "Check in the background once a day for word-synced lyrics to replace line-synced or plain cached ones."),
+    "LyricFy: тонкая настройка": ("LyricFy: тонке налаштування", "LyricFy: fine tuning"),
+    "Тонкая настройка эффектов": ("Тонке налаштування ефектів", "Fine-tune effects"),
+    "Дополнительные параметры заливки, размытия, колеса, пауз и плашки.": (
+        "Додаткові параметри заливки, розмиття, колеса, пауз і плашки.",
+        "Extra tuning for sweep, blur, untimed wheel, pause dots, and scrub plate."),
+    "Кривая пословной заливки": ("Крива заливки за словами", "Word sweep curve"),
+    "Вокальная": ("Вокальна", "Vocal"),
+    "Сглаженная": ("Згладжена", "Smoothed"),
+    "Разгон": ("Розгін", "Ease-in"),
+    "Затухание": ("Згасання", "Ease-out"),
+    "По кривой заливки": ("За кривою заливки", "Match sweep curve"),
+    "Запас края заливки, %": ("Запас краю заливки, %", "Sweep edge lead, %"),
+    "Обратная заливка по словам": ("Зворотна заливка за словами", "Reverse sweep by words"),
+    "Гасить спетые слова по их таймингам, а не равномерно.": (
+        "Гасити проспівані слова за їхніми таймінгами, а не рівномірно.",
+        "Dim sung words following their own timings instead of uniformly."),
+    "Ширина мягкого края, dp": ("Ширина м’якого краю, dp", "Soft edge width, dp"),
+    "Проявление буквы, % слова": ("Проявлення літери, % слова", "Letter fade window, % of word"),
+    "Яркость неспетых слов": ("Яскравість непроспіваних слів", "Unsung words brightness"),
+    "Резкость замедления прокрутки": ("Різкість сповільнення прокручування", "Scroll deceleration factor"),
+    "Сила размытия, dp": ("Сила розмиття, dp", "Blur strength, dp"),
+    "Отступ между строками, dp": ("Відступ між рядками, dp", "Line spacing, dp"),
+    "Радиус мельницы, %": ("Радіус млина, %", "Mill wheel radius, %"),
+    "Дрейф колеса на строке, %": ("Дрейф колеса на рядку, %", "Wheel drift per line, %"),
+    "Загорание паузы, мс": ("Засвічування паузи, мс", "Pause dots fade-in, ms"),
+    "Угасание паузы, мс": ("Згасання паузи, мс", "Pause dots fade-out, ms"),
+    "Авто": ("Авто", "Auto"),
+    "Кривая загорания паузы": ("Крива засвічування паузи", "Pause fade-in curve"),
+    "Кривая угасания паузы": ("Крива згасання паузи", "Pause fade-out curve"),
+    "Отступ плашки, dp": ("Відступ плашки, dp", "Scrub plate padding, dp"),
+    "Скругление плашки": ("Заокруглення плашки", "Scrub plate corner radius"),
 }
 UK = {key: pair[0] for key, pair in WORDS.items()}
 EN = {key: pair[1] for key, pair in WORDS.items()}

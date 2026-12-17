@@ -26,6 +26,8 @@ from .lyricfy_py.text import Track
 from .lyricfy_py.words import tr
 
 JOIN = 8.0  # seconds a look-up waits for one already running for the same song
+UPGRADE_COOLDOWN = 86400.0  # seconds between background cache-upgrade checks for the same song (24 h)
+UPGRADE_MAX_KEYS = 500
 SYNCED_TEXT_DP = 22.0  # the client's own size for timed lines; the pane's "text size" multiplies it
 PLAIN_TEXT_DP = 18.0
 STATE_READY = 3
@@ -41,8 +43,10 @@ DEFAULTS = {
     "beside": True,  # a .lrc file with the song's name beside its file on the phone
     "offset": 0.0,  # seconds every LyricFy text is moved by (positive: the lines come later); a song's own adds to it
     "retry": True,
+    "cache_upgrade": True,  # background check for word/synced upgrade of line/plain cached lyrics (24 h cooldown)
     "public_copy": False,
     "pane": True,
+    "advanced_fx": False,  # reveal fine-grained effect tuning in settings
     "brackets": True,  # MoreVoices: (bracketed) words become the line's backing vocals
     "same_time": False,  # MoreVoices: a line starting with the one before is its backing vocals
     "autosync": False,  # AutoSync: lyrics without timings stretched over the song
@@ -218,6 +222,8 @@ def teardown():
         lyricfy.closed = True
         lyricfy.found.clear()
         lyricfy.temporary.clear()
+        with lyricfy.lock:
+            lyricfy.upgrading.clear()
         bar = getattr(lyricfy, "bar", None)
         if bar is not None:
             from android_utils import run_on_ui_thread
@@ -323,6 +329,10 @@ class LyricFy:
         self.temporary = {}  # cache key -> model.Song shown instead of the liked one for now
         self.found = {}  # cache key -> (time, [(name, song)]): every text the services gave, for the next asks
         self.running = {}  # cache key -> Event of a look-up in progress
+        self.upgrading = set()  # cache keys with a background cache-upgrade in flight
+        self.upgrade_path = os.path.join(own, "upgrade_tried.json")
+        self.upgrade_tried = None  # cache key -> last upgrade check epoch (lazy-loaded under self.lock)
+        self._prewarmed_key = None
         self.lock = threading.Lock()
         self.retry_epoch = 0
         self.closed = False
@@ -413,14 +423,22 @@ class LyricFy:
         if self.temporary and key not in self.temporary:
             self.temporary.clear()  # another song: the next time this one plays, its pinned text is back
         song = self.temporary.get(key) or self.liked.get(key)
+        from_cache = False
         if song is None and self.setting("beside"):
             song = self.beside(track)
-        song = song or self.cache.get(key)
+        if song is None:
+            song = self.cache.get(key)
+            from_cache = song is not None
         if song is not None and fingerprint(song) in self.choices.blocked(key):
             self.cache.delete(key)  # turned down after it was kept
             song = None
+            from_cache = False
         if song is None and not cache_only:
             song = self.look(track)
+        elif from_cache and not cache_only and self.setting("cache_upgrade") and not self.choices.chosen(key):
+            tier = search._tier(song)
+            if tier < 2:
+                self.maybe_upgrade_cache(track, tier)
         return self._prepare_song(song, track, key)
 
     def beside(self, track):
@@ -548,6 +566,161 @@ class LyricFy:
         upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
         if upgrade is not None:
             upgrade.refresh(track.title, track.display_artist)
+
+    def _load_upgrade_tried(self):
+        if self.upgrade_tried is not None:
+            return self.upgrade_tried
+        loaded = {}
+        try:
+            if os.path.isfile(self.upgrade_path):
+                with open(self.upgrade_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    loaded = {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float))}
+        except Exception:
+            loaded = {}
+        self.upgrade_tried = loaded
+        return loaded
+
+    def _save_upgrade_tried(self, snapshot):
+        if len(snapshot) > UPGRADE_MAX_KEYS:
+            kept = sorted(snapshot.items(), key=lambda kv: kv[1])[-UPGRADE_MAX_KEYS:]
+            snapshot = dict(kept)
+        tmp = self.upgrade_path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(self.upgrade_path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(snapshot, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, self.upgrade_path)
+        except Exception as e:
+            self.api.log("upgrade_tried save: %s" % e)
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+
+    def maybe_upgrade_cache(self, track, cached_tier):
+        """Background check for a higher-tier text (word/syllable over line, or synced over plain). 24 h cooldown."""
+        key = track.cache_key
+        now = time.time()
+        with self.lock:
+            if self.closed or key in self.upgrading or key in self.running:
+                return
+            tried = self._load_upgrade_tried()
+            if now - tried.get(key, 0.0) < UPGRADE_COOLDOWN:
+                return
+            order = self.order()
+            if cached_tier == 1:
+                services = [n for n in order if n not in ("lrclib", "genius")]
+            else:
+                services = [n for n in order if n != "genius"]
+            if not services:
+                return
+            self.upgrading.add(key)
+            tried[key] = now
+            if len(tried) > UPGRADE_MAX_KEYS:
+                oldest = sorted(tried.items(), key=lambda kv: kv[1])[:-UPGRADE_MAX_KEYS]
+                for k, _ in oldest:
+                    tried.pop(k, None)
+            snapshot = dict(tried)
+
+        def work():
+            try:
+                self._save_upgrade_tried(snapshot)
+                if self.closed or self.choices.chosen(key):
+                    return
+                blocked = self.choices.blocked(key)
+                race = search.Race(track, services, float(self.setting("race_wait") or 0),
+                                   str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
+                found = race.run()
+                delivered_tier = cached_tier
+                best = None
+                if found is not None:
+                    is_sure, tier, _ = search.judge(track, found[1])
+                    if is_sure and tier > delivered_tier:
+                        best = found
+                        delivered_tier = tier
+                if best is not None and not self.closed and not self.choices.chosen(key):
+                    if fingerprint(best[1]) not in self.choices.blocked(key):
+                        self.api.log("%s: cache upgrade to %s (tier %d -> %d)" % (track, best[1].source, cached_tier, delivered_tier))
+                        self.keep(track, best[1])
+                        self.show_again(track)
+                if race.pending() and delivered_tier < 3 and not self.closed and not self.choices.chosen(key):
+                    later = None
+                    if found is not None:
+                        cand = race.upgrade()
+                        if cand is not None:
+                            is_sure, tier, _ = search.judge(track, cand[1])
+                            if is_sure and tier > delivered_tier:
+                                later = (cand, tier)
+                    else:
+                        for cand in race.everything(deadline=search.LATE_UPGRADE):
+                            is_sure, tier, _ = search.judge(track, cand[1])
+                            if is_sure and tier > delivered_tier:
+                                later = (cand, tier)
+                                break
+                    if later is not None and not self.closed and not self.choices.chosen(key):
+                        cand, tier = later
+                        if fingerprint(cand[1]) not in self.choices.blocked(key):
+                            self.api.log("%s: late cache upgrade to %s (tier %d -> %d)" % (track, cand[1].source, delivered_tier, tier))
+                            self.keep(track, cand[1])
+                            self.show_again(track)
+            except Exception as e:
+                self.api.log("cache upgrade: %s" % e)
+            finally:
+                with self.lock:
+                    self.upgrading.discard(key)
+
+        threading.Thread(target=work, name="lyricfy-upgrade", daemon=True).start()
+
+    def prewarm_next(self):
+        """Zero-network disk -> RAM prewarm of the next track in queue so track switch hits song_ram() in 0 ms."""
+        if self.closed:
+            return
+        try:
+            import importlib
+            from java import jclass
+            controller = jclass("org.telegram.messenger.MediaController").getInstance()
+            playing = controller.getPlayingMessageObject() if controller is not None else None
+            if playing is None or not playing.isMusic():
+                return
+            root = type(self.api.plugin).__module__.rpartition(".")[0]
+            transitions = importlib.import_module(root + ".transitions")
+            following = transitions.next_song(self.api.plugin, controller, playing)
+            if following is None or not following.isMusic():
+                return
+            q = jclass("com.exteragram.messenger.player.TrackQuery").forMessage(following)
+            if q is None:
+                return
+            title, artist = str(q.title() or ""), str(q.artist() or "")
+            if not title:
+                return
+            duration = float(following.getDuration() or 0)
+            track = Track(title, artist, duration)
+            key = track.cache_key
+            if key == self._prewarmed_key:
+                return
+            if self.liked.peek_ram(key) is not None or self.cache.peek_ram(key) is not None:
+                self._prewarmed_key = key
+                return
+            self._prewarmed_key = key
+
+            def warm():
+                try:
+                    if self.closed:
+                        return
+                    loaded = self.liked.get(key) or self.cache.get(key)
+                    if loaded is not None:
+                        prepared = self._prepare_song(loaded, track, key)
+                        if prepared is not None:
+                            self.give_tokens(prepared)
+                except Exception as e:
+                    self.api.log("prewarm: %s" % e)
+
+            threading.Thread(target=warm, name="lyricfy-prewarm", daemon=True).start()
+        except Exception:
+            pass
 
     def retry(self, track):
         """After a total miss: the name in other forms, 5 s to 3 min apart. A new miss starts over."""
@@ -783,6 +956,7 @@ class PaneLink:
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6 + 36)  # a button higher: the player's visualizer lies over the lowest dp (BroNik 2026-12-13)
         follow_viewer(self.api, self.lyricfy, lyrics)
+        self.lyricfy.prewarm_next()
 
     def own_text(self, lyrics):
         """The playing song's own text inside what the screen shows: the player's endless text holds the last and the
@@ -897,14 +1071,27 @@ class PaneLink:
     def send_extras(self, lyrics):
         """exteraGram 13.1 (AyuGram) keeps only a line's text and start: the words' timings, the second voice and the
         backing lines are taken from LyricFy's own copy of the song, matched line by line.
+        On exteraGram 13.2 (rich lines), sends lightweight voice/group/end metadata only when the song actually uses
+        ensemble/3rd+ voices (zero overhead on normal songs; leaves self.extras None so lyrics_save reads native lines).
         Uses pure-RAM fast path on the UI thread; disk reads and TTML parsing run off the UI thread (PERF-01)."""
         self.extras = None
-        if not legacy_lines():
-            return
+        rich_mode = not legacy_lines()
         try:
             query = _playing_query()
             own = self.own_text(lyrics)
             stamp = (query, _identity_of(own))
+            if rich_mode:
+                song = self.song_kept[1] if (self.song_kept is not None and self.song_kept[0] == stamp) else (
+                    self.lyricfy.song_ram(*query) if query is not None else None)
+                if song is None or not any(line.group or (line.voice or 0) >= 2 for line in song.lines):
+                    return
+                lines = lyrics.lines
+                client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
+                part = own_part([text for _, text in client])
+                matched = extras_for(song, client, part, meta_only=True)
+                if matched is not None:
+                    self.pane().extras(lyrics, json.dumps(matched, ensure_ascii=False, separators=(",", ":")))
+                return
             lines = lyrics.lines
             client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
             part = own_part([text for _, text in client])
@@ -1112,10 +1299,11 @@ def own_part(texts):
     return range(start, end)
 
 
-def extras_for(song, client, part=None):
-    """Per client line (start ms, text): [voice, words, backing text, backing words] or None; None when the client's
-    lines are not this song's. part: the indexes of the song's own lines (own_part), the rest get None: in the
-    player's endless text the other songs' lines outnumbered its own after a change and no line got its words."""
+def extras_for(song, client, part=None, meta_only=False):
+    """Per client line (start ms, text): [voice, words, backing text, backing words, end ms, group] or None; None when
+    the client's lines are not this song's. part: the indexes of the song's own lines (own_part), the rest get None: in
+    the player's endless text the other songs' lines outnumbered its own after a change and no line got its words.
+    meta_only=True emits only voice/end/group (for exteraGram 13.2 rich lines that already carry words and backing)."""
     part = range(len(client)) if part is None else part
     mains = {}
     backing = {}
@@ -1142,9 +1330,13 @@ def extras_for(song, client, part=None):
             continue
         hits += 1
         end = line.end if line.end is not None else line.time + 5.0
-        words = _place_words(line.text, line.words, text, end) or []
         end_ms = int(round(line.end * 1000)) if line.end is not None else None
-        entry = [int(line.voice or 0), words, None, [], end_ms]
+        group_flag = 1 if line.group else 0
+        if meta_only:
+            result.append([int(line.voice or 0), [], None, [], end_ms, group_flag])
+            continue
+        words = _place_words(line.text, line.words, text, end) or []
+        entry = [int(line.voice or 0), words, None, [], end_ms, group_flag]
         bg = backing.get(id(line))
         if bg is not None and bg.text.strip():
             bg_end = bg.end if bg.end is not None else end
