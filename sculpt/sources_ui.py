@@ -244,7 +244,7 @@ class SourcesScreen(ListScreen):
             if not added:
                 text = tr("Этот чат уже среди источников.")
             elif role == MIX and not sources.mixing():
-                text = tr("Ищу песни в выбранном чате. Чтобы они подмешивались, включи «Подмешивать песни» в «Каналы и чаты».")
+                text = tr("Ищу песни в выбранном чате. Чтобы они подмешивались, включи «Подмешивание» в «Каналы и чаты».")
             else:
                 text = tr("Ищу песни в выбранном чате. Это займёт немного времени.")
             run_on_ui_thread(lambda: BulletinHelper.show_info(text), 400)
