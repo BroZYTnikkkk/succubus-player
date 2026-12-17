@@ -159,7 +159,7 @@ class QueueScreen:
         self.sort_button = self.icon(("msg_sort", "msg2_sort", "msg_list"), tr("Упорядочить"), self.sort_menu)
         bar.addView(self.sort_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         # DESIGN: play/pause icon state and bar balance next to sort
-        self.play_button = self.icon(("player_new_play", "player_play", "msg_play"), tr("Играть очередь"), self.play_queue)
+        self.play_button = self.icon(("player_new_play", "player_play", "msg_play", "sculpt_play"), tr("Играть очередь"), self.play_queue)
         self.play_button.setVisibility(8)
         bar.addView(self.play_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         counts = LinearLayout(context)
@@ -245,6 +245,10 @@ class QueueScreen:
         view = jclass("android.widget.ImageView")(self.context)
         view.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         for name in names:
+            if name.startswith("sculpt_"):  # one of icons.PATHS, for what the client lacks
+                from .icons import drawn
+                view.setImageDrawable(drawn(name))
+                break
             resource = self.resource(name)
             if resource:
                 view.setImageResource(resource)

@@ -63,6 +63,7 @@ class ClassicStyle:
     key = DESIGN_CLASSIC
     margin = MARGIN
     lyrics_shift = LYRICS_SHIFT  # how far the title drops with the lyrics open, into the place of the icon row
+    strip_shift = LYRICS_SHIFT  # with the lyrics open the visualizer's strip stands this far under the title's top
     lyrics_follows = False  # whether place_mode_buttons moves the lyrics button with the mode change
     lyrics_edges = None  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut
     centered = True
@@ -708,9 +709,25 @@ class ClassicStyle:
             for view in (p.titleView, p.artistView):
                 view.setTranslationY(view.getTranslationY() + shift * progress)
         fading = max(0.0, 1.0 - progress * 1.6)
+        hidden = progress >= 0.5
+        gone = getattr(self, "_lyrics_hid", None)
+        if gone is None:
+            gone = self._lyrics_hid = []
         for view in self.faded_in_lyrics():
+            if view is None:
+                continue
             view.setAlpha(view.getAlpha() * fading)
-            view.setEnabled(progress < 0.5)
+            view.setEnabled(not hidden)
+            # faded out of touch too: a disabled button still takes the tap, and the lyrics button may wait in its
+            # place (Apple Music: the heart's); only what was shown is hidden, and only that comes back
+            if hidden and view.getVisibility() == 0:
+                view.setVisibility(4)
+                if view not in gone:
+                    gone.append(view)
+            elif not hidden and view in gone:
+                gone.remove(view)
+                if view.getVisibility() == 4:
+                    view.setVisibility(0)
         self.lyrics_button(progress)
 
     def lyrics_button(self, progress):
@@ -1413,6 +1430,8 @@ class _StartRowStyle(ExpressiveStyle):
     title_row = ()  # attribute names of the buttons at the end of the title's row, outermost first
     tools = ()  # attribute names of the bottom row, start to end ("lyricsButton" for the lyrics)
     spread_tools = True  # the bottom row from edge to edge, or packed at the start
+    strip_shift = 0.0  # the title stays with the lyrics open: the visualizer's strip stands on it, over the artist
+    STRIP_ROOM = 44.0  # dp: the lyrics end this much higher while the strip is there, so the bars stay clear of them
 
     def controls_colors(self, args, colors):
         """A solid play button in the text's color with the icon in the background's; the skips bare."""
@@ -1429,6 +1448,14 @@ class _StartRowStyle(ExpressiveStyle):
 
     def text_width(self, full):
         return full - len(self.title_row) * (_dp(BUTTON) + _dp(4)) - _dp(4)
+
+    def measure_page(self, measure):
+        ExpressiveStyle.measure_page(self, measure)
+        p = self.p
+        visualizer = getattr(p, "visualizer", None)
+        if not p.landscape and visualizer is not None and visualizer.strip_under_lyrics():
+            lyrics = p.lyricsView
+            measure(lyrics, lyrics.getMeasuredWidth(), max(_dp(64), lyrics.getMeasuredHeight() - _dp(self.STRIP_ROOM)))
 
     def more_spot(self):
         return self.header_spot(0)

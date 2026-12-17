@@ -35,6 +35,16 @@ def _loupe():
     return path
 
 
+def _play():
+    """A play mark the clients may lack (AyuGram has no msg_play or player_play): a soft-cornered triangle."""
+    path = jclass("android.graphics.Path")()
+    path.moveTo(8.0, 5.5)
+    path.lineTo(18.5, 12.0)
+    path.lineTo(8.0, 18.5)
+    path.close()
+    return path
+
+
 def _turn(back):
     """A ten-second skip: a round arrow, counter-clockwise for back; the "10" is drawn inside by its button."""
     path = jclass("android.graphics.Path")()
@@ -47,7 +57,9 @@ def _turn(back):
 
 
 PATHS = {"sculpt_house": (_house, 1.9), "sculpt_loupe": (_loupe, 1.8),
-         "sculpt_back10": (lambda: _turn(True), 1.8), "sculpt_ahead10": (lambda: _turn(False), 1.8)}  # name -> (path in a 24 x 24 box, stroke width in that box)
+         "sculpt_back10": (lambda: _turn(True), 1.8), "sculpt_ahead10": (lambda: _turn(False), 1.8),
+         "sculpt_play": (_play, 2.2)}  # name -> (path in a 24 x 24 box, stroke width in that box)
+FILLED = {"sculpt_play"}  # drawn filled, with the stroke rounding the corners
 
 # The Succubus design's own thin icons (icon_paths.py, Tabler), standing in for the client's names everywhere the
 # player draws an icon by name. "su_" names are the design's alone: elsewhere they are skipped for the next name.
@@ -135,7 +147,7 @@ def drawn(name):
     Paint = jclass("android.graphics.Paint")
     paint = shape.getPaint()
     paint.setAntiAlias(True)
-    paint.setStyle(Paint.Style.STROKE)
+    paint.setStyle(Paint.Style.FILL_AND_STROKE if name in FILLED else Paint.Style.STROKE)
     paint.setStrokeWidth(width)
     paint.setStrokeCap(Paint.Cap.ROUND)
     paint.setStrokeJoin(Paint.Join.ROUND)

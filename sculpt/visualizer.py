@@ -334,6 +334,11 @@ class Visualizer:
             self.settings_at = now
         return self.settings
 
+    def strip_under_lyrics(self):
+        """Whether the lyrics open put a strip of bars on the title (not hung from the header, not off)."""
+        show_top, show_bottom = self._config(time.monotonic())[:2]
+        return (show_top or show_bottom) and not getattr(self, "strip_on_top", False)
+
     def wanted_rows(self):
         """The heights (px) of the rows over and under the cover, as set; 0 for a row that is off. The player lying
         down keeps this much free around the cover (landscape.player_geometry)."""
@@ -584,7 +589,8 @@ class Visualizer:
             else:
                 full_left = left = float(f.int(lay, "paneLeft") + _dp(MARGIN))
                 full_size = size = float(f.int(lay, "paneWidth") - 2 * _dp(MARGIN))
-                top = float(f.int(lay, "titleTop") + _dp(LYRICS_SHIFT) - _dp(6))
+                shift = getattr(getattr(player, "style", None), "strip_shift", LYRICS_SHIFT)
+                top = float(f.int(lay, "titleTop") + _dp(shift) - _dp(6))
             if getattr(self, "strip_on_top", False):
                 # hanging from the header and growing down, the way the bottom row grows from a cover's lower edge
                 show_top, show_bottom = False, True
