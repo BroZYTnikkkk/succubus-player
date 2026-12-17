@@ -26,7 +26,7 @@ from java.lang import Double as JDouble
 from java.lang import Float as JFloat
 from java.lang import Integer as JInteger
 
-from .common import MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
+from .common import profile_order, MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
 from .music import local_path
 
 MIX_OFF, MIX_CROSSFADE, MIX_AUTOMIX = 0, 1, 2
@@ -362,7 +362,8 @@ def next_song(plugin, controller, message):
     try:
         direction = int(controller.getNextTrackDirection())
     except Exception:
-        direction = -1 if config.shuffleMusic or not config.playOrderReversed else 1
+        forward = config.playOrderReversed != profile_order(controller)
+        direction = -1 if config.shuffleMusic or not forward else 1
     following = index + direction
     if following < 0 or following >= songs.size():
         if config.repeatMode != 1:

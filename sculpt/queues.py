@@ -27,7 +27,7 @@ import os
 import random
 import time
 
-from java import jclass
+from java import jarray, jclass
 
 from .i18n import source, tr
 from . import chat_songs
@@ -490,9 +490,24 @@ class QueueStore:
         """After MediaController.playMessage: a profile's music that started is a queue (a guest first), as a chat's."""
         if self.starting:
             return
-        message = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        message = controller.getPlayingMessageObject()
         if self.profile_start(message):
+            self.mix_profile(controller)
             self.after_playlist()
+
+    def mix_profile(self, controller):
+        """The client fills its list with the profile's music but leaves the mixed list as it was (B30): with shuffle
+        on it went on with the songs of the queue before, and the Queue tab showed those. Mixed anew, as setPlaylist
+        does."""
+        if not self.shuffle_on():
+            return
+        for method in controller.getClass().getDeclaredMethods():
+            if method.getName() == "buildShuffledPlayList" and len(method.getParameterTypes()) == 0:
+                method.setAccessible(True)
+                method.invoke(controller, jarray(jclass("java.lang.Object"))([]))
+                return
+        _log("queues: no buildShuffledPlayList, the profile's music plays from the old mixed list")
 
     def before_playlist(self):
         """Before MediaController.setPlaylist from anywhere: the queue it replaces keeps its place."""

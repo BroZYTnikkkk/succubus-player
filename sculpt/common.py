@@ -335,6 +335,20 @@ def _java_class(name):
     return jclass("java.lang.Class").forName(name, True, _ctx().getClassLoader())
 
 
+def profile_order(controller):
+    """True while MediaController plays a profile's music in its own order (shuffle off).
+
+    A chat's list is kept oldest first and walked towards index 0 (towards the end with "reversed order"); a profile's
+    music (currentSavedMusicList) is kept top to bottom and walked the other way (Telegram's isPlaylistOrderReversed).
+    Where the next song is: index + 1 when SharedConfig.playOrderReversed != profile_order(controller)."""
+    try:
+        if jclass("org.telegram.messenger.SharedConfig").shuffleMusic:
+            return False
+        return controller.currentSavedMusicList is not None
+    except Exception:
+        return False
+
+
 def first_class(names):
     """The first of names (newest client first) that this client has; ClassNotFoundException when none."""
     error = None

@@ -15,7 +15,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import chat_songs
 from .i18n import tr
-from .common import MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, swallow_touches, tab_scrim
+from .common import profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
 
@@ -460,13 +460,13 @@ class QueueScreen:
         """The list MediaController plays from, and whether it walks it towards index 0.
 
         With shuffle on it plays shuffledPlaylist, the current song at its end, always towards index 0; otherwise
-        playlist, towards index 0 unless the order is reversed."""
+        playlist, towards index 0 unless the order is reversed (a profile's music the other way, common.profile_order)."""
         controller = self.controller()
         if self.config().shuffleMusic:
             shuffled = self.plugin.media_fields.get(controller, "shuffledPlaylist")
             if shuffled is not None and not shuffled.isEmpty():
                 return shuffled, True
-        return controller.getPlaylist(), not self.config().playOrderReversed
+        return controller.getPlaylist(), self.config().playOrderReversed == profile_order(controller)
 
     @staticmethod
     def in_play_order(playlist, backwards):
@@ -495,7 +495,9 @@ class QueueScreen:
             # saved before a restart: shown from what was kept, and the messages are on their way
             self.store.ensure_java(entry, lambda: self.guarded(self.refresh))
             return [Row(s["title"], s["artist"], "", s["duration"], s.get("path"), ref=s) for s in self.in_kept_order(entry)]
-        return [self.message_row(m) for m in self.in_play_order(java, not self.config().playOrderReversed)]
+        # a profile's music is walked the other way round (common.profile_order)
+        backwards = self.config().playOrderReversed == bool(entry.get("profile"))
+        return [self.message_row(m) for m in self.in_play_order(java, backwards)]
 
     def current_index(self):
         """Where the playing song is among the rows; for another queue, the song it was left at."""

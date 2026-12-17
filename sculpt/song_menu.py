@@ -11,7 +11,7 @@ from java import jarray, jclass
 from java.lang import Integer as JInteger
 
 from .i18n import plural, tr
-from .common import MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
+from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
 
@@ -245,7 +245,7 @@ class SongMenu:
             controller = jclass(MEDIA_CONTROLLER).getInstance()
             playlist = controller.getPlaylist()
             config = jclass("org.telegram.messenger.SharedConfig")
-            if config.playOrderReversed:
+            if config.playOrderReversed != profile_order(controller):
                 playlist.add(message)
             else:
                 playlist.add(0, message)

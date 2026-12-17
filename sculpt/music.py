@@ -15,7 +15,7 @@ from java.lang import Integer as JInteger, Long as JLong
 
 from . import storage
 from .i18n import plural, tr
-from .common import ARTIST_SEP, BIG_COVER_SIZE, BIG_COVERS_KEPT, COVER_SIZE, GENERIC_FOLDERS, HISTORY_MAX, LISTEN_SECONDS, LISTEN_TICK_MS, NO_TRACK_NUMBER, QUEUE_MAX, UNKNOWN_ARTIST, _ctx, _log, sculpt_method, MEDIA_CONTROLLER, QUEUE_HEAD, QUEUE_CHUNK, run_on_work
+from .common import profile_order, ARTIST_SEP, BIG_COVER_SIZE, BIG_COVERS_KEPT, COVER_SIZE, GENERIC_FOLDERS, HISTORY_MAX, LISTEN_SECONDS, LISTEN_TICK_MS, NO_TRACK_NUMBER, QUEUE_MAX, UNKNOWN_ARTIST, _ctx, _log, sculpt_method, MEDIA_CONTROLLER, QUEUE_HEAD, QUEUE_CHUNK, run_on_work
 
 try:
     import mutagen
@@ -1552,7 +1552,7 @@ class MusicData:
         number = controller.getPlayingMessageObjectNum()
         if active is None or number < 0 or number >= active.size():
             return
-        if config.playOrderReversed:
+        if config.playOrderReversed != profile_order(controller):
             active.add(number + 1 if next_song else active.size(), message)
         else:
             active.add(number if next_song else 0, message)
@@ -1571,7 +1571,7 @@ class MusicData:
         number = controller.getPlayingMessageObjectNum()
         if active is None or number < 0 or number >= active.size():
             return
-        if config.playOrderReversed:
+        if config.playOrderReversed != profile_order(controller):
             active.add(number + 1, message)
         else:
             # the next song is at index - 1: the new one goes before the current, which shifts by one
@@ -1596,7 +1596,7 @@ class MusicData:
         number = controller.getPlayingMessageObjectNum()
         if active is None or number < 0:
             return
-        if config.playOrderReversed:
+        if config.playOrderReversed != profile_order(controller):
             active.add(message)
         else:
             # the list plays from its end towards index 0
