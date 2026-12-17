@@ -634,9 +634,10 @@ class PaneLink:
             return lyrics
 
     def offer_save(self, lyrics):
-        """The save button over \u21bb \u2661 \u2296 (BroNik 2026-12-13; under the last line before): a tap writes the
-        playing song's text as it is on the screen, a long press asks for the form and the place first. For a song on
-        the phone whose text did not come from its own file, with a player that can write them."""
+        """The save button over \u21bb \u2661 \u2296 (BroNik 2026-12-13; under the last line before): a tap asks for the
+        form and the place first, as it did before (BroNik 2026-12-17), a long press writes the playing song's text as
+        it is on the screen. For a song on the phone whose text did not come from its own file, with a player that can
+        write them."""
         try:
             self.lyrics = lyrics
             offered = False
@@ -645,7 +646,7 @@ class PaneLink:
             path = _playing_file(Track(*query)) if saver is not None and query is not None and lyrics is not None else None
             if path and int(lyrics.source) != SOURCE_FILE and self.mark(path, lyrics) not in self.saved:
                 offered = True
-            self.lyricfy.bar.offer_save(offered, lambda: self.save(False), lambda: self.save(True))
+            self.lyricfy.bar.offer_save(offered, lambda: self.save(True), lambda: self.save(False))
         except Exception as e:
             self.api.log("save button: %s" % e)
 
