@@ -743,6 +743,13 @@ class HomeScreen(Screen):
 
     def play_mix(self, mix):
         if mix is not None and mix["tracks"]:
+            if any("chat" in t for t in mix["tracks"]):
+                # songs from Telegram among them (P-129): a queue of both kinds
+                from .tg_library import play_mixed
+                from .common import PANEL_ACTIVE
+                self.owner.player.show_tab(PANEL_ACTIVE)
+                play_mixed(self.owner.plugin, list(mix["tracks"]), 0, mix["title"], mix_source(mix))
+                return
             self.owner.play(list(mix["tracks"]), 0, mix["title"], source=mix_source(mix))
 
     # -- the answers

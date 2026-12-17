@@ -124,6 +124,8 @@ def pick_covers(tracks, most, by_artist=False):
     from .music import split_artists
     paths, seen = [], set()
     for track in tracks:
+        if "chat" in track:
+            continue  # a song from Telegram has no file here to take a cover from
         if by_artist:
             names = split_artists(track.get("artist") or "")
             key = (names[0] if names else "").casefold()

@@ -6,7 +6,11 @@
 The kinds are Mornye's: an author and similar authors (a radio), an author's mix, a genre, songs of the favourite
 authors not heard for a while, a decade, this year's songs, new songs not heard yet, the loved ones. Songs heard more
 often come up more often. The shelf is made once a day (and again after a scan) and holds every kind before any kind
-gets a second mix; each day starts from other authors and genres."""
+gets a second mix; each day starts from other authors and genres.
+
+Songs from Telegram (P-129: the library's and a part of the chosen chats') join the author mixes, the radios and
+"not heard yet" (BroNik); genres, decades, moods and the rest stay the phone's: those songs have no such tags, no
+history and no passport."""
 
 import datetime
 import math
@@ -23,21 +27,26 @@ SHELF_MAX = 14  # mixes on Home
 MIN_SONGS = 8  # a mix with fewer is no mix
 MOOD_MIN = 20  # songs that fit a mood (analysed ones only) before its mix shows
 STALE_DAYS = 30  # "not heard for a while"
+POOL_MOST = 1500  # songs of the chosen chats looked at for one shelf
+FRESH_PER_SOURCE = 15  # the newest songs of each chosen chat that count as new
 
 
 def _day():
     return datetime.date.today().toordinal()
 
 
-def _weight(plays):
+POOL_WEIGHT = 0.25  # a song only in a chosen chat is picked less often than the person's own
+
+
+def _weight(plays, track=None):
     """How likely a song is picked: songs heard more often a little more, never-heard songs still have a chance."""
-    return 1.0 + math.log1p(plays)
+    return (1.0 + math.log1p(plays)) * (POOL_WEIGHT if track is not None and track.get("pool") else 1.0)
 
 
 def _pick(rng, tracks, plays, size=MIX_SIZE):
     """`size` songs drawn by weight without repeats (Efraimidis-Spirakis), then spread so that one author does not
     play twice in a row where it can be helped."""
-    keyed = sorted(tracks, key=lambda t: -(rng.random() ** (1.0 / _weight(plays.get(t["path"], 0)))))
+    keyed = sorted(tracks, key=lambda t: -(rng.random() ** (1.0 / _weight(plays.get(t["path"], 0), t))))
     chosen = keyed[:size]
     rng.shuffle(chosen)
     spread = []
@@ -89,13 +98,47 @@ class Mixes:
     def get(self):
         music = self.music
         # mood mixes grow with the songs analysed: the shelf is made again every 25 more
-        key = (_day(), music.revision, _analysed(music) // 25)
+        key = (_day(), music.revision, _analysed(music) // 25, _telegram_revision(music))
         if key != self.made_for:
             started = time.time()
             self.shelf = make_shelf(music)
             self.made_for = key
             _log("mixes: %d in %.0f ms" % (len(self.shelf), (time.time() - started) * 1000))
         return self.shelf
+
+
+def _telegram_revision(music):
+    plugin = getattr(music, "plugin", None)
+    library = getattr(plugin, "tg_library", None)
+    sources = getattr(plugin, "sources", None)
+    return (library.count() if library is not None else 0, sources.pool_size() // 50 if sources is not None else 0)
+
+
+def _telegram(music, rng):
+    """(the library's songs from Telegram, a part of the chosen chats' songs, their newest songs), as the lists keep
+    songs (chat_songs.track_of)."""
+    plugin = getattr(music, "plugin", None)
+    library = getattr(plugin, "tg_library", None)
+    sources = getattr(plugin, "sources", None)
+    if library is None or sources is None:
+        return [], [], []
+    from .chat_songs import track_of
+    saved = library.tracks()
+    seen = {t["path"] for t in saved}
+    pool, newest = [], []
+    for item in sources.mixed_items():
+        for i, ref in enumerate(sources.refs(item)):
+            track = track_of(ref, sources.message(ref))
+            if track["path"] in seen:
+                continue
+            seen.add(track["path"])
+            track["pool"] = True
+            pool.append(track)
+            if i < FRESH_PER_SOURCE:
+                newest.append(track)
+    if len(pool) > POOL_MOST:
+        pool = rng.sample(pool, POOL_MOST)
+    return saved, pool, newest
 
 
 def _analysed(music):
@@ -154,21 +197,28 @@ def mood_mixes(music, tracks, plays, rng):
 
 def make_shelf(music, day=None):
     tracks = list(music.tracks)
-    if len(tracks) < MIN_SONGS:
-        return []
     day = _day() if day is None else day
-    plays = dict(music.plays)
-    heard = {h["path"]: h["at"] for h in music.history}
-    now = time.time()
 
     def rng(name):
         return random.Random("%d|%s" % (day, name))
 
-    # the authors and genres the person plays most
+    try:
+        saved, pool, newest = _telegram(music, rng("telegram"))
+    except Exception as e:
+        _log("mixes: songs from Telegram: %s" % type(e).__name__)
+        saved, pool, newest = [], [], []
+    if len(tracks) + len(saved) + len(pool) < MIN_SONGS:
+        return []
+    plays = dict(music.plays)
+    heard = {h["path"]: h["at"] for h in music.history}
+    now = time.time()
+
+    # the authors and genres the person plays most; the songs from Telegram count for the authors only
     by_artist, by_genre = {}, {}
-    for track in tracks:
+    for track in tracks + saved + pool:
         for name in split_artists(track["artist"]):
             by_artist.setdefault(sort_text(name), (name, []))[1].append(track)
+    for track in tracks:
         for genre in _genres(track):
             by_genre.setdefault(sort_text(genre), (genre, []))[1].append(track)
     by_artist.pop(sort_text(UNKNOWN_ARTIST), None)
@@ -177,7 +227,11 @@ def make_shelf(music, day=None):
     def score(songs):
         return sum(plays.get(t["path"], 0) for t in songs)
 
-    artists = sorted(by_artist.values(), key=lambda a: (-score(a[1]), -len(a[1])))
+    def own(songs):
+        return sum(1 for t in songs if not t.get("pool"))
+
+    # the authors the person has songs of come first: a chosen chat's authors do not crowd them out
+    artists = sorted(by_artist.values(), key=lambda a: (-score(a[1]), -own(a[1]), -len(a[1])))
     genres = sorted(by_genre.values(), key=lambda g: (-score(g[1]), -len(g[1])))
     kinds = {}
 
@@ -243,7 +297,8 @@ def make_shelf(music, day=None):
     # songs of the ten authors played most that were not heard for a month
     favourite = [songs for _, songs in artists[:10]]
     stale_line = now - STALE_DAYS * 86400
-    deep = {t["path"]: t for songs in favourite for t in songs if heard.get(t["path"], 0) < stale_line}
+    deep = {t["path"]: t for songs in favourite for t in songs
+            if "chat" not in t and heard.get(t["path"], 0) < stale_line}
     if len(deep) >= MIN_SONGS:
         kinds["deep"] = [_mix("deep", "", tr("Давно не слушал"), _pick(rng("deep"), list(deep.values()), plays))]
 
@@ -271,9 +326,11 @@ def make_shelf(music, day=None):
 
     # added lately, not heard yet
     fresh = [t for t in sorted(tracks, key=lambda t: -t.get("added", 0))[:200] if not plays.get(t["path"]) and t["path"] not in heard]
+    fresh += saved[:40] + newest  # the newest from Telegram: the library's and the chosen chats'
     if len(fresh) >= MIN_SONGS:
-        kinds["fresh"] = [_mix("fresh", "", tr("Ещё не слушал"), _pick(rng("fresh"), fresh, {}),
-                               tr("Новое на телефоне"))]
+        songs = _pick(rng("fresh"), fresh, {})
+        where = tr("Новое на телефоне и в Telegram") if any("chat" in t for t in songs) else tr("Новое на телефоне")
+        kinds["fresh"] = [_mix("fresh", "", tr("Ещё не слушал"), songs, where)]
 
     kinds["mood"] = mood_mixes(music, tracks, plays, rng)
 

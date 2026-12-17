@@ -5,7 +5,11 @@
 so the music goes on. Similar to the last few songs heard (the one playing counts most): the same or a related author
 (heard together on one song), genre, album, decade, and, for songs with a passport (passport.py), a near tempo (half
 and double too) and energy. Loved songs, the authors heard most and songs not heard for a while rise; songs heard
-lately and songs skipped stay out. The songs it added are marked in the queue (added)."""
+lately and songs skipped stay out. The songs it added are marked in the queue (added).
+
+Songs from Telegram join the choice too (P-129): the ones saved to the library and, a little less often, the songs
+of the chosen channels and chats (tg_sources.py). They have no tags beyond the title and author and no history, so
+mostly the author brings them; the ones the playlist added lately are not picked again."""
 
 import math
 import random
@@ -29,6 +33,10 @@ SKIPS_MAX = 3000
 STALE_DAYS = 21  # a song not heard for this long is welcome again
 DAY = 86400.0
 HEARD_CAP = 2.3  # log1p of about 9 plays: past it a song is not pushed further down
+POOL_MOST = 1500  # songs of the chosen chats looked at for one batch, a random part of a bigger pool
+POOL_PENALTY = 0.4  # a song only in a chosen chat comes a little less often than one saved to the library
+SAVED_BONUS = 0.5  # a song from Telegram saved to the library
+TG_RECENT = 120  # songs from Telegram the playlist added lately are not picked again
 
 
 def _genres(track):
@@ -71,6 +79,17 @@ class Endless:
         self.skips = None  # path -> [times skipped, when last, times skipped after this feature added it]
         self.skipped_authors = set()  # authors of added songs skipped since the plugin started
         self.sounds = {}  # path -> (passport ms, Sound)
+        self.tg_recent = []  # keys of the songs from Telegram added lately, the newest last
+
+    @staticmethod
+    def chat_key(message):
+        """The key a song from a chat has in the lists (chat_songs.track_of), None for the phone's songs."""
+        try:
+            if message is None or message.getId() < 0:
+                return None
+            return "tg:%d:%d" % (int(message.getDialogId()), int(message.getId()))
+        except Exception:
+            return None
 
     def on(self):
         return bool(self.plugin.get_setting("endless", False))
@@ -125,7 +144,10 @@ class Endless:
         if next_song(self.plugin, controller, message) is not None:
             return
         music = self.plugin.music
-        if music is None or len(music.tracks) < MIN_LIBRARY:
+        if music is None:
+            return
+        telegram = self._telegram()
+        if len(music.tracks) + len(telegram) < MIN_LIBRARY:
             return
         self.extended_for = identity
         self.busy = True
@@ -133,12 +155,12 @@ class Endless:
         seed = music.by_path.get(seed_path) if seed_path else None
         if seed is None:
             title = message.getMusicAuthor()
-            seed = {"path": None, "artist": str(title) if title else "", "genre": ""}
+            seed = {"path": self.chat_key(message), "artist": str(title) if title else "", "genre": ""}
         queued = self._queued_paths(controller)
 
         def work():
             try:
-                picks = self.pick(seed, queued)
+                picks = self.pick(seed, queued, telegram)
             except Exception as e:
                 picks = []
                 self.plugin.report("endless", e)
@@ -150,10 +172,35 @@ class Endless:
         paths = set()
         songs = controller.getPlaylist()
         for i in range(songs.size()):
-            path = local_path(songs.get(i))
+            message = songs.get(i)
+            path = local_path(message) or self.chat_key(message)
             if path:
                 paths.add(path)
         return paths
+
+    def _telegram(self):
+        """The songs from Telegram to choose from: the library's, then a random part of the chosen chats' (pool)."""
+        tracks, seen = [], set()
+        library = getattr(self.plugin, "tg_library", None)
+        sources = getattr(self.plugin, "sources", None)
+        try:
+            for track in library.tracks() if library is not None else []:
+                if track["path"] not in seen:
+                    seen.add(track["path"])
+                    tracks.append(track)
+            refs = sources.pool() if sources is not None else []
+            if len(refs) > POOL_MOST:
+                refs = random.sample(refs, POOL_MOST)
+            from .chat_songs import track_of
+            for ref in refs:
+                track = track_of(ref, sources.message(ref))
+                if track["path"] not in seen:
+                    seen.add(track["path"])
+                    track["pool"] = True
+                    tracks.append(track)
+        except Exception as e:
+            self.plugin.report("endless telegram", e)
+        return tracks
 
     def _sound(self, path):
         passports = getattr(self.plugin, "passports", None)
@@ -209,10 +256,13 @@ class Endless:
                     related.setdefault(name, set()).update(names - {name})
         return related
 
-    def pick(self, seed, queued):
-        """BATCH songs like seed (a track of the library) and the songs heard before it, none of them in queued."""
+    def pick(self, seed, queued, telegram=()):
+        """BATCH songs like seed (a track of the library) and the songs heard before it, none of them in queued;
+        telegram: songs from Telegram that may join (_telegram)."""
         music = self.plugin.music
         tracks = list(music.tracks)
+        tg_recent = set(self.tg_recent)
+        tracks.extend(t for t in telegram if t["path"] not in tg_recent)
         plays = dict(music.plays)
         favorites = set(music.favorites)
         history = list(music.history)
@@ -251,8 +301,10 @@ class Endless:
             if sound is None and want.analysed_only:
                 continue  # calm and energetic: only songs whose energy is known (P-127)
             like = 0.0
+            # a song from Telegram has no genre or year: an average match for them, as for a sound not known yet
+            unknown = 0.3 * (want.genre + want.decade) if "chat" in track else 0.0
             for _track, weight, names, seed_genres, seed_decade, seed_album, seed_sound in seeds:
-                part = 0.0
+                part = unknown
                 if authors & names:
                     part += want.author
                 elif authors & near:
@@ -283,7 +335,11 @@ class Endless:
             if path in favorites:
                 score += want.favorite
             heard = plays.get(path, 0)
-            if not heard and path not in last_heard and path not in skips:
+            if "chat" in track:
+                # no history for them, so neither new nor known; a song saved to the library was wanted (it makes up
+                # for the plays its author has not gathered), a chat's song is a little rarer
+                score += want.rarely_heard + (-POOL_PENALTY if track.get("pool") else SAVED_BONUS)
+            elif not heard and path not in last_heard and path not in skips:
                 score += want.never_heard
             elif heard <= 2:
                 score += want.rarely_heard
@@ -326,17 +382,31 @@ class Endless:
         return picks
 
     def _add(self, picks):
+        if not any("chat" in t for t in picks):
+            self._queue(picks)
+            return
+        from .tg_library import with_messages
+        # the messages of the songs from Telegram first; the ones Telegram no longer has are left out quietly
+        with_messages(self.plugin, picks, self._queue, quiet=True, empty=lambda: self._queue([]))
+
+    def _queue(self, picks):
         self.busy = False
         if not picks:
             return
         try:
             music = self.plugin.music
             for track in picks:
-                music.play_last(track)
+                if "chat" in track:
+                    music.insert_message(track["message"], False)
+                    self.tg_recent.append(track["path"])
+                    del self.tg_recent[:-TG_RECENT]
+                else:
+                    music.play_last(track)
                 if len(self.added) >= 2048:
                     self.added.clear()
                 self.added.add(track["path"])
-            _log("endless: +%d songs after the queue's end" % len(picks))
+            _log("endless: +%d songs after the queue's end, %d from Telegram" % (
+                len(picks), sum(1 for t in picks if "chat" in t)))
             player = self.plugin.player
             if player is not None and player.queue_visible():
                 player.queue_screen.refresh_soon()

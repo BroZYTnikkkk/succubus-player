@@ -450,8 +450,11 @@ class QueueScreen:
                 return Row(track.get("title") or os.path.basename(path), artist, track.get("album") or "",
                            track.get("duration") or 0, path, message)
         title = message.getMusicTitle()
-        author = message.getMusicAuthor()
-        return Row(str(title) if title else "", str(author) if author else "", "", int(message.getDuration() or 0), path, message)
+        author = str(message.getMusicAuthor() or "")
+        endless = self.plugin.endless
+        if endless is not None and endless.chat_key(message) in endless.added:
+            author = "∞ " + author
+        return Row(str(title) if title else "", author, "", int(message.getDuration() or 0), path, message)
 
     def active_list(self):
         """The list MediaController plays from, and whether it walks it towards index 0.
