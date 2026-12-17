@@ -706,11 +706,11 @@
   }
   .mini-btn.primary {
     width: 32px; height: 32px;
-    background: transparent; color: var(--on-primary-container);
+    background: transparent; color: var(--on-surface);
     overflow: hidden;
     transition: color 0.18s ease;
   }
-  .mini-btn.primary.paused { color: var(--on-surface); }
+  .mini-btn.primary.has-bg { color: var(--on-primary-container); }
   .mini-play-bg {
     position: absolute; inset: 0; border-radius: 50%;
     background: var(--primary-container);
@@ -1341,7 +1341,7 @@ const sCoverX     = new Spring1D(0, 0.8, 380);
 const sWaveAmp    = new Spring1D(6.5, 0.8, 380);
 const sLikeRadius = new Spring1D(22, 0.6, 800);
 const sMiniPlayR  = new Spring1D(10, 0.6, 800);
-const sMiniPlayBg = new Spring1D(1.0, 0.6, 800);
+const sMiniPlayBg = new Spring1D(0.0, 0.6, 800);
 const sLfPlayR    = new Spring1D(14, 0.6, 800);
 const sMiniSwipeX = new Spring1D(0, 0.8, 380);
 const sDockPos    = new Spring1D(0, 0.8, 380);
@@ -1878,8 +1878,8 @@ function togglePlay() {
   sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
-  sMiniPlayBg.target = playing ? 1.0 : 0.0;
-  document.getElementById('mini-play').classList.toggle('paused', !playing);
+  sMiniPlayBg.target = playing ? 0.0 : 1.0;
+  document.getElementById('mini-play').classList.toggle('has-bg', !playing);
   sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
 }
 btnPlay.addEventListener('click', togglePlay);
