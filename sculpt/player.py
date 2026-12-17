@@ -2604,7 +2604,11 @@ class Player:
         title_top = self.plugin.layout_fields.int(self.layout, "titleTop")
         if title_top <= 0:
             return None
-        return title_top + _dp(LYRICS_SHIFT) - _dp(6)
+        style = self.style
+        floor = title_top + _dp(getattr(style, "strip_shift", LYRICS_SHIFT)) - _dp(6)
+        if getattr(style, "STRIP_ROOM", 0):
+            floor -= _dp(48 + 6)  # the bars stand on the title there: these lyrics end over them, not under them
+        return floor
 
     def place_mode_buttons(self):
         self.style.place_mode_buttons()

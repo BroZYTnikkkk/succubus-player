@@ -133,6 +133,7 @@ public final class Bars {
     private static float cfgStripH;
     private static float cfgBarsTop = -1f;
     private static float cfgBarsBottom = -1f;
+    private static float cfgStripShiftDp = LYRICS_SHIFT_DP;  // the design's: how far under the title's top the strip stands
 
     // player colors pushed from Python on change
     private static boolean hasColors;
@@ -209,6 +210,14 @@ public final class Bars {
         cfgBarsTop = barsTop;
         cfgBarsBottom = barsBottom;
         needBuild = true;
+    }
+
+    /** The design's place for the lyrics' strip: this far under the title's top (Python's style.strip_shift). */
+    public static void stripShift(float dp) {
+        if (cfgStripShiftDp != dp) {
+            cfgStripShiftDp = dp;
+            needBuild = true;
+        }
     }
 
     /** Pushes player colors as primitives when apply_colors runs; avoids rebuilding shader when cover palette holds. */
@@ -675,7 +684,7 @@ public final class Bars {
             } else {
                 fullLeft = left = getInt(layout, "paneLeft") + marginPx;
                 fullSize = size = Math.max(0f, getInt(layout, "paneWidth") - 2f * marginPx);
-                top = getInt(layout, "titleTop") + (LYRICS_SHIFT_DP - 6f) * cfgDensity;
+                top = getInt(layout, "titleTop") + (cfgStripShiftDp - 6f) * cfgDensity;
             }
             if (cfgStripOnTop) {
                 showTop = false;

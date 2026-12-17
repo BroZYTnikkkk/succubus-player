@@ -280,12 +280,16 @@ class Visualizer:
         strip_h = float(land["strip_h"]) if landscape and land is not None else 0.0
         bars_top = float(land["bars_top"]) if landscape and land is not None else -1.0
         bars_bottom = float(land["bars_bottom"]) if landscape and land is not None else -1.0
-        state = (bool(landscape), float(panel_top), strip_h, bars_top, bars_bottom)
+        shift = float(getattr(getattr(self.player, "style", None), "strip_shift", LYRICS_SHIFT))
+        state = (bool(landscape), float(panel_top), strip_h, bars_top, bars_bottom, shift)
         if state == self._sent_layout:
             return
         self._sent_layout = state
         self._lay_m.invoke(None, JBoolean(state[0]), JFloat(state[1]), JFloat(state[2]),
                            JFloat(state[3]), JFloat(state[4]))
+        strip_shift = sculpt_method("sculpt.Bars", "stripShift")
+        if strip_shift is not None:
+            strip_shift.invoke(None, JFloat(shift))
 
     def reset(self):
         """Resets Java state when the player sheet is dismissed."""
