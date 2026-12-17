@@ -19,8 +19,9 @@ from .i18n import tr
 from .music import split_artists, sort_text
 
 MIX_SIZE = 40  # songs in a mix
-SHELF_MAX = 10  # mixes on Home
+SHELF_MAX = 14  # mixes on Home
 MIN_SONGS = 8  # a mix with fewer is no mix
+MOOD_MIN = 20  # songs that fit a mood (analysed ones only) before its mix shows
 STALE_DAYS = 30  # "not heard for a while"
 
 
@@ -87,13 +88,68 @@ class Mixes:
 
     def get(self):
         music = self.music
-        key = (_day(), music.revision)
+        # mood mixes grow with the songs analysed: the shelf is made again every 25 more
+        key = (_day(), music.revision, _analysed(music) // 25)
         if key != self.made_for:
             started = time.time()
             self.shelf = make_shelf(music)
             self.made_for = key
             _log("mixes: %d in %.0f ms" % (len(self.shelf), (time.time() - started) * 1000))
         return self.shelf
+
+
+def _analysed(music):
+    passports = getattr(getattr(music, "plugin", None), "passports", None)
+    return len(passports.items) if passports is not None else 0
+
+
+def _sounds(music, tracks):
+    """{path: (bpm, energy)} of the songs analysed (passport.py); a song not analysed yet is left out."""
+    endless = getattr(getattr(music, "plugin", None), "endless", None)
+    if endless is None:
+        return {}
+    found = {}
+    for track in tracks:
+        try:
+            sound = endless._sound(track["path"])
+        except Exception:
+            sound = None
+        if sound is not None:
+            found[track["path"]] = (sound.bpm or 0.0, sound.energy)
+    return found
+
+
+def _danceable(bpm):
+    """A tempo to dance to: 112..135, or half or double of it."""
+    if not bpm:
+        return False
+    while bpm < 100:
+        bpm *= 2.0
+    while bpm > 160:
+        bpm /= 2.0
+    return 112.0 <= bpm <= 135.0
+
+
+def mood_mixes(music, tracks, plays, rng):
+    """Calm, energetic and party mixes from the analysed songs only, no guessing by genre (P-127): each shows once
+    MOOD_MIN songs fit it. The lines are the person's own: the calmest and the most energetic part of their songs."""
+    sounds = _sounds(music, tracks)
+    if len(sounds) < MOOD_MIN:
+        return []
+    energies = sorted(e for _, e in sounds.values())
+    low = energies[int(len(energies) * 0.3)]
+    high = energies[int(len(energies) * 0.7)]
+    middle = energies[len(energies) // 2]
+    by_path = {t["path"]: t for t in tracks}
+    calm = [by_path[p] for p, (_, e) in sounds.items() if e <= min(low, 0.55)]
+    energetic = [by_path[p] for p, (_, e) in sounds.items() if e >= max(high, 0.45)]
+    party = [by_path[p] for p, (b, e) in sounds.items() if e >= middle and _danceable(b)]
+    found = []
+    for kind, title, songs in (("calm", tr("Спокойные"), calm), ("energetic", tr("Энергичные"), energetic),
+                               ("party", tr("Вечеринка"), party)):
+        if len(songs) >= MOOD_MIN:
+            found.append(_mix(kind, "", title, _pick(rng(kind), songs, plays)))
+    return found
 
 
 def make_shelf(music, day=None):
@@ -179,9 +235,9 @@ def make_shelf(music, day=None):
 
     # genres: the five played most, and one more of the rest, a different one each day
     usable = [g for g in genres if len(g[1]) >= MIN_SONGS and len(g[1]) < len(tracks) * 0.9]
-    picked = usable[:5]
-    if len(usable) > 5:
-        picked.append(usable[5 + day % (len(usable) - 5)])
+    picked = usable[:7]
+    if len(usable) > 7:
+        picked.append(usable[7 + day % (len(usable) - 7)])
     kinds["genre"] = [_mix("genre", sort_text(name), name, _pick(rng("genre" + name), songs, plays)) for name, songs in picked]
 
     # songs of the ten authors played most that were not heard for a month
@@ -204,13 +260,14 @@ def make_shelf(music, day=None):
             if len(songs) >= MIN_SONGS and len(songs) < len(dated) * 0.6:
                 mixes.append(_mix("decade", str(decade), tr("%d-е") % (decade if decade >= 2000 else decade % 100),
                                   _pick(rng("decade%d" % decade), songs, plays)))
-        kinds["decade"] = mixes[:2]
+        kinds["decade"] = mixes[:3]
         this_year = datetime.date.today().year
-        for year in (this_year, this_year - 1):
+        kinds["year"] = []
+        for year in (this_year, this_year - 1, this_year - 2):
             songs = [t for t, y in dated if y == year]
             if len(songs) >= MIN_SONGS and len(songs) < len(dated) * 0.5:
-                kinds["year"] = [_mix("year", str(year), tr("Новое %d года") % year, _pick(rng("year"), songs, plays))]
-                break
+                title = tr("Новое %d года") % year if year == this_year else tr("Песни %d года") % year
+                kinds["year"].append(_mix("year", str(year), title, _pick(rng("year%d" % year), songs, plays)))
 
     # added lately, not heard yet
     fresh = [t for t in sorted(tracks, key=lambda t: -t.get("added", 0))[:200] if not plays.get(t["path"]) and t["path"] not in heard]
@@ -218,12 +275,14 @@ def make_shelf(music, day=None):
         kinds["fresh"] = [_mix("fresh", "", tr("Ещё не слушал"), _pick(rng("fresh"), fresh, {}),
                                tr("Новое на телефоне"))]
 
+    kinds["mood"] = mood_mixes(music, tracks, plays, rng)
+
     loved = music.favorite_tracks()
     if len(loved) >= MIN_SONGS:
         kinds["loved"] = [_mix("loved", "", tr("Любимое вперемешку"), _pick(rng("loved"), loved, plays))]
 
     # every kind gets a turn before any kind gets a second mix; the kinds start in a different order each day
-    order = ["radio", "genre", "artist", "deep", "decade", "year", "fresh", "loved"]
+    order = ["radio", "genre", "artist", "mood", "deep", "decade", "year", "fresh", "loved"]
     first = order[:3]
     rng("order").shuffle(first)
     order = first + order[3:]

@@ -322,7 +322,10 @@ class MixArt:
                 self.text(mix["subtitle"], 11, 10, bottom=12, width=size - 10 - 52, bold=False, tone="white",
                           shadow=True)
             else:
-                self.text(tr("Новое за год"), 14, 10, bottom=9, width=size - 66, tone="white", shadow=True)
+                import datetime
+                this_year = str(datetime.date.today().year) == str(mix.get("key"))
+                self.text(tr("Новое за год") if this_year else tr("Песни года"), 14, 10, bottom=9, width=size - 66,
+                          tone="white", shadow=True)
         elif kind == "decade":
             key = mix.get("key") or ""
             number = key[-2:] if key.isdigit() and int(key) < 2000 else key

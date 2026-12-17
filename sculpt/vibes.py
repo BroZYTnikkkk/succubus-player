@@ -150,15 +150,20 @@ class Taste:
         self.album = album
         self.decade = decade
         self.like = like  # how much the likeness to the seeds counts at all (Auto over the whole library: little)
+        self.analysed_only = False  # calm and energetic: songs not analysed yet are left out (endless.pick)
         self.spread = 0.0  # Auto over the library: a draw (endless.pick, Gumbel noise) instead of the best scores
         self.match = None  # Auto: (track, authors, genres, decade) -> a bonus for being what the queue was made of
 
 
 def taste(mode):
     if mode == E_CALM:
-        return Taste(energy=1.0, never_heard=-0.6, heard_often=0.0, calm=0.8)
+        want = Taste(energy=1.0, never_heard=-0.6, heard_often=0.0, calm=0.8)
+        want.analysed_only = True
+        return want
     if mode == E_ENERGETIC:
-        return Taste(tempo=1.8, energy=1.0, no_drop=2.0)
+        want = Taste(tempo=1.8, energy=1.0, no_drop=2.0)
+        want.analysed_only = True
+        return want
     if mode == E_DISCOVERY:
         return Taste(randomness=1.6, related=1.3, favorite=0.2, author_plays=0.1, never_heard=1.0, rarely_heard=0.5,
                      heard_often=-0.4)
@@ -196,7 +201,18 @@ def open_endless_sheet(player, done=None):
             done()
 
     return pick(player.context, tr("Бесконечный плейлист"), options, ENDLESS_ORDER.index(endless_mode(plugin)), chosen,
-                owner=player, text=tr("Что добавлять в конец очереди, когда она кончается."))
+                owner=player, text=tr("Что добавлять в конец очереди, когда она кончается.") + analysed_note(plugin))
+
+
+def analysed_note(plugin):
+    """" Calm and energetic: counted N of M." The two take only the songs the player has listened to (passport.py)."""
+    passports = getattr(plugin, "passports", None)
+    if passports is None:
+        return ""
+    done, total = passports.counts()
+    if total and done >= total:
+        return ""
+    return " " + tr("«Спокойные» и «Энергичные» берут только посчитанные песни: посчитано %d из %d.") % (done, total)
 
 
 def set_mix_mode(plugin, mode):
@@ -250,4 +266,8 @@ def auto_taste(source):
         return Taste(favorite=2.0, author_plays=0.5, heard_often=-0.15)
     if kind in ("deep", "fresh"):
         return taste(E_DISCOVERY)
+    if kind == "calm":
+        return taste(E_CALM)
+    if kind in ("energetic", "party"):
+        return taste(E_ENERGETIC)
     return Taste()  # a playlist, a chat, an old queue: like the last songs heard

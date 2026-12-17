@@ -1028,7 +1028,9 @@ class SoundScreen(LookScreen):
         self.note(self.body, vibes.endless_descriptions()[vibes.endless_mode(self.plugin)] + " " + tr(
             "Включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → повтор песни; долгое нажатие — "
             "режимы. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 песен с телефона; "
-            "недавно слышанные не берутся, часто игравшие идут реже. В очереди они помечены ∞."))
+            "недавно слышанные не берутся, часто игравшие идут реже. В очереди они помечены ∞.")
+                  + (vibes.analysed_note(self.plugin) if vibes.endless_mode(self.plugin) in (vibes.E_CALM, vibes.E_ENERGETIC)
+                     else ""))
 
     def copy_mix_report(self):
         text = self.plugin.transitions.report_text()

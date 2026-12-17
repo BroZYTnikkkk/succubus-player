@@ -221,6 +221,8 @@ class Endless:
         skips = dict(self._skip_book())
         seeds = self._seeds(seed)
         want = self.taste(seed)  # the mode's weights
+        if want.analysed_only and sum(1 for t in tracks if self._sound(t["path"]) is not None) < BATCH * 3:
+            want.analysed_only = False  # too few songs analysed yet: rather the others than nothing
         playing_sound = seeds[0][6] if seeds else None
         related = self._related(tracks)
         near = set()  # authors related to the seeds' ones
@@ -246,6 +248,8 @@ class Endless:
             decade = _decade(track)
             album = sort_text(track.get("album") or "")
             sound = self._sound(path)
+            if sound is None and want.analysed_only:
+                continue  # calm and energetic: only songs whose energy is known (P-127)
             like = 0.0
             for _track, weight, names, seed_genres, seed_decade, seed_album, seed_sound in seeds:
                 part = 0.0
