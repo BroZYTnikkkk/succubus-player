@@ -172,6 +172,7 @@ class PlaylistScreen(MixScreen):
         super().__init__(owner, self.store.find(playlist_id)["name"], lambda: self.store.tracks(playlist_id),
                          empty_text=tr("В этом плейлисте пока нет песен. Добавь их через «В плейлист» в меню песни."),
                          list_header=self.playlist_header)
+        self.queue_source = {"kind": "playlist", "value": playlist_id}
 
     def playlist_header(self, screen):
         from .home_ui import mix_header
@@ -184,7 +185,7 @@ class PlaylistScreen(MixScreen):
 
     def play_all(self):
         if self.tracks:
-            self.owner.play(list(self.tracks), 0, self.title_text)
+            self.owner.play(list(self.tracks), 0, self.title_text, source=self.queue_source)
 
     def build(self, trailing=None, empty_text=""):
         super().build(self.icon_button(("ic_ab_other",), tr("Действия с плейлистом"), self.actions), empty_text)

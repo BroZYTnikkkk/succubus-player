@@ -162,6 +162,8 @@ class QueueStore:
         """A started queue becomes the active one, in the place it had if it was there before."""
         for index, old in enumerate(self.entries):
             if old["key"] == entry["key"]:
+                if "source" not in entry and old.get("source"):
+                    entry["source"] = old["source"]  # the same queue started again (switched to, reordered)
                 self.entries[index] = entry
                 break
         else:
@@ -349,6 +351,22 @@ class QueueStore:
 
     # -- where queues come from -------------------------------------------------------
 
+    def coming_from(self, source):
+        """The queue about to start comes from here ({"kind": ..., "value": ...}); library_started keeps it."""
+        self.next_source = (source, time.time()) if source else None
+
+    def take_source(self):
+        coming, self.next_source = getattr(self, "next_source", None), None
+        if coming is None or time.time() - coming[1] > 5.0:
+            return None  # told for a queue that never started
+        return coming[0]
+
+    def active_source(self):
+        """Where the queue playing came from, or {} (a chat, an old queue)."""
+        entry = self.find(self.active) if self.active else None
+        source = entry.get("source") if entry is not None else None
+        return source if isinstance(source, dict) else {}
+
     def library_started(self, title, tracks, index, progress=0.0, played=None):
         self.snapshot()
         title = source(title or LIBRARY_TITLE)  # saved in one language, so a queue stays the same one when the language changes
@@ -356,6 +374,9 @@ class QueueStore:
                  "current": tracks[index]["path"], "progress": float(progress)}
         if played is not None:
             entry["played"] = list(played)
+        coming = self.take_source()
+        if coming:
+            entry["source"] = coming
         self.put(entry)
 
     def play_tracks(self, tracks, title):

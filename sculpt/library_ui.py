@@ -848,6 +848,11 @@ class SongsScreen(ListScreen):
         self.empty_text = empty_text
         self.source = source
         self.list_id = list_id
+        # where a queue started here comes from (queues.QueueStore.library_started), for the endless playlist
+        self.queue_source = {"all": {"kind": "library"}, "favorites": {"kind": "loved"}, "added": {"kind": "added"},
+                             None: {"kind": "recent"}, "artist": {"kind": "artist", "value": title},
+                             "album": {"kind": "album", "value": title},
+                             "genre": {"kind": "genre", "value": title}}.get(list_id)
         self.default_sort = default_sort
         self.fav_dates = fav_dates
         self.flash_path = None  # the song whose row glows for a moment after a search took the user to it
@@ -1001,7 +1006,7 @@ class SongsScreen(ListScreen):
             self.owner.plugin.bulletin(self.owner.player.sheet, "info", tr("В этом списке нет песен."))
             return
         self.close_keyboard()
-        self.owner.play(self.tracks, random.randrange(len(self.tracks)), self.title_text)
+        self.owner.play(self.tracks, random.randrange(len(self.tracks)), self.title_text, source=self.queue_source)
 
     def close_keyboard(self):
         if self.filter_field is not None:
@@ -1275,7 +1280,7 @@ class SongsScreen(ListScreen):
             # a found song: the search ends and the whole list shows it, so starting it plays the list
             self.leave_filter(self.tracks[index]["path"])
             return
-        self.owner.play(self.tracks, index, self.title_text)
+        self.owner.play(self.tracks, index, self.title_text, source=self.queue_source)
 
     def row_long_clicked(self, index, view):
         self.close_keyboard()
@@ -2750,8 +2755,12 @@ class LibraryView:
         block.addView(songs)
         return block
 
-    def play(self, tracks, index, title=""):
+    def play(self, tracks, index, title="", source=None):
+        """source: where the queue comes from ({"kind": ..., "value": ...}), kept with it for the endless playlist."""
         self.player.show_tab(PANEL_ACTIVE)
+        queues = getattr(self.plugin, "queues", None)
+        if queues is not None:
+            queues.coming_from(source)
         self.data.play(list(tracks), index, title)
 
     # -- permission --------------------------------------------------------------

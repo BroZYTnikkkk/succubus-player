@@ -150,6 +150,8 @@ class Taste:
         self.album = album
         self.decade = decade
         self.like = like  # how much the likeness to the seeds counts at all (Auto over the whole library: little)
+        self.spread = 0.0  # Auto over the library: a draw (endless.pick, Gumbel noise) instead of the best scores
+        self.match = None  # Auto: (track, authors, genres, decade) -> a bonus for being what the queue was made of
 
 
 def taste(mode):
@@ -208,3 +210,44 @@ def set_mix_mode(plugin, mode):
 
 def set_endless_mode(plugin, mode):
     plugin.set_setting(ENDLESS_KEY, int(mode))
+
+
+def auto_taste(source):
+    """Auto (P-125): the endless playlist goes on the way its queue came. source: queues.QueueStore.active_source()."""
+    from .music import sort_text
+    kind = str(source.get("kind") or "")
+    value = source.get("value")
+    if kind.startswith("mix:"):
+        kind = kind[4:]
+    if kind in ("library", "added", "recent", "selection"):
+        # the whole library: almost random, with a light likeness, and the songs heard most come less
+        want = Taste(like=0.35, randomness=0.0, favorite=0.4, author_plays=0.1, heard_often=-0.35)
+        want.spread = 1.0
+        return want
+    if kind in ("artist", "radio", "album"):
+        want = Taste(author=2.2, related=1.6, album=1.0 if kind == "album" else 0.5, randomness=1.0)
+        name = sort_text(str(value or ""))
+        if name and kind != "album":
+            # the author of the queue, and in a radio their related authors through the seeds
+            want.match = lambda track, authors, genres, decade: 2.5 if name in authors else 0.0
+        return want
+    if kind == "genre":
+        want = Taste(genre=2.2, randomness=1.1, like=0.6)
+        name = sort_text(str(value or ""))
+        if name:
+            want.match = lambda track, authors, genres, decade: 2.5 if name in genres else 0.0
+        return want
+    if kind in ("decade", "year"):
+        want = Taste(decade=1.8, randomness=1.1, like=0.6)
+        try:
+            era = int(str(value)[:4]) // 10
+        except (TypeError, ValueError):
+            era = None
+        if era is not None:
+            want.match = lambda track, authors, genres, decade: 2.5 if decade == era else 0.0
+        return want
+    if kind == "loved":
+        return Taste(favorite=2.0, author_plays=0.5, heard_often=-0.15)
+    if kind in ("deep", "fresh"):
+        return taste(E_DISCOVERY)
+    return Taste()  # a playlist, a chat, an old queue: like the last songs heard

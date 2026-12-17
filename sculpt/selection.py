@@ -825,6 +825,7 @@ class Options:
         if any("chat" in t for t in tracks):
             self.plugin.queues.play_tracks(tracks, tr("Выбранные песни"))
         else:
+            self.plugin.queues.coming_from({"kind": "selection"})
             self.data.play(tracks, 0, tr("Выбранные песни"))
 
     def play(self):

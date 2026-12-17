@@ -48,6 +48,11 @@ def library_matches(tracks, query):
     return found
 
 
+def mix_source(mix):
+    """A mix as the source of a queue: its kind (mixes.py: radio, artist, genre, decade...) and what it is of."""
+    return {"kind": "mix:" + str(mix.get("kind")), "value": mix.get("key")}
+
+
 class MixScreen(SongsScreen):
     """A mix's songs. Nothing over the list: the header has play and shuffle, and under the play button a loupe;
     the search field grows out of the loupe to its left, see-through (BroNik 2026-12-09)."""
@@ -726,9 +731,11 @@ class HomeScreen(Screen):
         if mix is None:
             return
         tracks = list(mix["tracks"])
-        self.owner.push(MixScreen(self.owner, mix["title"],
-                                  lambda: [t for t in tracks if not self.owner.data.is_hidden(t["path"])], None, None,
-                                  list_header=lambda screen: self.mix_header(screen, mix)))
+        screen = MixScreen(self.owner, mix["title"],
+                           lambda: [t for t in tracks if not self.owner.data.is_hidden(t["path"])], None, None,
+                           list_header=lambda screen: self.mix_header(screen, mix))
+        screen.queue_source = mix_source(mix)
+        self.owner.push(screen)
 
     def mix_header(self, screen, mix):
         return mix_header(screen, mix, lambda: self.play_mix(mix))
@@ -736,7 +743,7 @@ class HomeScreen(Screen):
 
     def play_mix(self, mix):
         if mix is not None and mix["tracks"]:
-            self.owner.play(list(mix["tracks"]), 0, mix["title"])
+            self.owner.play(list(mix["tracks"]), 0, mix["title"], source=mix_source(mix))
 
     # -- the answers
 

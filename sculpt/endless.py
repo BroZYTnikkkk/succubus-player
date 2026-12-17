@@ -28,6 +28,7 @@ SKIPS_FILE = "skips.json"
 SKIPS_MAX = 3000
 STALE_DAYS = 21  # a song not heard for this long is welcome again
 DAY = 86400.0
+HEARD_CAP = 2.3  # log1p of about 9 plays: past it a song is not pushed further down
 
 
 def _genres(track):
@@ -171,9 +172,16 @@ class Endless:
         return sound
 
     def taste(self, seed):
-        """The weights of the endless playlist's mode (vibes.taste)."""
-        from .vibes import endless_mode, taste
-        return taste(endless_mode(self.plugin))
+        """The weights of the endless playlist's mode (vibes.taste); Auto follows where the queue came from."""
+        from .vibes import E_AUTO, endless_mode, taste, auto_taste
+        mode = endless_mode(self.plugin)
+        if mode != E_AUTO:
+            return taste(mode)
+        queues = getattr(self.plugin, "queues", None)
+        source = queues.active_source() if queues is not None else {}
+        want = auto_taste(source)
+        _log("endless: auto from %s" % (source.get("kind") or "unknown"))
+        return want
 
     def _seeds(self, seed):
         """The song playing and the ones heard just before it, each with its weight."""
@@ -262,6 +270,10 @@ class Endless:
                     part += 0.3 * want.tempo + 0.3 * want.energy
                 like += weight * part
             score = want.like * like / weights + rng.random() * want.randomness
+            if want.spread:
+                # Gumbel noise: the top of the list is then a draw with chances exp(score / spread), so over a big
+                # library every song can come and a bonus only makes it likelier (plain noise lets the bonus decide)
+                score += -want.spread * math.log(-math.log(rng.random() or 1e-9) or 1e-9)
             # the authors heard most rise, but gently: a favourite author must not fill every batch
             score += want.author_plays * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
             if path in favorites:
@@ -271,7 +283,8 @@ class Endless:
                 score += want.never_heard
             elif heard <= 2:
                 score += want.rarely_heard
-            score += want.heard_often * math.log1p(heard)
+            # heard a lot: rarer, but never gone (a cap, so a song heard 60 times still comes now and then)
+            score += want.heard_often * min(math.log1p(heard), HEARD_CAP)
             if want.calm:
                 score += want.calm * ((1.0 - sound.energy) if sound is not None else 0.4)
             if want.no_drop and sound is not None and playing_sound is not None:
@@ -288,6 +301,8 @@ class Endless:
                 score -= fade * (0.7 * min(skipped[0], 3) + 0.8 * min(skipped[2], 2))
             if authors & self.skipped_authors:
                 score -= 0.8
+            if want.match is not None:
+                score += want.match(track, authors, genres, decade)
             scored.append((score, track))
         scored.sort(key=lambda s: -s[0])
         picks, per_author = [], {}
