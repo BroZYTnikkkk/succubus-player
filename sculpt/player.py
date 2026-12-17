@@ -1951,6 +1951,8 @@ class Player:
                 jclass(MEDIA_CONTROLLER).getInstance().setPlaybackOrderType(2 if want else 0)
             self.update_order()
             if kind == "smart":
+                if self.plugin.smart is not None:
+                    self.plugin.smart.arrange()
                 self.plugin.bulletin(self.sheet, "info", tr("Умное перемешивание: очередь подстраивается под то, что "
                                                             "ты слушаешь. Следующая песня не меняется."))
 

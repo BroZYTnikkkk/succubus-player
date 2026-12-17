@@ -859,11 +859,19 @@ class Options:
         if self.nothing_plays():
             self.start(tracks)
         else:
-            for track in reversed(tracks):  # each goes right after the current one: the last first
-                if "chat" in track:
-                    self.data.insert_message(track["message"], True)
-                else:
-                    self.data.play_next(track)
+            smart = getattr(self.plugin, "smart", None)
+            if smart is not None:
+                # "Shuffle, then": the songs are part of the shuffle, smart shuffle may move them
+                smart.loose = bool(self.setting(SHUFFLE_THEN, False))
+            try:
+                for track in reversed(tracks):  # each goes right after the current one: the last first
+                    if "chat" in track:
+                        self.data.insert_message(track["message"], True)
+                    else:
+                        self.data.play_next(track)
+            finally:
+                if smart is not None:
+                    smart.loose = False
         self.refresh_queue()
         self.say(tr("%s заиграют после текущей.") % songs_label(len(tracks)) if len(tracks) > 1
                  else tr("Песня заиграет следующей"), "saved_messages")

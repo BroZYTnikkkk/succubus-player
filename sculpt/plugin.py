@@ -75,6 +75,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.frame = None  # frame.FrameLink: the player's frame drawn in Java, with no Python on the way
         self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
+        self.smart = None  # smart_shuffle.SmartShuffle: the next few songs of a shuffle line up (off by default)
         self.passports = None  # passport.Passports: each song listened to once, for AutoMix and the endless playlist
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
         self.sleep_timer = SleepTimer(self)
@@ -265,6 +266,8 @@ class SculptPlayerPlugin(BasePlugin):
                 from .transitions import Transitions
                 from .endless import Endless
                 self.endless = Endless(self)
+                from .smart_shuffle import SmartShuffle
+                self.smart = SmartShuffle(self)
                 from .new_round import NewRound
                 self.new_round = NewRound(self)
                 self.transitions = Transitions(self)
@@ -1130,6 +1133,8 @@ class SculptPlayerPlugin(BasePlugin):
         if token is not getattr(self, "_settled", None):
             return
         try:
+            if self.smart is not None:
+                self.smart.arrange()  # before the snapshot: the queue is kept in the order it will play
             if self.queues is not None:
                 self.queues.snapshot()  # the queue comes back at this song after a restart
                 self.queues.save()

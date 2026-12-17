@@ -1741,6 +1741,9 @@ class OrderButtonsHook(_Hook):
             endless = self.plugin.endless
             if endless is not None:
                 endless.order_buttons(param.thisObject, param.args[0])
+            smart = getattr(self.plugin, "smart", None)
+            if smart is not None:
+                smart.order_buttons(param.thisObject)
         except Exception as e:
             self.fail(e)
 

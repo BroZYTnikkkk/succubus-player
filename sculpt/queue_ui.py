@@ -172,6 +172,15 @@ class QueueScreen:
         counts.addView(self.position_text, LinearLayout.LayoutParams(-1, -2))
         counts.addView(self.length_text, LinearLayout.LayoutParams(-1, -2))
         bar.addView(counts, LinearLayout.LayoutParams(0, -2, 1.0))
+        # "✦ Light": smart shuffle is on; a tap picks how strongly it lines songs up
+        self.smart_chip = self.text(13, bold=True)
+        self.smart_chip.setGravity(17)
+        self.smart_chip.setPadding(_dp(10), 0, _dp(10), 0)
+        self.smart_chip.setVisibility(8)
+        self.on_click(self.smart_chip, self.pick_strength)
+        chip_place = LinearLayout.LayoutParams(-2, _dp(28))
+        chip_place.setMarginEnd(_dp(4))
+        bar.addView(self.smart_chip, chip_place)
         self.more_button = self.icon(("ic_ab_other", "msg_more"), tr("Меню очереди"), self.queue_menu)
         bar.addView(self.more_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         bar.setTag("succubus_field")  # mini_player.FIELD_TAG: the mini player is not let go over these buttons
@@ -332,6 +341,11 @@ class QueueScreen:
         self.picker_text.setTextColor(colors.text)
         self.position_text.setTextColor(colors.text)
         self.length_text.setTextColor(colors.textSecondary)
+        self.smart_chip.setTextColor(colors.text)
+        chip = jclass("android.graphics.drawable.GradientDrawable")()
+        chip.setCornerRadius(float(_dp(14)))
+        chip.setColor((colors.accent & 0x00FFFFFF) | 0x33000000)
+        self.smart_chip.setBackground(chip)
         self.empty.setTextColor(colors.textSecondary)
         self.divider.setBackgroundColor(colors.divider)
         self.search_line.setBackgroundColor(colors.divider)
@@ -524,7 +538,33 @@ class QueueScreen:
         current = self.current_index()
         self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
         self.length_text.setText(clock(sum(r.seconds for r in self.rows)))
+        self.show_smart_chip(entry)
         self.show_rows(current, scroll)
+
+    def show_smart_chip(self, entry):
+        from . import smart_shuffle
+        shown = smart_shuffle.on(self.plugin) and bool(jclass("org.telegram.messenger.SharedConfig").shuffleMusic) \
+            and (entry is None or self.is_active())
+        if shown:
+            self.smart_chip.setText("\u2726 " + smart_shuffle.strength_names()[smart_shuffle.strength(self.plugin)])
+            self.smart_chip.setContentDescription(tr("Умное перемешивание: сила"))
+        self.smart_chip.setVisibility(0 if shown else 8)
+
+    def pick_strength(self):
+        from . import smart_shuffle
+        from .sheets import pick
+        names, about = smart_shuffle.strength_names(), smart_shuffle.strength_descriptions()
+        levels = list(smart_shuffle.STRENGTHS)
+        current = smart_shuffle.strength(self.plugin)
+
+        def chosen(index):
+            self.plugin.set_setting(smart_shuffle.STRENGTH_KEY, levels[index])
+            if self.plugin.smart is not None:
+                self.plugin.smart.arrange()
+            self.refresh()
+
+        pick(self.context, tr("Умное перемешивание"), [(names[v], about[v]) for v in levels], levels.index(current),
+             chosen, owner=self.player, text=tr("Подстраивается под то, что ты слушаешь. Следующая песня не меняется."))
 
     def refresh_soon(self):
         """The queue grew or was replaced: one refresh shortly after, however many parts arrive meanwhile."""
@@ -707,6 +747,9 @@ class QueueScreen:
             message = self.rows[first].message
             playlist.remove(message)
             playlist.add(target, message)
+            smart = getattr(self.plugin, "smart", None)
+            if smart is not None:
+                smart.pin(message)  # dragged there: smart shuffle leaves it
             self.keep_position()
             self.store.keep_guest()  # a guest queue put in order by hand is wanted
         elif entry["kind"] == "library":

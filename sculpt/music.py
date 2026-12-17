@@ -1558,6 +1558,8 @@ class MusicData:
             active.add(number if next_song else 0, message)
             self.plugin.media_fields.set_int(controller, "currentPlaylistNum", number + 1)
         self._remember(controller, config, playlist, message)
+        if next_song:
+            self._pin(message)
 
     def play_next(self, track):
         controller = jclass("org.telegram.messenger.MediaController").getInstance()
@@ -1576,6 +1578,13 @@ class MusicData:
             active.add(number, message)
             self.plugin.media_fields.set_int(controller, "currentPlaylistNum", number + 1)
         self._remember(controller, config, playlist, message)
+        self._pin(message)
+
+    def _pin(self, message):
+        """A song put next by hand keeps its place in smart shuffle (smart_shuffle.py)."""
+        smart = getattr(self.plugin, "smart", None)
+        if smart is not None:
+            smart.pin(message)
 
     def play_last(self, track):
         controller = jclass("org.telegram.messenger.MediaController").getInstance()
