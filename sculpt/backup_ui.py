@@ -381,7 +381,7 @@ class BackupScreen(ExtScreen):
             sub = _part_subtitle(part_id, display_counts)
             checked = bool(self.selected.get(part_id, True))
             switch = self.switch(checked, lambda on, p=part_id: self.toggled(p, on), title)
-            self.item_row(self.body, title, sub, trailing=switch)
+            self.item_row(self.body, title, sub, trailing=switch, link="part_%s" % part_id)
 
         if mod_settings:
             self.section(self.body, tr("Настройки модулей"))
@@ -391,7 +391,7 @@ class BackupScreen(ExtScreen):
                 sub = _part_subtitle(pid, display_counts, item["count"])
                 checked = bool(self.selected.get(pid, True))
                 switch = self.switch(checked, lambda on, p=pid: self.toggled(p, on), title)
-                self.item_row(self.body, title, sub, trailing=switch)
+                self.item_row(self.body, title, sub, trailing=switch, link="part_%s" % pid)
 
         # DESIGN: replace plain action rows with dedicated primary/tonal buttons and progress state
         self.section(self.body, tr("Создание копии"))
@@ -401,6 +401,7 @@ class BackupScreen(ExtScreen):
             tr("Файл succubus-backup-ГГГГММДД-ЧЧММ.zip в папке Загрузки/Succubus Player."),
             None if self.busy else (lambda: self.guarded(self.create_backup)),
             icons=("msg_archive", "msg_download"),
+            link="create",
         )
 
         if self.last_created is not None:
@@ -411,6 +412,7 @@ class BackupScreen(ExtScreen):
                 "%s · %s" % (created["name"], backup.format_size(created["size"])),
                 lambda: self.guarded(self.share_created, created),
                 icons=("msg_share",),
+                link="share",
             )
 
         self.section(self.body, tr("Восстановление"))
@@ -420,6 +422,7 @@ class BackupScreen(ExtScreen):
             tr("Выбери файл копии на телефоне. Также можно нажать на файл копии прямо в чате."),
             None if self.busy else (lambda: self.guarded(self.pick_backup)),
             icons=("msg_openin", "msg_archive", "msg_download"),
+            link="restore",
         )
 
     def toggled(self, part_id, on):

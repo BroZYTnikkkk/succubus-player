@@ -64,10 +64,11 @@ def snap(value, low, high, step):
     return low + round((value - low) / step) * step
 
 
-def slider_row(screen, container, title, low, high, step, value, label, done, live=None):
+def slider_row(screen, container, title, low, high, step, value, label, done, live=None, link=None):
     """A title with the value on a small tonal plate, and a slider across the row.
 
-    label(value) -> the plate's words; done(value) when the finger lets go; live(value) while it moves."""
+    label(value) -> the plate's words; done(value) when the finger lets go; live(value) while it moves.
+    link: the setting's key in the screen's links (ExtScreen.linked), held on the title line."""
     owner = screen.owner
     Params = jclass("android.widget.LinearLayout$LayoutParams")
     LinearLayout = jclass("android.widget.LinearLayout")
@@ -125,6 +126,8 @@ def slider_row(screen, container, title, low, high, step, value, label, done, li
         screen.sliders.append((slider, (listener,), "system"))
     column.addView(slider, Params(-1, _dp(44)))
     container.addView(column, Params(-1, -2))
+    if link and hasattr(screen, "linked"):
+        screen.linked(top, link)
     return slider
 
 

@@ -29,7 +29,7 @@ class DevScreen(LookScreen):
         on = devmode.is_on(self.plugin)
         self.switch_item(tr("Режим разработчика"),
                          tr("Открывает недоработанные функции, лишние для обычного пользователя настройки "
-                            "и инструменты для отладки."), on, self.dev_changed)
+                            "и инструменты для отладки."), on, self.dev_changed, "dev_mode")
         if not on:
             self.note(self.body, tr("Значения настроек ниже сохраняются, пока режим выключен."))
             return
@@ -37,12 +37,12 @@ class DevScreen(LookScreen):
         self.section(self.body, tr("Настройки для опытных"))
         self.switch_item(tr("Расширенный режим"),
                          tr("Форматы и качество, порядок сервисов, репозитории и журналы расширений."),
-                         self.plugin.get_setting("advanced_mode", False), self.advanced_changed)
+                         self.plugin.get_setting("advanced_mode", False), self.advanced_changed, "advanced_mode")
         self.switch_item(tr("Отладка модулей"),
                          tr("Отладочные части модулей следят за каждым кадром приложения и замедляют его."),
-                         self.plugin.get_setting("modules_debug", False), self.debug_changed)
+                         self.plugin.get_setting("modules_debug", False), self.debug_changed, "modules_debug")
 
-        self.section(self.body, tr("Экспериментальные функции"))
+        self.section(self.body, tr("Экспериментальные функции"), link="experiments")
         items = devmode.switches(self.plugin)
         if not items:
             self.note(self.body, tr("Сейчас экспериментальных функций нет."))
@@ -62,16 +62,17 @@ class DevScreen(LookScreen):
         self.switch_item(tr("Замеры скорости"),
                          tr("Пишет в журнал, сколько времени уходит на хуки и списки. Замедляет плеер. "
                             "Включается со следующего запуска плагина."),
-                         self.plugin.get_setting(profiler.SETTING, False), self.profiler_changed)
+                         self.plugin.get_setting(profiler.SETTING, False), self.profiler_changed, profiler.SETTING)
         self.note(self.body, tr("Замеры скорости сейчас включены.") if profiler.enabled()
                   else tr("Замеры скорости сейчас выключены."))
 
-    def switch_item(self, title, hint, value, changed):
+    def switch_item(self, title, hint, value, changed, link=None):
         switch = self.switch(bool(value), changed, title)
-        self.item_row(self.body, title, hint, trailing=switch)
+        self.item_row(self.body, title, hint, trailing=switch, link=link)
 
     def tool(self, title, icons, action):
-        self.item_row(self.body, title, None, action=lambda *_: self.run(action), icons=icons)
+        """A row that runs action; its link is the action's name (dev.copy_log)."""
+        self.item_row(self.body, title, None, action=lambda *_: self.run(action), icons=icons, link=action.__name__)
 
     def run(self, action):
         try:

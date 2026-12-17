@@ -70,6 +70,8 @@ def work(task, done, failed):
 class ExtScreen(Screen):
     """A header over a scrolling column; a part of the column is rebuilt from data loaded off the UI thread."""
 
+    LINK = None  # the screen's part of its settings' links (SettingsView.open_link): None, the screen has no links
+
     def __init__(self, owner, title, subtitle=""):
         super().__init__(owner, title, subtitle)
         self.alive = True
@@ -108,6 +110,7 @@ class ExtScreen(Screen):
         del self.switches[switches:]
         del self.watchers[watchers:]
         self.body.removeAllViews()
+        self.link_section = None
 
     @staticmethod
     def release(keep, switches, watchers):
@@ -170,6 +173,28 @@ class ExtScreen(Screen):
     def link_on_hold(self, row, alias):
         """A long press on row offers its link: exteraGram's kind (t.me/exteraSettings), which opens it here."""
         self.long_click(row, lambda view: self.link_menu(view, setting_link(alias)))
+
+    def linked(self, row, key):
+        """row gets the link <LINK>.<key>: a long press offers it, a link opens the screen with the row lit. A section
+        heading waiting for a link (section) takes ~<key> from the first setting under it."""
+        if not self.LINK:
+            return
+        rows = getattr(self, "link_rows", None)
+        if rows is None:
+            rows = self.link_rows = {}
+        rows[key] = row
+        self.link_on_hold(row, "%s.%s" % (self.LINK, key))
+        heading = getattr(self, "link_section", None)
+        if heading is not None and not key.startswith(SECTION_MARK):
+            self.link_section = None
+            self.linked(heading, SECTION_MARK + key)
+
+    def highlight(self, key):
+        row = getattr(self, "link_rows", {}).get(key)
+        if row is None:
+            self.say(tr("Такой настройки здесь нет."))
+            return
+        self.flash(row)
 
     def link_menu(self, anchor, link):
         owner = self.owner
@@ -237,17 +262,25 @@ class ExtScreen(Screen):
         container.addView(label, place)
         return label
 
-    def section(self, container, title):
+    def section(self, container, title, link=None):
+        """A heading. On a screen with links it is linked too: as ~<link>, or as ~<key> of the first setting under it."""
         look = self.look
         label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
         label.setText(title)
         place = jclass("android.widget.LinearLayout$LayoutParams")(-1, -2)
         place.setMargins(_dp(20), _dp(24), _dp(20), _dp(4))
         container.addView(label, place)
+        self.link_section = None
+        if link:
+            self.linked(label, SECTION_MARK + link)
+        elif self.LINK:
+            self.link_section = label
         return label
 
-    def item_row(self, container, title, subtitle, action=None, image=None, icons=None, trailing=None, title_role="text"):
-        """A row of a list: an image or an icon, two lines, something at the end. Returns (row, title, subtitle)."""
+    def item_row(self, container, title, subtitle, action=None, image=None, icons=None, trailing=None, title_role="text",
+                 link=None):
+        """A row of a list: an image or an icon, two lines, something at the end. Returns (row, title, subtitle).
+        link: the row's key in the screen's links (linked)."""
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         row = jclass("android.widget.LinearLayout")(owner.context)
@@ -297,6 +330,8 @@ class ExtScreen(Screen):
         if action is not None:
             self.click(row, action)
         container.addView(row, Params(-1, -2))
+        if link:
+            self.linked(row, link)
         return row, name, second
 
     def fold_header(self, container, icons, title, subtitle, action):
@@ -416,6 +451,9 @@ class _Flip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
         view.setChecked(on, True)
         if self.action is not None:
             self.action(on)
+
+
+SECTION_MARK = "~"  # a link to a section heading: <screen>.~<key>
 
 
 def setting_link(alias):

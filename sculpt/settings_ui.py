@@ -8,7 +8,7 @@ from java import cast, dynamic_proxy, jboolean, jclass
 
 from .i18n import tr
 from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
-from .ext_ui import ExtScreen, tint_switch
+from .ext_ui import SECTION_MARK, ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
@@ -82,7 +82,19 @@ def sheet_options(plugin, sheet):
 
 class SettingsRoot(Screen):
     """The settings tab's first screen: one list in sections, from the look to the player's parts, where it opens,
-    modules and services, the preset, and about (updates, authors, developer). The long screens behind each row."""
+    modules and services, the preset, and about (updates, authors, developer). The long screens behind each row.
+    A long press on a row offers the link to its screen (<screen>.), on a section the link to it (settings.~<name>)."""
+
+    LINK = "settings"
+    # the links of the other screens, borrowed: this one is a library Screen
+    linked = ExtScreen.linked
+    highlight = ExtScreen.highlight
+    link_on_hold = ExtScreen.link_on_hold
+    link_menu = ExtScreen.link_menu
+    copy_link = ExtScreen.copy_link
+    share_link = ExtScreen.share_link
+    flash = ExtScreen.flash
+    say = ExtScreen.say
 
     def __init__(self, owner):
         super().__init__(owner, tr("Настройки"))
@@ -114,41 +126,46 @@ class SettingsRoot(Screen):
         column = self.column
         owner = self.owner
         self.with_search = owner.mornye_search() is not None
-        looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look),
-                 (("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover),
-                 (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis),
-                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas))
-        parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings),
-                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock),
-                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini),
-                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound),
-                 (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings),
-                 (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power))
-        for heading, entries, columns in ((tr("Внешний вид"), looks, 2), (tr("Части плеера"), parts, 3)):
-            self.section_title(column, heading)
+        looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look, "look."),
+                 (("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover, "cover."),
+                 (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis, "vis."),
+                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."))
+        parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
+                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."),
+                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
+                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
+                 (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings, "library."),
+                 (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power, "power."))
+        for heading, name, entries, columns in ((tr("Внешний вид"), "looks", looks, 2), (tr("Части плеера"), "parts", parts, 3)):
+            self.section_title(column, heading, name)
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)
             else:
-                for icons, title, action in entries:
-                    self.nav_row(column, icons, title, action)
+                for icons, title, action, link in entries:
+                    self.nav_row(column, icons, title, action, link)
         # the rare things one row deeper (BroNik 2026-12-15: the screen was too long): where the player opens,
         # Mornye's services, the preset and the backup each have a screen of their own
-        self.section_title(column, tr("Ещё"))
-        self.modules_count = self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules)
-        self.nav_row(column, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services)
-        self.nav_row(column, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries)
-        self.nav_row(column, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset)
-        self.section_title(column, tr("О плеере"))
-        self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates)
+        self.section_title(column, tr("Ещё"), "more")
+        self.modules_count = self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules,
+                                          "module.")
+        self.nav_row(column, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services, "services.")
+        self.nav_row(column, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries,
+                     "entries.")
+        self.nav_row(column, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset,
+                     "preset.")
+        self.section_title(column, tr("О плеере"), "about")
+        self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates,
+                                          "updates.")
         self.updates_row = cast(jclass("android.widget.LinearLayout"), self.updates_count.getParent())
         self.updates_badge = self.make_badge()
         badge_at = jclass("android.widget.LinearLayout$LayoutParams")(-2, _dp(20))
         badge_at.setMarginEnd(_dp(8))
         self.updates_row.addView(self.updates_badge, self.updates_row.indexOfChild(self.updates_count), badge_at)
         self.nav_row(column, ("msg_info", "msg_help"), tr("О плеере и авторах"),
-                     lambda *_: self.guarded(owner.open_about_player))
-        self.nav_row(column, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about)
-        self.dev_count = self.nav_row(column, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev)
+                     lambda *_: self.guarded(owner.open_about_player), "about.")
+        self.nav_row(column, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about, "mornye.")
+        self.dev_count = self.nav_row(column, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev,
+                                      "dev.")
         self.show_counts()
 
     def refresh(self):
@@ -265,12 +282,14 @@ class SettingsRoot(Screen):
         view.setText(text)
         view.setVisibility(0 if text else 8)
 
-    def section_title(self, container, text):
+    def section_title(self, container, text, link=None):
         look = self.look
         label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
         label.setText(text)
         label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
+        if link:
+            self.linked(label, SECTION_MARK + link)
 
 
     def switch_row(self, container, title, hint, value, changed):
@@ -337,16 +356,16 @@ class UpdatesScreen(ExtScreen):
         self.clear_body()
         self.note(self.body, tr("Установлена версия %s.") % VERSION, top=4)
         self.item_row(self.body, tr("Проверить обновления"), None, lambda: self.guarded(self.check_updates),
-                      icons=("msg_retry", "msg_download"))
+                      icons=("msg_retry", "msg_download"), link="check")
         self.item_row(self.body, tr("Канал обновлений"), updater.CHANNELS[updater.channel(self.plugin)],
-                      lambda: self.guarded(self.pick_channel), icons=("msg_channel", "msg_list"))
+                      lambda: self.guarded(self.pick_channel), icons=("msg_channel", "msg_list"), link="update_channel")
         self.item_row(self.body, tr("Все версии"), tr("Список выпусков: поставить любую, в том числе старую."),
-                      lambda: self.guarded(self.owner.open_versions), icons=("msg_archive", "msg_list"))
+                      lambda: self.guarded(self.owner.open_versions), icons=("msg_archive", "msg_list"), link="versions")
         title = tr("Проверять при запуске")
         switch = self.switch(bool(self.plugin.get_setting("update_auto", True)),
                              lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
         self.item_row(self.body, title, tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
-                      trailing=switch)
+                      trailing=switch, link="update_auto")
 
     def notice(self, text):
         self.say(text, "info")
@@ -447,13 +466,13 @@ class LookScreen(ExtScreen):
             self.notify(event)
 
         switch = self.switch(bool(getattr(config, getter)()), changed, title)
-        self.item_row(self.body, title, hint, trailing=switch)
+        self.item_row(self.body, title, hint, trailing=switch, link=getter[3:])  # getPlayerParticles: PlayerParticles
 
     def lyrics_progress(self):
         config = jclass(CONFIG)
         value = int(config.getLyricsProgress())
         current = LYRICS_PROGRESS[value] if 0 <= value < len(LYRICS_PROGRESS) else LYRICS_PROGRESS[0]
-        row, _, _ = self.item_row(self.body, tr("Прогресс строки"), current, None)
+        row, _, _ = self.item_row(self.body, tr("Прогресс строки"), current, None, link="lyrics_progress")
         row.setBackground(self.owner.selector(0))
         self.click(row, self.progress_menu, row, value)
 
@@ -506,9 +525,10 @@ class LookScreen(ExtScreen):
             self.notify(CANVAS_CHANGED)
 
         switch = self.switch(bool(getattr(config, source["getter"])()) and logged, changed, name)
-        self.item_row(self.body, name, source["hint"], trailing=switch)
+        self.item_row(self.body, name, source["hint"], trailing=switch, link=source["getter"][3:])
         if logged:
-            self.item_row(self.body, source["logout"], None, lambda: self.canvas_logout(source))
+            self.item_row(self.body, source["logout"], None, lambda: self.canvas_logout(source),
+                          link=source["getter"][3:] + "_logout")
 
     def canvas_login(self, source):
         def answered(ok):
@@ -553,7 +573,7 @@ class LookScreen(ExtScreen):
         self.section(self.body, tr("Фон"))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
         slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
-                   lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)))
+                   lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
         self.note(self.body, tr("Стекло (матовое, жидкое и ColorOS) лежит под нижней панелью вкладок, а размытая обложка — "
                      "на фоне всего плеера. Жидкое стекло преломляет фон по краям на Android 13 и новее, "
                      "на старых телефонах оно рисуется как обычное стекло."))
@@ -622,20 +642,6 @@ class LookScreen(ExtScreen):
 
     LINK = "look"  # the screen's part of a setting's link (SettingsView.open_link)
 
-    def linked(self, row, key):
-        rows = getattr(self, "link_rows", None)
-        if rows is None:
-            rows = self.link_rows = {}
-        rows[key] = row
-        self.link_on_hold(row, "%s.%s" % (self.LINK, key))
-
-    def highlight(self, key):
-        row = getattr(self, "link_rows", {}).get(key)
-        if row is None:
-            self.say(tr("Такой настройки здесь нет."))
-            return
-        self.flash(row)
-
     def menu(self, row, key, labels, chosen, values=None):
         owner = self.owner
         menu = owner.make_menu(row, False)
@@ -671,6 +677,7 @@ class CoverScreen(LookScreen):
     """The cover: its corners, what a tap on it does, the quality pill, where pictures come from."""
 
     TITLE = "Обложка"
+    LINK = "cover"
     KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars", "cover_radius_all")
 
     def show(self):
@@ -685,7 +692,7 @@ class CoverScreen(LookScreen):
         if radius is None:
             radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
         slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
-                   lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)))
+                   lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)), link="cover_radius_dp")
         if design_of(self.plugin) != DESIGN_SCULPT:
             # the other designs draw their own corners: the slider takes them over only on the person's word
             def every(on):
@@ -710,6 +717,7 @@ class VisScreen(LookScreen):
     """The bars around the cover: where they grow, their shape, size and color."""
 
     TITLE = "Визуализатор"
+    LINK = "vis"
     KEYS = ("vis_top", "vis_bottom", "vis_style", "vis_color_mode")
 
     def show(self):
@@ -723,10 +731,10 @@ class VisScreen(LookScreen):
         self.choice("vis_style", tr("Форма столбиков"), VIS_STYLES, 0)
         height = get("vis_height_dp", None) or VIS_HEIGHT_DP[min(2, max(0, int(get("vis_height", 1))))]
         slider_row(self, self.body, tr("Высота"), 24, 120, 8, float(height), lambda v: "%d dp" % v,
-                   lambda v: self.save("vis_height_dp", int(v)))
+                   lambda v: self.save("vis_height_dp", int(v)), link="vis_height_dp")
         bars = get("vis_bars", None) or VIS_BARS[min(2, max(0, int(get("vis_density", 1))))]
         slider_row(self, self.body, tr("Количество столбиков"), 16, 96, 8, float(bars), lambda v: "%d" % v,
-                   lambda v: self.save("vis_bars", int(v)))
+                   lambda v: self.save("vis_bars", int(v)), link="vis_bars")
         self.choice("vis_color_mode", tr("Цвет"), VIS_COLORS, 0)
         self.note(self.body, tr("Где столбики стоят при открытом тексте — в настройках текста песни, у мини-плеера — "
                                 "в настройках мини-плеера."))
@@ -736,6 +744,7 @@ class CanvasScreen(LookScreen):
     """Canvas: the short video instead of the cover, where it goes, its blur, and the services it comes from."""
 
     TITLE = "Видео Canvas"
+    LINK = "canvas"
     KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas")
 
     def show(self):
@@ -759,7 +768,7 @@ class CanvasScreen(LookScreen):
                     tr("Лёгкий шум поверх видео, чтобы растянутое видео не выглядело мылом. Чем ниже его качество, тем зерна больше."),
                     True)
         slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
-                   lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)))
+                   lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)), link="canvas_cover_alpha")
         self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))
         self.spotify()
 
@@ -805,7 +814,7 @@ class LyricsScreen(LookScreen):
             # the module has its own screen now (Settings -> Модули -> it): one row leads there
             name = (host.manifest(module_id) or {}).get("name") or module_id
             self.item_row(self.body, tr("Настройки %s") % name, tr("Эффекты, поиск, жесты и остальное — на экране модуля."),
-                          lambda: self.open_module(module_id), icons=("msg_settings",))
+                          lambda: self.open_module(module_id), icons=("msg_settings",), link="module")
         elif page is not None:
             try:
                 page(ModulePage(self))
@@ -986,7 +995,7 @@ class SoundScreen(LookScreen):
         self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
         if devmode.is_on(self.plugin) and getattr(self.plugin, "transitions", None) is not None:
             self.item_row(self.body, tr("Скопировать отчёт о переходах"), tr("Последние 20 переходов: что было "
-                          "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report))
+                          "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report), link="mix_report")
         self.passport_rows()
         # DESIGN: decide whether music-return and endless-queue settings stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Возврат музыки"))
@@ -1065,7 +1074,7 @@ class MiniScreen(LookScreen):
         switch = self.switch(bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
         self.item_row(self.body, title, tr("Карточка над нижней панелью во вкладках. Нажатие открывает плеер, "
                                            "перетаскивание вверх-вниз двигает её, свайп вбок переключает песню."),
-                      trailing=switch)
+                      trailing=switch, link="mini_player")
         self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
@@ -1134,7 +1143,7 @@ class PowerScreen(LookScreen):
             # DESIGN: threshold slider labels and range (5..100%, where 100% = Always, like Telegram)
             slider_row(self, self.body, tr("Включать ниже заряда"), 5, 100, 5, float(power.threshold()),
                        lambda v: tr("Всегда") if int(v) >= 100 else "%d%%" % int(v),
-                       lambda v: self.save_threshold(int(v)))
+                       lambda v: self.save_threshold(int(v)), link="power_threshold")
             self.note(self.body, tr("При пороге до 95% экономия включается, только когда телефон не на зарядке; "
                                     "«Всегда» — независимо от заряда. Когда телефон снова зарядится, эффекты вернутся сами."))
         elif mode == MODE_TELEGRAM:
@@ -1150,7 +1159,7 @@ class PowerScreen(LookScreen):
         self.section(self.body, tr("Нагрузка"))
         self.item_row(self.body, tr("Нагрузка на телефон"),
                       tr("Кадры, процессор и память, плашка поверх плеера и проверка, какой эффект тяжелее"),
-                      action=self.owner.open_profiler, icons=("msg_stats", "msg_statistics"))
+                      action=self.owner.open_profiler, icons=("msg_stats", "msg_statistics"), link="profiler")
 
     def refresh(self):
         self.show()  # back from an own set: the level's name and hint again
@@ -1262,21 +1271,22 @@ class DockScreen(LookScreen):
         self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
                                 "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
         title, icons = PANEL_TABS[main]
-        self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons)
+        self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons, link="dock_main")
         from .icons import PLAYER_TAB
         styles = (tr("Плей"), tr("Плей в кружке"))
         style = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
         self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
-                      action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",))
+                      action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",),
+                      link=PLAYER_TAB)
         # values: landscape.AS_UPRIGHT, DOCK_RIGHT, DOCK_LEFT, DOCK_BOTTOM
         self.choice("land_dock", tr("Панель в горизонтальном положении"),
                     (tr("Как в вертикальном положении"), tr("Справа"), tr("Слева"), tr("Внизу")), 0,
                     icons=("menu_sidebar_bottom", "msg_photo_rotate"))
-        self.section(self.body, tr("В панели"))
+        self.section(self.body, tr("В панели"), link="tabs")
         for index in order:
             title, icons = PANEL_TABS[index]
             if index == main:
-                self.item_row(self.body, title, tr("Главная кнопка, в центре"), icons=icons)
+                self.item_row(self.body, title, tr("Главная кнопка, в центре"), icons=icons, link="tab_%d" % index)
                 continue
             pos = movable.index(index)
             row = jclass("android.widget.LinearLayout")(self.owner.context)
@@ -1290,15 +1300,15 @@ class DockScreen(LookScreen):
                 row.addView(button, self.owner.params(40, 40))
             if index not in PANEL_REQUIRED:
                 row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
-            self.item_row(self.body, title, None, icons=icons, trailing=row)
+            self.item_row(self.body, title, None, icons=icons, trailing=row, link="tab_%d" % index)
         from .common import tab_available
         hidden = [index for index in range(len(PANEL_TABS)) if index not in order and tab_available(self.plugin, index)]
         if hidden:
-            self.section(self.body, tr("Скрыты"))
+            self.section(self.body, tr("Скрыты"), link="hidden_tabs")
             for index in hidden:
                 title, icons = PANEL_TABS[index]
                 self.item_row(self.body, title, None, icons=icons,
-                              trailing=self.switch(False, lambda on, i=index: self.shown(i, on), title))
+                              trailing=self.switch(False, lambda on, i=index: self.shown(i, on), title), link="tab_%d" % index)
         self.action_row(tr("Как было"), self.reset)
         self.section(self.body, tr("Списки песен"))
         self.toggle("row_more", tr("Кнопка «Ещё» (⋯) у песен"),
@@ -1306,7 +1316,7 @@ class DockScreen(LookScreen):
                        "в «Опциях» выбора."))
 
     def action_row(self, title, action):
-        self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"))
+        self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"), link="dock_reset")
 
     def save(self, key, value):
         LookScreen.save(self, key, value)
@@ -1449,13 +1459,16 @@ class ServicesScreen(LookScreen):
         self.clear_body()
         owner = self.owner
         if owner.mornye_search() is not None:
-            self.item_row(self.body, tr("Скачивание"), None, owner.open_download_settings, icons=("msg_download",))
-            self.item_row(self.body, tr("Расширения"), None, owner.open_extensions, icons=("msg_plugins", "msg_bots"))
+            self.item_row(self.body, tr("Скачивание"), None, owner.open_download_settings, icons=("msg_download",),
+                          link="download")
+            self.item_row(self.body, tr("Расширения"), None, owner.open_extensions, icons=("msg_plugins", "msg_bots"),
+                          link="extensions")
         else:  # search through the services and downloads are the module mornye_search: its row in the catalog
             self.item_row(self.body, tr("Поиск и загрузки"), None,
-                          lambda: self.plugin.open_setting_link("module.mornye_search"), icons=("msg_download",))
+                          lambda: self.plugin.open_setting_link("module.mornye_search"), icons=("msg_download",),
+                          link="download")
         self.item_row(self.body, tr("Mornye Link (бета)"), None, owner.open_mornye_link,
-                      icons=("msg2_devices", "menu_devices", "msg_link"))
+                      icons=("msg2_devices", "menu_devices", "msg_link"), link="mornye_link")
 
     def refresh(self):
         self.show()  # back from a module's screen: mornye_search may have come or gone
@@ -1471,10 +1484,11 @@ class PresetScreen(LookScreen):
     def show(self):
         self.clear_body()
         self.item_row(self.body, tr("Скопировать код пресета"), None, lambda: self.guarded(self.copy_preset),
-                      icons=("msg_copy", "msg_link"))
+                      icons=("msg_copy", "msg_link"), link="copy")
         self.item_row(self.body, tr("Вставить пресет из буфера"), None, lambda: self.guarded(self.paste_preset),
-                      icons=("su_paste", "msg_customize", "msg_download"))
-        self.item_row(self.body, tr("Резервная копия"), None, self.owner.open_backup, icons=("msg_archive", "msg_download"))
+                      icons=("su_paste", "msg_customize", "msg_download"), link="paste")
+        self.item_row(self.body, tr("Резервная копия"), None, self.owner.open_backup, icons=("msg_archive", "msg_download"),
+                      link="backup")
 
     # -- the preset (sculpt/presets.py)
 
@@ -1603,7 +1617,8 @@ class SettingsView(MornyeView):
         self.push(BackupScreen(self))
 
     def open_link(self, screen, key):
-        """A link to a setting (look.canvas_pause) or a module (module.lyricfy): its screen, the row lit."""
+        """A link to a setting (look.canvas_pause), a section (sound.~mix_mode), a screen (cover.) or a module
+        (module.lyricfy): its screen, the row lit. settings.<key> is the first screen itself."""
         self.to_root()
         if screen == "module":
             self.open_modules()
@@ -1612,14 +1627,16 @@ class SettingsView(MornyeView):
                 top.point_at(key)
             return
         if screen == "look":  # the old look screen is four now: the one that has the setting
-            kind = next((kind for kind in LOOK_SCREENS if key in kind.KEYS), LookScreen)
+            bare = key[len(SECTION_MARK):] if key.startswith(SECTION_MARK) else key
+            kind = next((kind for kind in LOOK_SCREENS if bare in kind.KEYS), LookScreen)
             self.to_root()
             self.push(kind(self))
             top = self.stack[-1]
             if key:
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
-        opener = {"lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
+        opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
+                  "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "power": self.open_power, "graphics": self.open_power,
                   "gfx_own": lambda: (self.open_power(), self.open_own_graphics(False)),

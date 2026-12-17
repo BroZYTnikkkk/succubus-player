@@ -440,8 +440,9 @@ class Screen:
             self.long_click(tile, long_action)
         return {"view": tile, "image": image, "name": name, "second": second}
 
-    def nav_row(self, container, icons, title, action):
-        """A place to go: an icon, the name, room for a count, an arrow. Returns the count's view."""
+    def nav_row(self, container, icons, title, action, link=None):
+        """A place to go: an icon, the name, room for a count, an arrow. Returns the count's view.
+        link: an alias a long press offers as a link to that place (settings: ext_ui.setting_link)."""
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         ImageView = jclass("android.widget.ImageView")
@@ -496,13 +497,15 @@ class Screen:
         if look.nav_divider:
             self.line_under(row, _dp(20 + side + gap))
         self.click(row, action)
+        if link:
+            self.link_on_hold(row, link)
         container.addView(row, Params(-1, _dp(look.nav_h)))
         return count
 
     def nav_tiles(self, container, entries, columns=2):
         """Places to go as plates in a grid (the Succubus settings' first screen): the icon in the accent at the
         top, the name at the bottom. Three in a row are smaller and centered, like the library's authors, albums and
-        genres. entries: (icons, title, action)."""
+        genres. entries: (icons, title, action) or (icons, title, action, link), link as nav_row has it."""
         owner = self.owner
         small = columns > 2
         gap = _dp(8 if small else 10)
@@ -522,7 +525,8 @@ class Screen:
                 if start + index >= len(entries):
                     line.addView(jclass("android.view.View")(owner.context), at)
                     continue
-                icons, title, action = entries[start + index]
+                icons, title, action = entries[start + index][:3]
+                link = entries[start + index][3] if len(entries[start + index]) > 3 else None
                 plate = LinearLayout(owner.context)
                 plate.setOrientation(1)
                 if small:
@@ -551,6 +555,8 @@ class Screen:
                     plate.addView(name, Params(-1, -2))
                 name.setMaxLines(2)
                 self.click(plate, action)
+                if link:
+                    self.link_on_hold(plate, link)
                 line.addView(plate, at)
             at = Params(-1, -2)
             if start:
