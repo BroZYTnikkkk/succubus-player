@@ -11,7 +11,7 @@ song and the start of the next one are analyzed in Java (sculpt.AutoMix) about A
 (a port of Mornye's AutoMixPlan.create) says where the fade starts, how long it is and how fast the next song begins.
 
 A planned crossfade switches the song on the screen in its middle (P-84, BroNik 2026-12-16): the next song starts on
-a lead player in Java (Crossfade.lead) while the client still shows the old one; half-way playNextMessage() runs and
+a lead player in Java (Crossfade.lead) while the client still shows the old one; at SWITCH_AT of the fade playNextMessage() runs and
 Crossfade.handOver() gives the client the lead player, already playing."""
 
 import math
@@ -57,7 +57,7 @@ SKIP_NEVER, SKIP_NICE, SKIP_BOLD = 0, 1, 2
 SKIP_LIMIT = {SKIP_NICE: 16.0, SKIP_BOLD: 30.0}  # the longest quiet end (nice: skipped whole) / cut (bold)
 CURVE_SMOOTH, CURVE_S, CURVE_CUT = 0, 1, 2  # sculpt.Crossfade.CURVE_*
 LEVEL_DB = 6.0  # the loudness of the two songs is leveled by this much at most
-SWITCH_AT = 0.35  # how far into the fade the client moves on to the next song (BroNik: 30-40 %, not the middle)
+SWITCH_AT = 0.30  # how far into the fade the switch is posted (BroNik: 30-40 %); it lands ~0.3 s later, at 35-40 %
 MID_SWITCH_MIN = 3.0  # seconds: a shorter fade switches the song at its start, as before
 REPORTS = 20  # transitions kept for the report
 DRIFT = 2.5  # seconds the old song may be off its expected place at the switch (a seek): then no switch in the middle
@@ -376,7 +376,7 @@ def next_song(plugin, controller, message):
 
 
 class _Lead:
-    """A crossfade whose next song plays on the lead player until the switch half-way."""
+    """A crossfade whose next song plays on the lead player until the switch (SWITCH_AT of the fade)."""
 
     def __init__(self, old, following, plan, ms, old_at, token):
         self.old = _identity(old)
@@ -421,10 +421,10 @@ class Transitions:
         """To the log, and to the report: a plan or a start that is not the current record's opens a new one."""
         _log(text)
         try:
-            starts = " into the next song" in text or "switches half-way" in text
+            starts = " into the next song" in text or "player switches at" in text
             record = self.reports[-1] if self.reports else None
             if (text.startswith("automix: plan") or record is None
-                    or (starts and any(" into the next song" in l or "switches half-way" in l for l in record[1:]))):
+                    or (starts and any(" into the next song" in l or "player switches at" in l for l in record[1:]))):
                 record = [time.strftime("%H:%M:%S")]
                 self.reports.append(record)
             if len(record) < 24:
@@ -765,11 +765,11 @@ class Transitions:
             return False
         lead = self.lead = _Lead(message, following, plan, ms, old_at, token)
         if plan is not None:
-            self._say("automix: %s, %.1f s, speed %.3f%s; the player switches half-way" % (
+            self._say("automix: %s, %.1f s, speed %.3f%s; the player switches at %d%%" % (
                 "on the beat" if plan.matched else "crossfade", ms / 1000.0, plan.rate,
-                ", " + plan.reason if plan.reason else ""))
+                ", " + plan.reason if plan.reason else "", SWITCH_AT * 100))
         else:
-            self._say("crossfade: %.1f s; the player switches half-way" % (ms / 1000.0))
+            self._say("crossfade: %.1f s; the player switches at %d%%" % (ms / 1000.0, SWITCH_AT * 100))
         run_on_ui_thread(lambda: self._switch(lead), int(ms * SWITCH_AT))
         return True
 

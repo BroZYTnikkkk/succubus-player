@@ -24,7 +24,7 @@ import java.util.ArrayList;
  * no longer matches playerNum), so the old song ending inside a fade does not skip a song.
  *
  * A planned crossfade switches the song on the screen in its middle (P-84): lead() starts the next song on a player
- * of its own while the client's player still has the old one; half-way Python calls playNextMessage(), the old player
+ * of its own while the client's player still has the old one; early in the fade (transitions.SWITCH_AT) Python calls playNextMessage(), the old player
  * is detached as usual and handOver() puts the lead player in place of the client's new one, its listeners moved
  * over. The new song goes on without a break, and the title and the cover change in the middle of the fade.
  */
@@ -369,7 +369,7 @@ public final class Crossfade {
 
     /**
      * The next song starts on a player of its own, silent, while the client's player keeps the old one: the fade
-     * (ms, the plan as in attachPlan) runs between the two. Python switches songs half-way and calls handOver().
+     * (ms, the plan as in attachPlan) runs between the two. Python switches songs early in the fade and calls handOver().
      * Returns "ok", or why not: then nothing changed.
      */
     public static String lead(Object mc, String path, int ms, int planStartMs, int inStartMs, float rate, int effect,
@@ -399,6 +399,12 @@ public final class Crossfade {
                 throw new NoSuchMethodException("VideoPlayer.setDelegate");
             }
             setDelegate.invoke(player, quiet(loader, setDelegate.getParameterTypes()[0]));
+            Method setVisualizer = oneArg(type, "setAudioVisualizerDelegate");
+            if (setVisualizer != null) {
+                // the client puts its beat analyzer (RhythmTap) only into a player that has a visualizer when it is
+                // built: without one the song after a switch in the middle had no beat until the next song
+                setVisualizer.invoke(player, quiet(loader, setVisualizer.getParameterTypes()[0]));
+            }
             Field multi = type.getField("allowMultipleInstances");
             multi.setBoolean(player, true);
             Fade fade = new Fade();
