@@ -17,6 +17,7 @@ Crossfade.handOver() gives the client the lead player, already playing."""
 import math
 import os
 import time
+from collections import deque
 
 from android_utils import run_on_ui_thread
 from java import jclass
@@ -57,6 +58,7 @@ SKIP_LIMIT = {SKIP_NICE: 16.0, SKIP_BOLD: 30.0}  # the longest quiet end (nice: 
 CURVE_SMOOTH, CURVE_S, CURVE_CUT = 0, 1, 2  # sculpt.Crossfade.CURVE_*
 LEVEL_DB = 6.0  # the loudness of the two songs is leveled by this much at most
 MID_SWITCH_MIN = 3.0  # seconds: a shorter fade switches the song at its start, as before
+REPORTS = 20  # transitions kept for the report
 DRIFT = 2.5  # seconds the old song may be off its expected place at the switch (a seek): then no switch in the middle
 HIGH = 0.6  # energy (0..1) from which a part of a song counts as driving: most songs' main part is 0.6-0.75
 CODE = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")}
@@ -336,6 +338,14 @@ def mix_plan(out_len, in_len, outro, intro, crossfade, max_change, manual=0, out
     return plan
 
 
+def _name(message):
+    """Author - title of a song, for the report."""
+    try:
+        return "%s - %s" % (message.getMusicAuthor(), message.getMusicTitle())
+    except Exception:
+        return "?"
+
+
 def next_song(plugin, controller, message):
     """The song MediaController will play next, or None at the end of the queue."""
     config = jclass("org.telegram.messenger.SharedConfig")
@@ -402,22 +412,50 @@ class Transitions:
         self.lead = None  # _Lead until its switch
         self.detached_lead = None
         self.analysis = {}  # (path, "outro"/"intro") -> sculpt.AutoMix text
+        self.reports = deque(maxlen=REPORTS)  # the last transitions, each a list of lines (developer mode report)
+
+    # -- the transitions report (developer mode: Sound -> "Copy the transitions report")
+
+    def _say(self, text):
+        """To the log, and to the report: a plan or a start that is not the current record's opens a new one."""
+        _log(text)
+        try:
+            starts = " into the next song" in text or "switches half-way" in text
+            record = self.reports[-1] if self.reports else None
+            if (text.startswith("automix: plan") or record is None
+                    or (starts and any(" into the next song" in l or "switches half-way" in l for l in record[1:]))):
+                record = [time.strftime("%H:%M:%S")]
+                self.reports.append(record)
+            if len(record) < 24:
+                record.append(text)
+        except Exception:
+            pass
+
+    def report_text(self):
+        from .common import VERSION
+        lines = ["Succubus %s, transitions report: mix mode %d, AutoMix mode %d, skip %d" % (
+            VERSION, self.mode(), self.vibe(), self.intro_skip())]
+        for record in self.reports:
+            lines.append("")
+            lines.append("== " + record[0])
+            lines.extend(record[1:])
+        if not self.reports:
+            lines.append("(no transitions yet)")
+        return "\n".join(lines)
 
     # -- settings
 
     def vibe(self):
-        from .vibes import current
-        return current(self.plugin)
+        """The AutoMix mode (vibes.AUTO ... vibes.OWN)."""
+        from .vibes import mix_mode
+        return mix_mode(self.plugin)
 
     def style(self):
-        """The mode's vibes.MixStyle, or None: the listener's own settings."""
+        """The AutoMix mode's vibes.MixStyle, or None: the listener's own settings (Own)."""
         from .vibes import mix_style
         return mix_style(self.vibe())
 
     def mode(self):
-        from .vibes import OWN
-        if self.vibe() != OWN:
-            return MIX_AUTOMIX  # every mode mixes with AutoMix
         return int(self.plugin.get_setting("mix_mode", MIX_OFF))
 
     def seconds(self):
@@ -536,7 +574,7 @@ class Transitions:
             self.detached = ms
             self.detached_plan = self.mix_plan if self.mixing else None
         else:
-            _log("crossfade: detach: %s" % result)
+            self._say("crossfade: detach: %s" % result)
 
     def _switch_detach(self, lead):
         """The switch in the middle: the old player is taken out as for any crossfade; after_play hands over."""
@@ -546,7 +584,7 @@ class Transitions:
             self.detached = max(300, self.mixing or lead.ms - lead.elapsed_ms())
             self.detached_lead = lead
         else:
-            _log("crossfade: detach for the switch: %s" % result)
+            self._say("crossfade: detach for the switch: %s" % result)
             self._drop_lead()
 
     def _drop_lead(self):
@@ -567,7 +605,7 @@ class Transitions:
         if lead is not None:
             result = str(self._method("handOver").invoke(None, _controller(), JInteger(ms)))
             if result != "ok":
-                _log("crossfade: switch in the middle: %s" % result)
+                self._say("crossfade: switch in the middle: %s" % result)
             return
         if plan is None:
             result = str(self._method("attach").invoke(None, _controller(), JInteger(ms)))
@@ -583,7 +621,7 @@ class Transitions:
             else:
                 result = str(self._method("attachMix").invoke(None, *args))
         if not result.startswith("ok"):
-            _log("crossfade: attach: %s" % result)
+            self._say("crossfade: attach: %s" % result)
 
     def silence(self, player):
         """Before VideoPlayer.play(): the song that fades in starts at silence, not at the player's full volume."""
@@ -613,7 +651,7 @@ class Transitions:
             try:
                 method.invoke(None)
             except Exception as e:
-                _log("crossfade stop: %s" % e)
+                self._say("crossfade stop: %s" % e)
 
     def _post(self, token, delay_ms):
         run_on_ui_thread(lambda: self._check(token), int(max(30, delay_ms)))
@@ -674,11 +712,11 @@ class Transitions:
         self.mixing = int(min(remaining, fade) * 1000)
         self.mix_plan = plan
         if plan is not None:
-            _log("automix: %s, %.1f s into the next song, speed %.3f%s" % (
+            self._say("automix: %s, %.1f s into the next song, speed %.3f%s" % (
                 "on the beat" if plan.matched else "crossfade", self.mixing / 1000.0, plan.rate,
                 ", " + plan.reason if plan.reason else ""))
         else:
-            _log("crossfade: %.1f s into the next song" % (self.mixing / 1000.0))
+            self._say("crossfade: %.1f s into the next song" % (self.mixing / 1000.0))
         lyrics_next = getattr(self.plugin, "lyrics_next", None)
         if lyrics_next is not None:
             try:
@@ -715,15 +753,15 @@ class Transitions:
                     JFloat(1.0), JFloat(1.0), JBoolean(False)]
         result = str(method.invoke(None, controller, path, JInteger(ms), *args))
         if result != "ok":
-            _log("crossfade: lead player: %s" % result)
+            self._say("crossfade: lead player: %s" % result)
             return False
         lead = self.lead = _Lead(message, following, plan, ms, old_at, token)
         if plan is not None:
-            _log("automix: %s, %.1f s, speed %.3f%s; the player switches half-way" % (
+            self._say("automix: %s, %.1f s, speed %.3f%s; the player switches half-way" % (
                 "on the beat" if plan.matched else "crossfade", ms / 1000.0, plan.rate,
                 ", " + plan.reason if plan.reason else ""))
         else:
-            _log("crossfade: %.1f s; the player switches half-way" % (ms / 1000.0))
+            self._say("crossfade: %.1f s; the player switches half-way" % (ms / 1000.0))
         run_on_ui_thread(lambda: self._switch(lead), int(ms / 2))
         return True
 
@@ -745,7 +783,7 @@ class Transitions:
             elapsed = lead.elapsed_ms()
             old_at = int(player.getCurrentPosition())
             if abs(old_at - (lead.old_at + elapsed)) > DRIFT * 1000:
-                _log("crossfade: the song was moved during the fade: no switch in the middle")
+                self._say("crossfade: the song was moved during the fade: no switch in the middle")
                 self._drop_lead()
                 self.token += 1
                 self._post(self.token, 30)  # the checks start over from where the song is now
@@ -799,6 +837,7 @@ class Transitions:
         style = self.style()
         token = self.token
         passports = getattr(self.plugin, "passports", None)
+        songs = "%s -> %s" % (_name(message), _name(following))
 
         def analyze(path, part, offset, length):
             cache_key = (path, part, int(offset))
@@ -833,21 +872,22 @@ class Transitions:
                 plan = mix_plan(duration, in_len, outro, intro, crossfade, max_change, manual, out_profile,
                                 in_profile, skip, effect_auto, style)
             except Exception as e:
-                _log("automix: analysis failed: %s" % e)
+                self._say("automix: analysis failed: %s" % e)
                 return
             if plan is None:
                 return
             plan.key = key
-            _log("automix: plan %s at %.1f of %.1f s, %.1f s long, next from %.2f s; bpm %.1f / %.1f, sure %.2f / %.2f, "
+            self._say("automix: plan %s at %.1f of %.1f s, %.1f s long, next from %.2f s; bpm %.1f / %.1f, sure %.2f / %.2f, "
                  "speed %.3f, quiet from %.1f s%s" % (
                      "on the beat" if plan.matched else "crossfade", plan.start, duration, plan.duration,
                      plan.incoming_start, outro.bpm if outro else 0, intro.bpm if intro else 0,
                      outro.confidence if outro else 0, intro.confidence if intro else 0, plan.rate,
                      outro.last_sound if outro else duration, ", " + plan.reason if plan.reason else ""))
-            _log("automix: mode %d; passports %s / %s; %s, curve %d, gain %.2f / %.2f, bass swap %s, on the phrase %s, "
+            self._say("automix: mode %d; passports %s / %s; %s, curve %d, gain %.2f / %.2f, bass swap %s, on the phrase %s, "
                  "skipped %.1f s of the end and %.1f s of the start" % (
                      self.vibe(), "yes" if out_profile else "no", "yes" if in_profile else "no", plan.kind, plan.curve,
                      plan.out_gain, plan.in_gain, plan.swap, plan.phrase, plan.cut_out, plan.cut_in))
+            self._say("automix: songs " + songs)
 
             def adopt():
                 self.plan = plan

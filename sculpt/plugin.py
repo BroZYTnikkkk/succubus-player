@@ -260,6 +260,8 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("file loaded hook: %s" % type(e).__name__)  # a neighbor downloaded later shows the small cover once
             self.remember(self.hook_all_methods(self.media_fields.cls, "playMessage", profiler.wrap_hook("playMessage", PlayHook(self, "playMessage"))))
             try:
+                from .vibes import migrate
+                migrate(self)  # the old common mode becomes the AutoMix and the endless ones (P-124)
                 from .transitions import Transitions
                 from .endless import Endless
                 self.endless = Endless(self)

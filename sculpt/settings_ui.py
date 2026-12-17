@@ -648,9 +648,9 @@ class LookScreen(ExtScreen):
         owner.player.show_menu(menu)
 
     def save(self, key, value):
-        if key == "vibe":
-            from .vibes import set_mode
-            set_mode(self.plugin, value)
+        if key == "automix_mode":
+            from .vibes import set_mix_mode
+            set_mix_mode(self.plugin, value)
         else:
             self.plugin.set_setting(key, value)
         self.plugin.settings_changed()
@@ -942,43 +942,38 @@ class SoundScreen(LookScreen):
         self.clear_body()
         self.section(self.body, tr("Переходы между песнями"))
         from . import vibes
-        vibe = vibes.current(self.plugin)
-        labels = vibes.names()
-        self.choice(vibes.SETTING_KEY, tr("Режим"), [labels[m] for m in vibes.ORDER], vibes.OWN, values=vibes.ORDER)
-        self.note(self.body, vibes.descriptions()[vibe] + " " + tr(
-            "Режим задаёт и переходы, и что подбирать в бесконечный плейлист. Переключать можно и в плеере: "
-            "долгое нажатие на кнопку бесконечного плейлиста."))
-        if vibe != vibes.OWN:
-            self.choice("automix_skip", tr("Вступление и концовка"),
-                        [tr("Целиком"), tr("Где звучит хорошо"), tr("Смело")], 0)
-            mode = None  # the mode mixes with AutoMix; the rows below are the Own mode's
-        else:
-            self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
-            mode = int(self.plugin.get_setting("mix_mode", MIX_OFF))
-        if mode is not None and mode != MIX_OFF and mode != MIX_AUTOMIX:
+        self.choice("mix_mode", tr("Переход"), [tr("Без перехода"), tr("Кроссфейд"), tr("AutoMix")], MIX_OFF)
+        mode = int(self.plugin.get_setting("mix_mode", MIX_OFF))
+        vibe = vibes.mix_mode(self.plugin)
+        if mode != MIX_OFF and mode != MIX_AUTOMIX:
             self.choice("mix_seconds", tr("Длина перехода"), [tr("%d с") % s for s in SECONDS], SECONDS_DEFAULT)
         if mode == MIX_AUTOMIX:
-            self.choice("automix_length", tr("Длина перехода"), [tr("Авто"), tr("Своё")], LENGTH_AUTO,
-                        values=(LENGTH_AUTO, LENGTH_OWN))
-            if int(self.plugin.get_setting("automix_length", 0)) == LENGTH_OWN:
-                self.choice("automix_own", tr("Сколько"), [tr("%d с") % s for s in LENGTH_SECONDS], OWN_DEFAULT,
-                            values=LENGTH_SECONDS)
-            self.choice("automix_skip", tr("Вступление и концовка"),
-                        [tr("Целиком"), tr("Где звучит хорошо"), tr("Смело")], 0)
-            self.note(self.body, tr("AutoMix слушает конец песни и начало следующей и сводит их по такту, как диджей: "
-                                    "следующая начинается с первой доли и сначала чуть подстраивает темп. Если такт не "
-                                    "найден или темпы слишком разные, будет плавный кроссфейд. С длиной «Авто» AutoMix "
-                                    "выбирает её сам: по такту и по тому, как песня затихает в конце."))
-            self.note(self.body, tr("«Целиком» — песни звучат до конца и с самого начала. «Где звучит хорошо» — тихое "
-                                    "вступление или затухание в конце пропускается, если оно не длиннее 16 с. «Смело» — "
-                                    "до 30 с. Посчитанные песни (Анализ песен ниже) AutoMix ещё и сводит на границе "
-                                    "фразы, выравнивает их громкость и выбирает вид перехода по их энергии."))
-            if advanced(self.plugin):
+            labels = vibes.mix_names()
+            self.choice(vibes.MIX_KEY, tr("Режим AutoMix"), [labels[m] for m in vibes.MIX_ORDER], vibes.AUTO,
+                        values=vibes.MIX_ORDER)
+            self.note(self.body, vibes.mix_descriptions()[vibe] + " " + tr(
+                "Переключать можно и в плеере: кнопка «Звук»."))
+            if vibe == vibes.OWN:
+                self.choice("automix_length", tr("Длина перехода"), [tr("Авто"), tr("Своё")], LENGTH_AUTO,
+                            values=(LENGTH_AUTO, LENGTH_OWN))
+                if int(self.plugin.get_setting("automix_length", 0)) == LENGTH_OWN:
+                    self.choice("automix_own", tr("Сколько"), [tr("%d с") % s for s in LENGTH_SECONDS], OWN_DEFAULT,
+                                values=LENGTH_SECONDS)
                 self.choice("automix_effect", tr("Уходящая песня"),
                             [tr("Авто"), tr("Приглушается"), tr("С эхом")], 0)
                 self.choice("automix_strict", tr("Сводить по такту"),
                             [tr("Только уверенно"), tr("Чаще"), tr("Почти всегда")], 0)
-        elif mode is not None and mode != MIX_OFF:
+            self.choice("automix_skip", tr("Вступление и концовка"),
+                        [tr("Целиком"), tr("Где звучит хорошо"), tr("Смело")], 0)
+            self.note(self.body, tr("AutoMix слушает конец песни и начало следующей и сводит их по такту, как диджей: "
+                                    "следующая начинается с первой доли и сначала чуть подстраивает темп. Если такт не "
+                                    "найден или темпы слишком разные, будет плавный кроссфейд. Длинный переход меняет "
+                                    "песню на экране в своей середине."))
+            self.note(self.body, tr("«Целиком» — песни звучат до конца и с самого начала. «Где звучит хорошо» — тихое "
+                                    "вступление или затухание в конце пропускается, если оно не длиннее 16 с. «Смело» — "
+                                    "до 30 с. Посчитанные песни (Анализ песен ниже) AutoMix ещё и сводит на границе "
+                                    "фразы, выравнивает их громкость и выбирает вид перехода по их энергии."))
+        elif mode != MIX_OFF:
             self.note(self.body, tr("Конец песни плавно затихает, а следующая в это время уже звучит. Песня из чата, "
                                     "которая ещё не скачана, начинается как обычно."))
         self.choice("skip_fade", tr("Плавно при переключении"),
@@ -989,6 +984,9 @@ class SoundScreen(LookScreen):
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in PAUSE_SECONDS],
                     PAUSE_DEFAULT)
         self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
+        if devmode.is_on(self.plugin) and getattr(self.plugin, "transitions", None) is not None:
+            self.item_row(self.body, tr("Скопировать отчёт о переходах"), tr("Последние 20 переходов: что было "
+                          "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report))
         self.passport_rows()
         # DESIGN: decide whether music-return and endless-queue settings stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Возврат музыки"))
@@ -1024,9 +1022,18 @@ class SoundScreen(LookScreen):
         self.toggle(RESHUFFLE_KEY, tr("Перемешать заново"),
                     tr("Если включено перемешивание, следующий круг очереди идёт в новом порядке. Без повтора музыка "
                        "остановится, а новый порядок начнётся, когда нажмёшь «играть»."), default=True)
-        self.note(self.body, tr("Бесконечный плейлист включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → "
-                                "повтор песни. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 похожих "
-                                "песен с телефона: тот же автор, жанр, любимые; недавно слышанные не берутся. В очереди они помечены ∞."))
+        labels = vibes.endless_names()
+        self.choice(vibes.ENDLESS_KEY, tr("Бесконечный плейлист"), [labels[m] for m in vibes.ENDLESS_ORDER],
+                    vibes.E_AUTO, values=vibes.ENDLESS_ORDER)
+        self.note(self.body, vibes.endless_descriptions()[vibes.endless_mode(self.plugin)] + " " + tr(
+            "Включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → повтор песни; долгое нажатие — "
+            "режимы. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 песен с телефона; "
+            "недавно слышанные не берутся, часто игравшие идут реже. В очереди они помечены ∞."))
+
+    def copy_mix_report(self):
+        text = self.plugin.transitions.report_text()
+        jclass("org.telegram.messenger.AndroidUtilities").addToClipboard(text)
+        self.say(tr("Отчёт скопирован."))
 
     def save(self, key, value):
         LookScreen.save(self, key, value)

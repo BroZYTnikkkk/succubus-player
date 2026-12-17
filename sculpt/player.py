@@ -300,7 +300,7 @@ class Player:
         self.backdrop = Backdrop(self.plugin, self)
 
         self.volume = self._button(context, ("msg_call_speaker", "filled_sound_on"), tr("Громкость"), self.plugin.show_volume)
-        self.equalizer = self._button(context, ("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), self.plugin.show_equalizer)
+        self.equalizer = self._button(context, ("msg_photo_settings", "msg_settings"), tr("Звук"), self.open_sound_sheet)
         self.queue_tool = self._button(context, ("player_new_queue", "msg_list"), tr("Очередь"), lambda: self.tab_pressed(PANEL_QUEUE))
 
         self.remote_button = self._button(context, ("msg2_devices", "menu_devices"), tr("Пульт компьютера"), self.open_link_remote)
@@ -1522,6 +1522,13 @@ class Player:
             except Exception:
                 pass
             self.repeat_long_listener = None
+        if getattr(self, "shuffle_long_listener", None) is not None:
+            self.shuffle_long_listener.action = None
+            try:
+                self.shuffleButton.setOnLongClickListener(None)
+            except Exception:
+                pass
+            self.shuffle_long_listener = None
         if self.speed_long_listener is not None:
             self.speed_long_listener.action = None
             try:
@@ -1797,28 +1804,194 @@ class Player:
                 self.plugin.report("orderButtons", e)
 
     def setup_repeat_hold(self):
-        """A long press on the repeat button showing the endless playlist opens the modes (vibes.py); in its other
-        states the client's own order menu, as before."""
+        """Long presses on the order buttons (P-124): repeat opens the client's repeat items and the endless
+        playlist with its modes; shuffle opens off / plain / smart and the smart one's strength. The client's
+        reversed order stays in the queue's sort menu. A client without the menus keeps its own long press."""
         try:
-            order_menu = self.plugin.sheet_method("showOrderMenu", jclass("java.lang.Class").forName("android.view.View"))
+            self.plugin.sheet_method("makeMenu", jclass("java.lang.Class").forName("android.view.View"),
+                                     jclass("java.lang.Boolean").TYPE, jclass("java.lang.Boolean").TYPE)
         except Exception:
-            return  # a client without the menu keeps its own long press; the modes stay in the settings
+            return
         from .library_ui import LongClick
 
-        def held(view):
-            try:
-                endless = self.plugin.endless
-                config = jclass("org.telegram.messenger.SharedConfig")
-                if endless is not None and endless.on() and config.repeatMode == 0:
-                    from . import vibes
-                    vibes.open_sheet(self)
-                else:
-                    order_menu.invoke(self.sheet, view)
-            except Exception as e:
-                self.plugin.report("repeatLong", e)
+        def held(kind):
+            def run(view):
+                try:
+                    if kind == "repeat":
+                        self.repeat_menu(view)
+                    else:
+                        self.shuffle_menu(view)
+                except Exception as e:
+                    self.plugin.report(kind + "Long", e)
+            return run
 
-        self.repeat_long_listener = LongClick(held)
+        self.repeat_long_listener = LongClick(held("repeat"))
         self.repeatButton.setOnLongClickListener(self.repeat_long_listener)
+        if self.shuffleButton is not None:
+            self.shuffle_long_listener = LongClick(held("shuffle"))
+            self.shuffleButton.setOnLongClickListener(self.shuffle_long_listener)
+
+    def order_menu(self, anchor, swipeback):
+        """A menu made, placed and dimmed like the client's own order menu."""
+        View = jclass("java.lang.Class").forName("android.view.View")
+        menu = self.plugin.sheet_menu(self.sheet, anchor, swipeback)
+        try:
+            align = self.plugin.sheet_method("alignMenu", jclass("java.lang.Class").forName(
+                "org.telegram.ui.Components.ItemOptions"), View)
+            align.invoke(self.sheet, menu, anchor)
+            scrim = self.plugin.sheet_method("createScrimBackground", View).invoke(self.sheet, anchor)
+            menu.setScrimViewBackground(scrim)
+            menu.setDismissOnMoveOutside(True)
+        except Exception as e:
+            _log("order menu place: %s" % type(e).__name__)  # the menu then opens where the client puts it
+        return menu
+
+    def checked(self, menu, mine, icon, text, run):
+        """A menu row with the client's check mark; a client without addChecked gets a mark on the right."""
+        try:
+            menu.addChecked(bool(mine), icon, text, run)
+        except Exception:
+            menu.add(icon, text, run)
+            last = menu.getLast()
+            if last is not None and mine:
+                last.setRightIcon(self.icon_id("msg_text_check") or self.icon_id("msg_check"))
+
+    def own_icon(self, menu, drawable):
+        """The last menu row shows a drawable of the player's own (the infinity) instead of a client icon."""
+        last = menu.getLast()
+        if last is None or drawable is None:
+            return
+        try:
+            last.getImageView().setImageDrawable(drawable)
+        except Exception as e:
+            _log("menu icon: %s" % type(e).__name__)  # the row keeps the client's icon
+
+    def icon_id(self, name):
+        return self.context.getResources().getIdentifier(name, "drawable", self.context.getPackageName())
+
+    def update_order(self):
+        try:
+            self.sheet.updateOrderButtons(True)
+        except Exception as e:
+            self.plugin.report("orderButtons", e)
+        if self.queue_screen is not None and self.queue_visible():
+            self.queue_screen.refresh_soon()
+
+    def repeat_menu(self, anchor):
+        from . import vibes
+        config = jclass("org.telegram.messenger.SharedConfig")
+        endless = self.plugin.endless
+        menu = self.order_menu(anchor, True)
+        later = self.start_menu()
+
+        def repeat(mode):
+            menu.dismiss()
+            if endless is not None:
+                endless.set_on(False)
+            config.setRepeatMode(0 if config.repeatMode == mode else mode)
+            self.update_order()
+
+        self.checked(menu, config.repeatMode == 2, self.icon_id("player_new_repeatone") or self.icon_id("msg_repeat1"),
+                     tr("Повтор трека"), later(lambda: repeat(2)))
+        self.checked(menu, config.repeatMode == 1, self.icon_id("player_new_repeatall") or self.icon_id("msg_repeat"),
+                     tr("Повтор списка"), later(lambda: repeat(1)))
+        if endless is not None:
+            menu.addGap()
+            submenu = menu.makeSwipeback()
+            submenu.add(self.icon_id("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
+            submenu.addGap()
+            names, current = vibes.endless_names(), vibes.endless_mode(self.plugin)
+
+            def choose(mode):
+                menu.dismiss()
+                vibes.set_endless_mode(self.plugin, mode)
+                if not endless.on() or config.repeatMode != 0:
+                    config.setRepeatMode(0)
+                    endless.set_on(True)
+                    endless.extended_for = None
+                    endless.song_started()
+                self.update_order()
+
+            for mode in vibes.ENDLESS_ORDER:
+                self.checked(submenu, endless.on() and mode == current, 0, names[mode], later(lambda m=mode: choose(m)))
+            on = endless.on() and config.repeatMode == 0
+
+            def toggle():
+                menu.dismiss()
+                config.setRepeatMode(0)
+                endless.set_on(not on)
+                if not on:
+                    endless.extended_for = None
+                    endless.song_started()
+                self.update_order()
+
+            repeat_icon = self.icon_id("player_new_repeatall") or self.icon_id("msg_repeat")
+            self.checked(menu, on, repeat_icon, tr("Бесконечный плейлист"), later(toggle))
+            self.own_icon(menu, endless._icon())
+            menu.add(self.icon_id("msg_settings") or self.icon_id("msg_settings_old"), tr("Режим: %s") % names[current],
+                     later(lambda: menu.openSwipeback(submenu)))
+            last = menu.getLast()
+            if last is not None:
+                last.setRightIcon(self.icon_id("msg_arrowright"))
+        self.show_menu(menu)
+
+    def shuffle_menu(self, anchor):
+        from . import smart_shuffle
+        config = jclass("org.telegram.messenger.SharedConfig")
+        menu = self.order_menu(anchor, True)
+        later = self.start_menu()
+        shuffled = bool(config.shuffleMusic)
+        smart = shuffled and smart_shuffle.on(self.plugin)
+
+        def choose(kind):
+            menu.dismiss()
+            self.plugin.set_setting(smart_shuffle.SMART_KEY, kind == "smart")
+            want = kind != "off"
+            if want != bool(config.shuffleMusic):
+                jclass(MEDIA_CONTROLLER).getInstance().setPlaybackOrderType(2 if want else 0)
+            self.update_order()
+            if kind == "smart":
+                self.plugin.bulletin(self.sheet, "info", tr("Умное перемешивание: очередь подстраивается под то, что "
+                                                            "ты слушаешь. Следующая песня не меняется."))
+
+        self.checked(menu, not shuffled, self.icon_id("player_new_order") or self.icon_id("msg_sort"), tr("Выключено"),
+                     later(lambda: choose("off")))
+        self.checked(menu, shuffled and not smart, self.icon_id("player_new_shuffle") or self.icon_id("msg_shuffle"),
+                     tr("Обычное"), later(lambda: choose("plain")))
+        self.checked(menu, smart, self.icon_id("player_new_shuffle") or self.icon_id("msg_shuffle"),
+                     tr("Умное"), later(lambda: choose("smart")))
+        menu.addGap()
+        submenu = menu.makeSwipeback()
+        submenu.add(self.icon_id("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
+        submenu.addGap()
+        names, current = smart_shuffle.strength_names(), smart_shuffle.strength(self.plugin)
+
+        def strength(level):
+            self.plugin.set_setting(smart_shuffle.STRENGTH_KEY, level)
+            choose("smart")
+
+        for level in smart_shuffle.STRENGTHS:
+            self.checked(submenu, level == current, 0, names[level], later(lambda v=level: strength(v)))
+        menu.add(self.icon_id("msg_settings") or self.icon_id("msg_settings_old"), tr("Сила: %s") % names[current],
+                 later(lambda: menu.openSwipeback(submenu)))
+        last = menu.getLast()
+        if last is not None:
+            last.setRightIcon(self.icon_id("msg_arrowright"))
+        try:
+            menu.addGap()
+            menu.addText(tr("Умное подстраивается под то, что ты слушаешь."), jint(13))
+        except Exception:
+            pass  # a client without text rows in menus: the bulletin says it when smart is chosen
+        self.show_menu(menu)
+
+    def open_sound_sheet(self):
+        """The Sound button: transitions and AutoMix here, the phone's equalizer one row below (sound_sheet.py)."""
+        try:
+            from . import sound_sheet
+            sound_sheet.open_sheet(self)
+        except Exception as e:
+            self.plugin.report("soundSheet", e)
+            self.plugin.show_equalizer()
 
     def open_speed_sheet(self):
         from . import speed

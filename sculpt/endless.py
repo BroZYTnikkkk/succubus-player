@@ -170,6 +170,11 @@ class Endless:
         self.sounds[path] = (item.get("ms"), sound)
         return sound
 
+    def taste(self, seed):
+        """The weights of the endless playlist's mode (vibes.taste)."""
+        from .vibes import endless_mode, taste
+        return taste(endless_mode(self.plugin))
+
     def _seeds(self, seed):
         """The song playing and the ones heard just before it, each with its weight."""
         music = self.plugin.music
@@ -207,8 +212,7 @@ class Endless:
         last_heard = {h.get("path"): h.get("at", 0) for h in history}
         skips = dict(self._skip_book())
         seeds = self._seeds(seed)
-        from .vibes import current, taste
-        want = taste(current(self.plugin))  # the mode's weights
+        want = self.taste(seed)  # the mode's weights
         playing_sound = seeds[0][6] if seeds else None
         related = self._related(tracks)
         near = set()  # authors related to the seeds' ones
@@ -238,15 +242,15 @@ class Endless:
             for _track, weight, names, seed_genres, seed_decade, seed_album, seed_sound in seeds:
                 part = 0.0
                 if authors & names:
-                    part += 1.5
+                    part += want.author
                 elif authors & near:
                     part += want.related
                 if genres and genres & seed_genres:
-                    part += 1.0
+                    part += want.genre
                 if album and album == seed_album:
-                    part += 0.5
+                    part += want.album
                 if decade is not None and decade == seed_decade:
-                    part += 0.4
+                    part += want.decade
                 if sound is not None and seed_sound is not None:
                     if sound.bpm and seed_sound.bpm:
                         part += want.tempo * tempo_near(sound.bpm, seed_sound.bpm)
@@ -257,7 +261,7 @@ class Endless:
                     # not listened to yet: an average match, so analysed songs are not favoured
                     part += 0.3 * want.tempo + 0.3 * want.energy
                 like += weight * part
-            score = like / weights + rng.random() * want.randomness
+            score = want.like * like / weights + rng.random() * want.randomness
             # the authors heard most rise, but gently: a favourite author must not fill every batch
             score += want.author_plays * math.log1p(max((author_plays.get(a, 0) for a in authors), default=0))
             if path in favorites:
