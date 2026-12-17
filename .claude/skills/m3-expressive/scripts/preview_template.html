@@ -307,19 +307,38 @@
     background: var(--surface);
     padding: 12px 20px 96px;
     display: flex; flex-direction: column; gap: 12px;
-    opacity: 0; pointer-events: none; transform: translateY(20px);
-    transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    opacity: 0; pointer-events: none;
+    will-change: transform, opacity;
   }
   .phone.p138 .lyrics-overlay { padding-bottom: 24px; }
-  .lyrics-overlay.open { opacity: 1; pointer-events: auto; transform: translateY(0); }
+  .lyrics-overlay.open { pointer-events: auto; }
   .phone.landscape .lyrics-overlay { padding: 16px 124px 16px 24px; }
   .phone.landscape.p138 .lyrics-overlay { padding-right: 24px; }
 
-  /* Spacious header: full track title + close button only */
+  /* Immersive Lyrics Mode: hides chrome (header, footer, dock) for pure full-screen lyrics */
+  .phone.lyrics-immersive .lyrics-overlay { padding-top: 24px; padding-bottom: 24px; }
+  .phone.lyrics-immersive .lyrics-header,
+  .phone.lyrics-immersive .lyrics-footer {
+    opacity: 0; pointer-events: none; transform: translateY(-16px);
+    height: 0; padding: 0; margin: 0; overflow: hidden;
+  }
+  .phone.lyrics-immersive .lyrics-footer { transform: translateY(16px); }
+  .phone.lyrics-immersive .dock { opacity: 0; pointer-events: none; transform: translateY(24px); }
+  .phone.lyrics-immersive .bottom-scrim { display: none; }
+  .immersive-exit {
+    position: absolute; top: 16px; right: 20px; z-index: 25;
+    height: 36px; padding: 0 14px; border-radius: 18px; border: none; cursor: pointer;
+    background: var(--surface-high); color: var(--on-surface);
+    font-size: 12px; font-weight: 600;
+    display: none; align-items: center; gap: 6px;
+    border: 1px solid var(--outline-var);
+  }
+  .phone.lyrics-immersive .lyrics-overlay.open .immersive-exit { display: inline-flex; }
+
   .lyrics-header {
-    display: flex; align-items: center; gap: 12px;
+    display: flex; align-items: center; gap: 10px;
     padding: 8px 10px; border-radius: 20px; background: var(--surface-mid);
-    flex-shrink: 0;
+    flex-shrink: 0; transition: opacity 0.22s ease, transform 0.26s ease;
   }
   .lyrics-mini-art {
     width: 44px; height: 44px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
@@ -436,7 +455,9 @@
     background: var(--surface-low); color: var(--on-surface);
     font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 8px;
     white-space: nowrap; flex-shrink: 0;
+    transition: border-radius 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), background-color 0.18s ease, transform 0.12s ease;
   }
+  .m3-chip:active { transform: scale(0.95); border-radius: 14px; }
   .m3-chip.active {
     background: var(--secondary-container); color: var(--on-secondary-container);
     border-color: transparent; border-radius: 18px; font-weight: 600;
@@ -506,7 +527,9 @@
     background: var(--surface-mid); color: var(--on-surface);
     display: flex; align-items: center; gap: 12px; cursor: pointer;
     border-radius: 4px;
+    transition: border-radius 0.18s ease, background-color 0.18s ease, transform 0.14s ease;
   }
+  .g-row:active { border-radius: 16px !important; transform: scale(0.985); }
   .phone.compact-rows .g-row:not(.compact) { min-height: 60px; padding: 6px 14px 6px 10px; }
   .phone.compact-rows .g-art { width: 44px; height: 44px; border-radius: 10px; }
   .g-row:first-child { border-radius: 20px 20px 4px 4px; }
@@ -630,32 +653,32 @@
   .phone.landscape .bottom-scrim,
   .phone.p138.on-player .bottom-scrim { display: none; }
 
+  /* ================= PILL MINI-PLAYER ("ТАБЛЕТКА") WITH RING PROGRESS ================= */
   .mini-player {
     position: absolute; left: 16px; right: 16px; bottom: 88px; z-index: 15;
-    height: 64px; border-radius: 20px;
+    height: 60px; border-radius: 30px; /* Full pill / capsule */
     background: var(--surface-high);
     border: 1px solid var(--outline-var);
-    padding: 8px 12px 10px 10px;
-    display: flex; align-items: center; gap: 12px;
+    padding: 8px 8px 8px 8px;
+    display: flex; align-items: center; gap: 10px;
     overflow: hidden; cursor: grab;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+    transition: bottom 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   .phone.dock-attached .mini-player { bottom: 76px; }
+  .phone.dock-compact:not(.dock-attached) .mini-player { bottom: 76px; }
   .mini-player.glass {
     background: var(--glass-bg);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   }
   .mini-player.hidden { display: none; }
   .phone.landscape .mini-player { left: 20px; right: 124px; bottom: 16px; }
-  canvas#mini-viz {
-    position: absolute; inset: 0; width: 100%; height: 100%;
-    pointer-events: none; opacity: 0.20; z-index: 0;
-  }
   .mini-swipe-lane {
-    flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
     will-change: transform; position: relative; z-index: 2;
   }
   .mini-cover {
-    width: 44px; height: 44px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
+    width: 44px; height: 44px; border-radius: 22px; overflow: hidden; flex-shrink: 0;
   }
   .mini-cover svg { width: 100%; height: 100%; display: block; }
   .mini-meta { flex: 1; min-width: 0; }
@@ -668,27 +691,41 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .mini-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; position: relative; z-index: 2; }
+  .mini-play-ring-wrap {
+    position: relative; width: 46px; height: 46px;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  canvas#mini-ring {
+    position: absolute; inset: 0; width: 46px; height: 46px; pointer-events: none;
+  }
   .mini-btn {
-    width: 40px; height: 40px; border: none; cursor: pointer; padding: 0;
-    display: grid; place-items: center; border-radius: 20px;
+    width: 36px; height: 36px; border: none; cursor: pointer; padding: 0;
+    display: grid; place-items: center; border-radius: 18px;
     background: transparent; color: var(--on-surface);
+    position: relative; z-index: 2;
   }
-  .mini-btn.primary { background: var(--primary-container); color: var(--on-primary-container); }
-  .mini-btn svg { width: 20px; height: 20px; fill: currentColor; }
-  canvas#mini-wave {
-    position: absolute; left: 16px; right: 16px; bottom: 2px;
-    width: calc(100% - 32px); height: 6px; pointer-events: none; z-index: 2;
+  .mini-btn.primary {
+    width: 32px; height: 32px;
+    background: var(--primary-container); color: var(--on-primary-container);
   }
+  .mini-btn svg { width: 18px; height: 18px; fill: currentColor; }
 
-  /* ================= FLOATING / ATTACHED M3E DOCK ================= */
+  /* ================= FLOATING / COMPACT / ATTACHED M3E DOCK ================= */
   .dock {
     position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 20;
     height: 64px; border-radius: 32px;
     background: var(--surface-high);
     border: 1px solid var(--outline-var);
     padding: 4px 8px; display: flex; justify-content: space-around; align-items: center;
-    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease, border-radius 0.2s ease;
+    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease,
+                border-radius 0.22s ease, left 0.24s ease, right 0.24s ease, height 0.22s ease;
   }
+  .phone.dock-compact:not(.landscape):not(.dock-attached) .dock {
+    left: 44px; right: 44px; bottom: 14px;
+    height: 52px; border-radius: 26px; padding: 4px 6px;
+  }
+  .phone.dock-compact:not(.landscape) .dock-item span { display: none; }
+  .phone.dock-compact:not(.landscape) .dock-pill { top: 8px; height: 34px; width: 52px; border-radius: 17px; }
   .phone.dock-attached:not(.landscape) .dock {
     left: 0; right: 0; bottom: 0; border-radius: 0;
     border-left: none; border-right: none; border-bottom: none;
@@ -753,10 +790,8 @@
     border-radius: 32px 32px 0 0;
     padding: 12px 20px 28px;
     display: flex; flex-direction: column; gap: 16px;
-    transform: translateY(100%);
-    transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+    will-change: transform;
   }
-  .sheet-scrim.open .sheet { transform: translateY(0); }
   .sheet-handle {
     width: 36px; height: 4px; border-radius: 2px;
     background: var(--on-surface-var); opacity: 0.4; margin: 0 auto;
@@ -867,12 +902,16 @@
 
       <!-- Synced Lyrics & Instrumental Overlay -->
       <div class="lyrics-overlay" id="lyrics-overlay">
+        <button class="immersive-exit" onclick="toggleImmersiveLyrics(false)">Выйти</button>
         <div class="lyrics-header">
           <div class="lyrics-mini-art" id="lyrics-art"></div>
           <div class="meta-text">
             <div class="mini-title" id="lyrics-title">Midnight Signal</div>
             <div class="mini-artist" id="lyrics-artist">Klangwerk · Night Transmission</div>
           </div>
+          <button class="icon-btn sm" id="btn-immersive" onclick="toggleImmersiveLyrics()" title="Иммерсивный режим">
+            <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          </button>
           <button class="icon-btn sm" onclick="toggleLyrics(false)" title="Закрыть текст">
             <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
           </button>
@@ -882,7 +921,7 @@
           <button class="lf-btn" onclick="nextTrack(-1)" title="Предыдущий трек">
             <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
           </button>
-          <button class="lf-btn primary" onclick="togglePlay()" title="Пауза / Воспроизвести">
+          <button class="lf-btn primary" id="lf-play" onclick="togglePlay()" title="Пауза / Воспроизвести">
             <svg viewBox="0 0 24 24" id="lyrics-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
           </button>
           <button class="lf-btn" onclick="nextTrack(1)" title="Следующий трек">
@@ -1033,10 +1072,9 @@
     </div>
   </div>
 
-  <!-- ==================== BOTTOM SCRIM + FLOATING MINI-PLAYER ==================== -->
+  <!-- ==================== BOTTOM SCRIM + PILL MINI-PLAYER ==================== -->
   <div class="bottom-scrim"></div>
   <div class="mini-player hidden" id="mini-player">
-    <canvas id="mini-viz" width="360" height="64"></canvas>
     <div class="mini-swipe-lane" id="mini-lane">
       <div class="mini-cover" id="mini-cover"></div>
       <div class="mini-meta">
@@ -1045,14 +1083,16 @@
       </div>
     </div>
     <div class="mini-actions">
-      <button class="mini-btn primary" id="mini-play" title="Пауза / Воспроизвести">
-        <svg viewBox="0 0 24 24" id="mini-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
-      </button>
+      <div class="mini-play-ring-wrap">
+        <canvas id="mini-ring" width="92" height="92"></canvas>
+        <button class="mini-btn primary" id="mini-play" title="Пауза / Воспроизвести">
+          <svg viewBox="0 0 24 24" id="mini-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        </button>
+      </div>
       <button class="mini-btn" id="mini-next" title="Следующий">
         <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
       </button>
     </div>
-    <canvas id="mini-wave" width="640" height="12"></canvas>
   </div>
 
   <!-- ==================== FLOATING / ATTACHED M3E DOCK ==================== -->
@@ -1256,6 +1296,7 @@ const cfg = {
   lyricsSweep: true,
   lyricsAlign: 'Слева',      // 'Слева' | 'По центру'
   lyricsBlur: true,
+  lyricsImmersive: false,
   lyricsSize: 22,
   instStyle: 'Фигура M3E',   // 'Фигура M3E' | 'Точки'
   // Списки
@@ -1267,7 +1308,7 @@ const cfg = {
   p138: false,
   p138FastExit: true,
   miniPlayer: true,
-  miniViz: 'На фоне',        // 'Выкл' | 'На фоне' | 'Волна'
+  dockCompact: false,
   dockLabels: true,
   glassDock: false,
   dockStyle: 'Плавающий'     // 'Плавающий' | 'Прижатый'
@@ -1289,13 +1330,19 @@ const sCoverScale = new Spring1D(1.0, 0.8, 380);
 const sCoverX     = new Spring1D(0, 0.8, 380);
 const sWaveAmp    = new Spring1D(6.5, 0.8, 380);
 const sLikeRadius = new Spring1D(22, 0.6, 800);
-const sMiniPlayR  = new Spring1D(12, 0.6, 800);
+const sMiniPlayR  = new Spring1D(10, 0.6, 800);
+const sLfPlayR    = new Spring1D(14, 0.6, 800);
 const sMiniSwipeX = new Spring1D(0, 0.8, 380);
 const sDockPos    = new Spring1D(0, 0.8, 380);
 const sSplitRot   = new Spring1D(0, 0.6, 800);
 const sSplitInner = new Spring1D(4, 0.6, 800);
+const sLyricsY    = new Spring1D(36, 0.8, 380);
+const sLyricsOp   = new Spring1D(0, 1.0, 1600);
+const sSheetY     = new Spring1D(100, 0.8, 380);
+const sTabY       = new Spring1D(0, 0.8, 380);
 const allSprings = [sPlayRadius, sPlayCookie, sPlayWidth, sSideWidth, sSideRadius, sCoverScale,
-  sCoverX, sWaveAmp, sLikeRadius, sMiniPlayR, sMiniSwipeX, sDockPos, sSplitRot, sSplitInner];
+  sCoverX, sWaveAmp, sLikeRadius, sMiniPlayR, sLfPlayR, sMiniSwipeX, sDockPos,
+  sSplitRot, sSplitInner, sLyricsY, sLyricsOp, sSheetY, sTabY];
 
 function applySpringMode() {
   allSprings.forEach(s => {
@@ -1359,9 +1406,12 @@ function syncUIWithConfig() {
   phone.classList.toggle('with-glow', cfg.coverGlow);
   phone.classList.toggle('title-centered', cfg.titleAlign === 'По центру');
   phone.classList.toggle('dock-attached', cfg.dockStyle === 'Прижатый');
+  phone.classList.toggle('dock-compact', cfg.dockCompact);
+  phone.classList.toggle('lyrics-immersive', cfg.lyricsImmersive && lyricsOpen);
 
   document.getElementById('dock-tab-player').classList.toggle('hidden-tab', cfg.p138);
   document.getElementById('btn-p138').classList.toggle('active', cfg.p138);
+  document.getElementById('btn-immersive').classList.toggle('active', cfg.lyricsImmersive);
   document.getElementById('p-quality').classList.toggle('hidden', !cfg.qualityPill);
   document.getElementById('carousel-wrap').classList.toggle('hidden', !cfg.showCarousel);
   document.getElementById('queue-automix-meta').textContent = cfg.automix ? 'AutoMix вкл' : 'AutoMix выкл';
@@ -1369,7 +1419,6 @@ function syncUIWithConfig() {
   document.getElementById('btn-play').classList.toggle('cookie-mode', cfg.playShape === 'Cookie 12');
   document.getElementById('dock').classList.toggle('glass', cfg.glassDock);
   document.getElementById('mini-player').classList.toggle('glass', cfg.glassDock);
-  document.getElementById('mini-viz').style.display = cfg.miniViz === 'Выкл' ? 'none' : 'block';
   document.getElementById('status-speed').textContent = `${cfg.speed.toFixed(1)}x · FLAC`;
 
   const lScroll = document.getElementById('lyrics-scroll');
@@ -1381,10 +1430,12 @@ function syncUIWithConfig() {
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sPlayRadius.target = playTargetRadius();
-  sMiniPlayR.target = cfg.morph ? (playing ? 12 : 20) : 20;
+  sMiniPlayR.target = cfg.morph ? (playing ? 10 : 17) : 17;
+  sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
   applySpringMode();
   updateMiniVisibility();
-  setTimeout(() => updateDockTarget(false), 16);
+  setTimeout(() => updateDockTarget(false), 24);
+  setTimeout(() => updateDockTarget(false), 260);
 }
 
 function updateMiniVisibility() {
@@ -1438,6 +1489,7 @@ function renderSettings() {
     {
       title: 'Экран текста песен',
       items: [
+        { k: 'lyricsImmersive', t: 'Иммерсивный режим', s: 'Скрывает шапку, транспорт и док', type: 'sw' },
         { k: 'lyricsSweep', t: 'Пословная заливка', s: 'Подсветка слов по ходу строки', type: 'sw' },
         { k: 'lyricsAlign', t: 'Выравнивание текста', type: 'chips', opts: ['Слева', 'По центру'] },
         { k: 'lyricsBlur', t: 'Размытие неактивных строк', s: 'Фокус на текущей строке', type: 'sw' },
@@ -1459,8 +1511,8 @@ function renderSettings() {
       items: [
         { k: 'p138', t: 'Без кнопки «Плеер»', s: 'Скрывает вкладку и док в плеере', type: 'sw' },
         ...(cfg.p138 ? [{ k: 'p138FastExit', t: 'Выход свайпом вправо', s: 'Быстрый возврат из плеера в Telegram', type: 'sw' }] : []),
-        { k: 'miniPlayer', t: 'Плавающий мини-плеер', s: cfg.p138 ? 'Обязателен в режиме P-138' : 'Карточка 20 dp над доком', type: 'sw' },
-        { k: 'miniViz', t: 'Визуализатор мини-плеера', type: 'chips', opts: ['Выкл', 'На фоне', 'Волна'] },
+        { k: 'dockCompact', t: 'Компактный док', s: 'Узкая капсула 52 dp без подписей', type: 'sw' },
+        { k: 'miniPlayer', t: 'Мини-плеер (таблетка)', s: cfg.p138 ? 'Обязателен в режиме P-138' : 'Капсула с кольцом прогресса', type: 'sw' },
         { k: 'dockStyle', t: 'Расположение дока', type: 'chips', opts: ['Плавающий', 'Прижатый'] },
         { k: 'dockLabels', t: 'Подписи вкладок дока', s: 'Названия разделов под иконками', type: 'sw' },
         { k: 'glassDock', t: 'Живое стекло дока', s: 'Полупрозрачное размытие фона', type: 'sw' }
@@ -1741,13 +1793,28 @@ function toggleLyrics(force) {
   lyricsOpen = typeof force === 'boolean' ? force : !lyricsOpen;
   document.getElementById('lyrics-overlay').classList.toggle('open', lyricsOpen);
   document.getElementById('top-lyrics-btn').classList.toggle('active', lyricsOpen);
+  document.getElementById('phone').classList.toggle('lyrics-immersive', cfg.lyricsImmersive && lyricsOpen);
+  sLyricsY.target = lyricsOpen ? 0 : 36;
+  sLyricsOp.target = lyricsOpen ? 1 : 0;
   const st = trayState.find(x => x.key === 'lyrics');
   if (st) { st.active = lyricsOpen; st.el.classList.toggle('active', lyricsOpen); st.r.target = (cfg.morph && lyricsOpen) ? 18 : 6; }
   if (lyricsOpen) syncActiveLyric(true);
 }
 
-function openSheet() { document.getElementById('sheet-scrim').classList.add('open'); }
-function closeSheet() { document.getElementById('sheet-scrim').classList.remove('open'); }
+function toggleImmersiveLyrics(force) {
+  cfg.lyricsImmersive = typeof force === 'boolean' ? force : !cfg.lyricsImmersive;
+  syncUIWithConfig();
+  if (activeTab === 3) renderSettings();
+}
+
+function openSheet() {
+  document.getElementById('sheet-scrim').classList.add('open');
+  sSheetY.target = 0;
+}
+function closeSheet() {
+  document.getElementById('sheet-scrim').classList.remove('open');
+  sSheetY.target = 100;
+}
 
 // Dock & Tabs
 const dock = document.getElementById('dock');
@@ -1762,12 +1829,14 @@ function updateDockTarget(snap = false) {
     const ir = (svg || item).getBoundingClientRect();
     sDockPos.target = (ir.top - dr.top) + ir.height / 2 - 16;
   } else {
-    sDockPos.target = item.offsetLeft + (item.offsetWidth - 64) / 2;
+    const pillW = cfg.dockCompact ? 52 : 64;
+    sDockPos.target = item.offsetLeft + (item.offsetWidth - pillW) / 2;
   }
   if (snap) { sDockPos.value = sDockPos.target; sDockPos.velocity = 0; }
 }
 
 function switchTab(idx) {
+  if (idx !== activeTab) { sTabY.value = 18; sTabY.target = 0; }
   activeTab = idx;
   if (idx !== 0) lastNonPlayerTab = idx;
   document.getElementById('phone').classList.toggle('on-player', idx === 0);
@@ -1799,7 +1868,8 @@ function togglePlay() {
   sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
   sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
-  sMiniPlayR.target = cfg.morph ? (playing ? 12 : 20) : 20;
+  sMiniPlayR.target = cfg.morph ? (playing ? 10 : 17) : 17;
+  sLfPlayR.target = cfg.morph ? (playing ? 14 : 22) : 22;
 }
 btnPlay.addEventListener('click', togglePlay);
 document.getElementById('mini-play').addEventListener('click', e => { e.stopPropagation(); togglePlay(); });
@@ -1934,10 +2004,8 @@ function toggleOrientation() {
 // Drawing helpers
 const playCanvas = document.getElementById('play-canvas');
 const playCtx = playCanvas.getContext('2d');
-const miniWaveCanvas = document.getElementById('mini-wave');
-const miniWaveCtx = miniWaveCanvas.getContext('2d');
-const miniVizCanvas = document.getElementById('mini-viz');
-const miniVizCtx = miniVizCanvas.getContext('2d');
+const miniRingCanvas = document.getElementById('mini-ring');
+const miniRingCtx = miniRingCanvas.getContext('2d');
 const loaderCanvas = document.getElementById('expr-loader');
 const loaderCtx = loaderCanvas.getContext('2d');
 
@@ -2005,52 +2073,23 @@ function drawSeek(activeCol, trackCol) {
   seekCtx.fill();
 }
 
-function drawMiniWave(activeCol, trackCol) {
-  const w = miniWaveCanvas.width, h = miniWaveCanvas.height, mid = h / 2;
-  miniWaveCtx.clearRect(0, 0, w, h);
-  const splitX = 4 + progress * (w - 8);
-  miniWaveCtx.strokeStyle = trackCol; miniWaveCtx.lineWidth = 4; miniWaveCtx.lineCap = 'round';
-  miniWaveCtx.beginPath();
-  miniWaveCtx.moveTo(splitX + 4, mid); miniWaveCtx.lineTo(w - 4, mid);
-  miniWaveCtx.stroke();
-
-  miniWaveCtx.strokeStyle = activeCol; miniWaveCtx.lineWidth = 4; miniWaveCtx.lineCap = 'round';
-  miniWaveCtx.beginPath();
-  const amp = Math.max(0, sWaveAmp.value) * 0.30;
-  for (let x = 4; x <= splitX; x += 4) {
-    const y = mid + Math.sin(x * 0.09 - phase) * amp;
-    if (x === 4) miniWaveCtx.moveTo(x, y); else miniWaveCtx.lineTo(x, y);
-  }
-  miniWaveCtx.stroke();
-}
-
-function drawMiniViz(col) {
-  if (cfg.miniViz === 'Выкл') return;
-  const w = miniVizCanvas.width, h = miniVizCanvas.height;
-  miniVizCtx.clearRect(0, 0, w, h);
-  const power = playing ? 1.0 : 0.12;
-  if (cfg.miniViz === 'Волна') {
-    miniVizCtx.fillStyle = col;
-    miniVizCtx.beginPath();
-    miniVizCtx.moveTo(0, h);
-    for (let x = 0; x <= w; x += 8) {
-      const y = h - (10 + 18 * power * (0.5 + 0.5 * Math.sin(x * 0.035 - phase * 0.9)));
-      miniVizCtx.lineTo(x, y);
-    }
-    miniVizCtx.lineTo(w, h);
-    miniVizCtx.closePath();
-    miniVizCtx.fill();
-    return;
-  }
-  const bars = 24, gap = 4, bw = (w - gap * (bars + 1)) / bars;
-  miniVizCtx.fillStyle = col;
-  for (let i = 0; i < bars; i++) {
-    const n = 0.22 + 0.78 * Math.abs(Math.sin(phase * 0.65 + i * 0.55) * Math.cos(phase * 0.3 + i * 0.22));
-    const bh = Math.max(4, n * h * 0.54 * power);
-    miniVizCtx.beginPath();
-    miniVizCtx.roundRect(gap + i * (bw + gap), h - bh - 4, bw, bh, bw / 2);
-    miniVizCtx.fill();
-  }
+function drawMiniRing(activeCol, trackCol) {
+  const w = miniRingCanvas.width, h = miniRingCanvas.height, cx = w / 2, cy = h / 2, r = 42;
+  miniRingCtx.clearRect(0, 0, w, h);
+  miniRingCtx.lineWidth = 6;
+  miniRingCtx.lineCap = 'round';
+  // Inactive full circle track
+  miniRingCtx.strokeStyle = trackCol;
+  miniRingCtx.beginPath();
+  miniRingCtx.arc(cx, cy, r, 0, Math.PI * 2);
+  miniRingCtx.stroke();
+  // Active progress arc starting from 12 o'clock
+  const start = -Math.PI / 2;
+  const end = start + Math.max(0.02, progress) * Math.PI * 2;
+  miniRingCtx.strokeStyle = activeCol;
+  miniRingCtx.beginPath();
+  miniRingCtx.arc(cx, cy, r, start, end);
+  miniRingCtx.stroke();
 }
 
 function drawInstrumental(col, secCol) {
@@ -2119,6 +2158,9 @@ setTimeout(() => updateDockTarget(true), 20);
 
 const cover = document.getElementById('cover');
 const miniPlayBtn = document.getElementById('mini-play');
+const lfPlayBtn = document.getElementById('lf-play');
+const lyricsOverlayEl = document.getElementById('lyrics-overlay');
+const sheetEl = document.querySelector('.sheet');
 let lastTimeSec = -1;
 
 let last = performance.now();
@@ -2174,8 +2216,14 @@ function loop(now) {
   btnNext.style.borderRadius = sr;
   cover.style.transform = `translateX(${sCoverX.value.toFixed(1)}px) scale(${sCoverScale.value.toFixed(4)})`;
   likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
-  miniPlayBtn.style.borderRadius = Math.max(8, sMiniPlayR.value) + 'px';
+  miniPlayBtn.style.borderRadius = Math.max(6, sMiniPlayR.value) + 'px';
+  lfPlayBtn.style.borderRadius = Math.max(10, sLfPlayR.value) + 'px';
   miniLane.style.transform = `translateX(${sMiniSwipeX.value.toFixed(1)}px)`;
+  lyricsOverlayEl.style.transform = `translateY(${sLyricsY.value.toFixed(1)}px)`;
+  lyricsOverlayEl.style.opacity = Math.max(0, Math.min(1, sLyricsOp.value)).toFixed(3);
+  sheetEl.style.transform = `translateY(${Math.max(0, sSheetY.value).toFixed(1)}%)`;
+  const curScreen = document.getElementById('screen-' + activeTab);
+  if (curScreen) curScreen.style.transform = Math.abs(sTabY.value) > 0.1 ? `translateY(${sTabY.value.toFixed(1)}px)` : '';
 
   const spIn = Math.max(4, sSplitInner.value).toFixed(1);
   splitMain.style.borderRadius = `22px ${spIn}px ${spIn}px 22px`;
@@ -2187,7 +2235,7 @@ function loop(now) {
     dockPill.style.left = '12px';
   } else {
     dockPill.style.left = sDockPos.value.toFixed(1) + 'px';
-    dockPill.style.top = cfg.dockLabels ? '6px' : '16px';
+    dockPill.style.top = cfg.dockCompact ? '8px' : (cfg.dockLabels ? '6px' : '16px');
   }
 
   const style = getComputedStyle(document.body);
@@ -2197,8 +2245,7 @@ function loop(now) {
   const track = style.getPropertyValue('--surface-highest').trim();
   drawCookiePlay(primaryC);
   drawSeek(primary, track);
-  drawMiniWave(primary, track);
-  drawMiniViz(primary);
+  drawMiniRing(primary, track);
   drawInstrumental(primary, secC);
   drawLoader(primary);
 
