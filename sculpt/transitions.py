@@ -587,6 +587,11 @@ class Transitions:
             self._say("crossfade: detach for the switch: %s" % result)
             self._drop_lead()
 
+    @staticmethod
+    def _leading():
+        method = sculpt_method("sculpt.Crossfade", "leading")
+        return method is not None and bool(method.invoke(None))
+
     def _drop_lead(self):
         self.lead = None
         method = sculpt_method("sculpt.Crossfade", "dropLead")
@@ -703,6 +708,8 @@ class Transitions:
             return
         if remaining < LATE:
             return  # a seek went past the fade: this song ends as usual
+        if self.lead is not None and self.lead.old == _identity(message) and self._leading():
+            return  # the fade is on, the next song leads: a plan that came late must not start it again
         if not self._can_mix(controller, message):
             return
         if plan is not None and wait < -0.5:

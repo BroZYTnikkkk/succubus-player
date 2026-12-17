@@ -1618,6 +1618,7 @@ class ListenTimer:
         self.last = 0.0
         self.length = 0.0  # the song's length in seconds
         self.heard_at = 0.0  # when it was last heard playing: a song left long after a pause was not skipped
+        self.progress = 0.0  # how far into the song it was last heard (0..1): one left near its end was not skipped
 
     def kick(self):
         if self.running or self.stopped:
@@ -1642,7 +1643,8 @@ class ListenTimer:
             path = local_path(message)
             if path != self.path:
                 endless = getattr(self.plugin, "endless", None)
-                if endless is not None and self.path is not None and now - self.heard_at < 20.0:
+                ended = self.length > 0 and self.length * (1.0 - self.progress) < 30.0
+                if endless is not None and self.path is not None and now - self.heard_at < 20.0 and not ended:
                     endless.song_left(self.path, self.listened, self.length)
                 self.path = path
                 self.listened = 0.0
@@ -1652,6 +1654,7 @@ class ListenTimer:
                 self.listened += min(now - self.last, LISTEN_TICK_MS / 1000.0 + 1.0)
             self.heard_at = now
             self.last = now
+            self.progress = float(getattr(message, "audioProgress", 0.0) or 0.0)
             if path is not None and not self.counted:
                 duration = float(message.getDuration() or 0.0)
                 if self.listened >= min(LISTEN_SECONDS, duration / 2.0 if duration > 0 else LISTEN_SECONDS):

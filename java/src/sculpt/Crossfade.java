@@ -387,7 +387,13 @@ public final class Crossfade {
             }
             ClassLoader loader = mc.getClass().getClassLoader();
             Class<?> type = Class.forName("org.telegram.ui.Components.VideoPlayer", true, loader);
-            player = type.getConstructor().newInstance();
+            try {
+                // pauseOther false: a player made with new VideoPlayer() tells the client it started, and the client
+                // pauses its own song, the one this fade is leaving
+                player = type.getConstructor(boolean.class, boolean.class).newInstance(false, false);
+            } catch (NoSuchMethodException e) {
+                player = type.getConstructor().newInstance();
+            }
             Method setDelegate = oneArg(type, "setDelegate");
             if (setDelegate == null) {
                 throw new NoSuchMethodException("VideoPlayer.setDelegate");
