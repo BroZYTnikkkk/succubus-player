@@ -16,6 +16,8 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 
@@ -92,6 +94,7 @@ public final class SeekLine {
         }
         Line line = current instanceof Line ? (Line) current : new Line(bar);  // a reloaded DEX makes a new one
         line.style = style;
+        Line.pulseShown = style == PULSE;
         line.lastFrame = 0;
         if (current != line) {
             bar.setForeground(line);
@@ -252,12 +255,16 @@ public final class SeekLine {
         // PULSE: a trace of the music, as a monitor draws it (BroNik 2026-12-16: "реально по битам", slower, the dot
         // riding it a little). The line is a spring that each hit of the music kicks, harder for a stronger hit: it
         // swings and settles, so no two beats look alike. Its height is sampled every TRACE_STEP dp of the run and the
-        // samples go back along the played line; the spring and the run stand still on a pause.
+        // samples go back along the played line. BroNik 2026-12-17: the trace goes on with the player closed (one
+        // trace for the app, stepped by TICK while no line draws it), and on a pause it keeps running, unkicked, until
+        // the line is flat; only then does it stop.
         static final int TRACE_KEPT = 640;
-        final float[] trace = new float[TRACE_KEPT];
-        int traceNext;
-        float traceRun, springY, springV, lastHit, lastLevel;
-        int lastEvent = Integer.MIN_VALUE;
+        static final float[] trace = new float[TRACE_KEPT];
+        static int traceNext, flat = TRACE_KEPT;  // flat: samples in a row at rest, the newest ones
+        static float traceRun, springY, springV, lastHit, lastLevel;
+        static int lastEvent = Integer.MIN_VALUE;
+        static long springAt, drawnAt;  // uptime ms of the trace's last step, and of the last line that drew it
+        static boolean pulseShown;  // a line in the PULSE style is attached
 
         Line(View bar) {
             this.bar = bar;
@@ -382,6 +389,57 @@ public final class SeekLine {
             }
         }
 
+        static final long TICK_MS = 33;  // the trace's step while no line draws it: 30 a second
+        static Handler ticker;
+        static boolean ticking;
+        static Method mcInstance, mcPlaying, mcPaused;
+
+        static final Runnable TICK = new Runnable() {
+            @Override
+            public void run() {
+                ticking = false;
+                if (!pulseShown) {
+                    return;
+                }
+                long now = SystemClock.uptimeMillis();
+                boolean playing = clientPlaying();
+                if (now - drawnAt > 3 * TICK_MS) {  // the player is closed or its line is off screen
+                    step(now, playing, beats ? Beat.hit() : 0f);
+                }
+                if (stirring(playing)) {
+                    tick();
+                }
+            }
+        };
+
+        /** The next step of the trace on the main thread, once: it ends by itself when the trace is at rest. */
+        static void tick() {
+            if (ticking) {
+                return;
+            }
+            if (ticker == null) {
+                ticker = new Handler(Looper.getMainLooper());
+            }
+            ticking = true;
+            ticker.postDelayed(TICK, TICK_MS);
+        }
+
+        /** Music plays now, asked of the client's MediaController (a closed player has no line to ask). */
+        static boolean clientPlaying() {
+            try {
+                if (mcInstance == null) {
+                    Class<?> type = Class.forName("org.telegram.messenger.MediaController");
+                    mcInstance = type.getMethod("getInstance");
+                    mcPlaying = type.getMethod("getPlayingMessageObject");
+                    mcPaused = type.getMethod("isMessagePaused");
+                }
+                Object controller = mcInstance.invoke(null);
+                return mcPlaying.invoke(controller) != null && !((Boolean) mcPaused.invoke(controller));
+            } catch (Throwable error) {
+                return false;
+            }
+        }
+
         static final float TRACE_SPEED = 40f;  // dp a second the trace runs back (half the first pulse's)
         static final float TRACE_STEP = 1f;  // dp between two samples
         static final float TRACE_TALL = 11f;  // dp: a full swing above or below the line
@@ -398,7 +456,7 @@ public final class SeekLine {
         }
 
         /** The spring over dt of playing: each rise of the hit kicks it up, a rise of the music's level a little. */
-        void spring(float dt, float hit, float energy) {
+        static void spring(float dt, float hit, float energy) {
             float kick = Math.max(0f, energy - lastLevel) * 0.12f;
             if (beats) {
                 // each hit Beat counts kicks on its own, also one that comes while the last still rings
@@ -416,6 +474,38 @@ public final class SeekLine {
             springV += kick * SPRING_W;
             lastHit = hit;
             lastLevel = energy;
+            settle(dt);
+        }
+
+        /** On a pause: no kicks, the spring settles and the trace runs on until it is flat. */
+        static void drift(float dt) {
+            if (beats) {
+                lastEvent = Beat.events();  // hits counted meanwhile do not kick it when the music comes back
+            }
+            settle(dt);
+        }
+
+        /** The trace over dt since its last step, playing or not; a long gap (no line drew it, no tick) runs at rest. */
+        static void step(long now, boolean playing, float hit) {
+            float dt = springAt == 0 ? 0.016f : (now - springAt) / 1000f;
+            springAt = now;
+            if (dt > 0.1f) {
+                drift(Math.min(dt - 0.05f, TRACE_KEPT * TRACE_STEP / TRACE_SPEED));
+                dt = 0.05f;
+            }
+            if (playing) {
+                spring(dt, hit, beats ? Beat.level() : 0f);
+            } else {
+                drift(dt);
+            }
+        }
+
+        /** Still moving: playing, or the trace not yet flat after a pause. */
+        static boolean stirring(boolean playing) {
+            return playing || flat < TRACE_KEPT || Math.abs(springY) > 0.01f;
+        }
+
+        static void settle(float dt) {
             float left = dt;
             while (left > 0f) {
                 float h = Math.min(left, 1f / 240f);
@@ -429,6 +519,7 @@ public final class SeekLine {
                 traceRun -= TRACE_STEP;
                 trace[traceNext] = springY;
                 traceNext = (traceNext + 1) % TRACE_KEPT;
+                flat = Math.abs(springY) < 0.01f ? Math.min(TRACE_KEPT, flat + 1) : 0;
             }
         }
 
@@ -560,13 +651,14 @@ public final class SeekLine {
                 case PULSE: {
                     // a trace of the music: every hit kicks the line, it swings and settles, and runs back
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
-                    if (playing) {
-                        spring(dt, level, beats ? Beat.level() : 0f);
-                    }
+                    long now = SystemClock.uptimeMillis();
+                    step(now, playing, level);
+                    drawnAt = now;
                     pulse(canvas, x0, hx, cy, wave);
                     // the dot rides the trace a little: a third of its swing
                     dot(canvas, hx, cy - springY * TRACE_TALL * d * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
-                    return playing || Math.abs(springY) > 0.01f;
+                    tick();
+                    return stirring(playing);
                 }
                 case COMET: {
                     rest(canvas, hx, bx, x1, cy, 2f * d, alpha(track, 0.8f), buffer);
