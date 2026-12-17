@@ -1,0 +1,245 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""Library -> "Channels and chats" (P-129, step 1): the chats and channels the player takes songs from, each either
+part of the library or mixed into the endless playlist and mixes (tg_sources: LIBRARY, MIX), with the switch
+"Mix in" over the list. A source is added with the client's own chat picker, its role asked first; its songs are
+read by tg_sources.Sources, nothing is downloaded. A source opens as a list of its songs, newest first."""
+
+from java import jclass
+
+from . import chat_songs
+from .common import _dp
+from .i18n import tr
+from .library_ui import ListScreen, SongsScreen, songs_label
+
+ADD_ICONS = ("msg_add", "msg_addbot", "ic_ab_add")
+
+
+class SourcesScreen(ListScreen):
+    EMPTY_ICONS = ("msg_channel", "msg_groups")
+
+    def __init__(self, owner):
+        super().__init__(owner, tr("Каналы и чаты"))
+        self.sources = owner.plugin.sources
+        self.items = []
+        self.switches = []
+        self.add_button = self.icon_button(ADD_ICONS, tr("Добавить канал или чат"), self.add_menu)
+        self.build(self.add_button, tr("Добавь канал или чат с музыкой: его песни можно сделать частью медиатеки "
+                                       "или подмешивать в бесконечный плейлист и миксы. Плеер ничего не скачивает, "
+                                       "песни играют прямо из Telegram."))
+        if self.sources is not None:
+            self.sources.listeners.append(self.changed)
+            from .tg_sources import OPEN_STALE_S
+            self.sources.kick(OPEN_STALE_S)
+
+    def toolbar(self):
+        """The switch "Mix in": off at first, the songs of the sources for mixing wait until it is on."""
+        if self.sources is None:
+            return None
+        from .ext_ui import make_switch
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(20), _dp(4), _dp(16), _dp(10))
+        texts = jclass("android.widget.LinearLayout")(owner.context)
+        texts.setOrientation(1)
+        name = self.label(16, "text")
+        name.setText(tr("Подмешивать песни"))
+        texts.addView(name)
+        note = self.label(13, "textSecondary")
+        note.setSingleLine(False)
+        note.setText(tr("Песни каналов для подмешивания иногда попадут в бесконечный плейлист и миксы."))
+        texts.addView(note)
+        row.addView(texts, Params(0, -2, 1.0))
+        view, listener = make_switch(owner, self.sources.mixing(),
+                                     lambda on: self.guarded(self.sources.set_mixing, bool(on)), tr("Подмешивать песни"))
+        self.switches.append((view, listener))
+        row.addView(view)
+        return row
+
+    def dispose(self):
+        self.switches = []
+        if self.sources is not None and self.changed in self.sources.listeners:
+            self.sources.listeners.remove(self.changed)
+        super().dispose()
+
+    def changed(self):
+        if self.list is not None:
+            self.guarded(self.refresh)
+
+    def refresh(self):
+        self.items = list(self.sources.items) if self.sources is not None else []
+        total = self.sources.total() if self.sources is not None else 0
+        self.set_subtitle(songs_label(total) if total else "")
+        self.data_refreshed()
+
+    def count(self):
+        return len(self.items)
+
+    def letter(self, index):
+        return (self.items[index].get("title") or "#")[:1].upper()
+
+    def status(self, item):
+        from .tg_sources import LIBRARY
+        count = len(item["songs"]) - len(item.get("skipped") or ())
+        words = songs_label(count) if count or item.get("full") else ""
+        role = tr("в медиатеке") if self.sources.role(item) == LIBRARY else tr("для подмешивания")
+        words = (words + " · " if words else "") + role
+        if self.sources.busy(item):
+            words = (words + ", " if words else "") + tr("ищу песни…")
+        elif item.get("error"):
+            words = (words + ", " if words else "") + tr("Telegram не отдал песни")
+        return words
+
+    def row_view(self, position, convert):
+        owner = self.owner
+        if convert is None:
+            convert = owner.song_row(self.holders, self)
+        holder = self.holders[convert.hashCode()]
+        item = self.items[position]
+        owner.bind_more(holder, position)
+        owner.bind_cover(holder["image"], None, 48)
+        owner.show_badge(holder, False)
+        self.bind_avatar(holder["image"], item)
+        holder["title"].setText(item.get("title") or tr("Чат"))
+        holder["subtitle"].setText(self.status(item))
+        holder["time"].setText("")
+        holder["title"].setTextColor(owner.color("text"))
+        holder["subtitle"].setTextColor(owner.color("textSecondary"))
+        return convert
+
+    @staticmethod
+    def bind_avatar(image, item):
+        controller = jclass("org.telegram.messenger.MessagesController").getInstance(item["account"])
+        JLong = jclass("java.lang.Long")
+        dialog = item["dialog"]
+        peer = controller.getChat(JLong(-dialog)) if dialog < 0 else controller.getUser(JLong(dialog))
+        if peer is not None:
+            image.setForUserOrChat(peer, jclass("org.telegram.ui.Components.AvatarDrawable")(peer))
+
+    def row_clicked(self, index, view):
+        self.owner.push(SourceSongsScreen(self.owner, self.items[index]["dialog"]))
+
+    def row_long_clicked(self, index, view):
+        self.row_more(index, view)
+
+    def more_clicked(self, holder):
+        index = holder.get("index", -1)
+        if 0 <= index < len(self.items):
+            self.row_more(index, holder["more"])
+
+    def row_more(self, index, view):
+        owner = self.owner
+        item = self.items[index]
+        menu = owner.make_menu(view)
+        later = owner.player.start_menu()
+        menu.add(owner.resource("player_new_shuffle") or owner.resource("player_shuffle") or owner.resource("msg_played"),
+                 tr("Перемешать"), later(lambda: owner.menu_action(menu, self.shuffle, item)))
+        from .tg_sources import LIBRARY, MIX
+        if self.sources.role(item) == LIBRARY:
+            menu.add(owner.resource("msg_retry") or owner.resource("msg_played"), tr("Только подмешивать"),
+                     later(lambda: owner.menu_action(menu, self.set_role, item, MIX)))
+        else:
+            menu.add(owner.resource("msg_fave") or owner.resource("msg_add"), tr("Сделать частью медиатеки"),
+                     later(lambda: owner.menu_action(menu, self.set_role, item, LIBRARY)))
+        menu.add(owner.resource("msg_delete"), tr("Убрать из источников"),
+                 later(lambda: owner.menu_action(menu, self.remove, item)))
+        owner.player.show_menu(menu)
+
+    def shuffle(self, item):
+        tracks = source_tracks(self.owner.plugin, item)
+        if not tracks:
+            self.say(tr("В этом источнике пока нет песен."))
+            return
+        from .common import PANEL_ACTIVE
+        from .tg_library import shuffle_mixed
+        self.owner.player.show_tab(PANEL_ACTIVE)
+        shuffle_mixed(self.owner.plugin, tracks, item.get("title") or tr("Чат"), most=100)
+
+    def set_role(self, item, role):
+        from .tg_sources import LIBRARY
+        self.sources.set_role(item["dialog"], role)
+        title = item.get("title") or tr("Чат")
+        if role == LIBRARY:
+            self.say(tr("Песни «%s» теперь в медиатеке.") % title)
+        elif self.sources.mixing():
+            self.say(tr("Песни «%s» больше не в медиатеке, они подмешиваются.") % title)
+        else:
+            self.say(tr("Песни «%s» больше не в медиатеке. Подмешивание выключено, его включает переключатель сверху.") % title)
+
+    def remove(self, item):
+        self.sources.remove(item["dialog"])
+        self.say(tr("«%s» больше не источник. Песни остались в Telegram.") % (item.get("title") or tr("Чат")))
+
+    def say(self, text):
+        self.owner.plugin.bulletin(self.owner.player.sheet, "info", text)
+
+    def add_menu(self):
+        """What the new source is for, then the chat picker."""
+        from .tg_sources import LIBRARY, MIX
+        owner = self.owner
+        menu = owner.make_menu(self.add_button)
+        later = owner.player.start_menu()
+        menu.add(owner.resource("msg_fave") or owner.resource("msg_add"), tr("Канал в медиатеку"),
+                 later(lambda: owner.menu_action(menu, self.add, LIBRARY)))
+        menu.add(owner.resource("msg_retry") or owner.resource("msg_played"), tr("Канал для подмешивания"),
+                 later(lambda: owner.menu_action(menu, self.add, MIX)))
+        owner.player.show_menu(menu)
+
+    def add(self, role):
+        """The client's chat picker (the player closes for it); the chosen chat becomes a source of that role."""
+        from .send_chat import open_picker
+        from .tg_sources import MIX
+        plugin = self.owner.plugin
+        sources = self.sources
+
+        def chosen(account, dialogs):
+            from android_utils import run_on_ui_thread
+            from ui.bulletin import BulletinHelper
+            added = 0
+            for dialog in dialogs:
+                if sources.add(account, dialog, role):
+                    added += 1
+            if not added:
+                text = tr("Этот чат уже среди источников.")
+            elif role == MIX and not sources.mixing():
+                text = tr("Ищу песни в выбранном чате. Чтобы они подмешивались, включи «Подмешивать песни» в «Каналы и чаты».")
+            else:
+                text = tr("Ищу песни в выбранном чате. Это займёт немного времени.")
+            run_on_ui_thread(lambda: BulletinHelper.show_info(text), 400)
+
+        open_picker(plugin, chosen, self.say)
+
+
+def source_tracks(plugin, item):
+    sources = plugin.sources
+    return [dict(chat_songs.track_of(ref, sources.message(ref)), key=chat_songs.key_of(ref)) for ref in sources.refs(item)]
+
+
+class SourceSongsScreen(SongsScreen):
+    """The songs of one source, newest first; they play from Telegram."""
+
+    def __init__(self, owner, dialog):
+        self.dialog = dialog
+        sources = owner.plugin.sources
+        item = sources.find(dialog)
+        title = (item or {}).get("title") or tr("Чат")
+        super().__init__(owner, title, self.rows, None, None,
+                         tr("Здесь появятся песни этого чата, когда плеер их найдёт."))
+        sources.listeners.append(self.changed)
+
+    def rows(self):
+        item = self.owner.plugin.sources.find(self.dialog)
+        return source_tracks(self.owner.plugin, item) if item is not None else []
+
+    def changed(self):
+        if self.list is not None:
+            self.guarded(self.refresh)
+
+    def dispose(self):
+        listeners = self.owner.plugin.sources.listeners
+        if self.changed in listeners:
+            listeners.remove(self.changed)
+        super().dispose()

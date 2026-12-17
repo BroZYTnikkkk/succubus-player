@@ -588,3 +588,44 @@ def forward_message_to_chat(plugin, message, fallback_path=None, say=None):
         return send_files_to_chat(plugin, [fallback_path], say=say)
     _say(say, tr("Песня ещё не скачана. Включите её, чтобы она загрузилась, и попробуйте снова."))
     return False
+
+
+def open_picker(plugin, on_chosen, say=None):
+    """The client's chat picker over every chat, channels one only reads included (P-129: a source of songs);
+    on_chosen(account, [dialog ids]). Nothing is sent. Returns False when it could not open."""
+    activity = jclass("org.telegram.ui.LaunchActivity").instance
+    if activity is None:
+        _say(say, tr("Не получилось открыть выбор чата."))
+        return False
+    account = int(jclass("org.telegram.messenger.UserConfig").selectedAccount)
+    DialogsActivity = jclass("org.telegram.ui.DialogsActivity")
+    args = jclass("android.os.Bundle")()
+    args.putBoolean("onlySelect", True)
+    args.putBoolean("checkCanWrite", False)  # a channel one cannot post in is a source all the same
+    args.putBoolean("allowSwitchAccount", False)
+    fragment = DialogsActivity(args)
+
+    def chosen(picker, dids, text, notify, schedule_date, schedule_repeat, topics_fragment):
+        dialogs = []
+        if dids is not None:
+            for i in range(int(dids.size())):
+                entry = dids.get(i)
+                dialogs.append(int(entry.dialogId) if hasattr(entry, "dialogId") else int(entry))
+        for fragment_done in (topics_fragment, picker):
+            if fragment_done is not None:
+                try:
+                    if fragment_done is topics_fragment:
+                        fragment_done.removeSelfFromStack()
+                    else:
+                        fragment_done.finishFragment()
+                except Exception as e:
+                    _log("source picker close: %s" % e)
+        if dialogs:
+            on_chosen(account, dialogs)
+
+    fragment.setDelegate(_make_delegate(chosen, plugin))
+    if activity.presentFragment(fragment) is False:
+        _say(say, tr("Не получилось открыть выбор чата."))
+        return False
+    _dismiss_player(plugin)
+    return True

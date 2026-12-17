@@ -46,6 +46,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.media_marks = None  # media_marks.MediaMarks: a pause by hand clears the client's marks to play again
         self.resume = None  # resume.PlayerResume: brings back the last queue paused after a restart
         self.playlists = None
+        self.tg_library = None  # tg_library.TelegramLibrary: songs from chats kept in the library (P-129)
+        self.sources = None  # tg_sources.Sources: channels and chats as a pool of songs (P-129)
         # "stop after this song": the song's identity, and the one that played last
         self.stop_after = None
         self.last_song = None
@@ -134,6 +136,18 @@ class SculptPlayerPlugin(BasePlugin):
             from .resume import PlayerResume
             self.resume = PlayerResume(self)
             self.playlists = PlaylistStore(self)
+            try:
+                from .tg_library import TelegramLibrary
+                from .tg_sources import Sources, STALE_S
+                self.tg_library = TelegramLibrary(self)
+                self.sources = Sources(self)
+                if self.sources.items:
+                    sources = self.sources
+                    # after the start: the client is busy with its own requests then
+                    run_on_ui_thread(lambda: (sources.listen(), sources.kick(STALE_S)), 30000)
+            except Exception as e:
+                self.sources = None
+                _log("sources: %s" % e)
             self.stats = StatsStore(self)
             try:
                 from .passport import Passports
@@ -708,7 +722,7 @@ class SculptPlayerPlugin(BasePlugin):
             for item_id, text, icon, action in (
                     ("sculpt_msg_next", tr("Играть следующей"), "msg_played", lambda m: self.queue_message(m, True)),
                     ("sculpt_msg_last", tr("В конец очереди"), "msg_list", lambda m: self.queue_message(m, False)),
-                    ("sculpt_msg_tg", tr("В «Песни из Telegram»"), "msg_fave", self.keep_message)):
+                    ("sculpt_msg_tg", tr("В медиатеку"), "msg_fave", self.keep_message)):
                 wanted.append(dict(item_id=item_id, menu_type="MESSAGE_CONTEXT_MENU", text=text, icon=icon,
                                    condition=self.MUSIC_CONDITION,
                                    on_click=lambda context, a=action: self.message_action(context, a)))
@@ -753,9 +767,9 @@ class SculptPlayerPlugin(BasePlugin):
 
     def keep_message(self, message):
         if self.playlists.add_telegram(message):
-            BulletinHelper.show_info(tr("Добавлено в «Песни из Telegram»."))
+            BulletinHelper.show_info(tr("Добавлено в медиатеку."))
         else:
-            BulletinHelper.show_info(tr("Эта песня уже есть в «Песни из Telegram»."))
+            BulletinHelper.show_info(tr("Эта песня уже есть в медиатеке."))
 
     def on_plugin_unload(self):
         pill_on = getattr(self, "pill_on", False)
@@ -830,6 +844,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.stats.save()
         if self.passports is not None:
             self.passports.stop()
+        if self.sources is not None:
+            self.sources.stop()
         for handle in self.hooks:
             try:
                 self.unhook_method(handle)
