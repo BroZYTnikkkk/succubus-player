@@ -1711,6 +1711,12 @@ class PlayHook(_Hook):
     def before_hooked_method(self, param):
         self.done = False
         try:
+            queues = self.plugin.queues
+            if queues is not None and len(param.args):
+                queues.before_play(param.args[0])  # a profile's music: the queue it breaks into keeps its place
+        except Exception as e:
+            self.fail(e)
+        try:
             resume = self.plugin.resume
             if resume is not None:
                 resume.before_play(param.args[0] if len(param.args) else None)
@@ -1726,6 +1732,8 @@ class PlayHook(_Hook):
                 self.done = False
                 return
             self.done = True
+            if self.plugin.queues is not None:
+                self.plugin.queues.after_play()  # before song_started: the endless playlist asks the active queue
             self.plugin.listen.kick()
             self.plugin.song_started()
             self.plugin.canvas_pause_sync()  # a resume comes through here too

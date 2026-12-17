@@ -18,7 +18,9 @@ Chats' queues are kept apart from the library's: at most CHAT_QUEUES_MAX of them
 The music of a profile has the profile's person as its chat, the same as the chat with them (and one's own profile
 the same as Saved Messages), so it is a queue of its own, "profile:<dialog>" (chat_key; B29: it took the place of
 that chat's queue). Its songs have the client's local ids, not messages that can be asked again, so it lives until
-a restart only.
+a restart only. The client starts a profile's music without setPlaylist (it fills its list itself and plays), so
+before_play / after_play, from the playMessage hook, do for it what before_playlist / after_playlist do for a chat
+(B29: "All songs" seemed replaced by the profile's songs, and the endless playlist added library songs to them).
 """
 
 import os
@@ -448,6 +450,49 @@ class QueueStore:
         index = active.indexOf(message)
         if index >= 0:
             self.plugin.media_fields.set_int(controller, "currentPlaylistNum", index)
+
+    def profile_start(self, message):
+        """The client is starting a profile's music while another queue is the active one."""
+        if message is None or not self.from_profile(message):
+            return False
+        try:
+            if jclass(MEDIA_CONTROLLER).getInstance().currentSavedMusicList is None:
+                return False
+        except Exception:
+            return False
+        return self.active != self.chat_key(message)
+
+    def before_play(self, message):
+        """Before MediaController.playMessage: a profile's music is about to start, the queue it breaks into keeps
+        its song and place. Only those: the client has put the profile's songs in its list already."""
+        if self.starting or not self.profile_start(message):
+            return
+        entry = self.find(self.active)
+        playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        if entry is None or playing is None or playing == message:
+            return
+        path = local_path(playing)
+        if entry["kind"] == "library":
+            if path is None:
+                return
+            entry["current"] = path
+        elif path is None and playing.getDialogId() == entry.get("dialog"):
+            entry["current"] = playing.getId()
+        else:
+            return
+        try:
+            progress = float(playing.audioProgress or 0.0)
+        except Exception:
+            progress = 0.0
+        entry["progress"] = max(0.0, min(1.0, progress)) if progress == progress else 0.0
+
+    def after_play(self):
+        """After MediaController.playMessage: a profile's music that started is a queue (a guest first), as a chat's."""
+        if self.starting:
+            return
+        message = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        if self.profile_start(message):
+            self.after_playlist()
 
     def before_playlist(self):
         """Before MediaController.setPlaylist from anywhere: the queue it replaces keeps its place."""
