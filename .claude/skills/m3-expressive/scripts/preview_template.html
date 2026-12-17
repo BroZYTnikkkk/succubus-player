@@ -20,13 +20,12 @@
     --on-primary-container: #0c2b1c;
     --secondary-container: #494726;
     --on-secondary-container: #f0e8a8;
-    --tertiary-container: #2f4b3e;
-    --on-tertiary-container: #c5ebd6;
     --on-surface: #ecebd8;
     --on-surface-var: #c4c3ad;
     --outline: #8e8e78;
     --outline-var: rgba(236, 235, 216, 0.12);
     --glass-bg: rgba(42, 45, 30, 0.78);
+    --cover-glow: rgba(217, 208, 126, 0.18);
     --scrim: rgba(0, 0, 0, 0.56);
   }
   [data-theme="light"] {
@@ -43,149 +42,82 @@
     --on-primary-container: #0b291a;
     --secondary-container: #e8e2a9;
     --on-secondary-container: #262304;
-    --tertiary-container: #d0ecdc;
-    --on-tertiary-container: #0d2a1e;
     --on-surface: #1c1d14;
     --on-surface-var: #4b4c3d;
     --outline: #797a68;
     --outline-var: rgba(28, 29, 20, 0.10);
     --glass-bg: rgba(235, 235, 222, 0.84);
+    --cover-glow: rgba(94, 89, 20, 0.12);
     --scrim: rgba(0, 0, 0, 0.36);
   }
 
   [data-palette="terracotta"] {
-    --bg: #110b09;
-    --surface-lowest: #170f0c;
-    --surface: #221612;
-    --surface-low: #2b1d18;
-    --surface-mid: #33231d;
-    --surface-high: #3e2b24;
-    --surface-highest: #4a352c;
-    --primary: #ffb5a0;
-    --on-primary: #4b1508;
-    --primary-container: #ffbfa8;
-    --on-primary-container: #451408;
-    --secondary-container: #f0bc7a;
-    --on-secondary-container: #3d2404;
-    --tertiary-container: #53352b;
-    --on-tertiary-container: #ffdad0;
-    --on-surface: #f5e5df;
-    --on-surface-var: #d1bbb3;
-    --outline: #9c867e;
+    --bg: #110b09; --surface-lowest: #170f0c; --surface: #221612;
+    --surface-low: #2b1d18; --surface-mid: #33231d; --surface-high: #3e2b24; --surface-highest: #4a352c;
+    --primary: #ffb5a0; --on-primary: #4b1508;
+    --primary-container: #ffbfa8; --on-primary-container: #451408;
+    --secondary-container: #f0bc7a; --on-secondary-container: #3d2404;
+    --on-surface: #f5e5df; --on-surface-var: #d1bbb3; --outline: #9c867e;
     --outline-var: rgba(245, 229, 223, 0.12);
     --glass-bg: rgba(54, 37, 30, 0.80);
+    --cover-glow: rgba(255, 181, 160, 0.20);
   }
   [data-theme="light"][data-palette="terracotta"] {
-    --bg: #efe5e1;
-    --surface-lowest: #ffffff;
-    --surface: #fff8f5;
-    --surface-low: #faefe9;
-    --surface-mid: #f4e6df;
-    --surface-high: #eddcd4;
-    --surface-highest: #e5d2c9;
-    --primary: #8c3d26;
-    --on-primary: #ffffff;
-    --primary-container: #ffdad0;
-    --on-primary-container: #3b0e03;
-    --secondary-container: #f7ddb8;
-    --on-secondary-container: #301c02;
-    --tertiary-container: #f2d8d0;
-    --on-tertiary-container: #351a12;
-    --on-surface: #241915;
-    --on-surface-var: #57453e;
-    --outline: #88736b;
+    --bg: #efe5e1; --surface-lowest: #ffffff; --surface: #fff8f5;
+    --surface-low: #faefe9; --surface-mid: #f4e6df; --surface-high: #eddcd4; --surface-highest: #e5d2c9;
+    --primary: #8c3d26; --on-primary: #ffffff;
+    --primary-container: #ffdad0; --on-primary-container: #3b0e03;
+    --secondary-container: #f7ddb8; --on-secondary-container: #301c02;
+    --on-surface: #241915; --on-surface-var: #57453e; --outline: #88736b;
     --outline-var: rgba(36, 25, 21, 0.10);
     --glass-bg: rgba(244, 230, 223, 0.86);
+    --cover-glow: rgba(140, 61, 38, 0.12);
   }
 
   [data-palette="cobalt"] {
-    --bg: #080b12;
-    --surface-lowest: #0c1018;
-    --surface: #111622;
-    --surface-low: #171d2c;
-    --surface-mid: #1d2436;
-    --surface-high: #252e44;
-    --surface-highest: #2f3a54;
-    --primary: #a8c7fa;
-    --on-primary: #062e6f;
-    --primary-container: #b4d0ff;
-    --on-primary-container: #062559;
-    --secondary-container: #2b4470;
-    --on-secondary-container: #d3e3fd;
-    --tertiary-container: #363f59;
-    --on-tertiary-container: #dbe2f9;
-    --on-surface: #e3e8f4;
-    --on-surface-var: #b6c0d6;
-    --outline: #848fa8;
+    --bg: #080b12; --surface-lowest: #0c1018; --surface: #111622;
+    --surface-low: #171d2c; --surface-mid: #1d2436; --surface-high: #252e44; --surface-highest: #2f3a54;
+    --primary: #a8c7fa; --on-primary: #062e6f;
+    --primary-container: #b4d0ff; --on-primary-container: #062559;
+    --secondary-container: #2b4470; --on-secondary-container: #d3e3fd;
+    --on-surface: #e3e8f4; --on-surface-var: #b6c0d6; --outline: #848fa8;
     --outline-var: rgba(227, 232, 244, 0.12);
     --glass-bg: rgba(29, 36, 54, 0.80);
+    --cover-glow: rgba(168, 199, 250, 0.20);
   }
   [data-theme="light"][data-palette="cobalt"] {
-    --bg: #e1e6f0;
-    --surface-lowest: #ffffff;
-    --surface: #f8f9ff;
-    --surface-low: #f0f3fa;
-    --surface-mid: #e8edf6;
-    --surface-high: #dfe6f2;
-    --surface-highest: #d6dfee;
-    --primary: #1a56b5;
-    --on-primary: #ffffff;
-    --primary-container: #d3e3fd;
-    --on-primary-container: #041e49;
-    --secondary-container: #d7e2f5;
-    --on-secondary-container: #122440;
-    --tertiary-container: #dfe3f2;
-    --on-tertiary-container: #192136;
-    --on-surface: #141923;
-    --on-surface-var: #444d5e;
-    --outline: #747e91;
+    --bg: #e1e6f0; --surface-lowest: #ffffff; --surface: #f8f9ff;
+    --surface-low: #f0f3fa; --surface-mid: #e8edf6; --surface-high: #dfe6f2; --surface-highest: #d6dfee;
+    --primary: #1a56b5; --on-primary: #ffffff;
+    --primary-container: #d3e3fd; --on-primary-container: #041e49;
+    --secondary-container: #d7e2f5; --on-secondary-container: #122440;
+    --on-surface: #141923; --on-surface-var: #444d5e; --outline: #747e91;
     --outline-var: rgba(20, 25, 35, 0.10);
     --glass-bg: rgba(232, 237, 246, 0.86);
+    --cover-glow: rgba(26, 86, 181, 0.12);
   }
 
   [data-palette="plum"] {
-    --bg: #100a0e;
-    --surface-lowest: #150e13;
-    --surface: #1d141a;
-    --surface-low: #261b22;
-    --surface-mid: #2e2129;
-    --surface-high: #392933;
-    --surface-highest: #45333f;
-    --primary: #f2b4d0;
-    --on-primary: #4b1833;
-    --primary-container: #f5bdd7;
-    --on-primary-container: #43122b;
-    --secondary-container: #573b4b;
-    --on-secondary-container: #fad8e8;
-    --tertiary-container: #4a3c59;
-    --on-tertiary-container: #e8daf8;
-    --on-surface: #f2e4eb;
-    --on-surface-var: #cdb9c3;
-    --outline: #98848e;
+    --bg: #100a0e; --surface-lowest: #150e13; --surface: #1d141a;
+    --surface-low: #261b22; --surface-mid: #2e2129; --surface-high: #392933; --surface-highest: #45333f;
+    --primary: #f2b4d0; --on-primary: #4b1833;
+    --primary-container: #f5bdd7; --on-primary-container: #43122b;
+    --secondary-container: #573b4b; --on-secondary-container: #fad8e8;
+    --on-surface: #f2e4eb; --on-surface-var: #cdb9c3; --outline: #98848e;
     --outline-var: rgba(242, 228, 235, 0.12);
     --glass-bg: rgba(46, 33, 41, 0.80);
+    --cover-glow: rgba(242, 180, 208, 0.20);
   }
   [data-theme="light"][data-palette="plum"] {
-    --bg: #ede3e8;
-    --surface-lowest: #ffffff;
-    --surface: #fff7fa;
-    --surface-low: #f9eef3;
-    --surface-mid: #f2e5eb;
-    --surface-high: #ebdbe3;
-    --surface-highest: #e3d1da;
-    --primary: #873a61;
-    --on-primary: #ffffff;
-    --primary-container: #ffd8e8;
-    --on-primary-container: #390822;
-    --secondary-container: #f2d8e4;
-    --on-secondary-container: #2e1824;
-    --tertiary-container: #e8def5;
-    --on-tertiary-container: #231833;
-    --on-surface: #22181d;
-    --on-surface-var: #52424a;
-    --outline: #84717a;
+    --bg: #ede3e8; --surface-lowest: #ffffff; --surface: #fff7fa;
+    --surface-low: #f9eef3; --surface-mid: #f2e5eb; --surface-high: #ebdbe3; --surface-highest: #e3d1da;
+    --primary: #873a61; --on-primary: #ffffff;
+    --primary-container: #ffd8e8; --on-primary-container: #390822;
+    --secondary-container: #f2d8e4; --on-secondary-container: #2e1824;
+    --on-surface: #22181d; --on-surface-var: #52424a; --outline: #84717a;
     --outline-var: rgba(34, 24, 29, 0.10);
     --glass-bg: rgba(242, 229, 235, 0.86);
+    --cover-glow: rgba(135, 58, 97, 0.12);
   }
 
   * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -222,9 +154,10 @@
     position: relative; overflow: hidden;
     display: flex; flex-direction: column;
   }
-  .phone.landscape {
-    width: 844px; height: 392px; flex-direction: row;
+  .phone.with-glow {
+    background: radial-gradient(circle at 50% 24%, var(--cover-glow), transparent 62%), var(--surface);
   }
+  .phone.landscape { width: 844px; height: 392px; flex-direction: row; }
 
   .status-bar {
     height: 28px; padding: 8px 24px 0;
@@ -238,10 +171,7 @@
   }
   .phone.landscape .status-bar { display: none; }
 
-  .viewport {
-    flex: 1; position: relative; overflow: hidden;
-    display: flex; flex-direction: column;
-  }
+  .viewport { flex: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; }
   .screen {
     position: absolute; inset: 0;
     display: none; flex-direction: column;
@@ -257,16 +187,13 @@
     justify-content: space-between;
     gap: 12px;
   }
-  .phone.p138 .player-screen {
-    padding-bottom: 24px; /* dock is hidden on player in P-138 mode */
-  }
+  .phone.p138 .player-screen { padding-bottom: 24px; }
+  .phone.dock-attached:not(.p138) .player-screen { padding-bottom: 84px; }
   .phone.landscape .player-screen {
     flex-direction: row; align-items: center; gap: 24px;
     padding: 20px 124px 20px 24px;
   }
-  .phone.landscape.p138 .player-screen {
-    padding-right: 24px;
-  }
+  .phone.landscape.p138 .player-screen { padding-right: 24px; }
 
   .player-topbar {
     height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -274,20 +201,15 @@
   }
   .phone.landscape .player-topbar { display: none; }
   .player-top-label { flex: 1; text-align: center; min-width: 0; }
-  .player-top-kicker {
-    font-size: 13px; font-weight: 600; color: var(--on-surface); line-height: 1.2;
-  }
-  .player-top-sub {
-    font-size: 11px; font-weight: 400; color: var(--on-surface-var); line-height: 1.2; margin-top: 2px;
-  }
+  .player-top-kicker { font-size: 13px; font-weight: 600; color: var(--on-surface); line-height: 1.2; }
+  .player-top-sub { font-size: 11px; font-weight: 400; color: var(--on-surface-var); line-height: 1.2; margin-top: 2px; }
 
-  .cover-col {
-    width: 100%; display: flex; flex-direction: column; align-items: center; flex-shrink: 0;
-  }
+  .cover-col { width: 100%; display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
   .phone.landscape .cover-col { width: 320px; }
 
+  /* Flush 352px width inside 392px phone (20px margins on both sides) */
   .cover-stage {
-    width: 100%; max-width: 344px; aspect-ratio: 1;
+    width: 100%; max-width: 352px; aspect-ratio: 1;
     display: flex; align-items: center; justify-content: center;
     cursor: grab; touch-action: pan-y;
   }
@@ -301,14 +223,13 @@
   }
   .cover svg { width: 100%; height: 100%; display: block; }
 
-  .player-controls-col {
-    display: flex; flex-direction: column; gap: 16px; width: 100%;
-  }
-  .phone.landscape .player-controls-col {
-    flex: 1; justify-content: center; gap: 16px;
-  }
+  .player-controls-col { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+  .phone.landscape .player-controls-col { flex: 1; justify-content: center; gap: 16px; }
 
   .meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .phone.title-centered .meta { justify-content: center; position: relative; }
+  .phone.title-centered .meta-text { text-align: center; padding: 0 52px; }
+  .phone.title-centered #like-btn { position: absolute; right: 0; }
   .meta-text { min-width: 0; flex: 1; }
   .title {
     font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -0.2px;
@@ -328,9 +249,7 @@
     border-radius: 22px;
   }
   .icon-btn.sm { width: 40px; height: 40px; border-radius: 20px; }
-  .icon-btn.active {
-    background: var(--primary-container); color: var(--on-primary-container);
-  }
+  .icon-btn.active { background: var(--primary-container); color: var(--on-primary-container); }
   .icon-btn svg { width: 20px; height: 20px; fill: currentColor; }
 
   .seek-block { display: flex; flex-direction: column; gap: 4px; }
@@ -379,9 +298,7 @@
     display: flex; align-items: center; justify-content: center; gap: 6px;
     font-size: 12px; font-weight: 600;
   }
-  .tray-btn.active {
-    background: var(--primary-container); color: var(--on-primary-container);
-  }
+  .tray-btn.active { background: var(--primary-container); color: var(--on-primary-container); }
   .tray-btn svg { width: 20px; height: 20px; fill: currentColor; }
 
   /* ================= SYNCED LYRICS & INSTRUMENTAL OVERLAY ================= */
@@ -389,7 +306,7 @@
     position: absolute; inset: 0; z-index: 12;
     background: var(--surface);
     padding: 12px 20px 96px;
-    display: flex; flex-direction: column; gap: 16px;
+    display: flex; flex-direction: column; gap: 12px;
     opacity: 0; pointer-events: none; transform: translateY(20px);
     transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
@@ -398,8 +315,9 @@
   .phone.landscape .lyrics-overlay { padding: 16px 124px 16px 24px; }
   .phone.landscape.p138 .lyrics-overlay { padding-right: 24px; }
 
+  /* Spacious header: full track title + close button only */
   .lyrics-header {
-    display: flex; align-items: center; gap: 10px;
+    display: flex; align-items: center; gap: 12px;
     padding: 8px 10px; border-radius: 20px; background: var(--surface-mid);
     flex-shrink: 0;
   }
@@ -407,75 +325,87 @@
     width: 44px; height: 44px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
   }
   .lyrics-mini-art svg { width: 100%; height: 100%; display: block; }
-  .lyrics-nav { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
   .lyrics-scroll {
     flex: 1; overflow-y: auto; scrollbar-width: none;
-    display: flex; flex-direction: column; gap: 20px; padding: 16px 4px 48px;
+    display: flex; flex-direction: column; gap: 20px; padding: 12px 4px 24px;
     scroll-behavior: smooth;
   }
   .lyrics-scroll::-webkit-scrollbar { display: none; }
+  .lyrics-scroll.centered .lyric-line { text-align: center; transform-origin: center center; }
+
   .lyric-line {
-    font-size: 20px; font-weight: 600; line-height: 1.32;
-    color: var(--on-surface-var); opacity: 0.42; cursor: pointer;
+    font-size: var(--lyric-size, 22px); font-weight: 600; line-height: 1.32;
+    color: var(--on-surface-var); opacity: 0.40; cursor: pointer;
     transform-origin: left center;
-    transition: opacity 0.24s ease, color 0.24s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.24s ease;
+    transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.24s ease;
   }
-  .lyrics-scroll.blur-inactive .lyric-line:not(.current) {
-    filter: blur(1.4px);
-  }
-  .lyric-line.past { opacity: 0.30; }
-  .lyric-line.upcoming { opacity: 0.56; }
+  .lyrics-scroll.blur-inactive .lyric-line:not(.current) { filter: blur(1.4px); }
+  .lyric-line.past { opacity: 0.28; }
+  .lyric-line.upcoming { opacity: 0.54; }
   .lyric-line.current {
-    font-size: 24px; font-weight: 700; color: var(--on-surface); opacity: 1;
+    font-weight: 700; opacity: 1;
     transform: scale(1.03); filter: none !important;
   }
-  .lyric-progress-bar {
-    height: 3px; width: 0%; border-radius: 2px;
-    background: var(--primary); margin-top: 6px;
-    transition: width 0.12s linear;
+  .lyric-word {
+    display: inline; transition: color 0.14s ease, opacity 0.14s ease;
   }
+  .lyric-line.current .lyric-word { color: var(--on-surface-var); opacity: 0.45; }
+  .lyric-line.current .lyric-word.lit { color: var(--on-surface); opacity: 1; }
+  .lyric-line.current .lyric-word.now { color: var(--primary); opacity: 1; }
+  .lyrics-scroll.no-sweep .lyric-line.current .lyric-word { color: var(--on-surface); opacity: 1; }
+
+  /* Thumb-reachable transport bar inside lyrics */
+  .lyrics-footer {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    flex-shrink: 0; padding-top: 4px;
+  }
+  .lf-btn {
+    height: 44px; width: 56px; border-radius: 22px; border: none; cursor: pointer;
+    background: var(--surface-high); color: var(--on-surface);
+    display: grid; place-items: center;
+  }
+  .lf-btn.primary {
+    width: 72px; border-radius: 16px;
+    background: var(--primary-container); color: var(--on-primary-container);
+  }
+  .lf-btn svg { width: 22px; height: 22px; fill: currentColor; }
 
   /* Instrumental Track State */
   .instrumental-box {
     flex: 1; display: flex; flex-direction: column;
     align-items: center; justify-content: center; text-align: center;
-    gap: 16px; padding: 24px 16px;
+    gap: 16px; padding: 16px;
   }
-  canvas#inst-canvas { width: 160px; height: 160px; display: block; }
+  canvas#inst-canvas { width: 148px; height: 148px; display: block; }
   .inst-title { font-size: 22px; font-weight: 700; color: var(--on-surface); }
-  .inst-sub {
-    font-size: 14px; color: var(--on-surface-var); max-width: 260px; line-height: 1.45;
-  }
+  .inst-sub { font-size: 14px; color: var(--on-surface-var); max-width: 260px; line-height: 1.45; }
   .inst-pill-btn {
     height: 44px; padding: 0 20px; border-radius: 22px; border: none; cursor: pointer;
     background: var(--secondary-container); color: var(--on-secondary-container);
-    font-size: 14px; font-weight: 600; margin-top: 4px;
+    font-size: 14px; font-weight: 600;
   }
 
   /* ================= TAB SCREENS ================= */
-  .tab-screen {
-    padding: 12px 16px 168px;
-    gap: 16px;
-  }
+  .tab-screen { padding: 12px 16px 168px; gap: 16px; }
   .phone.landscape .tab-screen { padding: 16px 124px 92px 20px; }
 
   .top-bar { display: flex; flex-direction: column; gap: 8px; }
   .top-bar-row {
-    height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
-  .top-bar-left { display: flex; align-items: center; gap: 8px; }
+  .top-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .tg-back-btn {
     width: 36px; height: 36px; border-radius: 18px; border: none; cursor: pointer;
     background: var(--surface-high); color: var(--on-surface);
-    display: none; place-items: center; padding: 0;
+    display: none; place-items: center; padding: 0; flex-shrink: 0;
   }
   .phone.p138 .tg-back-btn { display: grid; }
   .tg-back-btn svg { width: 20px; height: 20px; fill: currentColor; }
 
   .top-bar-meta {
     font-size: 12px; font-weight: 500; color: var(--on-surface-var);
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
   }
   .headline-large {
     font-size: 32px; font-weight: 700; line-height: 36px; letter-spacing: -0.5px;
@@ -502,7 +432,7 @@
   .chips-row { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
   .chips-row::-webkit-scrollbar { display: none; }
   .m3-chip {
-    height: 36px; padding: 0 16px; border: 1px solid var(--outline-var);
+    height: 36px; padding: 0 14px; border: 1px solid var(--outline-var);
     background: var(--surface-low); color: var(--on-surface);
     font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 8px;
     white-space: nowrap; flex-shrink: 0;
@@ -551,6 +481,7 @@
 
   .carousel { display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
   .carousel::-webkit-scrollbar { display: none; }
+  .carousel-wrap.hidden { display: none; }
   .album-card {
     width: 124px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; cursor: pointer;
   }
@@ -568,7 +499,7 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  /* Segmented Grouped List */
+  /* Segmented Grouped List vs Flat MD3 List */
   .grouped-list { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
   .g-row {
     min-height: 72px; padding: 8px 16px 8px 12px;
@@ -588,7 +519,22 @@
   .g-row.playing:first-child { margin-top: 0; }
   .g-row.playing:last-child { margin-bottom: 0; }
   .g-row.playing .g-sub, .g-row.playing .g-dur { color: var(--on-primary-container); opacity: 0.8; }
-  .g-row.compact { min-height: 60px; padding: 10px 16px; }
+
+  /* Flat list comparison mode */
+  .phone.flat-lists .grouped-list { gap: 0; }
+  .phone.flat-lists .g-row:not(.playing) {
+    background: transparent; border-radius: 0 !important;
+    border-bottom: 1px solid var(--outline-var);
+  }
+  .phone.flat-lists .g-row:last-child { border-bottom: none; }
+
+  /* Settings rows: allow clean text wrapping, zero awkward truncation */
+  .g-row.compact { min-height: 60px; padding: 12px 16px; align-items: center; }
+  .g-row.compact .g-title, .g-row.compact .g-sub {
+    white-space: normal; overflow: visible; text-overflow: clip;
+  }
+  .g-row.compact .g-title { font-size: 15px; line-height: 20px; }
+  .g-row.compact .g-sub { font-size: 13px; line-height: 18px; margin-top: 2px; }
 
   .g-art {
     width: 52px; height: 52px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
@@ -620,9 +566,7 @@
     font-size: 10px; font-weight: 600; vertical-align: middle;
     background: var(--surface-highest); color: var(--on-surface-var);
   }
-  .g-row.playing .inst-tag {
-    background: rgba(0,0,0,0.14); color: var(--on-primary-container);
-  }
+  .g-row.playing .inst-tag { background: rgba(0,0,0,0.14); color: var(--on-primary-container); }
   .drag-handle { width: 20px; height: 20px; fill: var(--on-surface-var); opacity: 0.5; flex-shrink: 0; }
 
   .queue-picker {
@@ -633,16 +577,14 @@
   }
   .queue-picker svg { width: 18px; height: 18px; fill: currentColor; }
 
-  .connected-group { display: flex; gap: 2px; width: 100%; height: 48px; flex-shrink: 0; }
+  .connected-group { display: flex; gap: 2px; width: 100%; height: 44px; flex-shrink: 0; }
   .cg-btn {
-    flex: 1; border: none; cursor: pointer;
+    flex: 1; border: none; cursor: pointer; padding: 0 4px;
     background: var(--surface-high); color: var(--on-surface-var);
-    font-size: 14px; font-weight: 600;
-    display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
   }
-  .cg-btn.active {
-    background: var(--primary-container); color: var(--on-primary-container);
-  }
+  .cg-btn.active { background: var(--primary-container); color: var(--on-primary-container); }
 
   .m3-switch {
     width: 52px; height: 32px; border-radius: 16px; border: 2px solid var(--outline);
@@ -656,10 +598,27 @@
   }
   .m3-switch.on .m3-switch-thumb { background: var(--on-primary); }
 
-  .slider-row { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-  .slider-head { display: flex; justify-content: space-between; align-items: center; }
-  input[type="range"].m3-range {
-    width: 100%; accent-color: var(--primary); cursor: pointer; margin: 0;
+  /* Custom M3E Slider in Settings (vertical pill thumb + track gap) */
+  .slider-row { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+  .slider-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .m3-slider-wrap {
+    position: relative; height: 24px; display: flex; align-items: center; cursor: pointer;
+  }
+  .m3-slider-track-bg {
+    position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px;
+    background: var(--surface-highest); overflow: hidden;
+  }
+  .m3-slider-track-fill {
+    height: 100%; background: var(--primary); border-radius: 4px 2px 2px 4px;
+  }
+  .m3-slider-thumb {
+    position: absolute; width: 4px; height: 22px; border-radius: 2px;
+    background: var(--primary); transform: translateX(-50%);
+    box-shadow: 0 0 0 4px var(--surface-mid);
+  }
+  .m3-slider-wrap input[type="range"] {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    opacity: 0; cursor: pointer; margin: 0;
   }
 
   /* ================= BOTTOM SCRIM + FLOATING MINI-PLAYER ================= */
@@ -680,6 +639,7 @@
     display: flex; align-items: center; gap: 12px;
     overflow: hidden; cursor: grab;
   }
+  .phone.dock-attached .mini-player { bottom: 76px; }
   .mini-player.glass {
     background: var(--glass-bg);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
@@ -688,7 +648,7 @@
   .phone.landscape .mini-player { left: 20px; right: 124px; bottom: 16px; }
   canvas#mini-viz {
     position: absolute; inset: 0; width: 100%; height: 100%;
-    pointer-events: none; opacity: 0.22; z-index: 0;
+    pointer-events: none; opacity: 0.20; z-index: 0;
   }
   .mini-swipe-lane {
     flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
@@ -720,21 +680,24 @@
     width: calc(100% - 32px); height: 6px; pointer-events: none; z-index: 2;
   }
 
-  /* ================= FLOATING M3E DOCK ================= */
+  /* ================= FLOATING / ATTACHED M3E DOCK ================= */
   .dock {
     position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 20;
     height: 64px; border-radius: 32px;
     background: var(--surface-high);
     border: 1px solid var(--outline-var);
     padding: 4px 8px; display: flex; justify-content: space-around; align-items: center;
-    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
+    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease, border-radius 0.2s ease;
+  }
+  .phone.dock-attached:not(.landscape) .dock {
+    left: 0; right: 0; bottom: 0; border-radius: 0;
+    border-left: none; border-right: none; border-bottom: none;
+    height: 68px; padding-bottom: 8px;
   }
   .phone.p138.on-player .dock {
     opacity: 0; pointer-events: none; transform: translateY(24px);
   }
-  .phone.landscape.p138.on-player .dock {
-    transform: translateX(24px);
-  }
+  .phone.landscape.p138.on-player .dock { transform: translateX(24px); }
   .dock.glass {
     background: var(--glass-bg);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
@@ -750,9 +713,7 @@
     pointer-events: none;
   }
   .phone.no-dock-labels .dock-pill { top: 16px; }
-  .phone.landscape .dock-pill {
-    left: 12px; width: 56px; height: 32px; border-radius: 16px;
-  }
+  .phone.landscape .dock-pill { left: 12px; width: 56px; height: 32px; border-radius: 16px; }
   .dock-item {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 4px; height: 100%; cursor: pointer; position: relative; z-index: 1;
@@ -765,15 +726,18 @@
   .dock-item.active { color: var(--on-surface); }
   .dock-item.active svg { color: var(--on-secondary-container); }
 
-  /* ================= M3E SNACKBAR ================= */
+  /* ================= CONTEXT-AWARE M3E SNACKBAR ================= */
   .snackbar {
-    position: absolute; left: 20px; right: 20px; bottom: 164px; z-index: 35;
-    padding: 12px 16px; border-radius: 16px;
+    position: absolute; left: 20px; right: 20px; bottom: 92px; z-index: 35;
+    padding: 10px 16px; border-radius: 16px;
     background: var(--on-surface); color: var(--surface);
     font-size: 13px; font-weight: 500; line-height: 1.35;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
     opacity: 0; pointer-events: none; transform: translateY(12px);
-    transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), bottom 0.2s ease;
   }
+  .phone.p138.on-player .snackbar { bottom: 20px; }
+  .phone:not(.on-player).has-mini .snackbar { bottom: 164px; }
   .snackbar.show { opacity: 1; transform: translateY(0); }
 
   /* ================= M3E MODAL BOTTOM SHEET ================= */
@@ -823,7 +787,7 @@
   <button onclick="toggleOrientation()" id="btn-orient">Портрет</button>
 </div>
 
-<div class="phone on-player" id="phone">
+<div class="phone on-player has-mini" id="phone">
   <div class="status-bar">
     <span>14:08</span>
     <div class="status-handle"></div>
@@ -907,24 +871,24 @@
           <div class="lyrics-mini-art" id="lyrics-art"></div>
           <div class="meta-text">
             <div class="mini-title" id="lyrics-title">Midnight Signal</div>
-            <div class="mini-artist" id="lyrics-artist">Klangwerk</div>
+            <div class="mini-artist" id="lyrics-artist">Klangwerk · Night Transmission</div>
           </div>
-          <div class="lyrics-nav">
-            <button class="icon-btn sm" onclick="nextTrack(-1)" title="Предыдущий трек">
-              <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
-            </button>
-            <button class="icon-btn sm active" onclick="togglePlay()" title="Пауза">
-              <svg viewBox="0 0 24 24" id="lyrics-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
-            </button>
-            <button class="icon-btn sm" onclick="nextTrack(1)" title="Следующий трек">
-              <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
-            </button>
-            <button class="icon-btn sm" onclick="toggleLyrics(false)" title="Закрыть текст">
-              <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
-            </button>
-          </div>
+          <button class="icon-btn sm" onclick="toggleLyrics(false)" title="Закрыть текст">
+            <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+          </button>
         </div>
         <div class="lyrics-scroll" id="lyrics-scroll"></div>
+        <div class="lyrics-footer">
+          <button class="lf-btn" onclick="nextTrack(-1)" title="Предыдущий трек">
+            <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+          </button>
+          <button class="lf-btn primary" onclick="togglePlay()" title="Пауза / Воспроизвести">
+            <svg viewBox="0 0 24 24" id="lyrics-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          </button>
+          <button class="lf-btn" onclick="nextTrack(1)" title="Следующий трек">
+            <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -938,7 +902,7 @@
             </button>
             <span class="top-bar-meta">412 треков · 18 альбомов</span>
           </div>
-          <span class="top-bar-meta">Локальные и чаты</span>
+          <span class="top-bar-meta">Медиатека</span>
         </div>
         <div class="headline-large">Медиатека</div>
       </div>
@@ -971,21 +935,23 @@
           </div>
         </div>
 
-        <button class="loader-pill" id="loader-btn" title="Expressive Loading Indicator">
+        <button class="loader-pill" id="loader-btn" title="Индексация библиотеки">
           <canvas id="expr-loader" width="48" height="48"></canvas>
-          <span id="loader-label">Индекс</span>
+          <span id="loader-label">Обновить</span>
         </button>
       </div>
 
-      <div class="section-head">
-        <span class="section-title">Недавние альбомы</span>
-        <span class="section-sub">Карусель 24 dp</span>
+      <div class="carousel-wrap" id="carousel-wrap">
+        <div class="section-head" style="margin-bottom: 12px;">
+          <span class="section-title">Недавние альбомы</span>
+          <span class="section-sub">5 альбомов</span>
+        </div>
+        <div class="carousel" id="album-carousel"></div>
       </div>
-      <div class="carousel" id="album-carousel"></div>
 
       <div class="section-head">
         <span class="section-title">Треки</span>
-        <span class="section-sub">Segmented List · 2 dp</span>
+        <span class="section-sub" id="lib-track-count">5 треков</span>
       </div>
       <div class="grouped-list" id="track-list"></div>
     </div>
@@ -1011,14 +977,10 @@
         <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
       </button>
 
-      <div class="section-head">
-        <span class="section-title">Сейчас играет</span>
-      </div>
+      <div class="section-head"><span class="section-title">Сейчас играет</span></div>
       <div class="grouped-list" id="queue-now"></div>
 
-      <div class="section-head">
-        <span class="section-title">Далее</span>
-      </div>
+      <div class="section-head"><span class="section-title">Далее</span></div>
       <div class="grouped-list" id="queue-next"></div>
 
       <div class="search-bar">
@@ -1035,36 +997,36 @@
             <button class="tg-back-btn" onclick="showToast('Выход в Telegram (жест P-138)')" title="Назад в Telegram">
               <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
             </button>
-            <span class="top-bar-meta">Succubus Player 0.99.0</span>
+            <span class="top-bar-meta">Succubus 0.99.0</span>
           </div>
-          <span class="top-bar-meta">Material 3 Expressive</span>
+          <span class="top-bar-meta">M3 Expressive</span>
         </div>
         <div class="headline-large">Настройки</div>
       </div>
 
+      <!-- 4-tab Connected Button Group -->
       <div class="connected-group" id="connected-group">
-        <button class="cg-btn active" data-seg="0">Вид</button>
-        <button class="cg-btn" data-seg="1">Звук</button>
-        <button class="cg-btn" data-seg="2">Док</button>
+        <button class="cg-btn active" data-seg="0">Плеер</button>
+        <button class="cg-btn" data-seg="1">Текст</button>
+        <button class="cg-btn" data-seg="2">Списки</button>
+        <button class="cg-btn" data-seg="3">Док</button>
       </div>
 
       <div class="section-head">
-        <span class="section-title" id="settings-sec-title">Тема и движение</span>
-        <span class="section-sub">Все тумблеры живые</span>
+        <span class="section-title" id="settings-sec-title">Экран плеера</span>
+        <span class="section-sub" id="settings-count">10 настроек</span>
       </div>
       <div class="grouped-list" id="settings-list"></div>
 
-      <div class="section-head" id="settings-extra-head">
-        <span class="section-title">Дополнительно</span>
-      </div>
-      <div class="grouped-list" id="settings-extra">
+      <div class="section-head"><span class="section-title">Предпросмотр листа</span></div>
+      <div class="grouped-list">
         <div class="g-row compact" onclick="openSheet()">
           <div class="g-icon-plate">
             <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
           </div>
           <div class="g-body">
-            <div class="g-title">Лист M3E (32 dp)</div>
-            <div class="g-sub">Открыть пример нижнего листа</div>
+            <div class="g-title">Нижний лист M3E</div>
+            <div class="g-sub">Открыть карточку «О треке» (углы 32 dp)</div>
           </div>
         </div>
       </div>
@@ -1093,7 +1055,7 @@
     <canvas id="mini-wave" width="640" height="12"></canvas>
   </div>
 
-  <!-- ==================== FLOATING M3E DOCK ==================== -->
+  <!-- ==================== FLOATING / ATTACHED M3E DOCK ==================== -->
   <div class="dock" id="dock">
     <div class="dock-pill" id="dock-pill"></div>
     <div class="dock-item active" data-tab="0" id="dock-tab-player">
@@ -1114,7 +1076,7 @@
     </div>
   </div>
 
-  <!-- ==================== M3E SNACKBAR ==================== -->
+  <!-- ==================== CONTEXT-AWARE M3E SNACKBAR ==================== -->
   <div class="snackbar" id="snackbar"></div>
 
   <!-- ==================== M3E MODAL BOTTOM SHEET ==================== -->
@@ -1227,7 +1189,7 @@ const TRACKS = [
       'Время в паузе замерло',
       'Сквозь помехи чистый голос',
       'Возвращает тёплый след',
-      'Каждый импульс, каждый отклик',
+      'Каждый импульс каждый отклик',
       'Собирается в ответ'
     ]
   },
@@ -1248,7 +1210,7 @@ const TRACKS = [
   },
   {
     art: 'cobalt', palette: 'cobalt', title: 'Solaris Drift', artist: 'Nora Vane',
-    album: 'Orbital (Instrumental)', dur: '3:18', sec: 198, qual: '48 kHz · 1120 kbps · FLAC',
+    album: 'Orbital', dur: '3:18', sec: 198, qual: '48 kHz · 1120 kbps · FLAC',
     passport: '96 BPM · −10.2 LUFS · Инструментал', instrumental: true,
     lyrics: []
   },
@@ -1260,7 +1222,7 @@ const TRACKS = [
       'Хромом блестит мокрый асфальт',
       'Дальний сигнал режет туман',
       'Мы оставляем вчерашний шаг',
-      'Там, где шумит ночной океан',
+      'Там где шумит ночной океан',
       'Ритм набирает глубину',
       'Линия тянется вперёд',
       'В этой волне не утонуть',
@@ -1269,7 +1231,7 @@ const TRACKS = [
   },
   {
     art: 'slate', palette: 'olive', title: 'Echo Chamber', artist: 'Lumen State',
-    album: 'Static Bloom (Instrumental)', dur: '2:56', sec: 176, qual: '44.1 kHz · 880 kbps · FLAC',
+    album: 'Static Bloom', dur: '2:56', sec: 176, qual: '44.1 kHz · 880 kbps · FLAC',
     passport: '88 BPM · −11.0 LUFS · Инструментал', instrumental: true,
     lyrics: []
   }
@@ -1277,30 +1239,42 @@ const TRACKS = [
 
 const QUEUE_NAMES = ['Основная очередь', 'Избранное', 'Ночной микс'];
 
-// Live UI Config (every toggle in Settings mutates this and updates the UI!)
+// 22 live UI settings
 const cfg = {
+  // Плеер
   springs: true,
   morph: true,
-  cookiePlay: false,
-  wavySeek: true,
+  playShape: 'Квадрат 20dp', // 'Квадрат 20dp' | 'Капсула' | 'Cookie 12'
+  seekStyle: 'Волна M3E',    // 'Волна M3E' | 'Тонкая' | 'Капсула'
+  titleAlign: 'Слева',       // 'Слева' | 'По центру'
   coverScale: true,
   qualityPill: true,
-  lyricsBlur: true,
-  compactRows: false,
+  coverGlow: false,
   coverRadius: 28,
   speed: 1.0,
+  // Текст
+  lyricsSweep: true,
+  lyricsAlign: 'Слева',      // 'Слева' | 'По центру'
+  lyricsBlur: true,
+  lyricsSize: 22,
+  instStyle: 'Фигура M3E',   // 'Фигура M3E' | 'Точки'
+  // Списки
+  listStyle: 'Сегменты M3E', // 'Сегменты M3E' | 'Плоский'
+  compactRows: false,
+  showCarousel: true,
   automix: true,
-  eqPreset: 'Ровный',
-  miniViz: true,
+  // Док
   p138: false,
   p138FastExit: true,
   miniPlayer: true,
+  miniViz: 'На фоне',        // 'Выкл' | 'На фоне' | 'Волна'
   dockLabels: true,
-  glassDock: false
+  glassDock: false,
+  dockStyle: 'Плавающий'     // 'Плавающий' | 'Прижатый'
 };
 
-let trackIdx = 0, queueNameIdx = 0, lastNonPlayerTab = 1;
-let playing = true, liked = false, progress = 0.36, phase = 0;
+let trackIdx = 0, queueNameIdx = 0, lastNonPlayerTab = 1, activeLibFilter = 'Все';
+let playing = true, liked = false, progress = 0.24, phase = 0;
 let activeTab = 0, segIdx = 0, activeLyricIdx = -1;
 let isLandscape = false, splitOpen = false, loaderRunning = false, loaderPhase = 0, lyricsOpen = false;
 let toastTimer = null;
@@ -1326,7 +1300,7 @@ const allSprings = [sPlayRadius, sPlayCookie, sPlayWidth, sSideWidth, sSideRadiu
 function applySpringMode() {
   allSprings.forEach(s => {
     if (cfg.springs) s.setParams(s.baseZeta, s.baseStiffness);
-    else s.setParams(1.0, 1800); // flat MD3 critically damped, no overshoot
+    else s.setParams(1.0, 1800);
   });
 }
 
@@ -1335,7 +1309,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
 // Action Tray buttons
@@ -1355,42 +1329,58 @@ trayState.forEach(st => {
   });
 });
 
-// Connected Group (Settings)
+// Connected Group (Settings — 4 tabs)
 const cgBtns = Array.from(document.querySelectorAll('.cg-btn'));
-const cgFlex = cgBtns.map((_, i) => new Spring1D(i === 0 ? 1.18 : 0.91, 0.6, 800));
-const cgInner = cgBtns.map((_, i) => new Spring1D(i === 0 ? 24 : 4, 0.6, 800));
+const cgFlex = cgBtns.map((_, i) => new Spring1D(i === 0 ? 1.18 : 0.94, 0.6, 800));
+const cgInner = cgBtns.map((_, i) => new Spring1D(i === 0 ? 22 : 4, 0.6, 800));
 cgBtns.forEach((btn, i) => {
   btn.addEventListener('click', () => {
     segIdx = i;
     cgBtns.forEach((b, j) => {
       b.classList.toggle('active', j === i);
-      cgFlex[j].target = j === i ? 1.18 : 0.91;
-      cgInner[j].target = j === i ? 24 : 4;
+      cgFlex[j].target = j === i ? 1.18 : 0.94;
+      cgInner[j].target = j === i ? 22 : 4;
     });
     renderSettings();
   });
 });
 
+function playTargetRadius() {
+  if (!cfg.morph || cfg.playShape === 'Капсула') return 34;
+  return playing ? 20 : 34;
+}
+
 function syncUIWithConfig() {
   const phone = document.getElementById('phone');
   phone.classList.toggle('p138', cfg.p138);
   phone.classList.toggle('compact-rows', cfg.compactRows);
+  phone.classList.toggle('flat-lists', cfg.listStyle === 'Плоский');
   phone.classList.toggle('no-dock-labels', !cfg.dockLabels);
+  phone.classList.toggle('with-glow', cfg.coverGlow);
+  phone.classList.toggle('title-centered', cfg.titleAlign === 'По центру');
+  phone.classList.toggle('dock-attached', cfg.dockStyle === 'Прижатый');
+
   document.getElementById('dock-tab-player').classList.toggle('hidden-tab', cfg.p138);
   document.getElementById('btn-p138').classList.toggle('active', cfg.p138);
   document.getElementById('p-quality').classList.toggle('hidden', !cfg.qualityPill);
-  document.getElementById('lyrics-scroll').classList.toggle('blur-inactive', cfg.lyricsBlur);
+  document.getElementById('carousel-wrap').classList.toggle('hidden', !cfg.showCarousel);
   document.getElementById('queue-automix-meta').textContent = cfg.automix ? 'AutoMix вкл' : 'AutoMix выкл';
   document.getElementById('cover').style.borderRadius = cfg.coverRadius + 'px';
-  document.getElementById('btn-play').classList.toggle('cookie-mode', cfg.cookiePlay);
+  document.getElementById('btn-play').classList.toggle('cookie-mode', cfg.playShape === 'Cookie 12');
   document.getElementById('dock').classList.toggle('glass', cfg.glassDock);
   document.getElementById('mini-player').classList.toggle('glass', cfg.glassDock);
-  document.getElementById('mini-viz').style.display = cfg.miniViz ? 'block' : 'none';
+  document.getElementById('mini-viz').style.display = cfg.miniViz === 'Выкл' ? 'none' : 'block';
   document.getElementById('status-speed').textContent = `${cfg.speed.toFixed(1)}x · FLAC`;
 
-  sWaveAmp.target = (playing && cfg.wavySeek) ? 6.5 : 0.0;
+  const lScroll = document.getElementById('lyrics-scroll');
+  lScroll.classList.toggle('blur-inactive', cfg.lyricsBlur);
+  lScroll.classList.toggle('centered', cfg.lyricsAlign === 'По центру');
+  lScroll.classList.toggle('no-sweep', !cfg.lyricsSweep);
+  lScroll.style.setProperty('--lyric-size', cfg.lyricsSize + 'px');
+
+  sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
-  sPlayRadius.target = cfg.morph ? (playing ? 20 : 34) : 34;
+  sPlayRadius.target = playTargetRadius();
   sMiniPlayR.target = cfg.morph ? (playing ? 12 : 20) : 20;
   applySpringMode();
   updateMiniVisibility();
@@ -1400,15 +1390,16 @@ function syncUIWithConfig() {
 function updateMiniVisibility() {
   const show = cfg.miniPlayer && activeTab !== 0;
   document.getElementById('mini-player').classList.toggle('hidden', !show);
+  document.getElementById('phone').classList.toggle('has-mini', show);
 }
 
 function toggleP138() {
   cfg.p138 = !cfg.p138;
   if (cfg.p138) {
     cfg.miniPlayer = true;
-    showToast('P-138: кнопка Плеер скрыта, вход через мини-плеер');
+    showToast('P-138: кнопка «Плеер» скрыта, вход через мини-плеер');
   } else {
-    showToast('Обычный режим дока (4 вкладки)');
+    showToast('Обычный док (4 вкладки)');
   }
   syncUIWithConfig();
   if (activeTab === 3) renderSettings();
@@ -1419,52 +1410,67 @@ function collapsePlayer() {
   if (cfg.p138) showToast('Плеер свёрнут в мини-плеер');
 }
 
-// Dynamic Settings Renderer (all 3 tabs wired to cfg)
+// Dynamic Settings Renderer (22 live controls across 4 tabs)
 let switchStates = [];
 function renderSettings() {
   const list = document.getElementById('settings-list');
   const secTitle = document.getElementById('settings-sec-title');
+  const secCount = document.getElementById('settings-count');
   list.innerHTML = '';
   switchStates = [];
 
   const defs = [
     {
-      title: 'Вид и анимации M3E',
+      title: 'Экран плеера',
       items: [
-        { k: 'springs', t: 'Пружинная физика M3E', s: 'Spatial overshoot (0.6/800) vs плоский MD3', type: 'sw' },
-        { k: 'morph', t: 'Морфинг форм кнопок', s: 'Play, Лайк и панель меняют радиус', type: 'sw' },
-        { k: 'cookiePlay', t: 'Форма Play: Cookie 12', s: 'Органическая 12-лепестковая кнопка', type: 'sw' },
-        { k: 'wavySeek', t: 'Волнистый ползунок', s: 'Синусоида при игре, линия на паузе', type: 'sw' },
-        { k: 'coverScale', t: 'Скейл обложки на паузе', s: 'Плавное сжатие 1.0 → 0.92 на паузе', type: 'sw' },
+        { k: 'springs', t: 'Пружинная физика M3E', s: 'Живой overshoot vs плоский MD3', type: 'sw' },
+        { k: 'morph', t: 'Морфинг форм кнопок', s: 'Play, Лайк и панель меняют углы', type: 'sw' },
+        { k: 'playShape', t: 'Форма кнопки Play', type: 'chips', opts: ['Квадрат 20dp', 'Капсула', 'Cookie 12'] },
+        { k: 'seekStyle', t: 'Стиль ползунка', type: 'chips', opts: ['Волна M3E', 'Тонкая', 'Капсула'] },
+        { k: 'titleAlign', t: 'Заголовок трека', type: 'chips', opts: ['Слева', 'По центру'] },
+        { k: 'coverScale', t: 'Скейл обложки на паузе', s: 'Сжатие 1.0 → 0.92 при паузе', type: 'sw' },
         { k: 'qualityPill', t: 'Плашка качества FLAC', s: 'Частота и битрейт под ползунком', type: 'sw' },
-        { k: 'lyricsBlur', t: 'Размытие строк текста', s: 'Мягкий blur на неактивных строках', type: 'sw' },
-        { k: 'compactRows', t: 'Компактные списки', s: 'Высота строк 60 dp вместо 72 dp', type: 'sw' },
-        { k: 'coverRadius', t: 'Радиус обложки', type: 'range', min: 16, max: 36, step: 4, fmt: v => v + ' dp' }
+        { k: 'coverGlow', t: 'Свечение от обложки', s: 'Мягкий тон обложки на фоне экрана', type: 'sw' },
+        { k: 'coverRadius', t: 'Радиус обложки', type: 'range', min: 12, max: 36, step: 4, fmt: v => v + ' dp' },
+        { k: 'speed', t: 'Скорость воспроизведения', type: 'range', min: 0.5, max: 2.0, step: 0.1, fmt: v => Number(v).toFixed(1) + 'x' }
       ]
     },
     {
-      title: 'Звук и воспроизведение',
+      title: 'Экран текста песен',
       items: [
-        { k: 'speed', t: 'Скорость воспроизведения', type: 'range', min: 0.5, max: 2.0, step: 0.1, fmt: v => Number(v).toFixed(1) + 'x' },
-        { k: 'automix', t: 'AutoMix по паспорту', s: 'Плавный стык по BPM и LUFS', type: 'sw' },
-        { k: 'miniViz', t: 'Визуализатор в мини-плеере', s: 'Живые столбики на фоне карточки', type: 'sw' },
-        { k: 'eqPreset', t: 'Пресет эквалайзера', type: 'chips', opts: ['Ровный', 'Бас', 'Вокал', 'Ночь'] }
+        { k: 'lyricsSweep', t: 'Пословная заливка', s: 'Подсветка слов по ходу строки', type: 'sw' },
+        { k: 'lyricsAlign', t: 'Выравнивание текста', type: 'chips', opts: ['Слева', 'По центру'] },
+        { k: 'lyricsBlur', t: 'Размытие неактивных строк', s: 'Фокус на текущей строке', type: 'sw' },
+        { k: 'lyricsSize', t: 'Размер шрифта текста', type: 'range', min: 18, max: 28, step: 2, fmt: v => v + ' sp' },
+        { k: 'instStyle', t: 'Экран инструментала', type: 'chips', opts: ['Фигура M3E', 'Точки'] }
       ]
     },
     {
-      title: 'Док и навигация (P-138)',
+      title: 'Медиатека и очередь',
       items: [
-        { k: 'p138', t: 'Режим без кнопки «Плеер»', s: 'Скрывает вкладку и док на экране плеера', type: 'sw' },
-        ...(cfg.p138 ? [{ k: 'p138FastExit', t: 'Быстрый выход свайпом вправо', s: 'Из развёрнутого плеера сразу в Telegram', type: 'sw' }] : []),
+        { k: 'listStyle', t: 'Стиль списков', type: 'chips', opts: ['Сегменты M3E', 'Плоский'] },
+        { k: 'compactRows', t: 'Компактные строки', s: 'Высота строк 60 dp вместо 72 dp', type: 'sw' },
+        { k: 'showCarousel', t: 'Карусель альбомов', s: 'Недавние альбомы в шапке медиатеки', type: 'sw' },
+        { k: 'automix', t: 'AutoMix по паспорту', s: 'Плавный стык по BPM и громкости', type: 'sw' }
+      ]
+    },
+    {
+      title: 'Док и мини-плеер (P-138)',
+      items: [
+        { k: 'p138', t: 'Без кнопки «Плеер»', s: 'Скрывает вкладку и док в плеере', type: 'sw' },
+        ...(cfg.p138 ? [{ k: 'p138FastExit', t: 'Выход свайпом вправо', s: 'Быстрый возврат из плеера в Telegram', type: 'sw' }] : []),
         { k: 'miniPlayer', t: 'Плавающий мини-плеер', s: cfg.p138 ? 'Обязателен в режиме P-138' : 'Карточка 20 dp над доком', type: 'sw' },
-        { k: 'dockLabels', t: 'Подписи вкладок дока', s: 'Показывать названия под иконками', type: 'sw' },
-        { k: 'glassDock', t: 'Живое стекло дока и мини-плеера', s: 'Полупрозрачное размытие фона', type: 'sw' }
+        { k: 'miniViz', t: 'Визуализатор мини-плеера', type: 'chips', opts: ['Выкл', 'На фоне', 'Волна'] },
+        { k: 'dockStyle', t: 'Расположение дока', type: 'chips', opts: ['Плавающий', 'Прижатый'] },
+        { k: 'dockLabels', t: 'Подписи вкладок дока', s: 'Названия разделов под иконками', type: 'sw' },
+        { k: 'glassDock', t: 'Живое стекло дока', s: 'Полупрозрачное размытие фона', type: 'sw' }
       ]
     }
   ];
 
   const cur = defs[segIdx];
   secTitle.textContent = cur.title;
+  secCount.textContent = cur.items.length + ' настроек';
 
   cur.items.forEach(item => {
     const row = document.createElement('div');
@@ -1497,18 +1503,26 @@ function renderSettings() {
       });
     } else if (item.type === 'range') {
       const val = cfg[item.k];
+      const pct = ((val - item.min) / (item.max - item.min)) * 100;
       row.innerHTML = `
         <div class="slider-row">
           <div class="slider-head">
             <span class="g-title">${item.t}</span>
             <span class="g-dur" id="val-${item.k}">${item.fmt(val)}</span>
           </div>
-          <input type="range" class="m3-range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" />
+          <div class="m3-slider-wrap">
+            <div class="m3-slider-track-bg"><div class="m3-slider-track-fill" id="fill-${item.k}" style="width:${pct}%"></div></div>
+            <div class="m3-slider-thumb" id="thumb-${item.k}" style="left:${pct}%"></div>
+            <input type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" />
+          </div>
         </div>
       `;
       row.querySelector('input').addEventListener('input', e => {
         cfg[item.k] = Number(e.target.value);
+        const p = ((cfg[item.k] - item.min) / (item.max - item.min)) * 100;
         document.getElementById('val-' + item.k).textContent = item.fmt(cfg[item.k]);
+        document.getElementById('fill-' + item.k).style.width = p + '%';
+        document.getElementById('thumb-' + item.k).style.left = p + '%';
         syncUIWithConfig();
       });
     } else if (item.type === 'chips') {
@@ -1522,7 +1536,7 @@ function renderSettings() {
         ch.addEventListener('click', () => {
           cfg[item.k] = ch.textContent;
           row.querySelectorAll('.m3-chip').forEach(x => x.classList.toggle('active', x === ch));
-          showToast('Эквалайзер: ' + cfg[item.k]);
+          syncUIWithConfig();
         });
       });
     }
@@ -1531,8 +1545,9 @@ function renderSettings() {
 }
 
 function selectChip(el) {
+  activeLibFilter = el.textContent;
   document.querySelectorAll('#lib-chips .m3-chip').forEach(c => c.classList.toggle('active', c === el));
-  renderTrackRows(el.textContent);
+  renderTrackRows();
 }
 
 function renderCarousel() {
@@ -1551,12 +1566,14 @@ function renderCarousel() {
   });
 }
 
-function renderTrackRows(filter = 'Все') {
+function renderTrackRows() {
   const list = document.getElementById('track-list');
   list.innerHTML = '';
+  let shown = 0;
   TRACKS.forEach((t, i) => {
-    if (filter === 'Инструментал' && !t.instrumental) return;
-    if (filter === 'FLAC' && !t.qual.includes('FLAC')) return;
+    if (activeLibFilter === 'Инструментал' && !t.instrumental) return;
+    if (activeLibFilter === 'FLAC' && !t.qual.includes('FLAC')) return;
+    shown++;
     const row = document.createElement('div');
     row.className = 'g-row' + (i === trackIdx ? ' playing' : '');
     const badge = t.instrumental ? '<span class="inst-tag">Инструментал</span>' : '';
@@ -1571,6 +1588,7 @@ function renderTrackRows(filter = 'Все') {
     row.addEventListener('click', () => selectTrack(i, true));
     list.appendChild(row);
   });
+  document.getElementById('lib-track-count').textContent = shown + (shown === 1 ? ' трек' : shown < 5 ? ' трека' : ' треков');
 
   // Queue screen
   const qNow = document.getElementById('queue-now');
@@ -1606,7 +1624,7 @@ function renderTrackRows(filter = 'Все') {
   }
 }
 
-// Lyrics & Instrumental renderer
+// Word-by-word Lyrics & Instrumental renderer
 let instCanvas = null, instCtx = null;
 function renderLyricsView() {
   const box = document.getElementById('lyrics-scroll');
@@ -1618,7 +1636,7 @@ function renderLyricsView() {
   if (t.instrumental) {
     box.innerHTML = `
       <div class="instrumental-box">
-        <canvas id="inst-canvas" width="320" height="320"></canvas>
+        <canvas id="inst-canvas" width="296" height="296"></canvas>
         <div class="inst-title">Инструментальный трек</div>
         <div class="inst-sub">В этой композиции нет вокала — наслаждайтесь звучанием (${t.dur})</div>
         <button class="inst-pill-btn" onclick="nextTrack(1)">Следующий трек</button>
@@ -1633,9 +1651,10 @@ function renderLyricsView() {
     const div = document.createElement('div');
     div.className = 'lyric-line upcoming';
     div.dataset.idx = i;
-    div.innerHTML = `<span>${line}</span><div class="lyric-progress-bar"></div>`;
+    const words = line.split(' ');
+    div.innerHTML = words.map(w => `<span class="lyric-word">${w}</span>`).join(' ');
     div.addEventListener('click', () => {
-      progress = (i + 0.05) / t.lyrics.length;
+      progress = (i + 0.04) / t.lyrics.length;
       updateTimeLabel();
       syncActiveLyric(true);
     });
@@ -1659,16 +1678,19 @@ function syncActiveLyric(scrollNow = false) {
       el.classList.toggle('current', i === idx);
       el.classList.toggle('past', i < idx);
       el.classList.toggle('upcoming', i > idx);
-      const bar = el.querySelector('.lyric-progress-bar');
-      if (bar && i !== idx) bar.style.width = '0%';
+      if (i !== idx) el.querySelectorAll('.lyric-word').forEach(w => w.classList.remove('lit', 'now'));
     });
     if (lyricsOpen && lines[idx]) {
       lines[idx].scrollIntoView({ behavior: scrollNow ? 'auto' : 'smooth', block: 'center' });
     }
   }
   if (lines[idx]) {
-    const bar = lines[idx].querySelector('.lyric-progress-bar');
-    if (bar) bar.style.width = (frac * 100).toFixed(1) + '%';
+    const words = lines[idx].querySelectorAll('.lyric-word');
+    const wIdx = Math.min(words.length - 1, Math.floor(frac * words.length));
+    words.forEach((w, wi) => {
+      w.classList.toggle('lit', wi < wIdx);
+      w.classList.toggle('now', wi === wIdx);
+    });
   }
 }
 
@@ -1684,14 +1706,14 @@ function selectTrack(i, syncPalette = false) {
   document.getElementById('p-quality').textContent = t.qual;
   document.getElementById('t-dur').textContent = t.dur;
   document.getElementById('lyrics-title').textContent = t.title;
-  document.getElementById('lyrics-artist').textContent = t.artist;
+  document.getElementById('lyrics-artist').textContent = `${t.artist} · ${t.album}`;
   document.getElementById('mini-title').textContent = t.title;
   document.getElementById('mini-artist').textContent = t.artist;
   document.getElementById('sheet-track').textContent = t.title;
   document.getElementById('sheet-meta').textContent = `${t.artist} · ${t.album} · ${t.qual}`;
   document.getElementById('sheet-passport').textContent = t.passport;
   if (syncPalette) setPalette(t.palette);
-  progress = 0.14;
+  progress = 0.16;
   updateTimeLabel();
   renderTrackRows();
   renderLyricsView();
@@ -1773,10 +1795,10 @@ function togglePlay() {
   const topBtn = document.getElementById('btn-play-top');
   topBtn.textContent = playing ? 'Играет' : 'Пауза';
   topBtn.classList.toggle('active', playing);
-  sPlayRadius.target = cfg.morph ? (playing ? 20 : 34) : 34;
+  sPlayRadius.target = playTargetRadius();
   sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = (playing || !cfg.coverScale) ? 1.0 : 0.92;
-  sWaveAmp.target = (playing && cfg.wavySeek) ? 6.5 : 0.0;
+  sWaveAmp.target = (playing && cfg.seekStyle === 'Волна M3E') ? 6.5 : 0.0;
   sMiniPlayR.target = cfg.morph ? (playing ? 12 : 20) : 20;
 }
 btnPlay.addEventListener('click', togglePlay);
@@ -1794,7 +1816,7 @@ btnNext.addEventListener('click', () => nextTrack(1));
   };
   const up = () => {
     sPlayWidth.target = 118; sSideWidth.target = 104;
-    sPlayRadius.target = cfg.morph ? (playing ? 20 : 34) : 34; sSideRadius.target = 32;
+    sPlayRadius.target = playTargetRadius(); sSideRadius.target = 32;
   };
   el.addEventListener('pointerdown', down);
   el.addEventListener('pointerup', up);
@@ -1853,7 +1875,7 @@ const loaderBtn = document.getElementById('loader-btn');
 loaderBtn.addEventListener('click', () => {
   loaderRunning = !loaderRunning;
   loaderBtn.classList.toggle('running', loaderRunning);
-  document.getElementById('loader-label').textContent = loaderRunning ? 'Поиск...' : 'Индекс';
+  document.getElementById('loader-label').textContent = loaderRunning ? 'Поиск...' : 'Обновить';
 });
 
 // Mini-player swipe + tap
@@ -1922,7 +1944,7 @@ const loaderCtx = loaderCanvas.getContext('2d');
 function drawCookiePlay(col) {
   const w = playCanvas.width, h = playCanvas.height;
   playCtx.clearRect(0, 0, w, h);
-  if (!cfg.cookiePlay) return;
+  if (cfg.playShape !== 'Cookie 12') return;
   const cx = w / 2, cy = h / 2;
   const t = Math.max(0, Math.min(1, sPlayCookie.value));
   const rx = w * 0.44, ry = h * 0.46;
@@ -1944,23 +1966,31 @@ function drawSeek(activeCol, trackCol) {
   const w = seekCanvas.width, h = seekCanvas.height, mid = h / 2;
   seekCtx.clearRect(0, 0, w, h);
   const thumbX = 16 + progress * (w - 32);
-  const gap = 12;
 
-  seekCtx.strokeStyle = trackCol; seekCtx.lineWidth = 8; seekCtx.lineCap = 'round';
+  if (cfg.seekStyle === 'Капсула') {
+    const th = draggingSeek ? 20 : 14;
+    seekCtx.fillStyle = trackCol;
+    seekCtx.beginPath(); seekCtx.roundRect(12, mid - th / 2, w - 24, th, th / 2); seekCtx.fill();
+    seekCtx.fillStyle = activeCol;
+    seekCtx.beginPath(); seekCtx.roundRect(12, mid - th / 2, Math.max(th, thumbX - 12), th, th / 2); seekCtx.fill();
+    return;
+  }
+
+  const gap = 12;
+  const lineW = cfg.seekStyle === 'Тонкая' ? 6 : 8;
+  seekCtx.strokeStyle = trackCol; seekCtx.lineWidth = lineW; seekCtx.lineCap = 'round';
   seekCtx.beginPath();
   seekCtx.moveTo(Math.min(w - 16, thumbX + gap), mid);
   seekCtx.lineTo(w - 16, mid);
   seekCtx.stroke();
 
   seekCtx.fillStyle = activeCol;
-  seekCtx.beginPath();
-  seekCtx.arc(w - 16, mid, 3, 0, Math.PI * 2);
-  seekCtx.fill();
+  seekCtx.beginPath(); seekCtx.arc(w - 16, mid, 3, 0, Math.PI * 2); seekCtx.fill();
 
-  seekCtx.strokeStyle = activeCol; seekCtx.lineWidth = 8; seekCtx.lineCap = 'round';
+  seekCtx.strokeStyle = activeCol; seekCtx.lineWidth = lineW; seekCtx.lineCap = 'round';
   seekCtx.beginPath();
   const endX = Math.max(16, thumbX - gap);
-  const amp = Math.max(0, sWaveAmp.value);
+  const amp = cfg.seekStyle === 'Волна M3E' ? Math.max(0, sWaveAmp.value) : 0;
   for (let x = 16; x <= endX; x += 4) {
     const y = mid + Math.sin(x * 0.085 - phase) * amp;
     if (x === 16) seekCtx.moveTo(x, y); else seekCtx.lineTo(x, y);
@@ -1986,7 +2016,7 @@ function drawMiniWave(activeCol, trackCol) {
 
   miniWaveCtx.strokeStyle = activeCol; miniWaveCtx.lineWidth = 4; miniWaveCtx.lineCap = 'round';
   miniWaveCtx.beginPath();
-  const amp = Math.max(0, sWaveAmp.value) * 0.32;
+  const amp = Math.max(0, sWaveAmp.value) * 0.30;
   for (let x = 4; x <= splitX; x += 4) {
     const y = mid + Math.sin(x * 0.09 - phase) * amp;
     if (x === 4) miniWaveCtx.moveTo(x, y); else miniWaveCtx.lineTo(x, y);
@@ -1995,17 +2025,30 @@ function drawMiniWave(activeCol, trackCol) {
 }
 
 function drawMiniViz(col) {
-  if (!cfg.miniViz) return;
+  if (cfg.miniViz === 'Выкл') return;
   const w = miniVizCanvas.width, h = miniVizCanvas.height;
   miniVizCtx.clearRect(0, 0, w, h);
+  const power = playing ? 1.0 : 0.12;
+  if (cfg.miniViz === 'Волна') {
+    miniVizCtx.fillStyle = col;
+    miniVizCtx.beginPath();
+    miniVizCtx.moveTo(0, h);
+    for (let x = 0; x <= w; x += 8) {
+      const y = h - (10 + 18 * power * (0.5 + 0.5 * Math.sin(x * 0.035 - phase * 0.9)));
+      miniVizCtx.lineTo(x, y);
+    }
+    miniVizCtx.lineTo(w, h);
+    miniVizCtx.closePath();
+    miniVizCtx.fill();
+    return;
+  }
   const bars = 24, gap = 4, bw = (w - gap * (bars + 1)) / bars;
-  const power = Math.max(0.08, sWaveAmp.value / 6.5);
   miniVizCtx.fillStyle = col;
   for (let i = 0; i < bars; i++) {
-    const n = 0.25 + 0.75 * Math.abs(Math.sin(phase * 0.65 + i * 0.55) * Math.cos(phase * 0.3 + i * 0.22));
-    const bh = Math.max(4, n * h * 0.62 * power);
+    const n = 0.22 + 0.78 * Math.abs(Math.sin(phase * 0.65 + i * 0.55) * Math.cos(phase * 0.3 + i * 0.22));
+    const bh = Math.max(4, n * h * 0.54 * power);
     miniVizCtx.beginPath();
-    miniVizCtx.roundRect(gap + i * (bw + gap), h - bh, bw, bh, bw / 2);
+    miniVizCtx.roundRect(gap + i * (bw + gap), h - bh - 4, bw, bh, bw / 2);
     miniVizCtx.fill();
   }
 }
@@ -2016,21 +2059,21 @@ function drawInstrumental(col, secCol) {
   instCtx.clearRect(0, 0, w, h);
   const breathe = playing ? (1 + 0.06 * Math.sin(phase * 0.5)) : 0.94;
 
-  // Outer morphing M3E 8-lobe soft burst
-  instCtx.fillStyle = secCol;
-  instCtx.beginPath();
-  const N = 80;
-  for (let i = 0; i <= N; i++) {
-    const a = (i / N) * Math.PI * 2;
-    const r = 112 * breathe * (1 + 0.11 * Math.cos(8 * a + phase * 0.25));
-    const x = cx + Math.cos(a) * r;
-    const y = cy + Math.sin(a) * r;
-    if (i === 0) instCtx.moveTo(x, y); else instCtx.lineTo(x, y);
+  if (cfg.instStyle === 'Фигура M3E') {
+    instCtx.fillStyle = secCol;
+    instCtx.beginPath();
+    const N = 80;
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const r = 104 * breathe * (1 + 0.11 * Math.cos(8 * a + phase * 0.25));
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) instCtx.moveTo(x, y); else instCtx.lineTo(x, y);
+    }
+    instCtx.closePath();
+    instCtx.fill();
   }
-  instCtx.closePath();
-  instCtx.fill();
 
-  // Inner 3 breathing M3E pause/instrumental dots
   instCtx.fillStyle = col;
   for (let k = -1; k <= 1; k++) {
     const s = playing ? (1 + 0.28 * Math.sin(phase * 0.9 - k * 0.9)) : 0.9;
@@ -2085,7 +2128,7 @@ function loop(now) {
   if (playing) {
     phase += dt * 4.5 * cfg.speed;
     if (!draggingSeek) {
-      progress += (dt * cfg.speed * 4.5) / TRACKS[trackIdx].sec; // accelerated slightly so lyrics motion is easy to watch
+      progress += (dt * cfg.speed * 4.5) / TRACKS[trackIdx].sec;
       if (progress >= 1.0) { nextTrack(1); }
       const curSec = Math.floor(progress * TRACKS[trackIdx].sec);
       if (curSec !== lastTimeSec) { lastTimeSec = curSec; updateTimeLabel(); }
@@ -2109,8 +2152,8 @@ function loop(now) {
     const b = cgBtns[i];
     b.style.flexGrow = s.value.toFixed(3);
     const rIn = Math.max(4, cgInner[i].value);
-    const rL = i === 0 ? 24 : rIn;
-    const rR = i === cgBtns.length - 1 ? 24 : rIn;
+    const rL = i === 0 ? 22 : rIn;
+    const rR = i === cgBtns.length - 1 ? 22 : rIn;
     b.style.borderRadius = `${rL}px ${rR}px ${rR}px ${rL}px`;
   });
 
