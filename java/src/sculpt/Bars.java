@@ -458,6 +458,7 @@ public final class Bars {
             qHead = qTail = qCount = 0;
             return zeroBands;
         }
+        Beat.wake();
         try {
             if (tapCurrent == null) {
                 ClassLoader loader = Bars.class.getClassLoader();

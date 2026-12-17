@@ -43,7 +43,6 @@ def strength(plugin):
 
 
 WEIGHT = {WEAK: 0.35, LIGHT: 0.7, MEDIUM: 1.4, STRONG: 3.0}  # how much the fit counts against the dice (0..1)
-STAR = "M12 1L14.2 9.8L23 12L14.2 14.2L12 23L9.8 14.2L1 12L9.8 9.8Z"  # the mark on the shuffle button
 
 
 def _key(message):
@@ -148,42 +147,19 @@ class SmartShuffle:
             return "?"
 
     def order_buttons(self, sheet):
-        """After MusicPlayerSheet.updateOrderButtons: a small star on the shuffle button while smart shuffle is on."""
+        """After MusicPlayerSheet.updateOrderButtons: while smart shuffle is on, a star in place of the button's dot."""
         from java import jclass
+        from .common import sculpt_method
+        from .hooks import JBoolean
         button = self.plugin.sheet_fields.get(sheet, "shuffleButton")
         if button is None:
             return
-        drawable = button.getDrawable()
-        Layer = jclass("android.graphics.drawable.LayerDrawable")
-        mine = drawable is not None and drawable.getClass().getName() == "android.graphics.drawable.LayerDrawable" and \
-            drawable.getNumberOfLayers() == 2
-        want = on(self.plugin) and jclass("org.telegram.messenger.SharedConfig").shuffleMusic
-        if want and not mine:
-            star = self.star()
-            if star is None or drawable is None:
-                return
-            from java import jarray
-            both = Layer(jarray(jclass("android.graphics.drawable.Drawable"))([drawable, star]))
-            from .common import _dp
-            # the button draws its icon at its own size (ScaleType.CENTER): a margin round the icon makes room for the
-            # star in the corner, off the arrows
-            both.setLayerInset(0, _dp(7), _dp(7), _dp(7), _dp(7))
-            both.setLayerInset(1, _dp(29), _dp(3), _dp(3), _dp(29))
-            button.setImageDrawable(both)
-        elif not want and mine:
+        drawable = button.getDrawable()  # builds up to 0.93.1 put the star in the icon's corner: the icon alone again
+        if drawable is not None and drawable.getClass().getName() == "android.graphics.drawable.LayerDrawable" and \
+                drawable.getNumberOfLayers() == 2:
             button.setImageDrawable(drawable.getDrawable(0))
-
-    def star(self):
-        from java import jclass, jint
-        from .common import _dp, sculpt_method
-        parse = sculpt_method("sculpt.SvgPath", "parse")
-        if parse is None:
-            return None
-        shape = jclass("android.graphics.drawable.ShapeDrawable")(
-            jclass("android.graphics.drawable.shapes.PathShape")(parse.invoke(None, STAR), 24.0, 24.0))
-        paint = shape.getPaint()
-        paint.setAntiAlias(True)
-        paint.setColor(jint(-16777216))
-        shape.setIntrinsicWidth(_dp(6))
-        shape.setIntrinsicHeight(_dp(6))
-        return shape
+        want = on(self.plugin) and jclass("org.telegram.messenger.SharedConfig").shuffleMusic
+        method = sculpt_method("sculpt.DotStar", "apply")
+        if method is not None:
+            method.invoke(None, button, JBoolean(bool(want)))
+            button.invalidate()

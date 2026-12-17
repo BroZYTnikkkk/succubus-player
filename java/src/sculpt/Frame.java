@@ -485,6 +485,9 @@ public final class Frame {
         }
         try {
             boolean covered = (f & COVERED) != 0;
+            if (!covered) {
+                shownAt = SystemClock.uptimeMillis();  // Beat.wake: the player itself is on screen
+            }
             boolean backdrop = (f & BACKDROP) != 0 && (f & BACKDROP_FAILED) == 0 && !backdropFailed;
             if (backdrop) {
                 backdrop(canvas, layout, f);
@@ -672,6 +675,9 @@ public final class Frame {
         Backdrop.drawPeek(canvas, sheet, layout, cover, peekPaint, title, peekText, (f & LANDSCAPE) != 0,
                 (f & LANDING) != 0, peekMargin, peekGap, peekPad);
     }
+
+    /** When the player was last drawn with no tab over it (uptime ms). */
+    static volatile long shownAt;
 
     /** RhythmBackground.isVisible: under a blurred backdrop the glow is covered, the player need not draw it. */
     private static boolean glowVisible() {

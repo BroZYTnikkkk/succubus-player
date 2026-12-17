@@ -2,8 +2,10 @@
 package sculpt;
 
 import android.os.SystemClock;
+import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * One pulse value for the whole player (0..1) that jumps on the music's hits and falls back between them: the
@@ -107,6 +109,40 @@ public final class Beat {
         return out > 0.001f || inEnergy > 0.001f;
     }
 
+    private static Field fEnabled;
+    private static Method setEnabled;
+    private static long wokeAt, wokeLogAt;
+
+    /**
+     * The bars or the pulse are on the player, the music plays, and the client's analyzer is off (its updateRhythm
+     * left it so, and nothing turns it on before the next song): it goes on again. Only while the player itself is
+     * on screen, so it stays off under the tabs when power saving wants that.
+     */
+    static void wake() {
+        long now = SystemClock.uptimeMillis();
+        if (now - wokeAt < 1000 || now - Frame.shownAt > 500 || PlayHalo.paused()) {
+            return;
+        }
+        wokeAt = now;
+        try {
+            if (fEnabled == null) {
+                Class<?> tap = Class.forName("com.exteragram.messenger.player.rhythm.RhythmTap", false, Beat.class.getClassLoader());
+                setEnabled = tap.getMethod("setEnabled", boolean.class);
+                fEnabled = field(tap, "enabled");
+            }
+            if (fEnabled.getBoolean(null)) {
+                return;
+            }
+            setEnabled.invoke(null, true);
+            if (now - wokeLogAt > 30_000) {
+                wokeLogAt = now;
+                Log.i("SculptPlayer", "beat: the client's analyzer was off while the player showed the beat: on again");
+            }
+        } catch (Throwable ignored) {
+            wokeAt = Long.MAX_VALUE / 2;  // a client without it: never again
+        }
+    }
+
     private static boolean resolve() {
         if (broken) {
             return false;
@@ -152,6 +188,7 @@ public final class Beat {
             inBass = inMid = inHigh = inEnergy = 0f;
             return false;
         }
+        wake();
         try {
             Object tap = current.get(null);
             if (tap == null || PlayHalo.paused()) {

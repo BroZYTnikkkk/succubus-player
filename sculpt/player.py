@@ -1987,10 +1987,10 @@ class Player:
         self.show_menu(menu)
 
     def open_sound_sheet(self):
-        """The Sound button: transitions and AutoMix here, the phone's equalizer one row below (sound_sheet.py)."""
+        """The Sound button: transitions and AutoMix in a menu, the phone's equalizer the last row (sound_sheet.py)."""
         try:
             from . import sound_sheet
-            sound_sheet.open_sheet(self)
+            sound_sheet.open_menu(self, self.equalizer)
         except Exception as e:
             self.plugin.report("soundSheet", e)
             self.plugin.show_equalizer()

@@ -57,6 +57,7 @@ SKIP_NEVER, SKIP_NICE, SKIP_BOLD = 0, 1, 2
 SKIP_LIMIT = {SKIP_NICE: 16.0, SKIP_BOLD: 30.0}  # the longest quiet end (nice: skipped whole) / cut (bold)
 CURVE_SMOOTH, CURVE_S, CURVE_CUT = 0, 1, 2  # sculpt.Crossfade.CURVE_*
 LEVEL_DB = 6.0  # the loudness of the two songs is leveled by this much at most
+SWITCH_AT = 0.35  # how far into the fade the client moves on to the next song (BroNik: 30-40 %, not the middle)
 MID_SWITCH_MIN = 3.0  # seconds: a shorter fade switches the song at its start, as before
 REPORTS = 20  # transitions kept for the report
 DRIFT = 2.5  # seconds the old song may be off its expected place at the switch (a seek): then no switch in the middle
@@ -740,7 +741,7 @@ class Transitions:
     # -- the switch in the middle (P-84)
 
     def _start_lead(self, controller, message, plan, ms, old_at, token):
-        """The fade starts with the next song on the lead player; the switch is posted for half-way. False: the
+        """The fade starts with the next song on the lead player; the switch is posted for SWITCH_AT of it. False: the
         song switches now, the old way (a short fade, no file, no lead player in this DEX)."""
         if ms < MID_SWITCH_MIN * 1000:
             return False
@@ -769,7 +770,7 @@ class Transitions:
                 ", " + plan.reason if plan.reason else ""))
         else:
             self._say("crossfade: %.1f s; the player switches half-way" % (ms / 1000.0))
-        run_on_ui_thread(lambda: self._switch(lead), int(ms / 2))
+        run_on_ui_thread(lambda: self._switch(lead), int(ms * SWITCH_AT))
         return True
 
     def _switch(self, lead):
