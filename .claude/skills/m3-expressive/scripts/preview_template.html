@@ -3,10 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Succubus Player — M3 Expressive Concept Sandbox</title>
+<title>Succubus Player 0.99.0 — Material 3 Expressive Concept</title>
 <style>
   :root {
-    --bg: #0f0d13;
+    --bg: #0c0b10;
+    --surface-lowest: #0f0d13;
     --surface: #141218;
     --surface-low: #1d1b20;
     --surface-mid: #211f26;
@@ -18,12 +19,19 @@
     --on-primary-container: #eaddff;
     --secondary-container: #4a4458;
     --on-secondary-container: #e8def8;
+    --tertiary-container: #633b48;
+    --on-tertiary-container: #ffd8e4;
     --on-surface: #e6e0e9;
     --on-surface-var: #cac4d0;
-    --accent-glow: rgba(208, 188, 255, 0.24);
+    --outline: #938f99;
+    --outline-var: #49454f;
+    --accent-glow: rgba(208, 188, 255, 0.22);
+    --glass-bg: rgba(43, 41, 48, 0.72);
+    --glass-border: rgba(255, 255, 255, 0.10);
   }
   [data-theme="light"] {
-    --bg: #ece7f2;
+    --bg: #e7e1ee;
+    --surface-lowest: #ffffff;
     --surface: #fef7ff;
     --surface-low: #f7f2fa;
     --surface-mid: #f3edf7;
@@ -35,33 +43,57 @@
     --on-primary-container: #21005d;
     --secondary-container: #e8def8;
     --on-secondary-container: #1d192b;
+    --tertiary-container: #ffd8e4;
+    --on-tertiary-container: #31111d;
     --on-surface: #1d1b20;
     --on-surface-var: #49454f;
-    --accent-glow: rgba(103, 80, 164, 0.16);
+    --outline: #79747e;
+    --outline-var: #cac4d0;
+    --accent-glow: rgba(103, 80, 164, 0.14);
+    --glass-bg: rgba(236, 230, 240, 0.78);
+    --glass-border: rgba(29, 27, 32, 0.08);
   }
   [data-palette="crimson"] {
     --primary: #ffb4ab; --on-primary: #690005;
     --primary-container: #93000a; --on-primary-container: #ffdad6;
     --secondary-container: #5c3f3d; --on-secondary-container: #ffdad6;
-    --accent-glow: rgba(255, 110, 100, 0.26);
+    --tertiary-container: #5c4319; --on-tertiary-container: #ffdea6;
+    --accent-glow: rgba(255, 110, 100, 0.24);
   }
   [data-theme="light"][data-palette="crimson"] {
     --primary: #b3261e; --on-primary: #ffffff;
     --primary-container: #ffdad6; --on-primary-container: #410002;
     --secondary-container: #f9dedc; --on-secondary-container: #3b0907;
-    --accent-glow: rgba(179, 38, 30, 0.16);
+    --tertiary-container: #ffdea6; --on-tertiary-container: #281900;
+    --accent-glow: rgba(179, 38, 30, 0.14);
   }
   [data-palette="teal"] {
     --primary: #7cd8cc; --on-primary: #003731;
     --primary-container: #005048; --on-primary-container: #99f4e8;
     --secondary-container: #334b48; --on-secondary-container: #cce8e4;
-    --accent-glow: rgba(100, 216, 204, 0.24);
+    --tertiary-container: #304960; --on-tertiary-container: #cde5ff;
+    --accent-glow: rgba(100, 216, 204, 0.22);
   }
   [data-theme="light"][data-palette="teal"] {
     --primary: #006a60; --on-primary: #ffffff;
     --primary-container: #99f4e8; --on-primary-container: #00201c;
     --secondary-container: #cce8e4; --on-secondary-container: #051f1d;
-    --accent-glow: rgba(0, 106, 96, 0.15);
+    --tertiary-container: #cde5ff; --on-tertiary-container: #001d32;
+    --accent-glow: rgba(0, 106, 96, 0.14);
+  }
+  [data-palette="amber"] {
+    --primary: #f4be48; --on-primary: #3f2e00;
+    --primary-container: #5b4300; --on-primary-container: #ffdf9e;
+    --secondary-container: #53452a; --on-secondary-container: #f3e0bb;
+    --tertiary-container: #324d36; --on-tertiary-container: #ccebc9;
+    --accent-glow: rgba(244, 190, 72, 0.22);
+  }
+  [data-theme="light"][data-palette="amber"] {
+    --primary: #785a00; --on-primary: #ffffff;
+    --primary-container: #ffdf9e; --on-primary-container: #251a00;
+    --secondary-container: #f3e0bb; --on-secondary-container: #241a04;
+    --tertiary-container: #ccebc9; --on-tertiary-container: #06210c;
+    --accent-glow: rgba(120, 90, 0, 0.14);
   }
 
   * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -69,61 +101,144 @@
     margin: 0; min-height: 100vh;
     background: var(--bg); color: var(--on-surface);
     font-family: "Roboto", system-ui, -apple-system, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 18px; padding: 20px; transition: background 0.35s ease;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    gap: 14px; padding: 16px 20px 28px;
   }
+
+  /* Top sandbox toolbar */
   .controls {
-    display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
-    background: var(--surface-mid); padding: 8px 12px; border-radius: 999px;
+    display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
+    background: var(--surface-mid); padding: 6px 10px; border-radius: 999px;
+    border: 1px solid var(--outline-var); max-width: 960px;
   }
+  .controls .sep { width: 1px; height: 20px; background: var(--outline-var); margin: 0 4px; }
   .controls button {
-    border: none; cursor: pointer; padding: 8px 14px; border-radius: 999px;
+    border: none; cursor: pointer; padding: 7px 12px; border-radius: 999px;
     background: var(--surface-high); color: var(--on-surface);
-    font-size: 13px; font-weight: 600;
+    font-size: 12px; font-weight: 600; letter-spacing: 0.1px;
   }
   .controls button.active {
     background: var(--primary-container); color: var(--on-primary-container);
   }
 
-  /* Phone frame (390 x 812 dp logical) */
-  .phone {
-    width: 390px; height: 790px; border-radius: 40px;
-    background: radial-gradient(circle at 50% 24%, var(--accent-glow), transparent 62%), var(--surface);
-    border: 1px solid rgba(255,255,255,0.08);
-    box-shadow: 0 24px 70px rgba(0,0,0,0.45);
-    padding: 20px; display: flex; flex-direction: column; justify-content: space-between;
-    position: relative; overflow: hidden;
+  .hint-bar {
+    font-size: 12px; color: var(--on-surface-var); text-align: center; max-width: 760px; line-height: 1.4;
   }
+
+  /* Phone frame */
+  .phone {
+    width: 390px; height: 812px; border-radius: 40px;
+    background: radial-gradient(circle at 50% 22%, var(--accent-glow), transparent 60%), var(--surface);
+    border: 1px solid var(--outline-var);
+    box-shadow: 0 24px 70px rgba(0,0,0,0.42);
+    position: relative; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .phone.landscape {
+    width: 760px; height: 390px; flex-direction: row;
+  }
+
   .handle {
     width: 36px; height: 4px; border-radius: 999px;
-    background: var(--on-surface-var); opacity: 0.45; margin: 0 auto 12px;
+    background: var(--on-surface-var); opacity: 0.4;
+    margin: 10px auto 6px; flex-shrink: 0;
   }
+  .phone.landscape .handle { display: none; }
+
+  /* Main content viewport inside phone */
+  .viewport {
+    flex: 1; position: relative; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .screen {
+    position: absolute; inset: 0;
+    display: none; flex-direction: column;
+    overflow-y: auto; overflow-x: hidden;
+    scrollbar-width: none;
+  }
+  .screen::-webkit-scrollbar { display: none; }
+  .screen.active { display: flex; }
+
+  /* ================= SCREEN 0: PLAYER ================= */
+  .player-screen {
+    padding: 4px 20px 92px;
+    justify-content: space-between;
+  }
+  .phone.landscape .player-screen {
+    flex-direction: row; align-items: center; gap: 24px;
+    padding: 18px 104px 18px 24px;
+  }
+  .cover-col {
+    width: 100%; display: flex; flex-direction: column; align-items: center;
+  }
+  .phone.landscape .cover-col { width: 290px; flex-shrink: 0; }
+
   .cover-wrap {
-    width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+    width: 100%; max-width: 340px; aspect-ratio: 1;
+    display: flex; align-items: center; justify-content: center;
   }
+  .phone.landscape .cover-wrap { max-width: 280px; }
+
   .cover {
     width: 100%; height: 100%; border-radius: 28px; /* M3E ExtraLarge */
-    background: linear-gradient(135deg, var(--primary-container), var(--primary));
+    background:
+      radial-gradient(circle at 24% 24%, rgba(255,255,255,0.22), transparent 46%),
+      linear-gradient(135deg, var(--primary-container), var(--primary));
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    color: var(--on-primary-container); font-weight: 800; font-size: 28px;
-    letter-spacing: -0.5px; position: relative; overflow: hidden;
+    color: var(--on-primary-container); position: relative; overflow: hidden;
     transform-origin: center;
   }
-  .cover small { font-size: 13px; font-weight: 500; opacity: 0.8; margin-top: 6px; }
+  .cover-art-ring {
+    width: 118px; height: 118px; border-radius: 50%;
+    border: 14px solid rgba(255,255,255,0.18);
+    display: grid; place-items: center; margin-bottom: 14px;
+  }
+  .cover-art-dot {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: var(--on-primary-container); opacity: 0.78;
+  }
+  .cover-badge {
+    position: absolute; top: 14px; left: 14px;
+    padding: 5px 10px; border-radius: 999px;
+    background: var(--surface-high); color: var(--on-surface);
+    font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
+    opacity: 0.92;
+  }
+  .cover-label { font-size: 20px; font-weight: 800; letter-spacing: -0.3px; }
+  .cover-sub { font-size: 12px; font-weight: 500; opacity: 0.82; margin-top: 4px; }
+
+  .player-controls-col {
+    display: flex; flex-direction: column; flex: 1; justify-content: flex-end; gap: 10px;
+  }
+  .phone.landscape .player-controls-col { justify-content: center; gap: 12px; }
 
   .meta {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px;
   }
-  .title { font-size: 22px; font-weight: 700; line-height: 1.2; color: var(--on-surface); }
-  .artist { font-size: 16px; font-weight: 400; color: var(--on-surface-var); margin-top: 2px; }
-  .icon-btn {
-    width: 44px; height: 44px; border: none; cursor: pointer;
-    background: var(--secondary-container); color: var(--on-secondary-container);
-    display: grid; place-items: center; font-size: 18px; border-radius: 999px;
+  .meta-text { min-width: 0; flex: 1; }
+  .title {
+    font-size: 22px; font-weight: 700; line-height: 1.2; color: var(--on-surface);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .artist {
+    font-size: 16px; font-weight: 400; color: var(--on-surface-var); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  /* Wavy slider canvas */
-  .seek-wrap { margin-top: 10px; }
+  /* M3E Tonal Icon Button */
+  .icon-btn {
+    width: 44px; height: 44px; border: none; cursor: pointer; padding: 0;
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    display: grid; place-items: center; flex-shrink: 0;
+    border-radius: 22px;
+  }
+  .icon-btn.active {
+    background: var(--primary-container); color: var(--on-primary-container);
+  }
+  .icon-btn svg { width: 20px; height: 20px; fill: currentColor; }
+
+  /* Wavy slider */
+  .seek-wrap { margin-top: 2px; }
   canvas#seek { width: 100%; height: 34px; display: block; cursor: pointer; }
   .times {
     display: flex; justify-content: space-between;
@@ -131,40 +246,307 @@
     color: var(--on-surface-var); margin-top: 2px;
   }
 
-  /* Reactive M3E Button Group */
+  /* Reactive M3E Transport Button Group */
   .transport {
-    display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px;
+    display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 2px;
   }
   .t-btn {
-    height: 60px; border: none; cursor: pointer;
-    display: grid; place-items: center; font-weight: 700; font-size: 20px;
+    height: 58px; border: none; cursor: pointer; padding: 0;
+    display: grid; place-items: center; position: relative;
     background: var(--secondary-container); color: var(--on-secondary-container);
   }
+  .t-btn svg { width: 24px; height: 24px; fill: currentColor; position: relative; z-index: 2; }
   .t-play {
     height: 68px; background: var(--primary); color: var(--on-primary);
-    font-size: 24px;
+    overflow: visible;
   }
+  .t-play.cookie-mode {
+    background: transparent !important;
+  }
+  .t-play canvas.play-shape {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1;
+  }
+  .t-play svg { width: 28px; height: 28px; }
 
-  /* Tonal secondary actions */
   .tools {
-    display: flex; justify-content: space-between; margin-top: 10px;
+    display: flex; justify-content: space-between; align-items: center; margin-top: 4px;
   }
 
-  /* Floating M3E Dock */
+  /* ================= SCREEN 1 & 3: LIBRARY / SETTINGS SHARED ================= */
+  .tab-screen {
+    padding: 12px 16px 158px; /* leaves room for mini-player + floating dock */
+    gap: 14px;
+  }
+  .phone.landscape .tab-screen {
+    padding: 14px 104px 86px 20px;
+  }
+
+  .top-bar {
+    display: flex; flex-direction: column; gap: 6px; padding-top: 2px;
+  }
+  .top-bar-actions {
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .top-bar-chip {
+    font-size: 12px; font-weight: 600; color: var(--on-surface-var);
+    letter-spacing: 0.2px;
+  }
+  .headline-large {
+    font-size: 32px; font-weight: 700; line-height: 1.12; letter-spacing: -0.5px;
+    color: var(--on-surface);
+  }
+  .section-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-top: 4px;
+  }
+  .section-title {
+    font-size: 14px; font-weight: 700; color: var(--primary); letter-spacing: 0.2px;
+  }
+
+  /* M3E Search Bar (56dp, 28dp radius, surfaceContainerHigh) */
+  .search-bar {
+    height: 52px; border-radius: 26px;
+    background: var(--surface-high); color: var(--on-surface-var);
+    display: flex; align-items: center; gap: 12px; padding: 0 18px;
+    font-size: 15px; font-weight: 400;
+  }
+  .search-bar svg { width: 20px; height: 20px; fill: currentColor; flex-shrink: 0; }
+
+  /* M3E Split Button (2dp gap, Full outer, 4dp->8dp inner) */
+  .action-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .split-btn {
+    display: inline-flex; align-items: stretch; gap: 2px; position: relative;
+  }
+  .split-main, .split-drop {
+    height: 44px; border: none; cursor: pointer;
+    background: var(--primary); color: var(--on-primary);
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    font-size: 14px; font-weight: 600;
+  }
+  .split-main {
+    padding: 0 18px 0 16px;
+    border-radius: 22px 4px 4px 22px;
+  }
+  .split-drop {
+    width: 44px;
+    border-radius: 4px 22px 22px 4px;
+  }
+  .split-btn svg { width: 18px; height: 18px; fill: currentColor; }
+  .split-menu {
+    position: absolute; top: 50px; left: 0; min-width: 196px; z-index: 30;
+    background: var(--surface-high); border-radius: 20px; padding: 6px;
+    border: 1px solid var(--outline-var);
+    display: none; flex-direction: column; gap: 2px;
+  }
+  .split-menu.open { display: flex; }
+  .split-menu button {
+    border: none; background: transparent; color: var(--on-surface);
+    padding: 10px 14px; border-radius: 14px; text-align: left;
+    font-size: 14px; font-weight: 500; cursor: pointer;
+  }
+  .split-menu button:hover { background: var(--surface-highest); }
+
+  /* Expressive Loading Indicator */
+  .loader-pill {
+    height: 44px; padding: 0 14px; border-radius: 22px; border: none; cursor: pointer;
+    background: var(--surface-high); color: var(--on-surface);
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;
+  }
+  .loader-pill.running {
+    background: var(--primary-container); color: var(--on-primary-container);
+  }
+  canvas#expr-loader { width: 26px; height: 26px; display: block; }
+
+  /* M3E Segmented Grouped List (2dp vertical gap, [20,20,4,4] / [4,4,4,4] / [4,4,20,20]) */
+  .grouped-list {
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .g-row {
+    min-height: 72px; padding: 8px 14px;
+    background: var(--surface-mid); color: var(--on-surface);
+    display: flex; align-items: center; gap: 14px; cursor: pointer;
+    border-radius: 4px;
+  }
+  .g-row:first-child { border-radius: 20px 20px 4px 4px; }
+  .g-row:last-child { border-radius: 4px 4px 20px 20px; }
+  .g-row:only-child { border-radius: 20px; }
+  .g-row.playing {
+    background: var(--primary-container); color: var(--on-primary-container);
+    border-radius: 20px !important;
+    margin: 3px 0;
+  }
+  .g-row.playing .g-sub { color: var(--on-primary-container); opacity: 0.82; }
+  .g-row.compact { min-height: 60px; padding: 10px 16px; }
+
+  .g-art {
+    width: 52px; height: 52px; border-radius: 12px; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--secondary-container), var(--surface-highest));
+    display: grid; place-items: center; color: var(--on-secondary-container);
+    font-size: 12px; font-weight: 700;
+  }
+  .g-row.playing .g-art {
+    background: var(--primary); color: var(--on-primary);
+  }
+  .g-body { flex: 1; min-width: 0; }
+  .g-title {
+    font-size: 16px; font-weight: 700; line-height: 1.25;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .g-sub {
+    font-size: 14px; font-weight: 400; color: var(--on-surface-var); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .g-dur {
+    font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--on-surface-var); flex-shrink: 0;
+  }
+  .g-row.playing .g-dur { color: var(--on-primary-container); }
+
+  /* Connected Button Group (Settings) */
+  .connected-group {
+    display: flex; gap: 2px; width: 100%; height: 46px;
+  }
+  .cg-btn {
+    flex: 1; border: none; cursor: pointer;
+    background: var(--surface-high); color: var(--on-surface-var);
+    font-size: 14px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .cg-btn.active {
+    background: var(--primary-container); color: var(--on-primary-container);
+  }
+
+  /* M3E Switch */
+  .m3-switch {
+    width: 52px; height: 32px; border-radius: 16px; border: 2px solid var(--outline);
+    background: var(--surface-highest); position: relative; cursor: pointer; flex-shrink: 0;
+  }
+  .m3-switch.on {
+    background: var(--primary); border-color: var(--primary);
+  }
+  .m3-switch-thumb {
+    position: absolute; top: 50%; left: 6px;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--outline); transform: translateY(-50%);
+  }
+  .m3-switch.on .m3-switch-thumb {
+    background: var(--on-primary);
+  }
+
+  /* Filter chips */
+  .chips-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .m3-chip {
+    height: 36px; padding: 0 14px; border: 1px solid var(--outline-var);
+    background: var(--surface-low); color: var(--on-surface);
+    font-size: 13px; font-weight: 600; cursor: pointer; border-radius: 8px;
+  }
+  .m3-chip.active {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    border-color: transparent; border-radius: 18px;
+  }
+
+  /* ================= SCREEN 2: MINI-PLAYER & DOCK LAB ================= */
+  .lab-card {
+    background: var(--surface-mid); border-radius: 24px; padding: 16px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .lab-title { font-size: 16px; font-weight: 700; color: var(--on-surface); }
+  .lab-desc { font-size: 13px; color: var(--on-surface-var); line-height: 1.45; }
+  .spec-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  }
+  .spec-pill {
+    background: var(--surface-high); border-radius: 14px; padding: 10px 12px;
+  }
+  .spec-k { font-size: 11px; font-weight: 600; color: var(--on-surface-var); }
+  .spec-v { font-size: 14px; font-weight: 700; color: var(--primary); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  /* ================= FLOATING MINI-PLAYER ================= */
+  .mini-player {
+    position: absolute; left: 16px; right: 16px; bottom: 86px; z-index: 15;
+    height: 64px; border-radius: 20px; /* M3E Large Increased */
+    background: var(--surface-high);
+    border: 1px solid var(--glass-border);
+    padding: 8px 10px 10px 10px;
+    display: flex; align-items: center; gap: 10px;
+    overflow: hidden; cursor: grab;
+  }
+  .mini-player.glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  }
+  .mini-player.hidden { display: none; }
+  .phone.landscape .mini-player {
+    left: 20px; right: 104px; bottom: 14px;
+  }
+  .mini-swipe-lane {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+    will-change: transform;
+  }
+  .mini-cover {
+    width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--primary-container), var(--primary));
+    display: grid; place-items: center; color: var(--on-primary-container);
+    font-size: 11px; font-weight: 800;
+  }
+  .mini-meta { flex: 1; min-width: 0; }
+  .mini-title {
+    font-size: 15px; font-weight: 700; color: var(--on-surface);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mini-artist {
+    font-size: 13px; font-weight: 400; color: var(--on-surface-var);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mini-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mini-btn {
+    width: 38px; height: 38px; border: none; cursor: pointer; padding: 0;
+    display: grid; place-items: center; border-radius: 19px;
+    background: transparent; color: var(--on-surface);
+  }
+  .mini-btn.primary {
+    width: 42px; height: 42px;
+    background: var(--primary); color: var(--on-primary);
+  }
+  .mini-btn svg { width: 20px; height: 20px; fill: currentColor; }
+  canvas#mini-wave {
+    position: absolute; left: 12px; right: 12px; bottom: 2px;
+    width: calc(100% - 24px); height: 8px; pointer-events: none;
+  }
+
+  /* ================= FLOATING M3E DOCK ================= */
   .dock {
-    margin-top: 12px; background: var(--surface-high);
-    border-radius: 999px; padding: 6px; display: flex; justify-content: space-around;
-    position: relative;
+    position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 20;
+    height: 62px; border-radius: 999px;
+    background: var(--surface-high);
+    border: 1px solid var(--glass-border);
+    padding: 5px; display: flex; justify-content: space-around; align-items: center;
+  }
+  .dock.glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  }
+  .phone.landscape .dock {
+    left: auto; right: 20px; top: 24px; bottom: 24px;
+    width: 68px; height: auto; flex-direction: column;
+    padding: 8px 4px;
   }
   .dock-pill {
-    position: absolute; top: 6px; height: 32px; border-radius: 999px;
-    background: var(--secondary-container); pointer-events: none;
+    position: absolute; top: 6px; left: 0; width: 64px; height: 32px;
+    border-radius: 999px; background: var(--secondary-container);
+    pointer-events: none;
+  }
+  .phone.landscape .dock-pill {
+    left: 6px; width: 56px; height: 34px;
   }
   .dock-item {
-    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px;
-    padding: 6px 0; cursor: pointer; position: relative; z-index: 1;
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; height: 100%; cursor: pointer; position: relative; z-index: 1;
     color: var(--on-surface-var); font-size: 11px; font-weight: 600;
   }
+  .dock-item svg { width: 20px; height: 20px; fill: currentColor; }
   .dock-item.active { color: var(--on-secondary-container); }
 </style>
 </head>
@@ -172,61 +554,278 @@
 
 <div class="controls">
   <button onclick="toggleTheme()" id="btn-theme">Theme: Dark</button>
+  <span class="sep"></span>
   <button onclick="setPalette('violet')" class="active" id="pal-violet">Violet</button>
   <button onclick="setPalette('crimson')" id="pal-crimson">Crimson</button>
   <button onclick="setPalette('teal')" id="pal-teal">Teal</button>
-  <button onclick="togglePlay()" id="btn-play-top">State: Playing</button>
+  <button onclick="setPalette('amber')" id="pal-amber">Amber</button>
+  <span class="sep"></span>
+  <button onclick="togglePlay()" id="btn-play-top" class="active">State: Playing</button>
+  <button onclick="togglePlayShape()" id="btn-shape-mode">Play: Rounded Sq</button>
+  <button onclick="toggleDockStyle()" id="btn-dock-style">Dock: Surface</button>
+  <button onclick="toggleOrientation()" id="btn-orient">Portrait</button>
 </div>
 
-<div class="phone">
-  <div>
-    <div class="handle"></div>
-    <div class="cover-wrap">
-      <div class="cover" id="cover">
-        M3E 0.99
-        <small>Real-pixel dynamic cover</small>
+<div class="hint-bar">
+  Интерактивный концепт M3 Expressive (0.99.0): переключайте вкладки в доке, нажимайте и удерживайте кнопки транспорта (реактивная ширина + Fast Spatial), тяните волнистый слайдер, свайпайте мини-плеер влево/вправо, проверяйте Split Button, Segmented Lists и Connected Group.
+</div>
+
+<div class="phone" id="phone">
+  <div class="handle"></div>
+
+  <div class="viewport">
+    <!-- ==================== 0. PLAYER ==================== -->
+    <div class="screen player-screen active" id="screen-0">
+      <div class="cover-col">
+        <div class="cover-wrap">
+          <div class="cover" id="cover">
+            <span class="cover-badge">FLAC 24-bit</span>
+            <div class="cover-art-ring"><div class="cover-art-dot"></div></div>
+            <div class="cover-label" id="cover-title">Midnight Signal</div>
+            <div class="cover-sub" id="cover-artist">Succubus · M3E 0.99</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-controls-col">
+        <div class="meta">
+          <div class="meta-text">
+            <div class="title" id="p-title">Midnight Signal</div>
+            <div class="artist" id="p-artist">Klangwerk · Night Transmission</div>
+          </div>
+          <button class="icon-btn" id="like-btn" title="Like (shape morph)">
+            <svg viewBox="0 0 24 24" id="like-svg"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>
+          </button>
+        </div>
+
+        <div class="seek-wrap">
+          <canvas id="seek" width="700" height="68"></canvas>
+          <div class="times"><span id="t-cur">1:24</span><span id="t-dur">3:45</span></div>
+        </div>
+
+        <div class="transport">
+          <button class="t-btn" id="btn-prev" title="Previous">
+            <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+          </button>
+          <button class="t-btn t-play" id="btn-play" title="Play / Pause">
+            <canvas class="play-shape" id="play-canvas" width="280" height="140"></canvas>
+            <svg viewBox="0 0 24 24" id="play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          </button>
+          <button class="t-btn" id="btn-next" title="Next">
+            <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+          </button>
+        </div>
+
+        <div class="tools">
+          <button class="icon-btn tool-toggle" data-key="shuffle" title="Shuffle">
+            <svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+          </button>
+          <button class="icon-btn tool-toggle" data-key="lyrics" title="Lyrics">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h12v2H4zm0 5h14v2H4z"/></svg>
+          </button>
+          <button class="icon-btn tool-toggle" data-key="queue" title="Queue">
+            <svg viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
+          </button>
+          <button class="icon-btn tool-toggle" data-key="repeat" title="Repeat">
+            <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
+          </button>
+          <button class="icon-btn tool-toggle" data-key="more" title="More">
+            <svg viewBox="0 0 24 24"><path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+          </button>
+        </div>
       </div>
     </div>
 
-    <div class="meta">
-      <div>
-        <div class="title">Midnight Signal</div>
-        <div class="artist">Succubus Player · M3 Expressive</div>
+    <!-- ==================== 1. LIBRARY / QUEUE ==================== -->
+    <div class="screen tab-screen" id="screen-1">
+      <div class="top-bar">
+        <div class="top-bar-actions">
+          <span class="top-bar-chip">Медиатека · 412 треков</span>
+          <span class="top-bar-chip">Large Top App Bar</span>
+        </div>
+        <div class="headline-large">Медиатека</div>
       </div>
-      <button class="icon-btn" id="like-btn" title="Like (shape morph)">&#9825;</button>
+
+      <div class="search-bar">
+        <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        <span>Поиск по трекам, альбомам, чатам</span>
+      </div>
+
+      <div class="action-row">
+        <div class="split-btn" id="split-btn">
+          <button class="split-main" id="split-main">
+            <svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+            <span>Перемешать</span>
+          </button>
+          <button class="split-drop" id="split-drop" title="Варианты запуска">
+            <svg viewBox="0 0 24 24" id="split-chevron"><path d="M7 10l5 5 5-5z"/></svg>
+          </button>
+          <div class="split-menu" id="split-menu">
+            <button onclick="closeSplitMenu('Воспроизвести по порядку')">Воспроизвести по порядку</button>
+            <button onclick="closeSplitMenu('Умный микс (AutoMix)')">Умный микс (AutoMix)</button>
+            <button onclick="closeSplitMenu('Добавить в конец очереди')">Добавить в конец очереди</button>
+          </div>
+        </div>
+
+        <button class="loader-pill" id="loader-btn" title="Expressive Loading Indicator">
+          <canvas id="expr-loader" width="52" height="52"></canvas>
+          <span id="loader-label">Загрузка</span>
+        </button>
+      </div>
+
+      <div class="section-head">
+        <span class="section-title">Очередь · Segmented Grouped List (2 dp gap)</span>
+      </div>
+
+      <div class="grouped-list" id="track-list"></div>
     </div>
 
-    <div class="seek-wrap">
-      <canvas id="seek" width="700" height="68"></canvas>
-      <div class="times"><span id="t-cur">1:24</span><span>3:45</span></div>
+    <!-- ==================== 2. MINI-PLAYER & DOCK LAB ==================== -->
+    <div class="screen tab-screen" id="screen-2">
+      <div class="top-bar">
+        <div class="top-bar-actions">
+          <span class="top-bar-chip">Интерактивный стенд</span>
+          <span class="top-bar-chip">Spring1D live</span>
+        </div>
+        <div class="headline-large">Мини-плеер и док</div>
+      </div>
+
+      <div class="lab-card">
+        <div class="lab-title">Плавающий мини-плеер (снизу над доком)</div>
+        <div class="lab-desc">
+          Свайпните карточку мини-плеера влево или вправо, чтобы переключить трек на пружине Default Spatial (0.8 / 380). Нажмите Play/Pause — кнопка сменит форму (circle ↔ 12 dp), а волнистая линия прогресса выпрямится. Тап по тексту откроет экран Плеера.
+        </div>
+        <div class="spec-grid">
+          <div class="spec-pill">
+            <div class="spec-k">Радиус карточки</div>
+            <div class="spec-v">20 dp (Large Inc.)</div>
+          </div>
+          <div class="spec-pill">
+            <div class="spec-k">Отступ дока</div>
+            <div class="spec-v" id="spec-dock-margin">16 dp (Portrait)</div>
+          </div>
+          <div class="spec-pill">
+            <div class="spec-k">Fast Spatial (ζ / k)</div>
+            <div class="spec-v">0.6 / 800</div>
+          </div>
+          <div class="spec-pill">
+            <div class="spec-k">Default Spatial (ζ / k)</div>
+            <div class="spec-v">0.8 / 380</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lab-card">
+        <div class="lab-title">Быстрые проверки</div>
+        <div class="chips-row">
+          <button class="m3-chip active" onclick="nextTrack(1)">Следующий трек</button>
+          <button class="m3-chip" onclick="toggleDockStyle()">Переключить стекло дока</button>
+          <button class="m3-chip" onclick="toggleOrientation()">Портрет / Ландшафт</button>
+        </div>
+      </div>
     </div>
 
-    <div class="transport">
-      <button class="t-btn" id="btn-prev" style="width:86px;border-radius:30px">&#9664;&#9664;</button>
-      <button class="t-btn t-play" id="btn-play" style="width:124px;border-radius:20px">&#10074;&#10074;</button>
-      <button class="t-btn" id="btn-next" style="width:86px;border-radius:30px">&#9654;&#9654;</button>
-    </div>
+    <!-- ==================== 3. SETTINGS ==================== -->
+    <div class="screen tab-screen" id="screen-3">
+      <div class="top-bar">
+        <div class="top-bar-actions">
+          <span class="top-bar-chip">Succubus Player 0.99.0</span>
+          <span class="top-bar-chip">M3 Expressive</span>
+        </div>
+        <div class="headline-large">Настройки</div>
+      </div>
 
-    <div class="tools">
-      <button class="icon-btn" title="Shuffle">&#8646;</button>
-      <button class="icon-btn" title="Lyrics">&#9776;</button>
-      <button class="icon-btn" title="Queue">&#9783;</button>
-      <button class="icon-btn" title="Repeat">&#8635;</button>
-      <button class="icon-btn" title="More">&#8943;</button>
+      <!-- Connected Button Group -->
+      <div class="connected-group" id="connected-group">
+        <button class="cg-btn active" data-seg="0">Вид</button>
+        <button class="cg-btn" data-seg="1">Звук</button>
+        <button class="cg-btn" data-seg="2">Док</button>
+      </div>
+
+      <div class="section-head">
+        <span class="section-title" id="settings-sec-title">Тема и движение</span>
+      </div>
+
+      <div class="grouped-list" id="settings-group-1">
+        <div class="g-row compact" onclick="toggleSwitch(this)">
+          <div class="g-body">
+            <div class="g-title">Пружинная физика M3E</div>
+            <div class="g-sub">Fast / Default Spatial в Java DEX</div>
+          </div>
+          <div class="m3-switch on"><div class="m3-switch-thumb"></div></div>
+        </div>
+        <div class="g-row compact" onclick="toggleSwitch(this)">
+          <div class="g-body">
+            <div class="g-title">Морфинг форм кнопок</div>
+            <div class="g-sub">Круг ↔ скруглённый квадрат при нажатии</div>
+          </div>
+          <div class="m3-switch on"><div class="m3-switch-thumb"></div></div>
+        </div>
+        <div class="g-row compact" onclick="toggleSwitch(this)">
+          <div class="g-body">
+            <div class="g-title">Волнистый ползунок</div>
+            <div class="g-sub">Выпрямляется в линию на паузе</div>
+          </div>
+          <div class="m3-switch on"><div class="m3-switch-thumb"></div></div>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <span class="section-title">Фильтр-чипы (8 dp → Full при выборе)</span>
+      </div>
+      <div class="chips-row" id="settings-chips">
+        <button class="m3-chip active" onclick="toggleChip(this)">Цвета обложки</button>
+        <button class="m3-chip" onclick="toggleChip(this)">Живое стекло</button>
+        <button class="m3-chip active" onclick="toggleChip(this)">Подписи дока</button>
+        <button class="m3-chip" onclick="toggleChip(this)">Cookie Play</button>
+      </div>
     </div>
   </div>
 
+  <!-- ==================== FLOATING MINI-PLAYER ==================== -->
+  <div class="mini-player hidden" id="mini-player">
+    <div class="mini-swipe-lane" id="mini-lane">
+      <div class="mini-cover" id="mini-cover">MS</div>
+      <div class="mini-meta">
+        <div class="mini-title" id="mini-title">Midnight Signal</div>
+        <div class="mini-artist" id="mini-artist">Klangwerk · Night Transmission</div>
+      </div>
+    </div>
+    <div class="mini-actions">
+      <button class="mini-btn primary" id="mini-play" title="Play / Pause">
+        <svg viewBox="0 0 24 24" id="mini-play-svg"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+      </button>
+      <button class="mini-btn" id="mini-next" title="Next">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+    </div>
+    <canvas id="mini-wave" width="620" height="16"></canvas>
+  </div>
+
+  <!-- ==================== FLOATING DOCK ==================== -->
   <div class="dock" id="dock">
     <div class="dock-pill" id="dock-pill"></div>
-    <div class="dock-item active" data-tab="0"><span>&#9835;</span><span>Плеер</span></div>
-    <div class="dock-item" data-tab="1"><span>&#8962;</span><span>Главная</span></div>
-    <div class="dock-item" data-tab="2"><span>&#9776;</span><span>Медиатека</span></div>
-    <div class="dock-item" data-tab="3"><span>&#9881;</span><span>Настройки</span></div>
+    <div class="dock-item active" data-tab="0">
+      <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+      <span>Плеер</span>
+    </div>
+    <div class="dock-item" data-tab="1">
+      <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/></svg>
+      <span>Медиатека</span>
+    </div>
+    <div class="dock-item" data-tab="2">
+      <svg viewBox="0 0 24 24"><path d="M3 5v14h18V5H3zm16 12H5V7h14v10zm-8-2h6v-2h-6v2z"/></svg>
+      <span>Мини/Док</span>
+    </div>
+    <div class="dock-item" data-tab="3">
+      <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+      <span>Настройки</span>
+    </div>
   </div>
 </div>
 
 <script>
-// Exact M3 Expressive Spring1D integrator (matches references/motion.md Java code 1:1)
+// Exact M3 Expressive Spring1D integrator (matches references/motion.md Java DEX 1:1)
 class Spring1D {
   constructor(initial, zeta, stiffness) {
     this.value = initial;
@@ -251,86 +850,298 @@ class Spring1D {
   }
 }
 
-let playing = true, liked = false, progress = 0.37, phase = 0, activeTab = 0;
-let pressedBtn = null;
+const TRACKS = [
+  { code: 'MS', title: 'Midnight Signal', artist: 'Klangwerk · Night Transmission', dur: '3:45', sec: 225 },
+  { code: 'VR', title: 'Velvet Resonance', artist: 'Aether Pulse · Analog Dreams', dur: '4:12', sec: 252 },
+  { code: 'SL', title: 'Solaris Drift', artist: 'Nora Vane · Orbital', dur: '3:18', sec: 198 },
+  { code: 'CT', title: 'Chrome Tide', artist: 'Klangwerk · Night Transmission', dur: '5:04', sec: 304 },
+  { code: 'EC', title: 'Echo Chamber', artist: 'Lumen State · Static Bloom', dur: '2:56', sec: 176 }
+];
 
-// Official M3E springs: Fast Spatial (0.6, 800), Default Spatial (0.8, 380)
+let trackIdx = 0;
+let playing = true, liked = false, progress = 0.37, phase = 0;
+let activeTab = 0, segIdx = 0;
+let cookieMode = false, glassDock = false, isLandscape = false;
+let splitOpen = false, loaderRunning = false, loaderPhase = 0;
+
+// Official M3E Springs: Fast Spatial (0.6, 800), Default Spatial (0.8, 380)
 const sPlayRadius = new Spring1D(20, 0.6, 800);
-const sPlayWidth  = new Spring1D(124, 0.6, 800);
-const sSideWidth  = new Spring1D(86, 0.6, 800);
+const sPlayCookie = new Spring1D(1.0, 0.6, 800); // 1 = playing (cookie/sq), 0 = paused (pill)
+const sPlayWidth  = new Spring1D(128, 0.6, 800);
+const sSideWidth  = new Spring1D(84, 0.6, 800);
+const sSideRadius = new Spring1D(29, 0.6, 800);
 const sCoverScale = new Spring1D(1.0, 0.8, 380);
 const sWaveAmp    = new Spring1D(7.0, 0.8, 380);
 const sLikeRadius = new Spring1D(22, 0.6, 800);
-const sDockX      = new Spring1D(0, 0.8, 380);
+const sMiniPlayR  = new Spring1D(13, 0.6, 800);
+const sMiniSwipeX = new Spring1D(0, 0.8, 380);
+const sDockPos    = new Spring1D(0, 0.8, 380);
+const sSplitRot   = new Spring1D(0, 0.6, 800);
+const sSplitInner = new Spring1D(4, 0.6, 800);
 
-const btnPlay = document.getElementById('btn-play');
-const btnPrev = document.getElementById('btn-prev');
-const btnNext = document.getElementById('btn-next');
-const cover   = document.getElementById('cover');
-const likeBtn = document.getElementById('like-btn');
-const dock    = document.getElementById('dock');
-const dockPill = document.getElementById('dock-pill');
-const canvas  = document.getElementById('seek');
-const ctx     = canvas.getContext('2d');
-
-function updateDockTarget() {
-  const items = dock.querySelectorAll('.dock-item');
-  const item = items[activeTab];
-  const pillW = 64;
-  dockPill.style.width = pillW + 'px';
-  sDockX.target = item.offsetLeft + (item.offsetWidth - pillW) / 2;
-}
-window.addEventListener('resize', updateDockTarget);
-setTimeout(() => { updateDockTarget(); sDockX.value = sDockX.target; }, 0);
-
-dock.querySelectorAll('.dock-item').forEach(el => {
-  el.addEventListener('click', () => {
-    activeTab = Number(el.dataset.tab);
-    dock.querySelectorAll('.dock-item').forEach(x => x.classList.toggle('active', x === el));
-    updateDockTarget();
+const toolSprings = {};
+document.querySelectorAll('.tool-toggle').forEach(btn => {
+  const k = btn.dataset.key;
+  toolSprings[k] = { el: btn, active: k === 'lyrics', s: new Spring1D(k === 'lyrics' ? 14 : 22, 0.6, 800) };
+  if (k === 'lyrics') btn.classList.add('active');
+  btn.addEventListener('pointerdown', () => { toolSprings[k].s.target = 12; });
+  const release = () => { toolSprings[k].s.target = toolSprings[k].active ? 14 : 22; };
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointerleave', release);
+  btn.addEventListener('click', () => {
+    toolSprings[k].active = !toolSprings[k].active;
+    btn.classList.toggle('active', toolSprings[k].active);
+    toolSprings[k].s.target = toolSprings[k].active ? 14 : 22;
   });
 });
 
+// Connected Group springs
+const cgBtns = Array.from(document.querySelectorAll('.cg-btn'));
+const cgFlex = cgBtns.map((_, i) => new Spring1D(i === 0 ? 1.18 : 0.91, 0.6, 800));
+const cgInner = cgBtns.map((_, i) => new Spring1D(i === 0 ? 23 : 4, 0.6, 800));
+cgBtns.forEach((btn, i) => {
+  btn.addEventListener('click', () => {
+    segIdx = i;
+    cgBtns.forEach((b, j) => {
+      b.classList.toggle('active', j === i);
+      cgFlex[j].target = j === i ? 1.18 : 0.91;
+      cgInner[j].target = j === i ? 23 : 4;
+    });
+    const titles = ['Тема и движение', 'Эквалайзер и AutoMix', 'Плавающий док и мини-плеер'];
+    document.getElementById('settings-sec-title').textContent = titles[i];
+  });
+});
+
+// Switches with spring thumb
+const switchStates = [];
+document.querySelectorAll('.m3-switch').forEach(sw => {
+  const on = sw.classList.contains('on');
+  const thumb = sw.querySelector('.m3-switch-thumb');
+  const st = { sw, thumb, on, x: new Spring1D(on ? 24 : 4, 0.6, 800), sz: new Spring1D(on ? 24 : 16, 0.6, 800) };
+  switchStates.push(st);
+  sw._state = st;
+});
+function toggleSwitch(row) {
+  const sw = row.querySelector('.m3-switch');
+  const st = sw._state;
+  st.on = !st.on;
+  sw.classList.toggle('on', st.on);
+  st.x.target = st.on ? 24 : 4;
+  st.sz.target = st.on ? 24 : 16;
+}
+function toggleChip(el) {
+  el.classList.toggle('active');
+}
+
+// Render track list (Segmented Grouped List)
+const trackListEl = document.getElementById('track-list');
+function renderTracks() {
+  trackListEl.innerHTML = '';
+  TRACKS.forEach((t, i) => {
+    const row = document.createElement('div');
+    row.className = 'g-row' + (i === trackIdx ? ' playing' : '');
+    row.innerHTML = `
+      <div class="g-art">${t.code}</div>
+      <div class="g-body">
+        <div class="g-title">${t.title}</div>
+        <div class="g-sub">${t.artist}</div>
+      </div>
+      <div class="g-dur">${t.dur}</div>
+    `;
+    row.addEventListener('click', () => selectTrack(i));
+    trackListEl.appendChild(row);
+  });
+}
+
+function selectTrack(i) {
+  trackIdx = (i + TRACKS.length) % TRACKS.length;
+  const t = TRACKS[trackIdx];
+  document.getElementById('cover-title').textContent = t.title;
+  document.getElementById('cover-artist').textContent = t.artist.split(' · ')[0];
+  document.getElementById('p-title').textContent = t.title;
+  document.getElementById('p-artist').textContent = t.artist;
+  document.getElementById('t-dur').textContent = t.dur;
+  document.getElementById('mini-cover').textContent = t.code;
+  document.getElementById('mini-title').textContent = t.title;
+  document.getElementById('mini-artist').textContent = t.artist;
+  progress = 0.28;
+  updateTimeLabel();
+  renderTracks();
+}
+function nextTrack(dir) {
+  sMiniSwipeX.value = dir > 0 ? 48 : -48;
+  sMiniSwipeX.target = 0;
+  selectTrack(trackIdx + dir);
+}
+function updateTimeLabel() {
+  const sec = Math.round(progress * TRACKS[trackIdx].sec);
+  document.getElementById('t-cur').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+
+// Dock & Tabs
+const dock = document.getElementById('dock');
+const dockPill = document.getElementById('dock-pill');
+const miniPlayer = document.getElementById('mini-player');
+
+function updateDockTarget(snap = false) {
+  const items = dock.querySelectorAll('.dock-item');
+  const item = items[activeTab];
+  if (!item) return;
+  if (isLandscape) {
+    const pillH = 34;
+    sDockPos.target = item.offsetTop + (item.offsetHeight - pillH) / 2 - 7;
+  } else {
+    const pillW = 64;
+    sDockPos.target = item.offsetLeft + (item.offsetWidth - pillW) / 2;
+  }
+  if (snap) { sDockPos.value = sDockPos.target; sDockPos.velocity = 0; }
+}
+
+function switchTab(idx) {
+  activeTab = idx;
+  dock.querySelectorAll('.dock-item').forEach((x, i) => x.classList.toggle('active', i === idx));
+  document.querySelectorAll('.screen').forEach((s, i) => s.classList.toggle('active', i === idx));
+  miniPlayer.classList.toggle('hidden', idx === 0);
+  updateDockTarget(false);
+}
+dock.querySelectorAll('.dock-item').forEach(el => {
+  el.addEventListener('click', () => switchTab(Number(el.dataset.tab)));
+});
+window.addEventListener('resize', () => updateDockTarget(true));
+
+// Play / Pause state
+const btnPlay = document.getElementById('btn-play');
+const btnPrev = document.getElementById('btn-prev');
+const btnNext = document.getElementById('btn-next');
+const playSvg = document.getElementById('play-svg');
+const miniPlaySvg = document.getElementById('mini-play-svg');
+const PAUSE_PATH = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+const PLAY_PATH  = '<path d="M8 5v14l11-7z"/>';
+
 function togglePlay() {
   playing = !playing;
-  btnPlay.innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
-  document.getElementById('btn-play-top').textContent = 'State: ' + (playing ? 'Playing' : 'Paused');
-  sPlayRadius.target = playing ? 20 : 34; // rounded square <-> full pill
+  playSvg.innerHTML = playing ? PAUSE_PATH : PLAY_PATH;
+  miniPlaySvg.innerHTML = playing ? PAUSE_PATH : PLAY_PATH;
+  const topBtn = document.getElementById('btn-play-top');
+  topBtn.textContent = 'State: ' + (playing ? 'Playing' : 'Paused');
+  topBtn.classList.toggle('active', playing);
+  sPlayRadius.target = playing ? 20 : 34;
+  sPlayCookie.target = playing ? 1.0 : 0.0;
   sCoverScale.target = playing ? 1.0 : 0.90;
-  sWaveAmp.target = playing ? 7.0 : 0.0; // wavy <-> flat line
+  sWaveAmp.target = playing ? 7.0 : 0.0;
+  sMiniPlayR.target = playing ? 13 : 21;
 }
 btnPlay.addEventListener('click', togglePlay);
+document.getElementById('mini-play').addEventListener('click', e => { e.stopPropagation(); togglePlay(); });
+document.getElementById('mini-next').addEventListener('click', e => { e.stopPropagation(); nextTrack(1); });
+btnPrev.addEventListener('click', () => nextTrack(-1));
+btnNext.addEventListener('click', () => nextTrack(1));
 
-// Reactive Button Group press physics
+// Reactive transport button group press physics
 [['prev', btnPrev], ['play', btnPlay], ['next', btnNext]].forEach(([id, el]) => {
   const down = () => {
-    pressedBtn = id;
-    if (id === 'play') { sPlayWidth.target = 138; sSideWidth.target = 79; sPlayRadius.target = 14; }
-    else { sPlayWidth.target = 112; sSideWidth.target = 92; }
+    if (id === 'play') {
+      sPlayWidth.target = 142; sSideWidth.target = 77; sPlayRadius.target = 14;
+    } else {
+      sPlayWidth.target = 114; sSideWidth.target = 91; sSideRadius.target = 14;
+    }
   };
   const up = () => {
-    pressedBtn = null;
-    sPlayWidth.target = 124; sSideWidth.target = 86;
+    sPlayWidth.target = 128; sSideWidth.target = 84;
     sPlayRadius.target = playing ? 20 : 34;
+    sSideRadius.target = 29;
   };
   el.addEventListener('pointerdown', down);
   el.addEventListener('pointerup', up);
   el.addEventListener('pointerleave', up);
 });
 
+// Like button shape morph
+const likeBtn = document.getElementById('like-btn');
+const likeSvg = document.getElementById('like-svg');
+const HEART_OUT = '<path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/>';
+const HEART_IN  = '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>';
+likeBtn.addEventListener('pointerdown', () => { sLikeRadius.target = 12; });
+likeBtn.addEventListener('pointerleave', () => { sLikeRadius.target = liked ? 14 : 22; });
 likeBtn.addEventListener('click', () => {
   liked = !liked;
-  likeBtn.innerHTML = liked ? '&#9829;' : '&#9825;';
-  sLikeRadius.target = liked ? 14 : 22; // circle -> rounded square when checked
+  likeBtn.classList.toggle('active', liked);
+  likeSvg.innerHTML = liked ? HEART_IN : HEART_OUT;
+  sLikeRadius.target = liked ? 14 : 22;
 });
 
-canvas.addEventListener('pointerdown', e => {
-  const r = canvas.getBoundingClientRect();
+// Split Button
+const splitMain = document.getElementById('split-main');
+const splitDrop = document.getElementById('split-drop');
+const splitMenu = document.getElementById('split-menu');
+const splitChevron = document.getElementById('split-chevron');
+splitDrop.addEventListener('click', () => {
+  splitOpen = !splitOpen;
+  splitMenu.classList.toggle('open', splitOpen);
+  sSplitRot.target = splitOpen ? 180 : 0;
+  sSplitInner.target = splitOpen ? 10 : 4;
+});
+splitMain.addEventListener('click', () => nextTrack(1));
+function closeSplitMenu() {
+  splitOpen = false;
+  splitMenu.classList.remove('open');
+  sSplitRot.target = 0;
+  sSplitInner.target = 4;
+}
+
+// Expressive Loader toggle
+const loaderBtn = document.getElementById('loader-btn');
+loaderBtn.addEventListener('click', () => {
+  loaderRunning = !loaderRunning;
+  loaderBtn.classList.toggle('running', loaderRunning);
+  document.getElementById('loader-label').textContent = loaderRunning ? 'Поиск...' : 'Загрузка';
+});
+
+// Mini-player swipe gesture + tap to open player
+const miniLane = document.getElementById('mini-lane');
+let miniDownX = null, miniMoved = false;
+miniLane.addEventListener('pointerdown', e => {
+  miniDownX = e.clientX; miniMoved = false;
+  miniLane.setPointerCapture(e.pointerId);
+});
+miniLane.addEventListener('pointermove', e => {
+  if (miniDownX === null) return;
+  const dx = e.clientX - miniDownX;
+  if (Math.abs(dx) > 6) miniMoved = true;
+  sMiniSwipeX.value = dx * 0.65;
+  sMiniSwipeX.target = dx * 0.65;
+});
+miniLane.addEventListener('pointerup', e => {
+  if (miniDownX === null) return;
+  const dx = e.clientX - miniDownX;
+  miniDownX = null;
+  if (!miniMoved) {
+    switchTab(0);
+  } else if (Math.abs(dx) > 52) {
+    nextTrack(dx < 0 ? 1 : -1);
+  } else {
+    sMiniSwipeX.target = 0;
+  }
+});
+
+// Wavy seek bar interaction
+const seekCanvas = document.getElementById('seek');
+const seekCtx = seekCanvas.getContext('2d');
+let draggingSeek = false;
+function updateSeekFromPointer(e) {
+  const r = seekCanvas.getBoundingClientRect();
   progress = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-  const sec = Math.round(progress * 225);
-  document.getElementById('t-cur').textContent = Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0');
+  updateTimeLabel();
+}
+seekCanvas.addEventListener('pointerdown', e => {
+  draggingSeek = true;
+  seekCanvas.setPointerCapture(e.pointerId);
+  updateSeekFromPointer(e);
 });
+seekCanvas.addEventListener('pointermove', e => { if (draggingSeek) updateSeekFromPointer(e); });
+seekCanvas.addEventListener('pointerup', () => { draggingSeek = false; });
 
+// Top controls
 function toggleTheme() {
   const b = document.body;
   const next = b.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -339,60 +1150,219 @@ function toggleTheme() {
 }
 function setPalette(p) {
   document.body.dataset.palette = p;
-  ['violet','crimson','teal'].forEach(k => document.getElementById('pal-'+k).classList.toggle('active', k === p));
+  ['violet', 'crimson', 'teal', 'amber'].forEach(k => {
+    document.getElementById('pal-' + k).classList.toggle('active', k === p);
+  });
+}
+function togglePlayShape() {
+  cookieMode = !cookieMode;
+  btnPlay.classList.toggle('cookie-mode', cookieMode);
+  const b = document.getElementById('btn-shape-mode');
+  b.textContent = cookieMode ? 'Play: Cookie 9' : 'Play: Rounded Sq';
+  b.classList.toggle('active', cookieMode);
+}
+function toggleDockStyle() {
+  glassDock = !glassDock;
+  dock.classList.toggle('glass', glassDock);
+  miniPlayer.classList.toggle('glass', glassDock);
+  const b = document.getElementById('btn-dock-style');
+  b.textContent = glassDock ? 'Dock: Live Glass' : 'Dock: Surface';
+  b.classList.toggle('active', glassDock);
+}
+function toggleOrientation() {
+  isLandscape = !isLandscape;
+  document.getElementById('phone').classList.toggle('landscape', isLandscape);
+  const b = document.getElementById('btn-orient');
+  b.textContent = isLandscape ? 'Landscape' : 'Portrait';
+  b.classList.toggle('active', isLandscape);
+  document.getElementById('spec-dock-margin').textContent = isLandscape ? '24 dp (Landscape)' : '16 dp (Portrait)';
+  setTimeout(() => updateDockTarget(true), 20);
 }
 
-function drawSeek() {
-  const w = canvas.width, h = canvas.height, mid = h / 2;
-  const style = getComputedStyle(document.body);
-  const activeCol = style.getPropertyValue('--primary').trim();
-  const trackCol = style.getPropertyValue('--surface-highest').trim();
-  ctx.clearRect(0, 0, w, h);
+// Drawing helpers
+const playCanvas = document.getElementById('play-canvas');
+const playCtx = playCanvas.getContext('2d');
+const miniWaveCanvas = document.getElementById('mini-wave');
+const miniWaveCtx = miniWaveCanvas.getContext('2d');
+const loaderCanvas = document.getElementById('expr-loader');
+const loaderCtx = loaderCanvas.getContext('2d');
 
-  const thumbX = 16 + progress * (w - 32);
+function drawCookiePlay(col) {
+  const w = playCanvas.width, h = playCanvas.height;
+  playCtx.clearRect(0, 0, w, h);
+  if (!cookieMode) return;
+  const cx = w / 2, cy = h / 2;
+  const t = Math.max(0, Math.min(1, sPlayCookie.value)); // 1 = 9-sided cookie, 0 = pill
+  const rx = w * 0.44, ry = h * 0.46;
+  const N = 72;
+  playCtx.fillStyle = col;
+  playCtx.beginPath();
+  for (let i = 0; i <= N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const scallop = 1 + t * 0.085 * Math.cos(9 * a + phase * 0.25);
+    const x = cx + Math.cos(a) * rx * scallop;
+    const y = cy + Math.sin(a) * ry * scallop;
+    if (i === 0) playCtx.moveTo(x, y); else playCtx.lineTo(x, y);
+  }
+  playCtx.closePath();
+  playCtx.fill();
+}
+
+function drawSeek(activeCol, trackCol) {
+  const w = seekCanvas.width, h = seekCanvas.height, mid = h / 2;
+  seekCtx.clearRect(0, 0, w, h);
+  const thumbX = 18 + progress * (w - 36);
   const gap = 12;
 
   // Inactive flat track
-  ctx.strokeStyle = trackCol; ctx.lineWidth = 8; ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(Math.min(w - 16, thumbX + gap), mid);
-  ctx.lineTo(w - 16, mid);
-  ctx.stroke();
+  seekCtx.strokeStyle = trackCol; seekCtx.lineWidth = 8; seekCtx.lineCap = 'round';
+  seekCtx.beginPath();
+  seekCtx.moveTo(Math.min(w - 18, thumbX + gap), mid);
+  seekCtx.lineTo(w - 18, mid);
+  seekCtx.stroke();
 
-  // Active wavy track
-  ctx.strokeStyle = activeCol; ctx.lineWidth = 8; ctx.lineCap = 'round';
-  ctx.beginPath();
-  const endX = Math.max(16, thumbX - gap);
+  // Active wavy track (flattens on pause)
+  seekCtx.strokeStyle = activeCol; seekCtx.lineWidth = 8; seekCtx.lineCap = 'round';
+  seekCtx.beginPath();
+  const endX = Math.max(18, thumbX - gap);
   const amp = Math.max(0, sWaveAmp.value);
-  for (let x = 16; x <= endX; x += 4) {
-    const y = mid + Math.sin(x * 0.09 - phase) * amp;
-    if (x === 16) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  for (let x = 18; x <= endX; x += 4) {
+    const y = mid + Math.sin(x * 0.085 - phase) * amp;
+    if (x === 18) seekCtx.moveTo(x, y); else seekCtx.lineTo(x, y);
   }
-  ctx.stroke();
+  seekCtx.stroke();
 
   // M3E vertical pill thumb
-  ctx.fillStyle = activeCol;
-  ctx.beginPath();
-  ctx.roundRect(thumbX - 4, mid - 18, 8, 36, 4);
-  ctx.fill();
+  const thumbW = draggingSeek ? 11 : 8;
+  const thumbH = draggingSeek ? 42 : 36;
+  seekCtx.fillStyle = activeCol;
+  seekCtx.beginPath();
+  seekCtx.roundRect(thumbX - thumbW / 2, mid - thumbH / 2, thumbW, thumbH, thumbW / 2);
+  seekCtx.fill();
 }
+
+function drawMiniWave(activeCol, trackCol) {
+  const w = miniWaveCanvas.width, h = miniWaveCanvas.height, mid = h / 2;
+  miniWaveCtx.clearRect(0, 0, w, h);
+  const splitX = 6 + progress * (w - 12);
+  miniWaveCtx.strokeStyle = trackCol; miniWaveCtx.lineWidth = 4; miniWaveCtx.lineCap = 'round';
+  miniWaveCtx.beginPath();
+  miniWaveCtx.moveTo(splitX + 4, mid);
+  miniWaveCtx.lineTo(w - 6, mid);
+  miniWaveCtx.stroke();
+
+  miniWaveCtx.strokeStyle = activeCol; miniWaveCtx.lineWidth = 4; miniWaveCtx.lineCap = 'round';
+  miniWaveCtx.beginPath();
+  const amp = Math.max(0, sWaveAmp.value) * 0.42;
+  for (let x = 6; x <= splitX; x += 4) {
+    const y = mid + Math.sin(x * 0.09 - phase) * amp;
+    if (x === 6) miniWaveCtx.moveTo(x, y); else miniWaveCtx.lineTo(x, y);
+  }
+  miniWaveCtx.stroke();
+}
+
+// Expressive Loading Indicator (morphing 6 shapes: SoftBurst -> Cookie9 -> Pentagon -> Pill -> Sunny -> Flower)
+function drawLoader(col) {
+  const w = loaderCanvas.width, h = loaderCanvas.height, cx = w / 2, cy = h / 2, baseR = 16;
+  loaderCtx.clearRect(0, 0, w, h);
+  const lobes = [8, 9, 5, 2, 10, 6];
+  const depths = [0.22, 0.14, 0.18, 0.28, 0.24, 0.26];
+  const idx = Math.floor(loaderPhase) % lobes.length;
+  const nxt = (idx + 1) % lobes.length;
+  const frac = loaderPhase - Math.floor(loaderPhase);
+  const smooth = frac * frac * (3 - 2 * frac);
+  const rot = loaderPhase * 0.9;
+
+  loaderCtx.fillStyle = col;
+  loaderCtx.beginPath();
+  const N = 60;
+  for (let i = 0; i <= N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const r1 = 1 + depths[idx] * Math.cos(lobes[idx] * a);
+    const r2 = 1 + depths[nxt] * Math.cos(lobes[nxt] * a);
+    const r = baseR * (r1 + (r2 - r1) * smooth);
+    const x = cx + Math.cos(a + rot) * r;
+    const y = cy + Math.sin(a + rot) * r;
+    if (i === 0) loaderCtx.moveTo(x, y); else loaderCtx.lineTo(x, y);
+  }
+  loaderCtx.closePath();
+  loaderCtx.fill();
+}
+
+// Init
+selectTrack(0);
+setTimeout(() => updateDockTarget(true), 20);
+
+const cover = document.getElementById('cover');
+const miniPlayBtn = document.getElementById('mini-play');
 
 let last = performance.now();
 function loop(now) {
-  const dt = (now - last) / 1000; last = now;
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
   if (playing) phase += dt * 4.5;
+  if (loaderRunning) loaderPhase += dt * 1.35;
 
-  [sPlayRadius, sPlayWidth, sSideWidth, sCoverScale, sWaveAmp, sLikeRadius, sDockX].forEach(s => s.step(dt));
+  [sPlayRadius, sPlayCookie, sPlayWidth, sSideWidth, sSideRadius, sCoverScale,
+   sWaveAmp, sLikeRadius, sMiniPlayR, sMiniSwipeX, sDockPos, sSplitRot, sSplitInner].forEach(s => s.step(dt));
+  Object.values(toolSprings).forEach(o => {
+    o.s.step(dt);
+    o.el.style.borderRadius = Math.max(8, o.s.value) + 'px';
+  });
+  cgFlex.forEach((s, i) => {
+    s.step(dt); cgInner[i].step(dt);
+    const b = cgBtns[i];
+    b.style.flexGrow = s.value.toFixed(3);
+    const rIn = Math.max(4, cgInner[i].value);
+    const rL = i === 0 ? 23 : rIn;
+    const rR = i === cgBtns.length - 1 ? 23 : rIn;
+    b.style.borderRadius = `${rL}px ${rR}px ${rR}px ${rL}px`;
+  });
+  switchStates.forEach(st => {
+    st.x.step(dt); st.sz.step(dt);
+    st.thumb.style.left = st.x.value.toFixed(1) + 'px';
+    const d = Math.max(12, st.sz.value);
+    st.thumb.style.width = d.toFixed(1) + 'px';
+    st.thumb.style.height = d.toFixed(1) + 'px';
+  });
 
+  // Apply player springs
   btnPlay.style.borderRadius = Math.max(8, sPlayRadius.value) + 'px';
   btnPlay.style.width = sPlayWidth.value + 'px';
   btnPrev.style.width = sSideWidth.value + 'px';
   btnNext.style.width = sSideWidth.value + 'px';
+  const sr = Math.max(8, sSideRadius.value) + 'px';
+  btnPrev.style.borderRadius = sr;
+  btnNext.style.borderRadius = sr;
   cover.style.transform = `scale(${sCoverScale.value.toFixed(4)})`;
   likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
-  dockPill.style.left = sDockX.value + 'px';
+  miniPlayBtn.style.borderRadius = Math.max(8, sMiniPlayR.value) + 'px';
+  miniLane.style.transform = `translateX(${sMiniSwipeX.value.toFixed(1)}px)`;
 
-  drawSeek();
+  // Split button morph
+  const spIn = Math.max(4, sSplitInner.value).toFixed(1);
+  splitMain.style.borderRadius = `22px ${spIn}px ${spIn}px 22px`;
+  splitDrop.style.borderRadius = `${spIn}px 22px 22px ${spIn}px`;
+  splitChevron.style.transform = `rotate(${sSplitRot.value.toFixed(1)}deg)`;
+
+  // Dock pill
+  if (isLandscape) {
+    dockPill.style.top = sDockPos.value.toFixed(1) + 'px';
+    dockPill.style.left = '6px';
+  } else {
+    dockPill.style.left = sDockPos.value.toFixed(1) + 'px';
+    dockPill.style.top = '6px';
+  }
+
+  // Canvas draws
+  const style = getComputedStyle(document.body);
+  const primary = style.getPropertyValue('--primary').trim();
+  const track = style.getPropertyValue('--surface-highest').trim();
+  drawCookiePlay(primary);
+  drawSeek(primary, track);
+  drawMiniWave(primary, track);
+  drawLoader(primary);
+
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
