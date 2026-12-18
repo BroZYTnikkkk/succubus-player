@@ -126,18 +126,22 @@ class SettingsRoot(Screen):
         column = self.column
         owner = self.owner
         self.with_search = owner.mornye_search() is not None
+        # by what is being looked at: the player itself, its small copies, then how it all plays and runs
+        # (BroNik 2026-12-18: the screen mixed the looks, the parts and the battery)
         looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look, "look."),
                  (("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover, "cover."),
+                 (("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
                  (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis, "vis."),
-                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."))
-        parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
-                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."),
-                 (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
-                 (("msg_openin", "msg_media"), tr("Попап-плеер"), owner.open_popup, "popup."),
-                 (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
+                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."),
+                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."))
+        small = ((("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
+                 (("msg_openin", "msg_media"), tr("Попап-плеер"), owner.open_popup, "popup."))
+        parts = ((("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
                  (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings, "library."),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power, "power."))
-        for heading, name, entries, columns in ((tr("Внешний вид"), "looks", looks, 2), (tr("Части плеера"), "parts", parts, 3)):
+        for heading, name, entries, columns in ((tr("Большой плеер"), "looks", looks, 3),
+                                                (tr("Маленькие плееры"), "small", small, 2),
+                                                (tr("Музыка и система"), "parts", parts, 3)):
             self.section_title(column, heading, name)
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)
@@ -1072,7 +1076,7 @@ class SoundScreen(LookScreen):
 
 
 class MiniScreen(LookScreen):
-    """The mini player over the other tabs: on or off, and its visualizer."""
+    """The mini player over the other tabs: on or off, its buttons, and its visualizer."""
 
     LINK = "mini"
 
@@ -1085,7 +1089,7 @@ class MiniScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_COVER
+        from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_COVER, skips
         self.clear_body()
         title = tr("Мини-плеер")
         from .common import no_player_tab
@@ -1094,9 +1098,11 @@ class MiniScreen(LookScreen):
         if folds:
             hint = tr("Включён всегда, пока работает режим без кнопки плеера: через него плеер открывается на весь экран.")
         else:
-            hint = tr("Карточка над нижней панелью во вкладках. Нажатие открывает плеер, "
-                      "перетаскивание вверх-вниз двигает её, свайп вбок переключает песню.")
+            hint = tr("Карточка над нижней панелью во вкладках. Нажатие или свайп вверх открывает плеер, "
+                      "свайп вбок переключает песню, долгое нажатие — меню песни.")
         self.item_row(self.body, title, hint, trailing=switch, link="mini_player")
+        self.toggle("mini_skips", tr("Кнопки «назад» и «вперёд»"),
+                    tr("Без них у названия больше места, а песни листаются свайпом вбок."), skips(self.plugin.get_setting))
         self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)

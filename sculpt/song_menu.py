@@ -472,6 +472,12 @@ class PlayerSongMenu(SongMenu):
                               seconds=int(float(message.getDuration() or 0)), path=path, message=message)
         super().__init__(PlayerMenuScreen(player), row, player.moreButton)
 
+    def popup_item(self, menu, later):
+        """The popup player over other apps (P-140), reachable with the mini player off too."""
+        popup = self.plugin.popup
+        if popup.cover is None:
+            menu.add(self.icon("msg_openin", "msg_media"), tr("Попап-плеер"), later(lambda: popup.open(self.player.sheet)))
+
     def sleep_items(self, menu, later):
         """The sleep timer: one row that opens its card (sleep_ui), titled with what runs now."""
         timer = self.plugin.sleep_timer
@@ -563,6 +569,7 @@ class PlayerSongMenu(SongMenu):
             self.tool_items(menu, later)
         # "Stop after this song" lives in the sleep timer here as "Until the song ends" (BroNik 2026-12-15)
         self.sleep_items(menu, later)
+        self.popup_item(menu, later)
         if on_phone:
             menu.addGap()
             self.hide_item(menu, later)
@@ -573,4 +580,25 @@ class PlayerSongMenu(SongMenu):
         last = menu.getLast()
         if last is not None:
             last.setRightIcon(self.icon("msg_arrowright"))
+        self.player.show_menu(menu)
+
+
+class MiniSongMenu(PlayerSongMenu):
+    """A long press on the mini player: the song's name with the heart, to a playlist, the popup player."""
+
+    def __init__(self, player, message):
+        super().__init__(player, message)
+        self.anchor = player.mini.card
+
+    def show(self):
+        menu = self.plugin.sheet_menu(self.player.sheet, self.anchor, True)
+        self.menu = menu
+        later = self.player.start_menu()
+        menu.addView(self.header())
+        self.player.add_playlist_item(menu, self.row.path, self.row.message)
+        self.popup_item(menu, later)
+        mini = self.player.mini
+        closed = Run(None)
+        closed.cleanup = lambda: run_on_ui_thread(mini.menu_closed, 60)  # after the menu's own clearing up
+        self.player.menu_runs.append(closed)
         self.player.show_menu(menu)

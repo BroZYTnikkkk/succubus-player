@@ -1,13 +1,13 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The mini player: a card floating over the tabs' screens while a tab other than the player is open. The playing
-song's cover, title and artist, previous / pause / next, the way to the popup player (popup.py), a thin progress
+song's cover, title and artist, pause, the way to the popup player (popup.py), previous / next (setting mini_skips), a thin progress
 line, and a visualizer on top of the card or behind its contents (setting mini_viz).
 
-Touches on the card: a tap opens the player tab; dragging up or down moves the card, which sticks to its place over
-the tab bar and to the top (setting mini_offset_dp keeps where it was left); a swipe sideways switches the song, the
-cover and the title sliding out and in with a motion blur while the buttons stay. In the mode without the Player button
-(fold.py) the card always stands over the tab bar, and a swipe up on it brings the player in (gestures.TabPager).
+Touches on the card: a tap or a swipe up opens the player; a long press opens the song's short menu
+(song_menu.MiniSongMenu); a swipe sideways switches the song, the cover and the title sliding out and in with a motion
+blur while the buttons stay. The card always stands over the tab bar. In the mode without the Player button (fold.py)
+the player follows the finger up (gestures.TabPager).
 
 The visualizer follows the player's own (Settings -> Visualizer): its bar count, square or rounded style and color
 mode, in the colors of the playing song's cover.
@@ -29,12 +29,13 @@ GAP = 8.0  # dp between the card and the tab bar
 SIDE = 20.0  # dp from the screen's sides
 COVER = 40.0
 TICK_MS = 500
+LONG_MS = 450  # a press this long opens the song's menu
 FADE_MS = 160
-TOP_LIMIT = 72.0  # dp from the top of the player that the card may be dragged up to
-STICK = 26.0  # dp around a resting place where the card holds back while dragged
-THROW_S = 0.18  # how far a throw carries the card: its speed times this
+TOP_LIMIT = 72.0  # dp from the top of the player that the card may step up to
+LIFT_DP = 36.0  # a swipe up longer than this opens the player
+LIFT_FOLLOW = 0.5  # how much of the finger's way up the card goes
 FIELD_TAG = "succubus_field"  # on the tabs' search pills and titles: kept free like the input fields
-AVOID_GAP = 8.0  # dp the card keeps from a search field it was let go over
+AVOID_GAP = 8.0  # dp the card keeps from a search field it would stand over
 SWIPE_PART = 0.28  # of the card's width: a swipe further than this switches the song
 FLING_PX_S = 900.0
 BLUR_DP = 22.0  # the motion blur's strongest radius
@@ -48,6 +49,13 @@ VIZ_HEIGHT_LABELS = (tr("Низкий"), tr("Средний"), tr("Высоки�
 VIZ_COLOR_LABELS = (tr("Классический"), tr("Цвета обложки"))  # setting mini_viz_color
 VIZ_CLASSIC = 0
 VIZ_COVER = 1  # the default: the bars in the cover's colors, the same as the player's own visualizer
+
+
+def skips(get):
+    """Whether previous and next stand on the card: not for a new person (a swipe does the same, and the title gets
+    their room); whoever had the player before that became the default keeps them."""
+    shown = get("mini_skips", None)
+    return bool(shown) if shown is not None else not get("mini_quiet", False)
 
 
 def _signed(color):
@@ -155,6 +163,7 @@ class MiniPlayer(SongCover):
         self.plugin = player.plugin
         self.root = None  # the whole: the visualizer's room over the card, and the card
         self.card = None
+        self.toucher = None
         self.row = None  # the card's contents: the lane, then the buttons
         self.slider = None  # cover and texts: what slides on a swipe, inside its lane
         self.plate = None
@@ -183,15 +192,13 @@ class MiniPlayer(SongCover):
         self.accent = 0xffffffff
         self.colors_now = None
         self.colors_dirty = False  # new colors came while it was hidden
-        # where the card rests: px above its place over the tab bar, and how far up it may go
-        self.offset = float(_dp(float(self.plugin.get_setting("mini_offset_dp", 0.0) or 0.0)))
-        self.home = self.offset  # where the user left it; offset is where it shows, stepped off a tab's search field
+        self.offset = 0.0  # px above its place over the tab bar, stepped off a tab's search field; how far up it may go
         self.max_offset = 0.0
         self.base_top = 0
-        self.gesture = None  # None, "tap", "drag", "swipe" or "held" (the player comes instead) while a finger is down
+        self.gesture = None  # None, "tap", "lift", "swipe", "menu" or "held" (the player comes instead) while a finger is down
         self.down = (0.0, 0.0)
-        self.down_offset = 0.0
-        self.track = []  # (time ms, x) of the last moves, for a fling's speed
+        self.touched = 0  # counts touches: a long press is of the one it began with
+        self.track = []  # (time ms, x, y) of the last moves, for a fling's speed
         self.sliding = False
         self.room_now = 0  # px the tabs' lists keep free at their ends, so their last rows scroll out from under the card
         self.base_pads = {}  # a list's hashCode -> its own bottom padding
@@ -199,7 +206,7 @@ class MiniPlayer(SongCover):
         self.scroller_types = None
         self.palette_cover = None  # hashCode of the cover bitmap the bars' colors were read from
         self.parts = None  # the bars' layer colors, front first
-        self.fields = []  # (top, bottom) px of the open tab's input fields, read when a drag starts
+        self.fields = []  # (top, bottom) px of the open tab's input fields, read when a tab opens
 
     def enabled(self):
         # without the Player button it is the only way to the player: always there (fold.py)
@@ -247,7 +254,8 @@ class MiniPlayer(SongCover):
         self.card.setContentDescription(tr("Открыть плеер"))
         self.card.setTag("succubus_drag")  # gestures.DRAG_TAG: the player's tab swipes leave it alone
         self.card.setClickable(True)
-        self.card.setOnTouchListener(_Touch(self))
+        self.toucher = _Touch(self)
+        self.card.setOnTouchListener(self.toucher)
         self.listeners.append(self.card)
         self.root.addView(self.card, Params(-1, _dp(HEIGHT), 80))  # gravity bottom
 
@@ -300,6 +308,7 @@ class MiniPlayer(SongCover):
         self.popup = self.button(context, tr("Плеер поверх других приложений"),
                                  lambda: self.plugin.popup.open(self.player.sheet))
         self.glyph(self.popup, GLYPH_POPUP, 20.0)
+        self.show_skips()
 
         # the progress: a hairline along the card's bottom edge
         self.line_back = View(context)
@@ -327,6 +336,11 @@ class MiniPlayer(SongCover):
         size = _dp(40)
         self.row.addView(button, jclass("android.widget.LinearLayout$LayoutParams")(size, _dp(44)))
         return button
+
+    def show_skips(self):
+        seen = 0 if skips(self.plugin.get_setting) else 8
+        for button in (self.prev, self.next):
+            button.setVisibility(seen)
 
     @staticmethod
     def glyph(view, kind, size):
@@ -477,7 +491,9 @@ class MiniPlayer(SongCover):
         self.apply_viz()
 
     def viz_changed(self):
-        """Settings changed the visualizer's place or height."""
+        """Settings changed the visualizer's place or height, or the buttons."""
+        if self.root is not None:
+            self.show_skips()
         self.apply_viz()
         if self.shown:
             self.pad_screens()
@@ -545,10 +561,6 @@ class MiniPlayer(SongCover):
         selection = getattr(self.player, "selection", None)
         return selection is not None and selection.active()
 
-    def rests_at(self):
-        """Where the card belongs: where the user left it, or over the tab bar in the mode without the Player button."""
-        return 0.0 if self.player.fold.on else self.home
-
     def step_aside(self):
         if self.disposed or not self.shown or self.gesture is not None or self.root is None:
             return
@@ -559,7 +571,7 @@ class MiniPlayer(SongCover):
         except Exception as e:
             self.plugin.report("mini player fields", e)
             return
-        target = self.avoid(max(0.0, min(self.rests_at(), self.max_offset)))
+        target = self.avoid(0.0)
         if abs(target - self.offset) < 1.0:
             return
         self.offset = target
@@ -582,7 +594,7 @@ class MiniPlayer(SongCover):
             self.update(force=True)
             try:
                 self.fields = self.input_fields()
-                self.offset = self.avoid(max(0.0, min(self.rests_at(), self.max_offset)))
+                self.offset = self.avoid(0.0)
             except Exception as e:
                 self.plugin.report("mini player fields", e)
             root.setTranslationY(-self.offset + _dp(8))
@@ -698,8 +710,9 @@ class MiniPlayer(SongCover):
         if action == 0:  # down
             self.gesture = "tap"
             self.down = (x, y)
-            self.down_offset = self.offset
-            self.fields = self.input_fields()
+            self.touched += 1
+            mine = self.touched
+            run_on_ui_thread(lambda: self.pressed_long(mine), LONG_MS)
             self.track = [(now, x, y)]
             self.root.animate().cancel()
             self.root.setAlpha(1.0)
@@ -715,12 +728,12 @@ class MiniPlayer(SongCover):
                 if self.sliding:
                     self.gesture = None  # a song is still sliding in: this touch does nothing
                     return True
-                self.gesture = "swipe" if abs(dx) > abs(dy) else "held" if self.player.fold.on else "drag"
+                self.gesture = "swipe" if abs(dx) > abs(dy) else "held" if self.player.fold.on else "lift"
                 parent = self.card.getParent()
                 if parent is not None:
                     parent.requestDisallowInterceptTouchEvent(True)
-            if self.gesture == "drag":
-                self.root.setTranslationY(-self.sticky(self.down_offset - dy))
+            if self.gesture == "lift":
+                self.root.setTranslationY(-self.offset + min(0.0, dy) * LIFT_FOLLOW)
             elif self.gesture == "swipe":
                 self.slider.setTranslationX(dx)
                 self.slider.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.slider.getWidth())) * 0.8))
@@ -729,13 +742,39 @@ class MiniPlayer(SongCover):
             gesture, self.gesture = self.gesture, None
             if gesture == "tap" and action == 1:
                 self.open_player()
-            elif gesture == "drag":
-                self.settle(self.sticky(self.down_offset - dy), -self.speed(2) if action == 1 else 0.0)
+            elif gesture == "lift":
+                if action == 1 and dy < 0 and (-dy > _dp(LIFT_DP) or -self.speed(2) > FLING_PX_S):
+                    self.open_player()
+                else:
+                    interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
+                    self.root.animate().translationY(-self.offset).setInterpolator(interpolator).setDuration(200).start()
             elif gesture == "swipe":
                 # a touch taken away (a system gesture) changes no song: the contents go back
                 self.release_swipe(dx if action == 1 else 0.0, self.speed() if action == 1 else 0.0)
             return True
         return True
+
+    def pressed_long(self, touch):
+        """The finger has stood still on the card: the song's menu (BroNik 2026-12-18)."""
+        if self.disposed or not self.shown or self.gesture != "tap" or touch != self.touched or self.sliding:
+            return
+        message = self.message()
+        if message is None:
+            return
+        self.gesture = "menu"
+        try:
+            self.card.performHapticFeedback(0)  # LONG_PRESS
+            from .song_menu import MiniSongMenu
+            MiniSongMenu(self.player, message).show()
+        except Exception as e:
+            self.plugin.report("mini player menu", e)
+
+    def menu_closed(self):
+        """The client's menu takes the touches of the view it opened from and does not give them back."""
+        if self.disposed or self.card is None:
+            return
+        self.gesture = None
+        self.card.setOnTouchListener(self.toucher)
 
     def speed(self, axis=1):
         """The finger's speed over the last moves, px/s: axis 1 sideways, 2 down."""
@@ -744,16 +783,7 @@ class MiniPlayer(SongCover):
         first, last = self.track[0], self.track[-1]
         return (last[axis] - first[axis]) * 1000.0 / max(1.0, last[0] - first[0])
 
-    # -- dragging: the card holds back near its resting places and goes to one when let go close to it
-
-    def stops(self):
-        """Where the card rests: over the tab bar, at the top, and just above or below each search field."""
-        stops = [0.0, self.max_offset]
-        for top, bottom in self.fields:
-            for stop in self.beside(top, bottom):
-                if 0.0 <= stop <= self.max_offset:
-                    stops.append(stop)
-        return stops
+    # -- out of the way: the card steps off a search field it would stand over
 
     def card_span(self, offset):
         """The card's top (with the bars over it) and bottom in the player for a given offset."""
@@ -779,8 +809,8 @@ class MiniPlayer(SongCover):
         return offset
 
     def input_fields(self):
-        """The search fields (and other inputs) on the open tab's screen, (top, bottom) in the player: the card is
-        let go beside them, not over them."""
+        """The search fields (and other inputs) on the open tab's screen, (top, bottom) in the player: the card
+        stands beside them, not over them."""
         stack = dict(self.player.stacks()).get(self.player.active_tab)
         root = getattr(stack, "root", None) if stack is not None else None
         if self.player.queue_visible():
@@ -826,31 +856,6 @@ class MiniPlayer(SongCover):
         except Exception as e:
             self.plugin.report("mini player fields", e)
         return found[:8]
-
-    def sticky(self, raw):
-        """Where the card shows for a finger at raw (px above its place over the tab bar)."""
-        if raw < 0.0:
-            raw = raw * 0.25  # pulled below its place: a little, with resistance
-        elif raw > self.max_offset:
-            raw = self.max_offset + (raw - self.max_offset) * 0.25
-        hold = float(_dp(STICK))
-        for stop in self.stops():
-            if abs(raw - stop) < hold:
-                return stop + (raw - stop) * 0.35
-        return raw
-
-    def settle(self, shown, speed=0.0):
-        """shown: where the card is (px up); speed: the finger's, px/s up. A throw carries the card on a little
-        (where it would come to rest), and it always goes to the resting place nearest to that: over the tab bar,
-        the top, beside a search field; never left halfway (BroNik 2026-12-11)."""
-        target = max(0.0, min(shown, self.max_offset))
-        landing = max(0.0, min(target + speed * THROW_S, self.max_offset))
-        target = min(self.stops(), key=lambda stop: abs(stop - landing))
-        target = self.avoid(target)  # let go over a search field: it goes beside it
-        self.offset = self.home = target
-        self.plugin.set_setting("mini_offset_dp", round(target / max(1.0, float(_dp(1))), 1))
-        interpolator = jclass("android.view.animation.OvershootInterpolator")(1.2)
-        self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(260).start()
 
     # -- swiping: the contents slide out with a motion blur, the song changes, the new one slides in
 

@@ -134,7 +134,7 @@ class Fold:
             return None  # the system's own swipe up
         if not whole:
             mini = player.mini
-            if mini is None or not mini.shown or mini.gesture == "swipe":
+            if mini is None or not mini.shown or mini.gesture in ("swipe", "menu"):
                 return None
             left, top, right, bottom = pager.bounds(mini.root)
             return (player.active_tab, FOLD) if left <= x < right and top <= y < bottom else None

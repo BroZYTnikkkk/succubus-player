@@ -65,7 +65,7 @@ LOOK_KEYS = frozenset({
     "canvas_place", "canvas_blur_mode", "canvas_blur_always",
     "canvas_pause", "canvas_grain", "canvas_cover_alpha",
     "lyrics_align", "immersive_delay", "lyrics_vis", "lyricfy_mode",
-    "mini_player", "mini_viz", "mini_viz_height", "mini_viz_color", "mini_offset_dp",
+    "mini_player", "mini_viz", "mini_viz_height", "mini_viz_color", "mini_skips",
     "popup_back", "popup_blur", "popup_dim", "popup_alpha", "popup_round", "popup_cover_round", "popup_seek",
     "popup_rest_seek",
     "popup_time_left", "popup_play", "popup_glow", "popup_motion", "popup_like", "popup_row", "popup_grid", "popup_rest_pane",
@@ -76,6 +76,7 @@ LOOK_KEYS = frozenset({
 # Internal bookkeeping & one-time migration flags: never exported, never cleared on restore
 EPHEMERAL_KEYS = frozenset({
     "adopted_from", "settings_tab", "mornye_imported", "permission_asked",
+    "mini_quiet",  # this phone began with the mini player without previous and next
     "modules_enabled",  # backed up together with installed modules
     "update_checked_at", "update_skipped", "update_notes", "update_found", "update_seen",
     "modules_checked_at", "modules_updates_found", "modules_updates_seen",

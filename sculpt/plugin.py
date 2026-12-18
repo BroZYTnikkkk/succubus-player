@@ -106,6 +106,8 @@ class SculptPlayerPlugin(BasePlugin):
             merged = dict(old)
             merged.update(mine)  # anything already set under the new id wins
             merged["adopted_from"] = OLD_PLUGIN_ID if old else ""
+            if not merged.keys() - {"adopted_from"}:
+                merged["mini_quiet"] = True  # a new person: the mini player without previous and next (mini_player.skips)
             plugin_settings.set_all_settings(PLUGIN_ID, merged)
             _log("settings: %d taken over from %s" % (len(old), OLD_PLUGIN_ID))
         except Exception as e:
