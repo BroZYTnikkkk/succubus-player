@@ -23,6 +23,7 @@ TEXT_TAB_H = 40  # dp: a word of text_tabs
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
 BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
     BACKDROP_MUTED, BACKDROP_LIVE = range(10)
+BACKDROPS_FIXED = (BACKDROP_GLOW, BACKDROP_MUTED)  # the blur's strength changes nothing in them
 # the Russian words are the keys of tr(): the screen translates them when it shows them
 BACKDROP_LABELS = ("По дизайну", "Свечение exteraGram", "Размытие по Гауссу", "Яркое размытие (Mornye)",
                    "Матовое стекло", "Жидкое стекло", "Стекло ColorOS", "Градиент из обложки (Spotify)",

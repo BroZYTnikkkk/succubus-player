@@ -74,6 +74,8 @@
   а числа для DEX уходят через `graphics.apply_java`, не на кадре.
   Свой набор («Своя» графика и набор экономии) — `graphics.own_set/save_own`, экран `CutsScreen`. У выбора, за которым есть
   свои настройки, — шестерёнка справа: `choice(..., gear=(описание, действие))`.
+  Так же у попапа (`PopupLookScreen`); чей у него вид, спрашивать у `popup.follows(get)`, не у настройки `popup_like`.
+  Настройка переехала на другой экран — старую ссылку перенаправить в `SettingsView.open_link`.
 - Паспорт песни (P-119, `sculpt/passport.py`, Java `sculpt.Passport`): темп, громкость, энергия, где звук и основная часть — один раз на файл, в `passports.json`. Медиатека считается в своём потоке только на зарядке (`Guard`), играющая и следующая — на ходу (`want`). AutoMix и бесконечный плейлист берут данные отсюда (`passports.get`).
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.

@@ -434,7 +434,7 @@ class LookScreen(ExtScreen):
 
     TITLE = "Дизайн и фон"
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
-    KEYS = ("player_design", "backdrop", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "play_glow",
+    KEYS = ("player_design", "backdrop", "blur_strength", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "play_glow",
             "play_motion", "seek_beat", "play_beat")
 
     def __init__(self, owner):
@@ -461,12 +461,15 @@ class LookScreen(ExtScreen):
             return
         raise RuntimeError("no %s in the player's settings delegate" % "/".join(names))
 
-    def native(self, getter, setter, title, hint, event):
+    def native(self, getter, setter, title, hint, event, rebuild=False):
+        """rebuild: other rows depend on it, the screen is built again after the switch's own callback."""
         config = jclass(CONFIG)
 
         def changed(on):
             getattr(config, setter)(bool(on))
             self.notify(event)
+            if rebuild:
+                run_on_ui_thread(lambda: self.alive and self.show())
 
         switch = self.switch(bool(getattr(config, getter)()), changed, title)
         self.item_row(self.body, title, hint, trailing=switch, link=getter[3:])  # getPlayerParticles: PlayerParticles
@@ -565,7 +568,7 @@ class LookScreen(ExtScreen):
 
     def show(self):
         from .kit import slider_row, release_sliders
-        from .styles import BACKDROP_LABELS, DESIGN_CHOICES, DESIGN_SCULPT, design_of
+        from .styles import BACKDROP_LABELS, BACKDROP_STYLE, BACKDROPS_FIXED, DESIGN_CHOICES, DESIGN_SCULPT, STYLES, design_of
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
@@ -575,19 +578,28 @@ class LookScreen(ExtScreen):
                                 "подписи и отметку на нижней панели. Вкладка перестраивается, когда её открываешь снова."))
         self.section(self.body, tr("Фон"))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
-        slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
-                   lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
+        drawn = int(get("backdrop", BACKDROP_STYLE))
+        if drawn == BACKDROP_STYLE:
+            drawn = STYLES[design_of(self.plugin)].backdrop
+        if drawn not in BACKDROPS_FIXED:
+            slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
+                       lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
         self.note(self.body, tr("Стекло (матовое, жидкое и ColorOS) лежит под нижней панелью вкладок, а размытая обложка — "
                      "на фоне всего плеера. Жидкое стекло преломляет фон по краям на Android 13 и новее, "
                      "на старых телефонах оно рисуется как обычное стекло."))
         self.native("getPlayerCoverColors", "setPlayerCoverColors", tr("Цвета обложки в плеере"),
                     tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged")
+        self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки над чатами"),
+                    tr("Полоска Telegram с песней над чатами окрашивается в цвета обложки."), "onCoverColorsChanged")
         self.native("getPlayerRhythmBackground", "setPlayerRhythmBackground", tr("Фон в такт музыке"),
-                    tr("Свечение за обложкой двигается под музыку."), "onRhythmBackgroundChanged")
-        self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."), "onRhythmBackgroundChanged")
-        self.toggle("glow_under_tabs", tr("Живое свечение под вкладками"),
-                    tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
-                    "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
+                    tr("Свечение за обложкой двигается под музыку."), "onRhythmBackgroundChanged", rebuild=True)
+        self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."),
+                    "onRhythmBackgroundChanged", rebuild=True)
+        config = jclass(CONFIG)
+        if config.getPlayerRhythmBackground() or config.getPlayerParticles():  # else nothing moves under the tabs
+            self.toggle("glow_under_tabs", tr("Живое свечение под вкладками"),
+                        tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
+                        "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
         self.section(self.body, tr("Прогресс"))
         from .common import ONE_UI_LATEST, ONE_UI_WAVES, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI, SEEK_STYLES, SEEK_VALUES
         self.choice("seek_style", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES], SEEK_BY_DESIGN,
@@ -597,11 +609,11 @@ class LookScreen(ExtScreen):
             seek = getattr(getattr(self.plugin.player, "style", None), "seek", None)
         if seek == SEEK_ONE_UI or seek in SEEK_OLD_ONE_UI:  # the version only means something for that wave
             self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
+        self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
+                                "ровная линия."))
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
                     default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
-        self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
-                                "ровная линия."))
         self.section(self.body, tr("Кнопка плея"))
         from .common import PLAY_BY_DESIGN, PLAY_STYLES
         self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
@@ -681,7 +693,8 @@ class CoverScreen(LookScreen):
 
     TITLE = "Обложка"
     LINK = "cover"
-    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars", "cover_radius_all")
+    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars", "cover_radius_all", "cover_radius_dp",
+            "PlayerMotionCovers")
 
     def show(self):
         from .kit import slider_row, release_sliders
@@ -721,7 +734,7 @@ class VisScreen(LookScreen):
 
     TITLE = "Визуализатор"
     LINK = "vis"
-    KEYS = ("vis_top", "vis_bottom", "vis_style", "vis_color_mode")
+    KEYS = ("vis_top", "vis_bottom", "vis_style", "vis_height_dp", "vis_bars", "vis_color_mode")
 
     def show(self):
         from .kit import slider_row, release_sliders
@@ -748,7 +761,8 @@ class CanvasScreen(LookScreen):
 
     TITLE = "Видео Canvas"
     LINK = "canvas"
-    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas")
+    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
+            "canvas_cover_alpha")
 
     def show(self):
         from .kit import slider_row, release_sliders
@@ -1087,9 +1101,6 @@ class MiniScreen(LookScreen):
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
             self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_COVER)
-        self.section(self.body, tr("В чатах Telegram"))
-        self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки в мини-плеере"),
-                    tr("Полоска с песней над чатами окрашивается в цвета обложки."), "onCoverColorsChanged")
 
     def mini_changed(self, on):
         from .common import no_player_tab
@@ -1113,12 +1124,14 @@ class MiniScreen(LookScreen):
 
 
 class PopupScreen(LookScreen):
-    """The popup player over every app (P-140): its views, background, seek bar, play button and small buttons."""
+    """The popup player over every app (P-140): whose look it has, focus, lyrics, the card's shape. Its own look and
+    its small buttons each have a screen of their own (PopupLookScreen, PopupButtonsScreen)."""
 
     LINK = "popup"
+    TITLE = "Попап-плеер"
 
     def __init__(self, owner):
-        ExtScreen.__init__(self, owner, tr("Попап-плеер"))
+        ExtScreen.__init__(self, owner, tr(self.TITLE))
         self.plugin = owner.plugin
         self.options = None
         self.sliders = []
@@ -1126,28 +1139,34 @@ class PopupScreen(LookScreen):
         self.start_body()
         self.show()
 
+    def refresh(self):
+        self.show()  # back from the own look or the buttons: whose look it is and the counts again
+
+    def slide(self, key, title, low, high, step, born, label=lambda v: "%d%%" % v):
+        from .kit import slider_row
+        slider_row(self, self.body, title, low, high, step, float(self.plugin.get_setting(key, born)), label,
+                   lambda v: self.save(key, int(v)), link=key)
+
     def show(self):
-        from .kit import release_sliders, slider_row
-        from .lyrics_fx import ALIGN_LABELS
-        from .popup import BUTTONS, FOCUS_SECONDS, ROWS, places
+        from .kit import release_sliders
+        from .popup import FOCUS_SECONDS, ROWS, follows, places
         release_sliders(self)
         self.clear_body()
-        get = self.plugin.get_setting
-        like = bool(get("popup_like", False))
-        percent = lambda v: "%d%%" % v
-
-        def slide(key, title, low, high, step, born, label):
-            slider_row(self, self.body, title, low, high, step, float(get(key, born)), label,
-                       lambda v: self.save(key, int(v)), link=key)
-
         self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер меняется за углы, в фокусе и без него отдельно, и "
                                 "вид меняется вместе с ним. Нажатие на обложку открывает меню; значки в нём и на "
                                 "карточке переставляются: удержите и перетащите. Нажатие на пустое место включает и "
                                 "убирает фокус."))
-        self.choice("popup_like", tr("Дизайн"), [tr("Свой"), tr("Как в плеере")], 0, values=[0, 1], current=int(like))
+        self.choice("popup_like", tr("Оформление"), [tr("Как в плеере"), tr("Своё оформление")], 1, values=[1, 0],
+                    current=int(follows(self.plugin.get_setting)),
+                    gear=(tr("Своё оформление"), self.owner.open_popup_look))
+        row, grid = places(self.plugin.get_setting)
+        self.item_row(self.body, tr("Маленькие кнопки"), tr("На карточке: %d, в меню: %d") % (len(row), len(grid)),
+                      action=self.owner.open_popup_buttons, link="buttons")
+        self.section(self.body, tr("Фокус"))
         self.choice("popup_focus", tr("Сколько держится фокус"),
                     [tr("Пока не нажмёшь мимо") if s == 0 else tr("%d с") % s for s in FOCUS_SECONDS], 4,
                     values=FOCUS_SECONDS)
+        self.rest_seek()
         self.section(self.body, tr("Текст и очередь"))
         self.toggle("popup_rest_pane", tr("Видны и без фокуса"),
                     tr("Когда карточка достаточно высокая, текст или очередь остаются на ней в покое."))
@@ -1155,19 +1174,92 @@ class PopupScreen(LookScreen):
                     values=ROWS)
         self.toggle("popup_lyric_motion", tr("Анимация текста"),
                     tr("Слова загораются вместе с пением, строки подъезжают плавно."))
-        if not like:
-            self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
-            self.own_look(get, slide, percent)
-        else:
-            self.section(self.body, tr("Прогресс"))
-            self.rest_seek()
-        self.section(self.body, tr("Форма"))
+        self.section(self.body, tr("Карточка"))
+        self.slide("popup_alpha", tr("Непрозрачность фона"), 20, 100, 5, 100)
         self.toggle("popup_rim", tr("Светлый край"), tr("Карточка кажется закруглённой к краям."))
-        slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
-        slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25, percent)
-        self.section(self.body, tr("Маленькие кнопки"))
-        self.note(self.body, tr("На карточке они видны, когда ей хватает высоты; иначе они тоже в меню."))
-        row, grid = places(get)
+        self.slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
+        self.slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25)
+
+    def rest_seek(self):
+        """The seek bar of the card at rest; its numbers are sculpt.SeekLine's, one less than "popup_seek"."""
+        from .common import SEEK_STYLES
+        from .popup import REST_AS_FOCUS, REST_HAIRLINE, REST_NONE
+        looks = [("Линия по краю", REST_HAIRLINE), ("Как в фокусе", REST_AS_FOCUS)]
+        looks += [(label, value) for value, label in enumerate(SEEK_STYLES[2:])] + [("Без полоски", REST_NONE)]
+        self.choice("popup_rest_seek", tr("Полоска без фокуса"), [tr(label) for label, _ in looks], REST_HAIRLINE,
+                    values=[value for _, value in looks])
+
+    def save(self, key, value):
+        self.plugin.set_setting(key, value)
+        self.plugin.popup.settings_changed()
+        if key == "popup_like" and not value:
+            run_on_ui_thread(lambda: self.alive and self.owner.open_popup_look(), 250)  # after the menu closed
+
+
+class PopupLookScreen(PopupScreen):
+    """The popup's own look, behind the gear of "Оформление". While the card follows the player, the first change
+    here makes the look its own."""
+
+    LINK = "popup_look"
+    TITLE = "Своё оформление"
+    KEYS = ("popup_back", "popup_blur", "popup_dim", "popup_seek", "popup_time_left", "popup_play", "popup_glow",
+            "popup_motion", "popup_align")
+
+    def show(self):
+        from .common import PLAY_STYLES, SEEK_STYLES
+        from .kit import release_sliders
+        from .lyrics_fx import ALIGN_LABELS
+        from .popup import BACK_COLOR, BACK_COVER, BACKS, PLAY_BORN, SEEK_BORN, dim_born, follows
+        from .styles import BACKDROPS_FIXED
+        release_sliders(self)
+        self.clear_body()
+        if follows(self.plugin.get_setting):
+            self.note(self.body, tr("Сейчас попап выглядит как плеер. Измени здесь что угодно, и включится своё "
+                                    "оформление."), top=4)
+        self.section(self.body, tr("Фон"))
+        self.choice("popup_back", tr("Фон карточки"), [tr(label) for label, _ in BACKS], BACK_COLOR,
+                    values=[value for _, value in BACKS])
+        back = int(self.plugin.get_setting("popup_back", BACK_COLOR))
+        if back not in (BACK_COLOR, BACK_COVER) + BACKDROPS_FIXED:
+            self.slide("popup_blur", tr("Сила размытия"), 0, 100, 10, 50)
+        if back != BACK_COLOR:
+            self.slide("popup_dim", tr("Затемнение"), 0, 90, 10, dim_born(back))
+        self.section(self.body, tr("Прогресс"))
+        self.choice("popup_seek", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES[2:]], SEEK_BORN,
+                    values=range(1, len(SEEK_STYLES) - 1))
+        self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни вместо её длины."),
+                    default=False)
+        self.section(self.body, tr("Кнопка плея"))
+        looks = [(label, value) for label, value in PLAY_STYLES if value > 1]
+        self.choice("popup_play", tr("Вид кнопки плея"), [tr(label) for label, _ in looks], PLAY_BORN,
+                    values=[value for _, value in looks])
+        self.toggle("popup_glow", tr("Свечение кнопки"), tr("Мягкий ореол в цвет обложки."), default=False)
+        self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе: в покое карточка не тратит заряд."))
+        self.section(self.body, tr("Текст и очередь"))
+        self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
+
+    def save(self, key, value):
+        from .popup import follows
+        followed = follows(self.plugin.get_setting)
+        self.plugin.set_setting(key, value)
+        if followed:
+            self.plugin.set_setting("popup_like", False)
+        self.plugin.popup.settings_changed()
+        if followed:  # the note goes; not inside the switch's own callback
+            run_on_ui_thread(lambda: self.alive and self.show())
+
+
+class PopupButtonsScreen(PopupScreen):
+    """Where each small button of the popup is: on the card, in its menu or nowhere."""
+
+    LINK = "popup_buttons"
+    TITLE = "Кнопки попапа"
+
+    def show(self):
+        from .popup import BUTTONS, places
+        self.clear_body()
+        self.note(self.body, tr("На карточке они видны, когда ей хватает высоты; иначе они тоже в меню."), top=4)
+        row, grid = places(self.plugin.get_setting)
         for key, label in BUTTONS:
             spots = [tr("На карточке"), tr("В меню"), tr("Убрана")]
             spot = 0 if key in row else 1 if key in grid else 2
@@ -1179,42 +1271,10 @@ class PopupScreen(LookScreen):
             else:
                 self.choice("popup_at_" + key, tr(label), spots, 0, current=spot)
 
-    def own_look(self, get, slide, percent):
-        """What the card has of its own while it does not follow the player."""
-        from .common import PLAY_STYLES, SEEK_STYLES
-        from .popup import BACK_COLOR, BACKS, PLAY_BORN, SEEK_BORN, dim_born
-        self.section(self.body, tr("Фон"))
-        self.choice("popup_back", tr("Фон карточки"), [tr(label) for label, _ in BACKS], BACK_COLOR,
-                    values=[value for _, value in BACKS])
-        if int(get("popup_back", BACK_COLOR)) != BACK_COLOR:
-            slide("popup_blur", tr("Сила размытия"), 0, 100, 10, 50, percent)
-            slide("popup_dim", tr("Затемнение"), 0, 90, 10, dim_born(int(get("popup_back", BACK_COLOR))), percent)
-        slide("popup_alpha", tr("Непрозрачность фона"), 20, 100, 5, 100, percent)
-        self.section(self.body, tr("Прогресс"))
-        self.choice("popup_seek", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES[2:]], SEEK_BORN,
-                    values=range(1, len(SEEK_STYLES) - 1))
-        self.rest_seek()
-        self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни вместо её длины."),
-                    default=False)
-        self.section(self.body, tr("Кнопка плея"))
-        looks = [(label, value) for label, value in PLAY_STYLES if value > 1]
-        self.choice("popup_play", tr("Вид кнопки плея"), [tr(label) for label, _ in looks], PLAY_BORN,
-                    values=[value for _, value in looks])
-        self.toggle("popup_glow", tr("Свечение кнопки"), tr("Мягкий ореол в цвет обложки."), default=False)
-        self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе: в покое карточка не тратит заряд."))
-
-    def rest_seek(self):
-        """The seek bar of the card at rest; its numbers are sculpt.SeekLine's, one less than "popup_seek"."""
-        from .common import SEEK_STYLES
-        from .popup import REST_AS_FOCUS, REST_HAIRLINE, REST_NONE
-        looks = [("Линия по краю", REST_HAIRLINE), ("Как в фокусе", REST_AS_FOCUS)]
-        looks += [(label, value) for value, label in enumerate(SEEK_STYLES[2:])] + [("Без полоски", REST_NONE)]
-        self.choice("popup_rest_seek", tr("Полоска без фокуса"), [tr(label) for label, _ in looks], REST_HAIRLINE,
-                    values=[value for _, value in looks])
-
-    def put(self, key, spot):
+    def save(self, key, value):
         """A small button goes to the end of the card's row (0) or of the menu (1), or away (2)."""
         from .popup import places
+        key, spot = key[len("popup_at_"):], int(value)
         lists = places(self.plugin.get_setting)
         for at, keys in enumerate(lists):
             if key in keys and at != spot:
@@ -1224,15 +1284,7 @@ class PopupScreen(LookScreen):
                 keys.insert(last, key)
         for setting, keys in zip(("popup_row", "popup_grid"), lists):
             self.plugin.set_setting(setting, ",".join(keys))
-
-    def save(self, key, value):
-        if key.startswith("popup_at_"):
-            self.put(key[len("popup_at_"):], int(value))
-        else:
-            self.plugin.set_setting(key, value)
         self.plugin.popup.settings_changed()
-        if key in ("popup_back", "popup_like"):
-            run_on_ui_thread(lambda: self.alive and self.show())  # other rows come or go
 
 
 class PowerScreen(LookScreen):
@@ -1746,6 +1798,12 @@ class SettingsView(MornyeView):
     def open_popup(self):
         self.push(PopupScreen(self))
 
+    def open_popup_look(self):
+        self.push(PopupLookScreen(self))
+
+    def open_popup_buttons(self):
+        self.push(PopupButtonsScreen(self))
+
     def open_sound(self):
         self.push(SoundScreen(self))
 
@@ -1794,8 +1852,14 @@ class SettingsView(MornyeView):
             if key and top is not None and hasattr(top, "point_at"):
                 top.point_at(key)
             return
+        bare = key[len(SECTION_MARK):] if key.startswith(SECTION_MARK) else key
+        if screen == "mini" and bare == "PlayerMiniCoverColors":  # links from before the settings moved (0.93.1)
+            screen, key = "look", bare
+        elif screen == "popup" and bare in PopupLookScreen.KEYS:
+            screen = "popup_look"
+        elif screen == "popup" and bare.startswith("popup_at_"):
+            screen, key = "popup_buttons", bare
         if screen == "look":  # the old look screen is four now: the one that has the setting
-            bare = key[len(SECTION_MARK):] if key.startswith(SECTION_MARK) else key
             kind = next((kind for kind in LOOK_SCREENS if bare in kind.KEYS), LookScreen)
             self.to_root()
             self.push(kind(self))
@@ -1805,7 +1869,8 @@ class SettingsView(MornyeView):
             return
         opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
                   "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
-                  "popup": self.open_popup, "dock": self.open_dock, "sound": self.open_sound,
+                  "popup": self.open_popup, "popup_look": lambda: (self.open_popup(), self.open_popup_look()),
+                  "popup_buttons": lambda: (self.open_popup(), self.open_popup_buttons()), "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "power": self.open_power, "graphics": self.open_power,
                   "gfx_own": lambda: (self.open_power(), self.open_own_graphics(False)),

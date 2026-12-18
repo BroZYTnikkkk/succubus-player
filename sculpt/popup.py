@@ -49,6 +49,8 @@ PLAY_BORN = 2  # a circle
 # "popup_rest_seek", the line without focus: one of these or a look of sculpt.SeekLine (0 the straight line)
 REST_HAIRLINE, REST_NONE, REST_AS_FOCUS = -1, -2, -3
 
+OWN_LOOK = ("popup_back", "popup_seek", "popup_time_left", "popup_play", "popup_glow", "popup_motion", "popup_align")
+
 FOCUS_SECONDS = (2, 4, 7, 12, 0)  # 0: until a touch outside
 ROWS = (0, 3, 4, 5, 6, 7, 8, 10)  # lines of the lyrics in sight, 0 by the size
 
@@ -73,6 +75,15 @@ def places(get):
     if "open" in known:
         found[1].insert(0, "open")  # the only way back to the player: never away
     return found
+
+
+def follows(get):
+    """Whether the card looks like the player: so it is for a new person, and whoever had set up a look of the card's
+    own before that became the default keeps it."""
+    like = get("popup_like", None)
+    if like is not None:
+        return bool(like)
+    return all(get(key, None) is None for key in OWN_LOOK)
 
 
 def dim_born(back):
@@ -219,7 +230,7 @@ class Popup(SongCover):
                              SEEK_OLD_ONE_UI, SEEK_ONE_UI)
         from .styles import DESIGN_M3E, STYLES, design_of
         get, power = self.plugin.get_setting, self.plugin.power
-        like = bool(get("popup_like", False))
+        like = follows(get)
         design = design_of(self.plugin)
         style = STYLES[design]
 
@@ -233,7 +244,7 @@ class Popup(SongCover):
         _option("back", back)
         _option("back_blur", own("popup_blur", 50, get("blur_strength", 50)))
         _option("back_dim", own("popup_dim", dim_born(back), dim_born(back)))
-        _option("back_alpha", own("popup_alpha", 100, 100))
+        _option("back_alpha", get("popup_alpha", 100))
         _option("round", get("popup_round", 0))
         _option("cover_round", get("popup_cover_round", 25))
 
