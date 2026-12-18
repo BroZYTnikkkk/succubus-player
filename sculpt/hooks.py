@@ -1595,6 +1595,8 @@ class CoverColorsHook(_Hook):
                 return
             self.last = key
             recheck_colors(self.plugin)
+            if self.plugin.smart_canvas is not None:
+                self.plugin.smart_canvas.cover_loaded()
         except Exception as e:
             self.fail(e)
 
@@ -1710,6 +1712,16 @@ class NeedsArtworkHook(_Hook):
         try:
             if local_path(param.args[0]) is not None:
                 param.setResult(JBoolean.FALSE)
+        except Exception as e:
+            self.fail(e)
+
+    def after_hooked_method(self, param):
+        smart = self.plugin.smart_canvas
+        if smart is None or not param.getResult():
+            return
+        try:
+            if local_path(param.args[0]) is None and not smart.artwork_allowed(param.args[0]):
+                param.setResult(JBoolean.FALSE)  # the web's picture is another one (P-144)
         except Exception as e:
             self.fail(e)
 

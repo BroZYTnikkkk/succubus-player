@@ -53,6 +53,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.last_song = None
         self.canvas_delegate_hooked = False
         self.swipe_hook = None
+        self.smart_canvas = None  # where each song's video goes (P-144)
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
         self.canvas_grain = True  # grain over the sharp Canvas video (setting canvas_grain)
         self.canvas_pause = True  # the Canvas video stands still while the song is paused (setting canvas_pause)
@@ -264,6 +265,13 @@ class SculptPlayerPlugin(BasePlugin):
             message = _java_class(MESSAGE_OBJECT)
             self.install(message, "getArtworkUrl", (b,), ArtworkHook(self, "getArtworkUrl"))
             self.install(_java_class(PLAYER_COVERS), "needsArtwork", (message,), NeedsArtworkHook(self, "needsArtwork"))
+            try:
+                from .smart_canvas import SmartCanvas
+                smart = SmartCanvas(self)
+                smart.install()
+                self.smart_canvas = smart
+            except Exception as e:
+                _log("smart canvas: %s: %s" % (type(e).__name__, e))  # every video then plays behind the player
             covers_cls = _java_class(PLAYER_COVERS)
             self.install(covers_cls, "setCover", (_java_class("org.telegram.messenger.ImageReceiver"), message, i, b),
                          CoverSourceHook(self, "coverSource"))
@@ -1305,6 +1313,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.sync_canvas_fx()
         if self.player is not None:
             self.player.sync_canvas_band()
+        if self.smart_canvas is not None:
+            self.smart_canvas.options_changed()
         pause = bool(self.get_setting("canvas_pause", True))
         if pause != self.canvas_pause:
             self.canvas_pause = pause

@@ -697,7 +697,7 @@ class CoverScreen(LookScreen):
 
     TITLE = "Обложка"
     LINK = "cover"
-    KEYS = ("cover_tap", "quality_pill", "cover_online", "crop_bars", "cover_radius_all", "cover_radius_dp",
+    KEYS = ("cover_tap", "quality_pill", "own_cover_phone", "own_cover_chat", "cover_online", "crop_bars", "cover_radius_all", "cover_radius_dp",
             "PlayerMotionCovers")
 
     def show(self):
@@ -727,6 +727,11 @@ class CoverScreen(LookScreen):
         self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),
                     tr("Анимированные обложки там, где они есть."), "onMotionCoversChanged")
+        self.note(self.body, tr("Предпочитать оригинал: картинка из интернета, непохожая на обложку песни, её не заменит."))
+        self.toggle("own_cover_phone", tr("Оригинал у песен с телефона"),
+                    tr("Живая обложка показывается, только если это та же картинка."))
+        self.toggle("own_cover_chat", tr("Оригинал у песен из Telegram"),
+                    tr("То же для медиатеки Telegram и подмешанных песен, и для обычных обложек тоже."))
         self.toggle("cover_online", tr("Искать обложки в интернете"),
                     tr("Песне с телефона без своей картинки обложка находится в iTunes или Deezer. Туда уходят только название и исполнитель."))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
@@ -765,7 +770,7 @@ class CanvasScreen(LookScreen):
 
     TITLE = "Видео Canvas"
     LINK = "canvas"
-    KEYS = ("canvas_place", "canvas_size", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
+    KEYS = ("canvas_place", "canvas_size", "smart_canvas", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
             "canvas_cover_alpha")
 
     def show(self):
@@ -778,6 +783,9 @@ class CanvasScreen(LookScreen):
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
         self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
         self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато шире виден кадр, а его края плавно уходят в размытие."))
+        self.toggle("smart_canvas", tr("Умный Canvas"),
+                    tr("Если видео — это та же обложка в движении, оно играет на месте обложки, а фон остаётся обычным. "
+                       "Другое видео играет за плеером."))
         old = 2 if get("canvas_blur_always", False) else 0
         if get("canvas_blur_mode", None) is None and old:
             self.plugin.set_setting("canvas_blur_mode", old)

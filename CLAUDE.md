@@ -76,6 +76,7 @@
   свои настройки, — шестерёнка справа: `choice(..., gear=(описание, действие))`.
   Так же у попапа (`PopupLookScreen`); чей у него вид, спрашивать у `popup.follows(get)`, не у настройки `popup_like`.
   Настройка переехала на другой экран — старую ссылку перенаправить в `SettingsView.open_link`.
+- Умный Canvas и «Предпочитать оригинал» (P-144, `sculpt/smart_canvas.py`, Java `sculpt.Likeness`): видео, похожее на обложку, отдаётся родному месту живых обложек (`setMotionCover`), а листу говорится, что Canvas у песни нет (`canvasPaths` → пусто). Ответы сверки — `likeness.json`. Кадры брать `OPTION_CLOSEST_SYNC`: точный кадр (`OPTION_CLOSEST`) декодируется до 3 с.
 - Паспорт песни (P-119, `sculpt/passport.py`, Java `sculpt.Passport`): темп, громкость, энергия, где звук и основная часть — один раз на файл, в `passports.json`. Медиатека считается в своём потоке только на зарядке (`Guard`), играющая и следующая — на ходу (`want`). AutoMix и бесконечный плейлист берут данные отсюда (`passports.get`).
 - Свой Java (DEX): `java/src/sculpt/*.java` → `assets/sculpt.dex`. Всё, что рисуется каждый кадр, — в Java
   (`Bars`, `Glass`, `Backdrop`, `CanvasFx`, `MiniViz`, очередь на `RecyclerView`). Python на кадре — нельзя.
