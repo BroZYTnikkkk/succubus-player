@@ -9,7 +9,7 @@ the cover's picture when the song changes, and the ways in and out."""
 from android_utils import run_on_ui_thread
 from java import jclass
 
-from .common import MEDIA_CONTROLLER, _dp, _log, sculpt_method
+from .common import MEDIA_CONTROLLER, _log, sculpt_method
 from .i18n import tr
 from .library_ui import Run
 from .mini_player import SongCover
@@ -18,7 +18,7 @@ LAUNCH = "org.telegram.ui.LaunchActivity"
 
 
 class Popup(SongCover):
-    cover_dp = 52  # sculpt.Popup's COVER_BIG
+    cover_dp = 108  # the cover in the largest card: it can be pulled by its edges to another size
 
     def __init__(self, plugin):
         self.plugin = plugin
@@ -75,7 +75,6 @@ class Popup(SongCover):
             return False
         context = self.context()
         self.cover = jclass("org.telegram.ui.Components.BackupImageView")(context)
-        self.cover.setRoundRadius(_dp(13))
         self.runs = (Run(self.back), Run(self.ended))
         if not show.invoke(None, context, self.cover, *self.runs):
             self.ended()

@@ -11,6 +11,9 @@ public class BackupImageView extends View {
         super(context);
     }
 
+    public void setRoundRadius(int value) {
+    }
+
     public ImageReceiver getImageReceiver() {
         return null;
     }
