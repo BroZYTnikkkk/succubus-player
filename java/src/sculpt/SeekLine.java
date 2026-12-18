@@ -228,6 +228,12 @@ public final class SeekLine {
         int style;
         boolean free;  // no client's bar under it: the popup player gives everything to drawFree
         float freeSpeed = 1f;
+        // this line's length against the player's: a short line's motion crosses it in the same time, not at the
+        // same speed (BroNik 2026-12-18: the popup's pulse ran far too fast)
+        float pace = 1f;
+        final float full;  // px, the player's line on this phone standing
+        static float swings = 1f;  // the spring's pace: a short line gets slower, so wider, swings
+        static long playerAt;  // uptime ms the player's own line was drawn last; with both on screen it sets the spring
         Bitmap freeCover;
         long lastFrame;
         float shown = -1f;  // the progress drawn, gliding (glide)
@@ -272,6 +278,8 @@ public final class SeekLine {
         Line(View bar) {
             this.bar = bar;
             dp = bar.getResources().getDisplayMetrics().density;
+            android.util.DisplayMetrics screen = bar.getResources().getDisplayMetrics();
+            full = Math.max(1f, Math.min(screen.widthPixels, screen.heightPixels) - 2f * EDGE * dp);
             paint.setStrokeCap(Paint.Cap.ROUND);
             text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
             text.setTextAlign(Paint.Align.CENTER);
@@ -329,6 +337,8 @@ public final class SeekLine {
                 moving = true;
             } else {
                 level = beats ? Beat.hit() : 0f;
+                playerAt = now;
+                swings = 1f;
                 moving |= drawStyle(canvas, x0, x1, cy, hx, bx, wave, track, bufferColor, onWave, playing, dt, progress);
             }
             canvas.restoreToCount(save);
@@ -351,6 +361,10 @@ public final class SeekLine {
             float progress = glide(Math.max(0f, Math.min(1f, reported)), held, playing, dt);
             float hx = x0 + (x1 - x0) * progress;
             level = beats ? Beat.hit() : 0f;
+            pace = Math.max(0.2f, Math.min(1f, (x1 - x0) / full));
+            if (now - playerAt > 300) {
+                swings = (float) Math.sqrt(pace);
+            }
             boolean moving = drawStyle(canvas, x0, x1, cy, hx, hx, wave, track, track, onWave, playing, dt, progress);
             return moving || playing || grab > 0.01f && grab < 0.99f;
         }
@@ -458,7 +472,7 @@ public final class SeekLine {
             }
         }
 
-        static final float TRACE_SPEED = 40f;  // dp a second the trace runs back (half the first pulse's)
+        static final float TRACE_SPEED = 40f;  // dp a second the trace runs back on the player's line (pace)
         static final float TRACE_STEP = 1f;  // dp between two samples
         static final float TRACE_TALL = 11f;  // dp: a full swing above or below the line
         static final float SPRING_W = (float) (2 * Math.PI * 3.2);  // 3.2 swings a second: one some 12 dp wide
@@ -489,7 +503,7 @@ public final class SeekLine {
             } else {
                 kick += Math.max(0f, hit - lastHit) * 1.35f;
             }
-            springV += kick * SPRING_W;
+            springV += kick * SPRING_W * swings;
             lastHit = hit;
             lastLevel = energy;
             settle(dt);
@@ -525,9 +539,10 @@ public final class SeekLine {
 
         static void settle(float dt) {
             float left = dt;
+            float w = SPRING_W * swings;
             while (left > 0f) {
                 float h = Math.min(left, 1f / 240f);
-                springV += (-SPRING_W * SPRING_W * springY - 2f * SPRING_DAMP * SPRING_W * springV) * h;
+                springV += (-w * w * springY - 2f * SPRING_DAMP * w * springV) * h;
                 springY += springV * h;
                 left -= h;
             }
@@ -546,17 +561,23 @@ public final class SeekLine {
             return i <= 0 ? springY : trace[(traceNext - i + TRACE_KEPT) % TRACE_KEPT];
         }
 
+        /** A full swing's height, px: lower on a short line, as its swings are narrower there. */
+        float tall() {
+            return TRACE_TALL * dp * (float) Math.sqrt(pace);
+        }
+
         /** The played line as the trace: the head at the spring's height now, the samples behind it; fading toward
          *  the start. */
         void pulse(Canvas canvas, float x0, float hx, float cy, int wave) {
             float d = dp;
-            float tall = TRACE_TALL * d;
+            float tall = tall();
+            float gap = TRACE_STEP * d * pace;  // the samples are moments of time: a short line packs them closer
             path.reset();
             // a touch of smoothing (BroNik 2026-12-16): each point is a light 1-6-1 average of its neighbours, and the
             // line bends through the midpoints between them instead of turning sharp corners
             float prevX = hx, prevY = cy - traced(0) * tall;
             path.moveTo(prevX, prevY);
-            float x = hx - traceRun * d;
+            float x = hx - traceRun * d * pace;
             // the whole trace calms from the head toward the line's start, on a curve, to half its height, not flat
             // (BroNik 2026-12-16)
             float calm = Math.max(1f, hx - x0);
@@ -572,7 +593,7 @@ public final class SeekLine {
                 path.quadTo(prevX, prevY, (prevX + x) / 2f, (prevY + y) / 2f);
                 prevX = x;
                 prevY = y;
-                x -= TRACE_STEP * d;
+                x -= gap;
             }
             int key = wave ^ 1;  // not the comet's gradient, which shares these fields
             if (hx - x0 > 1f && (gradient == null || gradientColor != key || gradientFrom != x0 || gradientTo != hx)) {
@@ -674,7 +695,7 @@ public final class SeekLine {
                     drawnAt = now;
                     pulse(canvas, x0, hx, cy, wave);
                     // the dot rides the trace a little: a third of its swing
-                    dot(canvas, hx, cy - springY * TRACE_TALL * d * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
+                    dot(canvas, hx, cy - springY * tall() * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
                     tick();
                     return stirring(playing);
                 }
@@ -1064,7 +1085,8 @@ public final class SeekLine {
             if (rise < 0.3f) {
                 return;
             }
-            float k = 2f * (float) Math.PI / period;
+            ends *= pace;
+            float k = 2f * (float) Math.PI / (period * pace);
             float step = 2f * dp;
             path.rewind();
             path.moveTo(from, cy);
