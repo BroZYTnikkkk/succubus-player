@@ -66,10 +66,21 @@ public final class CanvasFx {
         return draw(0, background, canvas, rect, amount, radius, scrimColor, dim);
     }
 
-    /** The same, for the blur in the big cover's square (its own node, drawn in the same frame as blur). */
-    public static boolean blurCover(Object background, Canvas canvas, RectF rect, float amount, float radius,
-                                    int scrimColor, float dim) {
-        return draw(1, background, canvas, rect, amount, radius, scrimColor, dim);
+    /** The blur in the big cover's square (its own node, drawn in the same frame as blur) by how solid the cover is over the video: the radius follows a curve instead of
+     *  the blurred copy fading over the sharp one. Full from the usual 75%, never under BEHIND_LEAST while the cover
+     *  shows at all, so it is there at 10% too; a cover taken away leaves none. shown: 0..1, how far the video is in. */
+    private static final float BEHIND_FULL = 0.75f, BEHIND_LEAST = 0.35f, BEHIND_IN = 0.05f;
+
+    public static boolean blurBehind(Object background, Canvas canvas, RectF rect, float shown, float radius,
+                                     int scrimColor, float dim, float coverAlpha) {
+        float solid = Math.min(1f, Math.max(0f, coverAlpha / BEHIND_FULL));
+        float strength = BEHIND_LEAST + (1f - BEHIND_LEAST) * (float) Math.pow(solid, 1.3);
+        float in = Math.min(1f, Math.max(0f, coverAlpha / BEHIND_IN));
+        if (Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated()) {
+            in *= strength;  // a fixed small picture there: only its alpha can change
+        }
+        // whole pixels: each new radius makes a new effect
+        return draw(1, background, canvas, rect, shown * in, Math.max(1f, Math.round(radius * strength)), scrimColor, dim * strength);
     }
 
     private static boolean draw(int which, Object background, Canvas canvas, RectF rect, float amount, float radius,
@@ -554,11 +565,10 @@ public final class CanvasFx {
                         coverClipPath.addRoundRect(coverClipRect, lastCoverSquare[4], lastCoverSquare[4], android.graphics.Path.Direction.CW);
                         canvas.save();
                         canvas.clipPath(coverClipPath);
-                        float amount = Math.min(1f, Math.max(0f, cfgCoverAlpha / 0.75f)) * swipeFocus;
                         if (!haveScrim) {
                             scrimColor = getColorsBg(sheet);
                         }
-                        blurCover(background, canvas, rect, amount * canvasProgress * (1f - mode), cfgBlurRadiusPx, scrimColor, 0.35f);
+                        blurBehind(background, canvas, rect, swipeFocus * canvasProgress * (1f - mode), cfgBlurRadiusPx, scrimColor, 0.35f, cfgCoverAlpha);
                         canvas.restore();
                     }
                 }

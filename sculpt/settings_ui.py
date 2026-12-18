@@ -1107,6 +1107,9 @@ class MiniScreen(LookScreen):
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
             self.choice("mini_viz_color", tr("Цвет визуализатора"), VIZ_COLOR_LABELS, VIZ_COVER)
+        self.section(self.body, tr("Полоска Telegram над чатами"))
+        self.toggle("bar_open", tr("Свайп вниз открывает плеер"), tr("Свайп вверх по-прежнему закрывает полоску."))
+        self.toggle("bar_skip", tr("Свайп вбок переключает песню"), tr("Влево — следующая, вправо — предыдущая."))
 
     def mini_changed(self, on):
         from .common import no_player_tab

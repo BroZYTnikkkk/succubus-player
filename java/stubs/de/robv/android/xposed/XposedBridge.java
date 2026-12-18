@@ -10,4 +10,8 @@ public final class XposedBridge {
 
     public static void unhookMethod(Member method, XC_MethodHook callback) {
     }
+
+    public static Object invokeOriginalMethod(Member method, Object self, Object[] args) throws Throwable {
+        return null;
+    }
 }

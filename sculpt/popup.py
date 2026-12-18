@@ -205,9 +205,29 @@ class Popup(SongCover):
             why = str(e)
         if why:
             _log("popup: the bar over the chats stays (%s)" % why)
+        install = sculpt_method("sculpt.BarSwipes", "install")
+        if install is None:
+            return
+        self.bar_swipes()
+        try:
+            why = str(install.invoke(None, _java_class("org.telegram.ui.Components.FragmentContextView")))
+        except Exception as e:
+            why = str(e)
+        if why:
+            _log("swipes on the bar over the chats: %s" % why)
+
+    def bar_swipes(self):
+        """Which swipes Telegram's bar over the chats takes: down opens the player, sideways changes the song."""
+        configure = sculpt_method("sculpt.BarSwipes", "configure")
+        if configure is not None:
+            get = self.plugin.get_setting
+            configure.invoke(None, JBoolean(bool(get("bar_open", True))), JBoolean(bool(get("bar_skip", True))))
 
     @staticmethod
     def remove_bar():
+        remove = sculpt_method("sculpt.BarSwipes", "uninstall")
+        if remove is not None:
+            remove.invoke(None)
         remove = sculpt_method("sculpt.ChatBar", "uninstall")
         if remove is not None:
             remove.invoke(None)
@@ -291,6 +311,7 @@ class Popup(SongCover):
         _option("lyric_align", own("popup_align", 0, get("lyrics_align", 0)))
 
     def settings_changed(self):
+        self.bar_swipes()
         if self.cover is None:
             return
         self.push_settings()

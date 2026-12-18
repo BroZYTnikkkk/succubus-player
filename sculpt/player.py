@@ -171,7 +171,7 @@ class Player:
         self.effects = None
         self.gestures = None
         self.immersive = None
-        self._canvas_blur = None  # {name: CanvasFx.blur or blurCover}, found when first needed
+        self._canvas_blur = None  # {name: CanvasFx.blur or blurBehind}, found when first needed
         self.canvas_swipe = None  # (how far a Canvas video shows, its focus) while a swipe between songs draws it
         self.canvas_swipe_broken = False
         self._no_animator = False  # a client without the sheet's colorAnimator: every step is taken for the last
@@ -992,7 +992,7 @@ class Player:
     def blur_canvas(self, canvas, amount, cover=False):
         """The Spotify Canvas video under a tab: blurred and dimmed in Java (CanvasFx), drawn over the sharp one.
         cover: for the cover's square (its own RenderNode in CanvasFx, as both may be drawn in one frame)."""
-        name = "blurCover" if cover else "blur"
+        name = "blurBehind" if cover else "blur"
         cache = self._canvas_blur if isinstance(self._canvas_blur, dict) else {}
         self._canvas_blur = cache
         method = cache.get(name)
@@ -1008,8 +1008,11 @@ class Player:
             shown = min(1.0, max(0.0, f.float(self.sheet, "canvasProgress"))) * (1.0 - mode)
             rect = self.plugin.layout_fields.get(self.layout, "backgroundRect")
             colors = f.get(self.sheet, "colors")
-            method.invoke(None, background, canvas, rect, JFloat(float(amount * shown)), JFloat(float(_dp(36))),
-                          JInteger(int(colors.background)), JFloat(0.35))
+            args = [background, canvas, rect, JFloat(float(amount * shown)), JFloat(float(_dp(36))),
+                    JInteger(int(colors.background)), JFloat(0.35)]
+            if cover:
+                args.append(JFloat(float(self.plugin.canvas_cover_alpha())))
+            method.invoke(None, *args)
         except Exception as e:
             self._canvas_blur = None
             self.plugin.report("blur_canvas", e)
@@ -1112,10 +1115,8 @@ class Player:
             path.addRoundRect(box, radius, radius, jclass("android.graphics.Path$Direction").CW)
             canvas.save()
             canvas.clipPath(path)
-            # as strong as the cover is solid: at the usual 75% the full blur, a cover taken away leaves none
-            # a swipe blurs the whole video instead
-            amount = min(1.0, max(0.0, self.plugin.canvas_cover_alpha() / 0.75)) * self.canvas_focus()
-            self.blur_canvas(canvas, amount, cover=True)
+            # as strong as the cover is solid (CanvasFx.blurBehind); a swipe blurs the whole video instead
+            self.blur_canvas(canvas, self.canvas_focus(), cover=True)
             canvas.restore()
         except Exception as e:
             self.plugin.report("blur_canvas_in_cover", e)

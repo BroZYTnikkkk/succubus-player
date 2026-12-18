@@ -65,7 +65,7 @@ LOOK_KEYS = frozenset({
     "canvas_place", "canvas_blur_mode", "canvas_blur_always",
     "canvas_pause", "canvas_grain", "canvas_cover_alpha",
     "lyrics_align", "immersive_delay", "lyrics_vis", "lyricfy_mode",
-    "mini_player", "mini_viz", "mini_viz_height", "mini_viz_color", "mini_skips",
+    "bar_open", "bar_skip", "mini_player", "mini_viz", "mini_viz_height", "mini_viz_color", "mini_skips",
     "popup_back", "popup_blur", "popup_dim", "popup_alpha", "popup_round", "popup_cover_round", "popup_seek",
     "popup_rest_seek",
     "popup_time_left", "popup_play", "popup_glow", "popup_motion", "popup_like", "popup_row", "popup_grid", "popup_rest_pane",

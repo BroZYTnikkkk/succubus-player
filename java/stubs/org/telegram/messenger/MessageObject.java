@@ -12,6 +12,8 @@ public class MessageObject {
         return 0;
     }
 
+    public int audioProgressSec;
+
     public boolean isMusic() {
         return false;
     }
