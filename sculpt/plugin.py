@@ -1117,6 +1117,10 @@ class SculptPlayerPlugin(BasePlugin):
             self.speed.on_song_started()  # before transitions: AutoMix reads the new player's PlaybackParameters
         if self.endless is not None:
             self.endless.song_started()
+            try:
+                self.endless.mix_into_queue()
+            except Exception as e:
+                self.report("mix into queue", e)
         if self.transitions is not None:
             self.transitions.song_started()
         if self.next_info is not None:

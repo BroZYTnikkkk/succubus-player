@@ -37,6 +37,10 @@ POOL_MOST = 1500  # songs of the chosen chats looked at for one batch, a random 
 POOL_PENALTY = 0.4  # a song only in a chosen chat comes a little less often than one saved to the library
 SAVED_BONUS = 0.5  # a song from Telegram saved to the library
 TG_RECENT = 120  # songs from Telegram the playlist added lately are not picked again
+# mixing into ordinary queues too (BroNik 2026-12-18): one song of the chosen chats after this many of the queue's own
+MIX_QUEUES_KEY = "mix_queues"
+MIX_EVERY = (0, 15, 10, 5)  # off, rarely, sometimes, often
+MIX_DEFAULT = 2
 
 
 def _genres(track):
@@ -80,6 +84,10 @@ class Endless:
         self.skipped_authors = set()  # authors of added songs skipped since the plugin started
         self.sounds = {}  # path -> (passport ms, Sound)
         self.tg_recent = []  # keys of the songs from Telegram added lately, the newest last
+        self.mix_queue = None  # the queue whose songs mix_into_queue counts
+        self.mix_count = 0  # the queue's own songs started since the last one mixed in
+        self.mix_last = None  # the song last counted: a resume of it does not count again
+        self.mix_busy = False
 
     @staticmethod
     def chat_key(message):
@@ -178,13 +186,13 @@ class Endless:
                 paths.add(path)
         return paths
 
-    def _telegram(self):
+    def _telegram(self, pool_only=False):
         """The songs from Telegram to choose from: the library's, then a random part of the chosen chats' (pool)."""
         tracks, seen = [], set()
         library = getattr(self.plugin, "tg_library", None)
         sources = getattr(self.plugin, "sources", None)
         try:
-            for track in library.tracks() if library is not None else []:
+            for track in library.tracks() if library is not None and not pool_only else []:
                 if track["path"] not in seen:
                     seen.add(track["path"])
                     tracks.append(track)
@@ -256,11 +264,11 @@ class Endless:
                     related.setdefault(name, set()).update(names - {name})
         return related
 
-    def pick(self, seed, queued, telegram=()):
+    def pick(self, seed, queued, telegram=(), only_telegram=False):
         """BATCH songs like seed (a track of the library) and the songs heard before it, none of them in queued;
         telegram: songs from Telegram that may join (_telegram)."""
         music = self.plugin.music
-        tracks = list(music.tracks)
+        tracks = [] if only_telegram else list(music.tracks)
         tg_recent = set(self.tg_recent)
         tracks.extend(t for t in telegram if t["path"] not in tg_recent)
         plays = dict(music.plays)
@@ -415,6 +423,111 @@ class Endless:
                 transitions.song_started()  # the crossfade into the first added song is planned again
         except Exception as e:
             self.plugin.report("endless", e)
+
+    # -- songs of the chosen chats in ordinary queues (BroNik 2026-12-18: a long "All songs" never reaches its end)
+
+    def mix_every(self):
+        try:
+            index = int(self.plugin.get_setting(MIX_QUEUES_KEY, MIX_DEFAULT))
+        except (TypeError, ValueError):
+            index = MIX_DEFAULT
+        return MIX_EVERY[index] if 0 <= index < len(MIX_EVERY) else 0
+
+    def mix_into_queue(self):
+        """After playMessage: every few songs of a library queue (All songs, a playlist, favourites, an album), one
+        song of the chats chosen for mixing goes right after the one playing. Not in a chat's or a profile's queue,
+        not on repeat one, not at the queue's end (the endless playlist is there)."""
+        sources = getattr(self.plugin, "sources", None)
+        queues = getattr(self.plugin, "queues", None)
+        music = self.plugin.music
+        if self.mix_busy or sources is None or queues is None or music is None or not sources.mixing():
+            return
+        every = self.mix_every()
+        if not every:
+            return
+        controller = jclass(MEDIA_CONTROLLER).getInstance()
+        message = controller.getPlayingMessageObject()
+        if message is None or not message.isMusic():
+            return
+        if jclass("org.telegram.messenger.SharedConfig").repeatMode == 2:
+            return
+        entry = queues.find(queues.active) if queues.active else None
+        if entry is None or entry.get("guest") or not (entry.get("kind") == "library" or entry.get("mixed")):
+            return
+        identity = self.plugin.song_identity(message)
+        if identity == self.mix_last:
+            return  # a resume of the same song
+        self.mix_last = identity
+        if entry["key"] != self.mix_queue:
+            self.mix_queue = entry["key"]
+            self.mix_count = 0
+        key = self.chat_key(message)
+        if key is not None and key in self.added:
+            return  # one mixed in itself: the count starts after it
+        self.mix_count += 1
+        if self.mix_count < every:
+            return
+        from .transitions import next_song
+        coming = next_song(self.plugin, controller, message)
+        if coming is None:
+            return  # the end of the queue: the endless playlist's turn
+        coming_key = self.chat_key(coming)
+        if coming_key is not None and coming_key in self.added:
+            return
+        if sources.pool_size() == 0:
+            return
+        self.mix_count = 0
+        self.mix_busy = True
+        path = local_path(message)
+        seed = music.by_path.get(path) if path else None
+        if seed is None:
+            author = message.getMusicAuthor()
+            seed = {"path": key, "artist": str(author) if author else "", "genre": ""}
+        queued = self._queued_paths(controller)
+
+        def work():
+            picks = []
+            try:
+                pool = self._telegram(pool_only=True)
+                picks = self.pick(seed, queued, pool, only_telegram=True)[:1]
+                if not picks and pool:
+                    fresh = [t for t in pool if t["path"] not in queued and t["path"] not in set(self.tg_recent)]
+                    picks = [random.choice(fresh)] if fresh else []
+            except Exception as e:
+                self.plugin.report("mix into queue", e)
+            run_on_ui_thread(lambda: self._mix_add(picks))
+
+        run_on_work(work)
+
+    def _mix_add(self, picks):
+        if not picks:
+            self.mix_busy = False
+            return
+        from .tg_library import with_messages
+        with_messages(self.plugin, picks, self._mix_put, quiet=True, empty=lambda: setattr(self, "mix_busy", False))
+
+    def _mix_put(self, picks):
+        self.mix_busy = False
+        try:
+            track = picks[0]
+            self.plugin.music.insert_message(track["message"], True)
+            self.tg_recent.append(track["path"])
+            del self.tg_recent[:-TG_RECENT]
+            if len(self.added) >= 2048:
+                self.added.clear()
+            self.added.add(track["path"])
+            _log("endless: one song of the chosen chats mixed in after the one playing (every %d)" % self.mix_every())
+            player = self.plugin.player
+            if player is not None and player.queue_visible():
+                player.queue_screen.refresh_soon()
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                transitions.song_started()  # the crossfade into the song now next is planned again
+            next_info = getattr(self.plugin, "next_info", None)
+            if next_info is not None:
+                next_info.song_started()
+        except Exception as e:
+            self.plugin.report("mix into queue", e)
 
     # -- the repeat button: off -> endless -> repeat all -> repeat one -> off
 

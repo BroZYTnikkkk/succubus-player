@@ -50,13 +50,60 @@ class SourcesScreen(ListScreen):
         texts.addView(name)
         note = self.label(13, "textSecondary")
         note.setSingleLine(False)
-        note.setText(tr("Песни каналов для подмешивания иногда попадут в бесконечный плейлист и миксы."))
+        note.setText(tr("Песни каналов для подмешивания попадут в бесконечный плейлист, миксы и обычные очереди."))
         texts.addView(note)
         row.addView(texts, Params(0, -2, 1.0))
         view, listener = make_switch(owner, self.sources.mixing(),
                                      lambda on: self.guarded(self.sources.set_mixing, bool(on)), tr("Подмешивание"))
         self.switches.append((view, listener))
         row.addView(view)
+        column = jclass("android.widget.LinearLayout")(owner.context)
+        column.setOrientation(1)
+        column.addView(row)
+        column.addView(self.queues_row())
+        return column
+
+    # how often a song of these chats comes in an ordinary queue (endless.mix_into_queue)
+    QUEUE_CHOICES = (("Нет", "Только бесконечный плейлист и миксы"), ("Редко", "Одна песня на 15 своих"),
+                     ("Иногда", "Одна песня на 10 своих"), ("Часто", "Одна песня на 5 своих"))
+
+    def queues_row(self):
+        from .endless import MIX_DEFAULT, MIX_QUEUES_KEY
+        owner = self.owner
+        row = jclass("android.widget.LinearLayout")(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(20), _dp(6), _dp(20), _dp(12))
+        name = self.label(15, "text")
+        name.setText(tr("В обычных очередях"))
+        row.addView(name, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
+        value = self.label(15, "accent")
+        row.addView(value)
+
+        def current():
+            try:
+                index = int(self.owner.plugin.get_setting(MIX_QUEUES_KEY, MIX_DEFAULT))
+            except (TypeError, ValueError):
+                index = MIX_DEFAULT
+            return index if 0 <= index < len(self.QUEUE_CHOICES) else MIX_DEFAULT
+
+        def show():
+            value.setText(tr(self.QUEUE_CHOICES[current()][0]))
+
+        def chosen(index):
+            self.owner.plugin.set_setting(MIX_QUEUES_KEY, int(index))
+            show()
+
+        def ask():
+            from .sheets import pick
+            pick(owner.context, tr("В обычных очередях"),
+                 [(tr(a), tr(b)) for a, b in self.QUEUE_CHOICES], current(), chosen, owner=owner,
+                 icons=("msg_retry", "msg_channel"),
+                 text=tr("«Все песни», плейлисты, альбомы, любимые: песня из каналов встаёт следующей. "
+                         "Очереди чатов и профилей не трогаются."))
+
+        show()
+        self.click(row, ask)
         return row
 
     def dispose(self):
