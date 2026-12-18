@@ -12,6 +12,10 @@ public class MessageObject {
         return 0;
     }
 
+    public boolean isMusic() {
+        return false;
+    }
+
     public int getId() {
         return 0;
     }

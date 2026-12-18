@@ -82,6 +82,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.new_round = None  # new_round.NewRound: a mixed queue is mixed again when it ends
         self.sleep_timer = SleepTimer(self)
         self.speed = None
+        from .popup import Popup
+        self.popup = Popup(self)  # the player over other apps (P-140)
         self.speed_click_hooked = False
         self.speed_long_hooked = False
         self.power = PowerSaver(self)
@@ -465,6 +467,7 @@ class SculptPlayerPlugin(BasePlugin):
             launch = _java_class("org.telegram.ui.LaunchActivity")
             self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause", self.resume.on_app_pause, on_before=True))
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume", self.resume.on_app_resume, on_before=False))
+            self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume popup", self.popup.resumed, on_before=False))
         except Exception as e:
             _log("resume lifecycle hooks: %s" % type(e).__name__)
 
@@ -777,6 +780,7 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
 
         def take_out():
+            self.popup.hide()
             song_words.release()
             from .hooks import clear_full_cover
             clear_full_cover()
@@ -1041,6 +1045,8 @@ class SculptPlayerPlugin(BasePlugin):
 
         The player asks for the artwork once, when the song starts, and again only when a file finishes
         downloading, which never happens for a song that is already on the phone."""
+        if self.popup.cover is not None:
+            run_on_ui_thread(lambda: self.popup.cover_ready(path))
         if self.player is not None:
             # not only the playing song: a neighbor's slot, loaded before its cover was read, would keep the empty
             # note after a swipe or the next song made it the current one
@@ -1113,6 +1119,7 @@ class SculptPlayerPlugin(BasePlugin):
 
     def song_started(self):
         """After MediaController.playMessage: when the song marked "stop after" is over, the next one waits."""
+        self.popup.song_started()
         if self.speed is not None:
             self.speed.on_song_started()  # before transitions: AutoMix reads the new player's PlaybackParameters
         if self.endless is not None:
@@ -1401,6 +1408,7 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("dispose previous player: %s" % e)
             self.player = None
         self.invalidate_visual_cache()
+        self.popup.hide()  # the player itself is here: its card over the apps goes
         player = Player(self, sheet)
         player.build(context)
         self.player = player

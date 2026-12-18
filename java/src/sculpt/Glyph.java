@@ -26,6 +26,7 @@ public final class Glyph extends Drawable {
     public static final int EXPAND = 4;  // four corners pointing out: full screen
     public static final int FORWARD = 5;  // two triangles pointing on, no bar (Apple Music's skips)
     public static final int REWIND = 6;
+    public static final int POPUP = 7;  // a frame with a small card in its corner: the player over other apps
 
     private final int kind;
     private final int size;
@@ -90,6 +91,18 @@ public final class Glyph extends Drawable {
                 corner(x, y, s, 19.5f, 14.5f, 19.5f, 19.5f, 14.5f, 19.5f);
                 corner(x, y, s, 9.5f, 19.5f, 4.5f, 19.5f, 4.5f, 14.5f);
                 break;
+            case POPUP:
+                paint.setStrokeWidth(2f * s);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setPathEffect(new CornerPathEffect(3f * s));
+                // the frame stays open where the card stands
+                path.moveTo(x + 8.5f * s, y + 18.5f * s);
+                path.lineTo(x + 3.5f * s, y + 18.5f * s);
+                path.lineTo(x + 3.5f * s, y + 5f * s);
+                path.lineTo(x + 20.5f * s, y + 5f * s);
+                path.lineTo(x + 20.5f * s, y + 9.5f * s);
+                bar.set(x + 11.5f * s, y + 12.5f * s, x + 21.5f * s, y + 19.5f * s);
+                break;
             case FORWARD:
                 triangle(x, y, s, 2.5f, 6f, 12f, 12f, 2.5f, 18f);
                 triangle(x, y, s, 12f, 6f, 21.5f, 12f, 12f, 18f);
@@ -120,10 +133,14 @@ public final class Glyph extends Drawable {
 
     @Override
     public void draw(Canvas canvas) {
-        if (kind == EXPAND) {
+        if (kind == EXPAND || kind == POPUP) {
             Paint.Style style = paint.getStyle();
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawPath(path, paint);
+            if (kind == POPUP) {
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(bar, corner, corner, paint);
+            }
             paint.setStyle(style);
             return;
         }

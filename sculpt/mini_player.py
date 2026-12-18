@@ -1,8 +1,8 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The mini player: a card floating over the tabs' screens while a tab other than the player is open. The playing
-song's cover, title and artist, previous / pause / next, a thin progress line, and a visualizer on top of the card or
-behind its contents (setting mini_viz).
+song's cover, title and artist, previous / pause / next, the way to the popup player (popup.py), a thin progress
+line, and a visualizer on top of the card or behind its contents (setting mini_viz).
 
 Touches on the card: a tap opens the player tab; dragging up or down moves the card, which sticks to its place over
 the tab bar and to the top (setting mini_offset_dp keeps where it was left); a swipe sideways switches the song, the
@@ -39,7 +39,7 @@ SWIPE_PART = 0.28  # of the card's width: a swipe further than this switches the
 FLING_PX_S = 900.0
 BLUR_DP = 22.0  # the motion blur's strongest radius
 
-GLYPH_PLAY, GLYPH_PAUSE, GLYPH_PREVIOUS, GLYPH_NEXT = 0, 1, 2, 3  # sculpt.Glyph kinds
+GLYPH_PLAY, GLYPH_PAUSE, GLYPH_PREVIOUS, GLYPH_NEXT, GLYPH_POPUP = 0, 1, 2, 3, 7  # sculpt.Glyph kinds
 VIZ_OFF, VIZ_TOP, VIZ_BACK = 0, 1, 2
 VIZ_TOP_DP = (14.0, 22.0, 32.0)  # bars over the card, by mini_viz_height
 VIZ_BACK_FILL = (0.45, 0.7, 1.0)  # bars behind the contents, as a part of the card's height
@@ -107,7 +107,49 @@ SCROLLERS = ("android.widget.AbsListView", "android.widget.ScrollView", "android
              "androidx.recyclerview.widget.RecyclerView")
 
 
-class MiniPlayer:
+class SongCover:
+    """The playing song's cover in a BackupImageView (self.cover): the mini player's and the popup's (popup.py)."""
+
+    cover_dp = COVER
+
+    def bind_song_cover(self, message):
+        if message is not None:
+            self.bind_cover(message, local_path(message))
+
+    def bind_cover(self, message, path):
+        size = "%d_%d" % (int(self.cover_dp), int(self.cover_dp))
+        if path is None:
+            # a Telegram song already downloaded: the cover from its file, as sharp as a library song's (the
+            # message's thumbnail is often 90 px and looked soft, BroNik 2026-12-11)
+            from .hooks import audio_file
+            path = audio_file(message)
+        if path is not None:
+            covers = self.plugin.music.covers
+            known, jpg = covers.cached(path)
+            if jpg is not None:
+                self.cover.setImage(jpg, size, None)
+                self.cover_wanted = None
+            elif not known:
+                if self.cover_wanted != path:
+                    covers.warm([path], first=True)
+                self.cover_wanted = path  # read on the covers' thread; a later tick picks it up
+            else:
+                self.cover_wanted = None  # the file has no cover: the plain tile stays
+            return
+        self.cover_wanted = None
+        try:
+            document = message.getDocument()
+            thumbs = document.thumbs if document is not None else None
+            if thumbs is None or thumbs.isEmpty():
+                return
+            thumb = jclass("org.telegram.messenger.FileLoader").getClosestPhotoSizeWithSize(thumbs, 320)
+            location = jclass("org.telegram.messenger.ImageLocation").getForDocument(thumb, document)
+            self.cover.setImage(location, size, None, 0, message)  # the (location, filter, Drawable, int, parent) one
+        except Exception as e:
+            self.plugin.report("mini player cover", e)
+
+
+class MiniPlayer(SongCover):
     def __init__(self, player):
         self.player = player
         self.plugin = player.plugin
@@ -123,6 +165,7 @@ class MiniPlayer:
         self.prev = None
         self.pause = None
         self.next = None
+        self.popup = None  # to the popup player over other apps
         self.line = None
         self.line_back = None
         self.viz_top = None  # FrameLayouts sculpt.MiniViz is put into
@@ -254,6 +297,9 @@ class MiniPlayer:
         self.pause = self.button(context, tr("Пауза"), self.toggle_pause)
         self.next = self.button(context, tr("Следующая"), lambda: self.switch(-1))
         self.glyph(self.next, GLYPH_NEXT, 20.0)
+        self.popup = self.button(context, tr("Плеер поверх других приложений"),
+                                 lambda: self.plugin.popup.open(self.player.sheet))
+        self.glyph(self.popup, GLYPH_POPUP, 20.0)
 
         # the progress: a hairline along the card's bottom edge
         self.line_back = View(context)
@@ -342,7 +388,7 @@ class MiniPlayer:
                 mode = getattr(self, "_src_in", None)
                 if mode is None:
                     mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-                for button in (self.prev, self.pause, self.next):
+                for button in (self.prev, self.pause, self.next, self.popup):
                     button.setColorFilter(jint(icon_c), mode)
             if prev is None or prev[4] != accent_c:
                 self.line.setBackgroundColor(accent_c)
@@ -1016,38 +1062,6 @@ class MiniPlayer:
         self.cover.getImageReceiver().clearImage()
         self.cover_wanted = None
         self.bind_cover(message, path)
-
-    def bind_cover(self, message, path):
-        size = "%d_%d" % (int(COVER), int(COVER))
-        if path is None:
-            # a Telegram song already downloaded: the cover from its file, as sharp as a library song's (the
-            # message's thumbnail is often 90 px and looked soft, BroNik 2026-12-11)
-            from .hooks import audio_file
-            path = audio_file(message)
-        if path is not None:
-            covers = self.plugin.music.covers
-            known, jpg = covers.cached(path)
-            if jpg is not None:
-                self.cover.setImage(jpg, size, None)
-                self.cover_wanted = None
-            elif not known:
-                if self.cover_wanted != path:
-                    covers.warm([path], first=True)
-                self.cover_wanted = path  # read on the covers' thread; a later tick picks it up
-            else:
-                self.cover_wanted = None  # the file has no cover: the plain tile stays
-            return
-        self.cover_wanted = None
-        try:
-            document = message.getDocument()
-            thumbs = document.thumbs if document is not None else None
-            if thumbs is None or thumbs.isEmpty():
-                return
-            thumb = jclass("org.telegram.messenger.FileLoader").getClosestPhotoSizeWithSize(thumbs, 320)
-            location = jclass("org.telegram.messenger.ImageLocation").getForDocument(thumb, document)
-            self.cover.setImage(location, size, None, 0, message)  # the (location, filter, Drawable, int, parent) one
-        except Exception as e:
-            self.plugin.report("mini player cover", e)
 
     # -- buttons
 
