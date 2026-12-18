@@ -178,7 +178,7 @@ class SettingsRoot(Screen):
             owner.root.removeView(self.view)
             self.dispose()
             owner.stack[0] = fresh
-            owner.root.addView(fresh.view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+            owner.place(fresh.view if len(owner.stack) == 1 else owner.stack[-1].view)
             return
         if (self.owner.mornye_search() is not None) != self.with_search:
             self.release_rows()

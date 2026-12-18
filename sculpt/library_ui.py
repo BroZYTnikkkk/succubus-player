@@ -2611,11 +2611,22 @@ class LibraryView:
             return
         self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
+    def place(self, view):
+        """view becomes the only screen on the tab: whatever else is still there goes (B34: after a design change a
+        screen stayed under the new first screen, both drawn at once)."""
+        root = self.root
+        keep = view.hashCode()
+        for i in range(root.getChildCount() - 1, -1, -1):
+            child = root.getChildAt(i)
+            if child.hashCode() != keep:
+                child.animate().cancel()
+                root.removeViewAt(i)
+        if view.getParent() is None:
+            root.addView(view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+
     def push(self, screen):
-        if self.stack:
-            self.root.removeView(self.stack[-1].view)
         self.stack.append(screen)
-        self.root.addView(screen.view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        self.place(screen.view)
         view = screen.view
         view.setAlpha(0.0)
         view.setTranslationX(float(_dp(24)))
@@ -2631,10 +2642,11 @@ class LibraryView:
             return
         if len(self.stack) > 1:
             gone = self.stack.pop()
+            gone.view.animate().cancel()
             self.root.removeView(gone.view)
             gone.dispose()
             top = self.stack[-1]
-            self.root.addView(top.view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+            self.place(top.view)
             top.view.setAlpha(1.0)
             top.view.setTranslationX(0.0)
             top.refresh()
@@ -2654,7 +2666,7 @@ class LibraryView:
             self.root.removeView(gone.view)
             gone.dispose()
         top = self.stack[0]
-        self.root.addView(top.view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+        self.place(top.view)
         view = top.view
         view.setAlpha(0.0)
         view.setTranslationX(float(-_dp(24)))

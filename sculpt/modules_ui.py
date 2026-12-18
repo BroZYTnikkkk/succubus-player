@@ -90,7 +90,7 @@ class ModulesScreen(ExtScreen):
             title = "%s %s" % (manifest.get("name") or module_id, manifest.get("version") or "")
             row, _, _ = self.item_row(self.body, title.strip(), subtitle, lambda m=module_id: self.open_module(m),
                                       icons=("msg_plugins", "msg_bots"), trailing=switch)
-            self.link_on_hold(row, "module." + module_id)  # a link to it, for someone else to install it
+            self.long_click(row, lambda view, m=module_id: self.share_menu(view, m))  # the module itself, not a link
         self.section(self.body, tr("Каталог"))
         if self.reading:
             self.note(self.body, tr("Читаю каталог…"))
@@ -104,11 +104,27 @@ class ModulesScreen(ExtScreen):
                 row, _, _ = self.item_row(self.body, "%s %s" % (entry.get("name") or entry["id"], entry.get("version") or ""),
                                           entry.get("description") or "", lambda e=entry: self.install(e),
                                           icons=("msg_download", "menu_download_round"))
-                self.link_on_hold(row, "module." + entry["id"])
                 if entry["id"] == self.wanted:
                     self.wanted = None
                     run_on_ui_thread(lambda r=row: self.flash(r), 300)
         self.item_row(self.body, tr("Обновить каталог"), None, self.refresh, icons=("msg_retry", "msg_reset"))
+
+    # -- a module sent on: its .sbm, the way a chat installs it (BroNik: a link is no use here)
+
+    def share_menu(self, anchor, module_id):
+        owner = self.owner
+        menu = owner.make_menu(anchor, False)
+        later = owner.player.start_menu()
+        menu.add(owner.resource("msg_share") or 0, tr("Поделиться модулем"),
+                 later(lambda: (menu.dismiss(), self.share(module_id))))
+        owner.player.show_menu(menu)
+        return True
+
+    def share(self, module_id):
+        context = self.owner.context
+        cache = str(context.getCacheDir().getAbsolutePath())
+        self.run(lambda _: pack_module(self.host, module_id, cache), lambda path: send_file(context, path),
+                 lambda text: self.say(tr("Модуль не собран: %s") % text))
 
     def install(self, entry):
         """An update goes on at once; a module that is not here yet is asked about first."""
@@ -513,3 +529,51 @@ class ModulesTab(ExtScreen):
 
     def open_list(self):
         self.owner.push(ModulesScreen(self.owner))
+
+
+SKIP_IN_SBM = ("__pycache__",)
+
+
+def pack_module(host, module_id, cache):
+    """The installed module as a .sbm in the app's cache: its folder zipped, without Python's compiled files."""
+    import os
+    import re
+    import zipfile
+    folder = host.folder(module_id)
+    manifest = host.manifest(module_id) or {}
+    if not os.path.isfile(os.path.join(folder, "module.json")):
+        raise ValueError("no module.json")
+    out_dir = os.path.join(cache, "succubus_share")
+    os.makedirs(out_dir, exist_ok=True)
+    for old in os.listdir(out_dir):  # the last one sent is not needed any more
+        if old.endswith(".sbm"):
+            try:
+                os.remove(os.path.join(out_dir, old))
+            except OSError:
+                pass
+    name = re.sub(r"[^\w.-]+", "_", "%s-%s" % (module_id, manifest.get("version") or "")).strip("_-")
+    path = os.path.join(out_dir, name + ".sbm")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for top, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_IN_SBM)
+            for file in sorted(files):
+                if file.endswith((".pyc", ".pyo")):
+                    continue
+                full = os.path.join(top, file)
+                archive.write(full, os.path.relpath(full, folder).replace(os.sep, "/"))
+    return path
+
+
+def send_file(context, path):
+    """Android's share sheet with the file: Telegram's own chats are in it."""
+    Intent = jclass("android.content.Intent")
+    application = jclass("org.telegram.messenger.ApplicationLoader").getApplicationId()
+    uri = jclass("androidx.core.content.FileProvider").getUriForFile(context, application + ".provider",
+                                                                    jclass("java.io.File")(path))
+    intent = Intent(Intent.ACTION_SEND)
+    intent.setType("application/octet-stream")
+    intent.putExtra(Intent.EXTRA_STREAM, uri)
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    chooser = Intent.createChooser(intent, tr("Поделиться модулем"))
+    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(chooser)
