@@ -162,116 +162,9 @@ public final class PlayLook {
             if ((options & GLOW) != 0) {
                 glow(canvas, view, cx, cy, d, k, morph, hit, dp);
             }
-            int iconColor = onFill;
-            float iconScale = 1f;
-            switch (look) {
-                case CIRCLE:
-                    PAINT.setColor(fill);
-                    canvas.drawCircle(cx, cy, d / 2f, PAINT);
-                    break;
-                case SQUIRCLE:
-                case SQUARE: {
-                    PAINT.setColor(fill);
-                    BOX.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f);
-                    float corner = d * (look == SQUIRCLE ? 0.32f : 0.16f);
-                    canvas.drawRoundRect(BOX, corner, corner, PAINT);
-                    break;
-                }
-                case PILL: {
-                    PAINT.setColor(fill);
-                    float h = d * 0.78f;
-                    BOX.set(cx - d * 0.75f, cy - h / 2f, cx + d * 0.75f, cy + h / 2f);
-                    canvas.drawRoundRect(BOX, h / 2f, h / 2f, PAINT);
-                    break;
-                }
-                case MORPH:
-                case REMOTE: {
-                    float h = look == REMOTE ? remotePlay(view, dp) * k : d;
-                    float w = h * (1f + STRETCH * morph);
-                    float corner = h * (0.32f + (0.5f - 0.32f) * morph);
-                    PAINT.setColor(fill);
-                    BOX.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
-                    canvas.drawRoundRect(BOX, corner, corner, PAINT);
-                    break;
-                }
-                case FLOWER:
-                case SUN:
-                case CLOVER: {
-                    PAINT.setColor(fill);
-                    int saved = canvas.save();
-                    canvas.translate(cx, cy);
-                    canvas.rotate(angle * (look == SUN ? 0.6f : look == CLOVER ? 0.35f : 1f));
-                    float scale = k * (look == SUN ? 1f + 0.04f * hit : 1f);
-                    canvas.scale(scale, scale);
-                    canvas.drawPath(shape(look, side(view)), PAINT);  // the path made once per size, scaled here
-                    canvas.restoreToCount(saved);
-                    break;
-                }
-                case RING: {
-                    LINE.setStyle(Paint.Style.STROKE);
-                    LINE.setStrokeWidth(2.5f * dp);
-                    LINE.setColor(fill);
-                    float r = d / 2f - 1.25f * dp;
-                    canvas.drawCircle(cx, cy, r, LINE);
-                    if ((options & MOTION) != 0) {  // the dot on its orbit
-                        double a = Math.toRadians(angle * 3f - 90f);
-                        PAINT.setColor(fill);
-                        canvas.drawCircle(cx + (float) Math.cos(a) * r, cy + (float) Math.sin(a) * r, 4f * dp, PAINT);
-                    }
-                    iconColor = fill;
-                    break;
-                }
-                case GLASS: {
-                    PAINT.setColor(withAlpha(text, 0.14f));
-                    canvas.drawCircle(cx, cy, d / 2f, PAINT);
-                    LINE.setStyle(Paint.Style.STROKE);
-                    if ((options & MOTION) != 0) {  // a light running round the rim
-                        if (shimmer == null || shimmerColor != text) {
-                            shimmerColor = text;
-                            int faint = withAlpha(text, 0.22f), bright = withAlpha(text, 0.85f);
-                            shimmer = new SweepGradient(0f, 0f, new int[]{faint, bright, faint, faint},
-                                    new float[]{0f, 0.12f, 0.3f, 1f});
-                        }
-                        int saved = canvas.save();
-                        canvas.translate(cx, cy);
-                        canvas.rotate(angle * 2f);
-                        LINE.setShader(shimmer);
-                        LINE.setStrokeWidth(1.5f * dp);
-                        canvas.drawCircle(0f, 0f, d / 2f - dp, LINE);
-                        LINE.setShader(null);
-                        canvas.restoreToCount(saved);
-                    } else {
-                        LINE.setStrokeWidth(dp);
-                        LINE.setColor(withAlpha(text, 0.32f));
-                        canvas.drawCircle(cx, cy, d / 2f - dp / 2f, LINE);
-                    }
-                    iconColor = text;
-                    break;
-                }
-                case NEON: {
-                    // a tube of light: two faint wide strokes under a bright thin one; with motion it flickers
-                    float flicker = (options & MOTION) != 0
-                            ? 0.8f + 0.12f * (float) Math.sin(Math.toRadians(angle * 7f)) + 0.2f * hit : 1f;
-                    float r = d / 2f - 4f * dp;
-                    LINE.setStyle(Paint.Style.STROKE);
-                    LINE.setStrokeWidth(10f * dp);
-                    LINE.setColor(withAlpha(fill, 0.13f * flicker));
-                    canvas.drawCircle(cx, cy, r, LINE);
-                    LINE.setStrokeWidth(5.5f * dp);
-                    LINE.setColor(withAlpha(fill, 0.3f * flicker));
-                    canvas.drawCircle(cx, cy, r, LINE);
-                    LINE.setStrokeWidth(2.2f * dp);
-                    LINE.setColor(withAlpha(fill, flicker));
-                    canvas.drawCircle(cx, cy, r, LINE);
-                    iconColor = fill;
-                    break;
-                }
-                case BARE:
-                default:
-                    iconColor = text;
-                    iconScale = 1.6f;
-                    break;
-            }
+            int iconColor = shape(canvas, look, cx, cy, side(view), remotePlay(view, dp), k, morph, hit, dp, options,
+                    fill, onFill, text, angle);
+            float iconScale = look == BARE ? 1.6f : 1f;
             boolean loading = loadingField != null && loadingField.getBoolean(view);
             Drawable icon = (Drawable) (loading && spinnerField != null ? spinnerField.get(view) : iconField.get(view));
             int half = Math.round((loading ? 26f : ICON * iconScale * k) * dp / 2f);
@@ -290,6 +183,121 @@ public final class PlayLook {
             broken = true;  // the client's own button stays; the rest of the frame goes on
             Log.w(TAG, "play look: " + e, e);
         }
+    }
+
+    /** The look's shape around cx, cy, side times k wide; the color its icon takes. The popup player draws with it too. */
+    static int shape(Canvas canvas, int look, float cx, float cy, float side, float remote, float k, float morph,
+                     float hit, float dp, int options, int fill, int onFill, int text, float angle) {
+        float d = side * k;
+        int iconColor = onFill;
+        switch (look) {
+            case CIRCLE:
+                PAINT.setColor(fill);
+                canvas.drawCircle(cx, cy, d / 2f, PAINT);
+                break;
+            case SQUIRCLE:
+            case SQUARE: {
+                PAINT.setColor(fill);
+                BOX.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f);
+                float corner = d * (look == SQUIRCLE ? 0.32f : 0.16f);
+                canvas.drawRoundRect(BOX, corner, corner, PAINT);
+                break;
+            }
+            case PILL: {
+                PAINT.setColor(fill);
+                float h = d * 0.78f;
+                BOX.set(cx - d * 0.75f, cy - h / 2f, cx + d * 0.75f, cy + h / 2f);
+                canvas.drawRoundRect(BOX, h / 2f, h / 2f, PAINT);
+                break;
+            }
+            case MORPH:
+            case REMOTE: {
+                float h = look == REMOTE ? remote * k : d;
+                float w = h * (1f + STRETCH * morph);
+                float corner = h * (0.32f + (0.5f - 0.32f) * morph);
+                PAINT.setColor(fill);
+                BOX.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
+                canvas.drawRoundRect(BOX, corner, corner, PAINT);
+                break;
+            }
+            case FLOWER:
+            case SUN:
+            case CLOVER: {
+                PAINT.setColor(fill);
+                int saved = canvas.save();
+                canvas.translate(cx, cy);
+                canvas.rotate(angle * (look == SUN ? 0.6f : look == CLOVER ? 0.35f : 1f));
+                float scale = k * (look == SUN ? 1f + 0.04f * hit : 1f);
+                canvas.scale(scale, scale);
+                canvas.drawPath(shape(look, side), PAINT);  // the path made once per size, scaled here
+                canvas.restoreToCount(saved);
+                break;
+            }
+            case RING: {
+                LINE.setStyle(Paint.Style.STROKE);
+                LINE.setStrokeWidth(2.5f * dp);
+                LINE.setColor(fill);
+                float r = d / 2f - 1.25f * dp;
+                canvas.drawCircle(cx, cy, r, LINE);
+                if ((options & MOTION) != 0) {  // the dot on its orbit
+                    double a = Math.toRadians(angle * 3f - 90f);
+                    PAINT.setColor(fill);
+                    canvas.drawCircle(cx + (float) Math.cos(a) * r, cy + (float) Math.sin(a) * r, 4f * dp, PAINT);
+                }
+                iconColor = fill;
+                break;
+            }
+            case GLASS: {
+                PAINT.setColor(withAlpha(text, 0.14f));
+                canvas.drawCircle(cx, cy, d / 2f, PAINT);
+                LINE.setStyle(Paint.Style.STROKE);
+                if ((options & MOTION) != 0) {  // a light running round the rim
+                    if (shimmer == null || shimmerColor != text) {
+                        shimmerColor = text;
+                        int faint = withAlpha(text, 0.22f), bright = withAlpha(text, 0.85f);
+                        shimmer = new SweepGradient(0f, 0f, new int[]{faint, bright, faint, faint},
+                                new float[]{0f, 0.12f, 0.3f, 1f});
+                    }
+                    int saved = canvas.save();
+                    canvas.translate(cx, cy);
+                    canvas.rotate(angle * 2f);
+                    LINE.setShader(shimmer);
+                    LINE.setStrokeWidth(1.5f * dp);
+                    canvas.drawCircle(0f, 0f, d / 2f - dp, LINE);
+                    LINE.setShader(null);
+                    canvas.restoreToCount(saved);
+                } else {
+                    LINE.setStrokeWidth(dp);
+                    LINE.setColor(withAlpha(text, 0.32f));
+                    canvas.drawCircle(cx, cy, d / 2f - dp / 2f, LINE);
+                }
+                iconColor = text;
+                break;
+            }
+            case NEON: {
+                // a tube of light: two faint wide strokes under a bright thin one; with motion it flickers
+                float flicker = (options & MOTION) != 0
+                        ? 0.8f + 0.12f * (float) Math.sin(Math.toRadians(angle * 7f)) + 0.2f * hit : 1f;
+                float r = d / 2f - 4f * dp;
+                LINE.setStyle(Paint.Style.STROKE);
+                LINE.setStrokeWidth(10f * dp);
+                LINE.setColor(withAlpha(fill, 0.13f * flicker));
+                canvas.drawCircle(cx, cy, r, LINE);
+                LINE.setStrokeWidth(5.5f * dp);
+                LINE.setColor(withAlpha(fill, 0.3f * flicker));
+                canvas.drawCircle(cx, cy, r, LINE);
+                LINE.setStrokeWidth(2.2f * dp);
+                LINE.setColor(withAlpha(fill, flicker));
+                canvas.drawCircle(cx, cy, r, LINE);
+                iconColor = fill;
+                break;
+            }
+            case BARE:
+            default:
+                iconColor = text;
+                break;
+        }
+        return iconColor;
     }
 
     /** The shape's glow: the look's silhouette, soft-blurred, in the accent under the shape; the hits make it breathe

@@ -123,18 +123,27 @@ public final class Beat {
         if (now - wokeAt < 1000 || now - Frame.shownAt > 500 || PlayHalo.paused()) {
             return;
         }
-        wokeAt = now;
+        listen(true);
+    }
+
+    /** The analyzer on or off; the popup asks too, with no player open. At most once a second, off at once. */
+    static void listen(boolean on) {
+        long now = SystemClock.uptimeMillis();
+        if (on && now - wokeAt < 1000 || wokeAt > now) {
+            return;
+        }
+        wokeAt = on ? now : 0;
         try {
             if (fEnabled == null) {
                 Class<?> tap = Class.forName("com.exteragram.messenger.player.rhythm.RhythmTap", false, Beat.class.getClassLoader());
                 setEnabled = tap.getMethod("setEnabled", boolean.class);
                 fEnabled = field(tap, "enabled");
             }
-            if (fEnabled.getBoolean(null)) {
+            if (fEnabled.getBoolean(null) == on) {
                 return;
             }
-            setEnabled.invoke(null, true);
-            if (now - wokeLogAt > 30_000) {
+            setEnabled.invoke(null, on);
+            if (on && now - Frame.shownAt < 500 && now - wokeLogAt > 30_000) {
                 wokeLogAt = now;
                 Log.i("SculptPlayer", "beat: the client's analyzer was off while the player showed the beat: on again");
             }

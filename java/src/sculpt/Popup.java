@@ -9,18 +9,27 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Point;
+import android.graphics.PorterDuff;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Message;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.text.TextPaint;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -40,41 +49,63 @@ import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.ui.Components.BackupImageView;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 
 /**
- * The popup player: a small card over every app (a TYPE_APPLICATION_OVERLAY window), a third of the screen wide and
- * as tall as Telegram's own strip with the song. The cover at the left, previous / pause / next at its right.
+ * The popup player: a small card over every app (a TYPE_APPLICATION_OVERLAY window). At rest a strip with the cover and
+ * previous / pause / next over a hairline; touched, it is in focus: it grows to its whole size and the hairline turns
+ * into a seek bar with the times. A touch outside or a few seconds alone take the focus away.
  *
- * Touched, it is in focus: it grows to twice the height, the cover with it, and the hairline along its bottom edge turns into a seek bar with the times.
- * A touch outside or a few seconds alone take the focus away. Dragged, it goes where the finger goes and rests at the
- * left, the middle or the right; pulled by an edge or a corner while in focus, it changes its size, and near the size
- * it had before the pull it sticks to it, so an accidental pull is undone by going back; let go over the cross at the bottom of the screen, it closes. A tap on the cover
- * while in focus goes back to the player.
+ * What the whole size holds depends on that size (layFull): the buttons alone, then the song's name and a row of more
+ * buttons, then the lyrics or the queue (PopupPane) or a large cover. Each view is a set of places (the indexes HIGH ..
+ * BAR_S, in dp); the card is drawn between the places at rest and in focus, so every view grows and changes smoothly.
  *
- * Static-only API: Python never holds an object of this DEX. It makes the cover's view (Telegram's BackupImageView)
- * and fills it when the song changes; everything else is read from MediaController here, twice a second at rest.
+ * Dragged, it rests where it is let go, sticking to the screen's edges and its middle only when near them; pulled by an
+ * edge or a corner while in focus, it changes its size, and near the size it had before the pull it sticks to it. Let go
+ * over the cross at the bottom of the screen, it closes. The cover in focus goes back to the player; held, it opens the
+ * menu with every button (PopupMenu).
+ *
+ * Static-only API: Python never holds an object of this DEX. It makes the cover's view (Telegram's BackupImageView),
+ * sends the settings, states and words (option, say) and answers the events; the rest is read from MediaController here.
  */
 public final class Popup extends FrameLayout {
     private static final String TAG = "SculptPlayer";
     private static final String PREFS = "succubus_popup";
 
+    // events to Python: Message.what, with arg1
+    static final int OPEN = 1;
+    static final int ENDED = 2;
+    static final int WANT_LYRICS = 3;
+    static final int WANT_QUEUE = 4;
+    static final int JUMP = 5;
+    static final int FAVORITE = 6;
+    static final int SHUFFLE = 7;
+    static final int REPEAT = 8;
+    static final int SLEEP = 9;  // minutes, 0 off, -1 until the song ends
+    static final int SPEED = 10;  // percent
+    static final int SETTINGS = 11;
+    static final int STATES = 12;  // in focus: are the buttons' states still true?
+    static final int ORDER = 13;  // the small buttons were moved: order() has their new places
+
     private static final float HEIGHT = 48f;  // dp at rest, at the size it is born with; twice as much in focus
     private static final float MARGIN = 8f;  // dp from the screen's edges
-    private static final float COVER = 36f;
-    private static final float COVER_BIG = 52f;  // in focus
-    private static final float BAR = 32f;  // dp of the seek bar's part in focus
     private static final float RADIUS = 16f;
-    private static final float TIMES = 36f;  // dp at each end of the seek bar
     private static final float MIN_WIDE = 136f;  // dp
     private static final float MIN_TALL = 72f;  // dp, in focus
-    private static final float MAX_TALL = 200f;
+    private static final float READ = 56f;  // dp the lyrics or the queue need under the seek bar
+    private static final float WORDS_TALL = 166f;  // dp the card grows to when there is no room for them
+    private static final float QUEUE_TALL = 250f;
     private static final float EDGE_OUT = 12f;  // dp around the card in focus where an edge is caught
     private static final float EDGE_IN = 6f;
     private static final float CORNER = 20f;  // dp along an edge that still count as its corner
     private static final float MAGNET = 14f;  // dp around the size before the pull where the edge sticks to it
-    private static final long FOCUS_MS = 4000;
+    private static final float SIDE_MAGNET = 28f;  // dp from the screen's edge
+    private static final float MIDDLE_MAGNET = 14f;
     private static final long GONE_MS = 3000;  // no song for this long: the popup closes
+    private static final long HOLD_MS = 380;
 
     private static final int NONE = 0;
     private static final int PRESS = 1;
@@ -82,9 +113,45 @@ public final class Popup extends FrameLayout {
     private static final int SEEK = 3;
     private static final int EDGE = 4;  // on an edge, not moved yet
     private static final int RESIZE = 5;
-    private static final int OUTSIDE = -2;  // on the rim around the card
-    private static final int COVER_PART = 3;  // after the three buttons: 0 previous, 1 pause, 2 next
+    private static final int SCROLL = 6;  // the lyrics or the queue under the finger
+    private static final int HELD = 7;  // the menu has opened, the finger is still down
+    private static final int CARRY = 8;  // a small button under the finger, on its way to another place
 
+    // parts of the card: 0 previous, 1 pause, 2 next
+    private static final int OUTSIDE = -2;  // on the rim around the card
+    private static final int COVER_PART = 3;
+    private static final int PANE_PART = 4;
+    private static final int EXTRA_PART = 10;  // and on: the small buttons
+
+    // a view: where everything is, in dp
+    private static final int HIGH = 0;
+    private static final int COVER_X = 1;  // the left
+    private static final int COVER_Y = 2;  // the middle
+    private static final int COVER_S = 3;
+    private static final int BUTTON_X = 4;  // the middle button
+    private static final int BUTTON_Y = 5;
+    private static final int BUTTON_STEP = 6;
+    private static final int BUTTON_S = 7;  // the scale
+    private static final int TITLE_X = 8;
+    private static final int TITLE_Y = 9;
+    private static final int TITLE_W = 10;
+    private static final int TITLE_S = 11;
+    private static final int TITLE_A = 12;
+    private static final int TITLE_C = 13;  // 0 from the left, 1 centered
+    private static final int EXTRA_X = 14;  // the first one
+    private static final int EXTRA_Y = 15;
+    private static final int EXTRA_STEP = 16;
+    private static final int EXTRA_A = 17;
+    private static final int PANE_T = 18;
+    private static final int PANE_H = 19;
+    private static final int PANE_A = 20;
+    private static final int BAR_Y = 21;
+    private static final int BAR_ENDS = 22;
+    private static final int BAR_S = 23;
+    private static final int SPOTS = 24;
+
+    private static final HashMap<String, Integer> OPTIONS = new HashMap<>();
+    private static final HashMap<String, String> WORDS = new HashMap<>();
     private static Popup active;
 
     private final WindowManager windows;
@@ -92,43 +159,83 @@ public final class Popup extends FrameLayout {
     private final SharedPreferences prefs;
     private final PowerManager power;
     private final BackupImageView cover;
-    private final Runnable open;
-    private final Runnable ended;
+    private final Handler.Callback events;
     private final float dp;
     private final int slop;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint picture = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pulled = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint name = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF box = new RectF();
     private final Path clip = new Path();
+    private final Matrix matrix = new Matrix();
     private final Rect exclude = new Rect();
     private final Drawable previous = Glyph.create(Glyph.PREVIOUS, 22f);
     private final Drawable play = Glyph.create(Glyph.PLAY, 26f);
     private final Drawable pause = Glyph.create(Glyph.PAUSE, 26f);
     private final Drawable next = Glyph.create(Glyph.NEXT, 22f);
+    private final HashMap<Integer, Drawable> icons = new HashMap<>();
+    private final SeekLine.Line line;
+    final PopupPane.Words words;
+    final PopupPane.Queue queue;
 
     private int back = 0xFF1C1B1F;
     private int accent = 0xFFFFFFFF;
     private int colorsOf;  // identity of the cover's bitmap the colors were read from
     private ValueAnimator recolor;
+    private Bitmap behind;  // the cover made into a background, null for the plain color
+    private BitmapShader behindShader;
+    private int behindWanted;  // the last one asked for: a slower thread's older one is dropped
 
     private float focus;  // 0 at rest .. 1 in focus
     private boolean focused;
     private ValueAnimator focusing;
     private ValueAnimator moving;
+    private ValueAnimator growing;
     private float sideways = 1f;  // where it rests, as parts of the free room
     private float down = 0.2f;  // under Telegram's own strip with the song
 
-    // the card in the room() frame; the window is larger than it in focus (a rim to catch the edges by) and as large as
-    // the room while it is resized: the card is drawn by the view then, no window has to keep up with the finger
+    // the card on the screen; the window is larger than it in focus (a rim to catch the edges by) and as large as the
+    // screen while it is resized: the card is drawn by the view then, no window has to keep up with the finger
+    private final Rect area = new Rect();  // where the card may be
+    private int screenWide;
+    private int screenTall;
     private float cardX;
-    private float cardY;
+    private float cardY;  // its top at rest; a card too tall to grow down from there grows up (topAt)
+    private float offX;  // under the finger and on the way to its place: how far from there
+    private float offY;
     private float wide;
-    private float tall;  // in focus; half of it at rest
+    private float tall;  // in focus
     private boolean stage;
+    private boolean listening;
     private boolean opened;  // the window has the focused size
+
+    private final float[] rests = new float[SPOTS];  // the places the size asks for
+    private final float[] fulls = new float[SPOTS];
+    private final float[] shownRest = new float[SPOTS];  // and on the way from another view to them
+    private final float[] shownFull = new float[SPOTS];
+    private final float[] oldRest = new float[SPOTS];
+    private final float[] oldFull = new float[SPOTS];
+    private final float[] at = new float[SPOTS];  // what is drawn now
+    private int view = -1;
+    private final ArrayList<String> extra = new ArrayList<>();  // the small buttons on the card now
+    final ArrayList<String> row = new ArrayList<>();  // and all that belong there
+    final ArrayList<String> grid = new ArrayList<>();  // the menu's own
+    private final PopupCarry.Slide slide = new PopupCarry.Slide();
+    private PopupCarry carry;
+    private long carriedAt;
+    private boolean paneFits;
+    private float morph;
+    private ValueAnimator morphing;
+    private int pane = 1;  // 0 none, 1 lyrics, 2 queue
+    private int home = 1;  // what stands there when the queue is closed: the lyrics, unless they were put away
+    private float tallBefore;  // dp it had before the lyrics made it grow, 0 when they did not
+    private float queueBefore;  // and before the queue did
 
     private int pullX;  // the edge that is pulled: -1 left, 1 right, 0 none
     private int pullY;
@@ -147,26 +254,52 @@ public final class Popup extends FrameLayout {
     private int part = -1;
     private float downX;
     private float downY;
+    private float lastY;
     private float startX;
     private float startY;
     private VelocityTracker velocity;
     private Cross cross;
     private boolean overCross;
+    PopupMenu menu;
 
     private float progress;
     private float seekTo;
+    private double length;
     private boolean paused;
     private boolean music = true;
     private long songGone;
+    private long songId;
+    private boolean queueAsked;
     private boolean closed;
     private String shownTimes = "";
     private String left = "0:00";
     private String right = "0:00";
 
+    private float playing;  // 0 paused .. 1 playing, eased: the play button's shape follows it
+    private float angle;
+    private long lastFrame;
+
     private final Runnable rest = new Runnable() {
         @Override
         public void run() {
             setFocus(false);
+        }
+    };
+
+    private final Runnable hold = new Runnable() {
+        @Override
+        public void run() {
+            if (gesture == PRESS && part == COVER_PART && !closed) {
+                gesture = HELD;
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                openMenu(PopupMenu.MAIN);
+            } else if (gesture == PRESS && part >= EXTRA_PART && part - EXTRA_PART < extra.size() && !closed) {
+                String key = extra.get(part - EXTRA_PART);
+                if (menu == null || menu.page() != PopupMenu.MAIN) {
+                    openMenu(PopupMenu.MAIN);
+                }
+                gesture = startCarry(key, downX, downY) ? CARRY : HELD;
+            }
         }
     };
 
@@ -181,13 +314,14 @@ public final class Popup extends FrameLayout {
                 if (power != null && !power.isInteractive()) {
                     wait = 2000;
                 } else {
-                    read();
                     wait = focused ? 200 : 500;
+                    wait = Math.min(wait, read());
                 }
             } catch (Throwable e) {
                 Log.w(TAG, "popup: " + e, e);
             }
             if (!closed) {
+                removeCallbacks(this);
                 postDelayed(this, wait);
             }
         }
@@ -196,10 +330,10 @@ public final class Popup extends FrameLayout {
     // -- called from Python, on the UI thread
 
     /** Puts the popup on the screen. cover: a BackupImageView. False when the window was not let in. */
-    public static boolean show(Context context, View cover, Runnable open, Runnable ended) {
+    public static boolean show(Context context, View cover, Handler.Callback events) {
         hide();
         try {
-            Popup popup = new Popup(context, (BackupImageView) cover, open, ended);
+            Popup popup = new Popup(context, (BackupImageView) cover, events);
             popup.windows.addView(popup, popup.params);
             active = popup;
             popup.enter();
@@ -220,11 +354,114 @@ public final class Popup extends FrameLayout {
         }
     }
 
-    private Popup(Context context, BackupImageView cover, Runnable open, Runnable ended) {
+    /** A setting, a button's state ("on_shuffle") or its icon ("icon_shuffle"); refresh() shows them. */
+    public static void option(String key, int value) {
+        OPTIONS.put(key, value);
+    }
+
+    /** A word the card shows: the song's title, the menu's labels. */
+    public static void say(String key, String words) {
+        WORDS.put(key, words);
+    }
+
+    /** New states or words: drawn again. */
+    public static void refresh() {
+        if (active != null) {
+            active.invalidate();
+            if (active.menu != null) {
+                active.menu.invalidate();
+            }
+        }
+    }
+
+    /** New settings: laid out again. */
+    public static void restyle() {
+        Popup popup = active;
+        if (popup != null && !popup.closed) {
+            popup.colorsOf = 0;
+            popup.readOrder();
+            popup.fitCover();
+            if (!popup.stage) {
+                popup.placeWindow();
+            }
+        }
+    }
+
+    /** The answer to WANT_LYRICS; lyrics null: there are none. mark starts the lines of a text without timings. */
+    public static void lyrics(Object lyrics, String mark) {
+        if (active != null) {
+            active.words.take(lyrics, mark);
+            active.soon();
+        }
+    }
+
+    /** The answer to WANT_QUEUE: the list MediaController plays from; backwards: it goes towards index 0. */
+    public static void queue(List<?> songs, boolean backwards) {
+        if (active != null) {
+            active.queue.take(songs, backwards);
+            active.soon();
+        }
+    }
+
+    /** The small buttons' places: the card's, "|", the menu's. */
+    public static String order() {
+        Popup popup = active;
+        return popup == null ? "" : TextUtils.join(",", popup.row) + "|" + TextUtils.join(",", popup.grid);
+    }
+
+    /** For checks on the phone: the card's place and size in dp, its view and what the pane shows. */
+    public static String state() {
+        Popup p = active;
+        return p == null ? "none" : String.format(java.util.Locale.US,
+                "x=%.0f y=%.0f w=%.0f h=%.0f focus=%.2f view=%d pane=%d fits=%b extras=%d area=%s dp=%.2f",
+                p.left() / p.dp, p.top() / p.dp, p.wide / p.dp, p.tall / p.dp, p.focus, p.view, p.pane, p.paneFits,
+                p.extra.size(), p.area.toShortString(), p.dp);
+    }
+
+    static int opt(String key, int born) {
+        Integer value = OPTIONS.get(key);
+        return value == null ? born : value;
+    }
+
+    static String word(String key) {
+        String value = WORDS.get(key);
+        return value == null ? "" : value;
+    }
+
+    static int white(float alpha) {
+        return 0xFFFFFF | Math.round(255 * Math.max(0f, Math.min(1f, alpha))) << 24;
+    }
+
+    void send(int what, int one, int two) {
+        try {
+            Message message = Message.obtain();
+            message.what = what;
+            message.arg1 = one;
+            message.arg2 = two;
+            events.handleMessage(message);
+        } catch (Throwable e) {
+            Log.w(TAG, "popup event " + what + ": " + e, e);
+        }
+    }
+
+    private final Runnable ended = new Runnable() {
+        @Override
+        public void run() {
+            send(ENDED, 0, 0);
+        }
+    };
+
+    private final Runnable open = new Runnable() {
+        @Override
+        public void run() {
+            send(OPEN, 0, 0);
+        }
+    };
+
+    private Popup(Context context, BackupImageView cover, Handler.Callback events) {
         super(context);
         this.cover = cover;
-        this.open = open;
-        this.ended = ended;
+        this.events = events;
         dp = getResources().getDisplayMetrics().density;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         windows = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
@@ -232,12 +469,22 @@ public final class Popup extends FrameLayout {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         sideways = prefs.getFloat("x", sideways);
         down = prefs.getFloat("y", down);
+        home = prefs.getInt("words", 1);
+        pane = home;
+        tallBefore = prefs.getFloat("before", 0f);
+        readOrder();
         setWillNotDraw(false);
+        line = new SeekLine.Line(this);
+        line.free = true;
+        words = new PopupPane.Words(this, dp);
+        queue = new PopupPane.Queue(this, dp);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(Math.max(1f, dp));
         edge.setColor(0x24FFFFFF);
         pulled.setStyle(Paint.Style.STROKE);
         pulled.setStrokeWidth(2f * dp);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
         text.setFontFeatureSettings("tnum");
         text.setTextAlign(Paint.Align.CENTER);
 
@@ -250,6 +497,7 @@ public final class Popup extends FrameLayout {
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
         params.setTitle("Succubus popup");
+        wholeScreen(params);
         standStill(params);
         toRest();
         fitCover();
@@ -261,74 +509,133 @@ public final class Popup extends FrameLayout {
         return Math.round(value * dp);
     }
 
-    /** The screen without the system bars: the frame the window is placed in. */
-    private Point room() {
+    /** The window's place is counted from the screen's corner, the bars included: it may go lower than other windows. */
+    static void wholeScreen(WindowManager.LayoutParams params) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            params.setFitInsetsTypes(0);
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        }
+    }
+
+    /**
+     * Where the card may be: under the status bar and the camera, beside the three buttons of the navigation, but over
+     * the gesture line at the bottom, which lets touches through.
+     */
+    private void readArea() {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowMetrics metrics = windows.getMaximumWindowMetrics();
-            Insets bars = metrics.getWindowInsets().getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            return new Point(metrics.getBounds().width() - bars.left - bars.right,
-                    metrics.getBounds().height() - bars.top - bars.bottom);
+            WindowInsets all = metrics.getWindowInsets();
+            Insets bars = Insets.max(all.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()
+                    | WindowInsets.Type.displayCutout()), all.getInsets(WindowInsets.Type.tappableElement()));
+            screenWide = metrics.getBounds().width();
+            screenTall = metrics.getBounds().height();
+            area.set(bars.left, bars.top, screenWide - bars.right, screenTall - bars.bottom);
+        } else {
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            screenWide = metrics.widthPixels;
+            screenTall = metrics.heightPixels;
+            area.set(0, 0, screenWide, screenTall);
         }
-        DisplayMetrics metrics = getResources().getDisplayMetrics();
-        return new Point(metrics.widthPixels, metrics.heightPixels);
+        int margin = px(MARGIN);
+        area.inset(margin, margin);
     }
 
     /** Its kept size and place; a third of the screen's shorter side wide until it is resized. */
     private void toRest() {
-        Point room = room();
+        readArea();
         float width = prefs.getFloat("wide", 0f) * dp;
         float height = prefs.getFloat("tall", 0f) * dp;
-        wide = between(width > 0f ? width : Math.min(room.x, room.y) / 3f, MIN_WIDE * dp, room.x - 2 * px(MARGIN));
-        tall = between(height > 0f ? height : 2f * HEIGHT * dp, MIN_TALL * dp, maxTall(room));
-        cardX = px(MARGIN) + Math.round(sideways * sideRoom(room));
-        cardY = px(MARGIN) + Math.round(down * downRoom(room));
+        wide = between(width > 0f ? width : Math.min(screenWide, screenTall) / 3f, MIN_WIDE * dp, area.width());
+        tall = between(height > 0f ? height : 2f * HEIGHT * dp, MIN_TALL * dp, area.height());
+        if (!prefs.contains("words")) {  // the lyrics are there from the first time
+            if (tall < WORDS_TALL * dp) {
+                tallBefore = tall / dp;
+                tall = Math.min(WORDS_TALL * dp, area.height());
+            }
+            prefs.edit().putInt("words", 1).putFloat("tall", tall / dp).putFloat("before", tallBefore).apply();
+        }
+        offX = 0f;
+        offY = 0f;
+        place();
+        cardX = area.left + sideways * sideRoom();
+        cardY = area.top + down * downRoom();
         placeWindow();
     }
 
-    private static float between(float value, float low, float high) {
+    static float between(float value, float low, float high) {
         return Math.max(low, Math.min(high, value));
     }
 
-    private float maxTall(Point room) {
-        return Math.max(MIN_TALL * dp, Math.min(MAX_TALL * dp, room.y - 2 * px(MARGIN)));
+    private float sideRoom() {
+        return Math.max(1f, area.width() - wide);
     }
 
-    private float sideRoom(Point room) {
-        return Math.max(1f, room.x - wide - 2 * px(MARGIN));
+    /** How far down it may rest. In focus it may not fit there: it grows up then. */
+    private float downRoom() {
+        return Math.max(1f, area.height() - rests[HIGH] * dp);
     }
 
-    /** How far down it may rest: in focus it must still fit. */
-    private float downRoom(Point room) {
-        return Math.max(1f, room.y - tall - 2 * px(MARGIN));
+    /** The top of a card this tall. */
+    private float topAt(float height) {
+        return Math.max(area.top, Math.min(cardY, area.bottom - height));
+    }
+
+    private float top() {
+        return topAt(at[HIGH] * dp) + offY;
+    }
+
+    private float left() {
+        return cardX + offX;
+    }
+
+    private float cardHeight() {
+        return at[HIGH] * dp;
+    }
+
+    RectF card() {
+        return new RectF(left(), top(), left() + wide, top() + cardHeight());
+    }
+
+    Rect area() {
+        return area;
     }
 
     /** The window around the card, as large as the moment needs. */
     private void placeWindow() {
-        Point room = room();
-        float rim = opened ? EDGE_OUT * dp : 0f;
-        float height = opened ? tall : tall / 2f;
-        int left = stage ? 0 : Math.max(0, Math.round(cardX - rim));
-        int top = stage ? 0 : Math.max(0, Math.round(cardY - rim));
-        params.x = left;
-        params.y = top;
-        params.width = stage ? room.x : Math.min(room.x, Math.round(cardX + wide + rim)) - left;
-        params.height = stage ? room.y : Math.min(room.y, Math.round(cardY + height + rim)) - top;
+        place();
+        if (stage) {
+            params.x = 0;
+            params.y = 0;
+            params.width = screenWide;
+            params.height = screenTall;
+        } else {
+            float rim = opened ? EDGE_OUT * dp : 0f;
+            float height = opened ? tall : rests[HIGH] * dp;
+            float top = topAt(height) + offY;
+            params.x = Math.round(left() - rim);
+            params.y = Math.round(top - rim);
+            params.width = Math.round(left() + wide + rim) - params.x;
+            params.height = Math.round(top + height + rim) - params.y;
+        }
         update();
         placeCover();
         invalidate();
     }
 
-    /** The picture is laid out at the size it has in focus and only scaled down at rest. */
+    /** The picture is laid out at its largest size and only scaled down from it. */
     private void fitCover() {
-        int size = Math.round(COVER_BIG * big() * dp);
+        place();
+        int size = Math.round(Math.max(shownFull[COVER_S], shownRest[COVER_S]) * dp);
+        size = Math.max(size, Math.round(Math.max(fulls[COVER_S], rests[COVER_S]) * dp));
         LayoutParams place = (LayoutParams) cover.getLayoutParams();
         if (place.width != size) {
             place.width = size;
             place.height = size;
             cover.setLayoutParams(place);
-            cover.setRoundRadius(size / 4);
         }
+        cover.setRoundRadius(Math.round(size * between(opt("cover_round", 25), 0, 50) / 100f));
         placeCover();
     }
 
@@ -336,7 +643,7 @@ public final class Popup extends FrameLayout {
      * The system slides a window to its new place on its own. Here the window moves only to keep the card where it
      * is (the rim, the resizing), so the slide would throw the card aside for a moment.
      */
-    private static void standStill(WindowManager.LayoutParams params) {
+    static void standStill(WindowManager.LayoutParams params) {
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 WindowManager.LayoutParams.class.getMethod("setCanPlayMoveAnimation", boolean.class).invoke(params, false);
@@ -399,12 +706,19 @@ public final class Popup extends FrameLayout {
         }
         removeCallbacks(tick);
         removeCallbacks(rest);
-        for (ValueAnimator animator : new ValueAnimator[]{recolor, focusing, moving, catching}) {
+        removeCallbacks(hold);
+        for (ValueAnimator animator : new ValueAnimator[]{recolor, focusing, moving, catching, growing, morphing}) {
             if (animator != null) {
                 animator.cancel();
             }
         }
+        listen(false);
+        endCarry(false);
+        SeekLine.Line.pulseShown = false;  // an open player's own line sets it again
         dropCross();
+        if (menu != null) {
+            menu.close();
+        }
         try {
             if (getParent() != null) {
                 windows.removeViewImmediate(this);
@@ -417,39 +731,417 @@ public final class Popup extends FrameLayout {
     @Override
     protected void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        if (moving != null) {
-            moving.cancel();
-        }
-        if (catching != null) {
-            catching.cancel();
+        for (ValueAnimator animator : new ValueAnimator[]{moving, catching, growing}) {
+            if (animator != null) {
+                animator.cancel();
+            }
         }
         lagWide = 0f;
         lagTall = 0f;
         stage = false;
         gesture = NONE;
         dropCross();
+        endCarry(false);
+        if (menu != null) {
+            menu.close();
+        }
         post(new Runnable() {
             @Override
             public void run() {
-                toRest();
-                fitCover();
+                if (!closed) {
+                    toRest();
+                    fitCover();
+                }
             }
         });
     }
 
+    // -- the views by size
+
+    /** Works out where everything is now: the view for the size, on the way from the one before it, at this focus. */
+    private void place() {
+        float w = wide / dp;
+        float h = tall / dp;
+        int was = view;
+        boolean hadPane = paneFits;
+        int hadExtras = fulls[EXTRA_A] > 0f ? extra.size() : 0;
+        pickExtras(w);
+        int now = layFull(fulls, w, h);
+        layRest(rests, fulls, w, h);
+        view = now;
+        if (was != -1 && (was != now || hadPane != paneFits || hadExtras != (fulls[EXTRA_A] > 0f ? extra.size() : 0))) {
+            System.arraycopy(shownFull, 0, oldFull, 0, SPOTS);
+            System.arraycopy(shownRest, 0, oldRest, 0, SPOTS);
+            startMorph();
+        }
+        for (int i = 0; i < SPOTS; i++) {
+            shownFull[i] = fulls[i] + (oldFull[i] - fulls[i]) * morph;
+            shownRest[i] = rests[i] + (oldRest[i] - rests[i]) * morph;
+        }
+        shownFull[HIGH] = fulls[HIGH];
+        shownRest[HIGH] = rests[HIGH];
+        for (int i = 0; i < SPOTS; i++) {
+            at[i] = shownRest[i] + (shownFull[i] - shownRest[i]) * focus;
+        }
+    }
+
+    private void startMorph() {
+        if (morphing != null) {
+            morphing.cancel();
+        }
+        if (!isAttachedToWindow()) {
+            morph = 0f;
+            return;
+        }
+        morph = 1f;
+        morphing = ValueAnimator.ofFloat(1f, 0f);
+        morphing.setDuration(200);
+        morphing.setInterpolator(new DecelerateInterpolator(1.6f));
+        morphing.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animator) {
+                morph = (Float) animator.getAnimatedValue();
+                placeCover();
+                invalidate();
+            }
+        });
+        morphing.start();
+    }
+
+    /** The small buttons of the card that fit its width; the one that opens the menu is never left out. */
+    private void pickExtras(float w) {
+        int room = Math.max(1, (int) ((w - 12f) / 31f));
+        extra.clear();
+        for (int i = 0; i < row.size() && extra.size() < room; i++) {
+            extra.add(row.get(i));
+        }
+        if (row.contains("menu") && !extra.contains("menu")) {
+            extra.set(extra.size() - 1, "menu");
+        }
+    }
+
+    /** The small buttons in a line from here, this wide. */
+    private void spread(float[] o, float from, float room, float most) {
+        int count = Math.max(1, extra.size());
+        o[EXTRA_STEP] = Math.min(room / count, most);
+        o[EXTRA_X] = from + room / 2f - o[EXTRA_STEP] * (count - 1) / 2f;
+    }
+
+    /**
+     * The card in focus. The views: 0 the buttons alone, 1 the name over the buttons, 2 a large cover over them,
+     * 3 wide: one row, 4 wide: a large cover with the rest beside it. The lyrics or the queue stand under the seek bar
+     * in 0, 1 and 3 and take all the height those leave (paneFits); the small buttons stand wherever there is room.
+     */
+    private int layFull(float[] o, float w, float h) {
+        boolean any = !extra.isEmpty() || carry != null;  // a button on its way needs a place to go to
+        boolean broad = w >= 280f;
+        boolean compact = h < 132f;
+        boolean more = false;
+        float body = h;  // down to the seek bar with its times
+        float b = between(w / 156f, 0.85f, 1.15f);
+        float s = between(w / 175f, 0.85f, 1.25f);
+        paneFits = false;
+        if (pane != 0) {
+            float least = (broad ? 60f : 10f + 78f * s) + 32f * b;
+            more = any && h - least - 32f >= READ;
+            compact = !broad && !more && h - least < READ;
+            body = more ? least + 32f : compact ? 96f * Math.min(1f, w / 156f) : least;
+            paneFits = h - body >= READ - 2f;
+        }
+        if (!paneFits) {
+            body = h;
+            compact = h < 132f;
+            b = between(Math.min(h / 96f, w / 156f), 0.85f, 1.4f);
+        }
+        float foot = body - 32f * b;  // the seek bar's part is under it
+        o[HIGH] = h;
+        o[BAR_S] = b;
+        o[BAR_Y] = body - 17f * b;
+        o[BAR_ENDS] = 36f * b;
+        o[TITLE_C] = 0f;
+        o[TITLE_S] = 1f;
+        spread(o, 6f, w - 12f, 44f);
+        o[EXTRA_Y] = foot - 14f;
+        o[EXTRA_A] = 0f;
+        o[PANE_T] = body - 2f;
+        o[PANE_A] = paneFits ? 1f : 0f;
+        o[PANE_H] = paneFits ? h - 6f - o[PANE_T] : 0f;
+        // wide, but nearly as tall and with nothing to read: the cover stands over the buttons, as in a narrow card
+        if (broad && (paneFits || h < w * 0.75f || foot < 220f)) {
+            if (!paneFits) {
+                more = any && foot - 56f >= 31f;
+            }
+            o[EXTRA_A] = more ? 1f : 0f;
+            o[BUTTON_S] = 1f;
+            if (!paneFits && foot >= 122f) {
+                float size = Math.min(foot - 12f, w * 0.4f);
+                float from = 10f + size + 10f;
+                float room = w - from - 10f;
+                o[COVER_X] = 10f;
+                o[COVER_S] = size;
+                o[COVER_Y] = 6f + foot / 2f;
+                o[TITLE_X] = from;
+                o[TITLE_W] = room;
+                o[TITLE_A] = 1f;
+                o[TITLE_S] = 1.1f;
+                o[TITLE_Y] = 8f + foot * (more ? 0.17f : 0.25f);
+                o[BUTTON_X] = from + room / 2f;
+                o[BUTTON_Y] = 6f + foot * (more ? 0.5f : 0.68f);
+                o[BUTTON_STEP] = Math.min(room / 3f, 56f);
+                o[BUTTON_S] = 1.15f;
+                spread(o, from, room, 38f);
+                return 4;
+            }
+            float size = more || paneFits ? 48f : between(foot - 12f, 30f, 60f);
+            float middle = more || paneFits ? 8f + 24f : (foot + 4f) / 2f;
+            o[COVER_X] = 8f;
+            o[COVER_S] = size;
+            o[COVER_Y] = middle;
+            o[BUTTON_STEP] = 42f;
+            o[BUTTON_X] = w - 8f - 63f;
+            o[BUTTON_Y] = middle;
+            o[TITLE_X] = 8f + size + 9f;
+            o[TITLE_W] = o[BUTTON_X] - 63f - 4f - o[TITLE_X];
+            o[TITLE_Y] = middle;
+            o[TITLE_A] = 1f;
+            return 3;
+        }
+        if (compact) {
+            s = Math.min(body / 96f, w / 156f);
+            float size = 52f * s;
+            float middle = (body - (32f * b - 4f * Math.min(1f, s))) / 2f;
+            o[COVER_X] = 8f * s;
+            o[COVER_S] = size;
+            o[COVER_Y] = middle;
+            buttonsBeside(o, w, s, 64f * s);
+            o[BUTTON_Y] = middle;
+            o[TITLE_X] = 8f * s + size + 8f;
+            o[TITLE_W] = w - o[TITLE_X] - 8f;
+            o[TITLE_Y] = 8f;
+            o[TITLE_A] = 0f;
+            return 0;
+        }
+        if (!paneFits) {
+            s = between(Math.min(w / 175f, (h - 44f) / 88f), 0.85f, 1.25f);
+            more = any && foot - 10f - 78f * s >= 29f;
+        }
+        float need = 10f + 78f * s;
+        float low = foot - (more ? 30f : 0f);  // the main buttons stand over it
+        o[EXTRA_A] = more ? 1f : 0f;
+        o[BUTTON_S] = 1.08f * s;
+        o[BUTTON_X] = w / 2f;
+        o[BUTTON_STEP] = Math.min((w - 12f) / 3f, 56f * s);
+        o[TITLE_A] = 1f;
+        if (!paneFits && low >= 180f) {
+            float names = 34f * s;
+            float size = Math.min(w - 20f, low - 38f * s - names - 12f);
+            float spare = Math.max(0f, low - 38f * s - names - 12f - size);
+            o[COVER_S] = size;
+            o[COVER_X] = (w - size) / 2f;
+            o[COVER_Y] = 10f + spare * 0.3f + size / 2f;
+            o[TITLE_X] = 10f;
+            o[TITLE_W] = w - 20f;
+            o[TITLE_C] = 1f;
+            o[TITLE_S] = s;
+            o[TITLE_Y] = 10f + spare * 0.6f + size + names / 2f + 1f;
+            o[BUTTON_Y] = low - 19f * s;
+            return 2;
+        }
+        float size = 40f * s;
+        if (!paneFits) {
+            size = Math.max(size, Math.min(size + (low - need) * 0.75f, w * 0.4f));
+        }
+        o[COVER_X] = 8f;
+        o[COVER_S] = size;
+        o[COVER_Y] = 8f + size / 2f;
+        o[TITLE_X] = 8f + size + 8f;
+        o[TITLE_W] = w - o[TITLE_X] - 8f;
+        o[TITLE_Y] = o[COVER_Y];
+        o[TITLE_S] = between(s, 0.9f, 1.15f);
+        o[BUTTON_Y] = (8f + size + low) / 2f + 1f;
+        return 1;
+    }
+
+    /** The three buttons at the right of the cover, together in the middle of what it leaves. */
+    private static void buttonsBeside(float[] o, float w, float s, float most) {
+        float room = w - o[COVER_X] - o[COVER_S] - 6f;
+        float step = Math.min(room / 3f, most);
+        o[BUTTON_STEP] = step;
+        o[BUTTON_S] = s;
+        o[BUTTON_X] = o[COVER_X] + o[COVER_S] + 2f + room / 2f;
+    }
+
+    /** The card at rest: half of its height, but no taller than a strip, unless the lyrics or the queue stay in sight. */
+    private void layRest(float[] o, float[] full, float w, float h) {
+        System.arraycopy(full, 0, o, 0, SPOTS);
+        boolean open = paneFits && opt("rest_pane", 1) != 0;
+        float strip = open ? 50f : Math.min(h / 2f, 64f);
+        float high = open ? Math.max(h / 2f, strip + 58f) : strip;
+        float s = between(Math.min(strip / 48f, w / 136f), 0.7f, 1.35f);
+        float middle = strip / 2f;
+        o[HIGH] = high;
+        o[COVER_X] = 6f * s;
+        o[COVER_S] = 36f * s;
+        o[COVER_Y] = middle;
+        o[BUTTON_Y] = middle;
+        o[TITLE_S] = between(s, 0.85f, 1.1f);
+        o[TITLE_C] = 0f;
+        o[TITLE_Y] = middle;
+        o[TITLE_X] = o[COVER_X] + o[COVER_S] + 8f;
+        if (w >= 230f) {
+            o[BUTTON_STEP] = 38f * s;
+            o[BUTTON_S] = s;
+            o[BUTTON_X] = w - 6f - 57f * s;
+            o[TITLE_W] = o[BUTTON_X] - 57f * s - 4f - o[TITLE_X];
+            o[TITLE_A] = 1f;
+        } else {
+            buttonsBeside(o, w, s, 64f * s);
+            o[TITLE_W] = Math.max(20f, full[TITLE_W]);
+            o[TITLE_A] = 0f;
+        }
+        o[EXTRA_Y] = high - 8f;
+        o[EXTRA_A] = 0f;
+        o[PANE_T] = open ? strip + 5f : Math.min(full[PANE_T], high);
+        o[PANE_A] = open ? 1f : 0f;
+        o[PANE_H] = open ? high - strip - 8f : 0f;
+        o[BAR_Y] = open ? strip : high - 1.25f;
+        o[BAR_ENDS] = open ? 10f : 0f;
+    }
+
+    // -- the lyrics and the queue
+
+    /** The lyrics (1) there or away, or the queue (2) in their place; the card grows for what finds no room, and back. */
+    void togglePane(int kind) {
+        place();
+        boolean there = pane == kind && paneFits;
+        float back = 0f;
+        if (pane == 2 && (there || kind == 1) && queueBefore > 0f) {
+            back = queueBefore;
+            queueBefore = 0f;
+        }
+        if (kind == 1) {
+            home = there ? 0 : 1;
+        }
+        pane = there || kind == 1 ? home : kind;
+        if (pane == 0 && tallBefore > 0f) {
+            back = tallBefore;
+            tallBefore = 0f;
+        }
+        float high = tall;
+        tall = back > 0f ? back * dp : tall;
+        place();
+        float born = (pane == 2 ? QUEUE_TALL : WORDS_TALL) * dp;
+        float to = pane != 0 && (!paneFits || pane == 2) ? Math.max(tall, born) : tall;
+        if (to > tall) {
+            if (pane == 2) {
+                queueBefore = tall / dp;
+            } else {
+                tallBefore = tall / dp;
+            }
+        }
+        tall = high;
+        place();
+        prefs.edit().putInt("words", home).putFloat("before", tallBefore).apply();
+        if (to != high) {
+            grow(to);
+        } else if (!stage) {
+            placeWindow();
+        }
+        fitCover();
+        soon();
+    }
+
+    boolean paneShown(int kind) {
+        return pane == kind && paneFits;
+    }
+
+    private void grow(float target) {
+        if (growing != null) {
+            growing.cancel();
+        }
+        final float from = tall;
+        final float to = between(target, MIN_TALL * dp, area.height());
+        stage = true;
+        placeWindow();
+        growing = ValueAnimator.ofFloat(0f, 1f);
+        growing.setDuration(260);
+        growing.setInterpolator(new DecelerateInterpolator(1.8f));
+        growing.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animator) {
+                tall = from + (to - from) * (Float) animator.getAnimatedValue();
+                placeCover();
+                invalidate();
+            }
+        });
+        growing.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animator) {
+                if (closed) {
+                    return;
+                }
+                tall = to;
+                stage = false;
+                keepSize();
+                placeWindow();
+                fitCover();
+            }
+        });
+        growing.start();
+    }
+
+    /** The queue's height is not kept: the card comes back without it. */
+    private void keepSize() {
+        prefs.edit().putFloat("wide", wide / dp).putFloat("tall", queueBefore > 0f ? queueBefore : tall / dp)
+                .putFloat("before", tallBefore).apply();
+    }
+
+    /** What the pane shows is asked for once, when the pane is there. */
+    private void feed() {
+        if (pane == 1 && paneFits && words.wants()) {
+            words.looking();
+            send(WANT_LYRICS, 0, 0);
+        } else if (pane == 2 && paneFits && !queueAsked) {
+            queueAsked = true;
+            send(WANT_QUEUE, 0, 0);
+        }
+    }
+
+    private void soon() {
+        removeCallbacks(tick);
+        post(tick);
+        invalidate();
+    }
+
+    MessageObject song() {
+        return MediaController.getInstance().getPlayingMessageObject();
+    }
+
+    void seekMs(long ms) {
+        MessageObject song = song();
+        if (song != null && length > 0) {
+            float part = between((float) (ms / 1000.0 / length), 0f, 1f);
+            MediaController.getInstance().seekToProgress(song, part);
+            progress = part;
+            soon();
+        }
+    }
+
     // -- the song
 
-    private void read() {
+    /** Reads what plays now; returns how soon to look again. */
+    private long read() {
         MediaController controller = MediaController.getInstance();
         MessageObject song = controller.getPlayingMessageObject();
         long now = SystemClock.uptimeMillis();
+        long wait = 500;
         if (song == null) {
             if (songGone == 0) {
                 songGone = now;
             } else if (now - songGone > GONE_MS) {
                 leave(ended);
             }
-            return;
+            return wait;
         }
         songGone = 0;
         boolean isMusic = song.isMusic();
@@ -458,24 +1150,45 @@ public final class Popup extends FrameLayout {
             setVisibility(music ? VISIBLE : GONE);
         }
         if (!music) {
-            return;
+            return wait;
         }
+        long id = song.getId() * 31L + song.getDialogId();
+        if (id != songId) {
+            songId = id;
+            words.forget();
+            queueAsked = false;  // the list may be another one; where it stands is found again
+            invalidate();
+        }
+        feed();
         boolean stands = controller.isMessagePaused();
-        float at = gesture == SEEK ? seekTo : Math.max(0f, Math.min(1f, song.audioProgress));
-        double length = song.getDuration();
-        String from = clock(length * at);
-        String to = clock(length);
+        float place = gesture == SEEK ? seekTo : Math.max(0f, Math.min(1f, song.audioProgress));
+        length = song.getDuration();
+        String from = clock(length * place);
+        String to = opt("time_left", 0) != 0 ? "-" + clock(length - Math.floor(length * place)) : clock(length);
         String times = from + " / " + to;
-        if (stands != paused || Math.abs(at - progress) * wide > 0.4f
+        if (stands != paused || Math.abs(place - progress) * wide > 0.4f
                 || (focus > 0f && !times.equals(shownTimes))) {
             paused = stands;
-            progress = at;
+            progress = place;
             shownTimes = times;
             left = from;
             right = to;
             invalidate();
         }
+        if (pane == 1 && paneFits) {
+            long ms = (long) (length * 1000.0 * place);
+            if (words.at(ms)) {
+                invalidate();
+            }
+            if (!stands) {  // the next line lights in its own time, not at the next look
+                long left = words.next(ms);
+                if (left > 0) {
+                    wait = Math.max(40, (long) (left / Math.max(0.5f, controller.getPlaybackSpeed(true))));
+                }
+            }
+        }
         readColors();
+        return wait;
     }
 
     private static String clock(double seconds) {
@@ -502,6 +1215,8 @@ public final class Popup extends FrameLayout {
         final int fromAccent = accent;
         final int toBack = mix(main, 0xFF121214, 0.72f);
         final int toAccent = mix(main, 0xFFFFFFFF, 0.45f);
+        line.freeCover = bitmap;
+        makeBehind(bitmap);
         if (recolor != null) {
             recolor.cancel();
         }
@@ -519,8 +1234,40 @@ public final class Popup extends FrameLayout {
         recolor.start();
     }
 
+    /** The background from the cover ("back": 0 a plain color, 99 the cover itself, else a kind of Backdrop.make). */
+    private void makeBehind(Bitmap bitmap) {
+        final int wanted = ++behindWanted;
+        final int kind = opt("back", 0);
+        if (kind == 0) {
+            behind = null;
+            behindShader = null;
+            return;
+        }
+        final float blur = opt("back_blur", 60) / 100f;
+        int side = kind == 99 ? 320 : 128;
+        // a copy at once: the client may drop its bitmap while the thread works
+        final Bitmap small = Bitmap.createScaledBitmap(bitmap, side, side, true);
+        final Bitmap own = small == bitmap ? bitmap.copy(Bitmap.Config.ARGB_8888, false) : small;
+        new Thread("popup-back") {
+            @Override
+            public void run() {
+                final Bitmap made = kind == 99 ? own : Backdrop.make(own, kind, blur);
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (wanted == behindWanted && made != null) {
+                            behind = made;
+                            behindShader = new BitmapShader(made, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                            invalidate();
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
     /** A plain mix: ArgbEvaluator's goes through light and leaves the card too bright. */
-    private static int mix(int from, int to, float part) {
+    static int mix(int from, int to, float part) {
         int color = 0xFF;
         for (int shift = 16; shift >= 0; shift -= 8) {
             int a = from >> shift & 0xFF;
@@ -530,15 +1277,35 @@ public final class Popup extends FrameLayout {
         return color;
     }
 
+    int back() {
+        return back;
+    }
+
+    int lit(float alpha) {
+        return accent & 0xFFFFFF | Math.round(255 * between(alpha, 0f, 1f)) << 24;
+    }
+
+    /** What stands on the accent color: dark on a light one. */
+    private int onAccent() {
+        return Color.luminance(accent) > 0.22f ? 0xFF161618 : 0xFFFFFFFF;
+    }
+
+    void plate(Canvas canvas, float left, float top, float right, float bottom, float round, float alpha) {
+        box.set(left, top, right, bottom);
+        fill.setColor(white(0.12f * alpha));
+        canvas.drawRoundRect(box, round, round, fill);
+    }
+
     // -- focus
 
     private void setFocus(boolean on) {
         removeCallbacks(rest);
-        if (closed) {
+        if (closed || !on && menu != null) {
             return;
         }
-        if (on) {
-            postDelayed(rest, FOCUS_MS);
+        int stays = opt("focus_ms", 4000);
+        if (on && stays > 0) {
+            postDelayed(rest, stays);
         }
         if (on == focused) {
             return;
@@ -549,7 +1316,10 @@ public final class Popup extends FrameLayout {
         }
         if (on) {
             opened = true;  // the window first, the card grows inside it
-            placeWindow();
+            if (!stage) {
+                placeWindow();
+            }
+            send(STATES, 0, 0);
         }
         focusing = ValueAnimator.ofFloat(focus, on ? 1f : 0f);
         focusing.setDuration(on ? 240 : 200);
@@ -574,138 +1344,52 @@ public final class Popup extends FrameLayout {
             public void onAnimationEnd(Animator animator) {
                 if (!cancelled && !focused) {
                     opened = false;  // what is under the closed part gets its touches back
-                    placeWindow();
+                    SeekLine.Line.pulseShown = false;
+                    if (!stage) {
+                        placeWindow();
+                    }
                 }
             }
         });
         focusing.start();
         if (on) {
-            removeCallbacks(tick);
-            post(tick);
+            soon();
         }
     }
 
     // -- drawing
 
-    // All of it follows from the card's size: `high` and `broad` are how many times it is larger than when it was born.
-
-    private float high() {
-        return tall / (2f * HEIGHT * dp);
-    }
-
-    /** How many times larger the contents are in focus: as the height says, while they fit the width. */
-    private float big() {
-        return Math.min(high(), wide / (156f * dp));
-    }
-
-    private float small() {
-        return Math.min(high(), wide / (136f * dp));
-    }
-
-    /** From rest to focus. */
-    private float grown(float from, float to) {
-        return from + (to - from) * focus;
-    }
-
-    private float cardHeight() {
-        return grown(tall / 2f, tall);
-    }
-
-    /** The seek bar's part: grows less than the rest of the contents. */
-    private float bar() {
-        return between(big(), 0.85f, 1.4f);
-    }
-
-    private float rowMiddle() {
-        return grown(tall / 4f, (tall - (BAR * bar() - 4f * Math.min(1f, big())) * dp) / 2f);
-    }
-
-    private float coverSize() {
-        return grown(COVER * small(), COVER_BIG * big()) * dp;
-    }
-
-    private float coverLeft() {
-        return grown(6f * small(), 8f * big()) * dp;
-    }
-
     private void placeCover() {
-        float size = coverSize();
+        place();
+        float size = at[COVER_S] * dp;
         float scale = size / Math.max(1, cover.getLayoutParams().width);
         cover.setScaleX(scale);
         cover.setScaleY(scale);
-        cover.setTranslationX(cardX - params.x + coverLeft());
-        cover.setTranslationY(cardY - params.y + rowMiddle() - size / 2f);
-    }
-
-    /** One button's room: a wide card keeps them together in the middle of what the cover leaves. */
-    private float slot() {
-        return Math.min(buttonsRoom() / 3f, 64f * grown(small(), big()) * dp);
-    }
-
-    private float buttonsRoom() {
-        return wide - coverLeft() - coverSize() - 6f * dp;
-    }
-
-    private float buttonsLeft() {
-        return coverLeft() + coverSize() + 2f * dp + (buttonsRoom() - 3f * slot()) / 2f;
+        cover.setTranslationX(left() - params.x + at[COVER_X] * dp);
+        cover.setTranslationY(top() - params.y + at[COVER_Y] * dp - size / 2f);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
+        long now = SystemClock.uptimeMillis();
+        float dt = lastFrame == 0 || now - lastFrame > 300 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
+        lastFrame = now;
         float width = wide;
         float height = cardHeight();
-        float radius = RADIUS * between(high(), 0.85f, 1.5f) * dp;
-        float bar = bar();
-        float scale = grown(small(), big());
-        float ends = TIMES * bar * dp;
+        float round = opt("round", 0) > 0 ? opt("round", 0) * dp : RADIUS * between(tall / (96f * dp), 0.85f, 1.5f) * dp;
+        float radius = Math.min(round, Math.min(width, height) / 2f);
         int whole = canvas.save();
-        canvas.translate(cardX - params.x, cardY - params.y);
+        canvas.translate(left() - params.x, top() - params.y);
+        drawBack(canvas, width, height, radius);
+        clip.reset();
         box.set(0, 0, width, height);
-        fill.setColor(back);
-        canvas.drawRoundRect(box, radius, radius, fill);
-        if (focus < 1f) {
-            clip.reset();
-            clip.addRoundRect(box, radius, radius, Path.Direction.CW);
-        }
-
-        float slot = slot();
-        float middle = rowMiddle();
-        for (int i = 0; i < 3; i++) {
-            float x = buttonsLeft() + slot * (i + 0.5f);
-            if (gesture == PRESS && part == i) {
-                fill.setColor(0x26FFFFFF);
-                canvas.drawCircle(x, middle, Math.min(slot / 2f, 19f * scale * dp), fill);
-            }
-            glyph(canvas, i == 0 ? previous : i == 2 ? next : paused ? play : pause, x, middle, (i == 1 ? 26f : 22f) * scale * dp);
-        }
-
-        // the hairline along the bottom edge and the seek bar are one line: focus carries it from one to the other
-        float from = ends * focus;
-        float to = width - from;
-        float thick = grown(2.5f, 4f * bar) * dp;
-        float restY = height - thick / 2f;
-        float y = restY + (height - 17f * bar * dp - restY) * focus;
-        float at = from + (to - from) * progress;
-        float round = thick / 2f * focus;
-        int saved = canvas.save();
-        if (focus < 1f) {
-            canvas.clipPath(clip);
-        }
-        box.set(from, y - thick / 2f, to, y + thick / 2f);
-        fill.setColor(0x30FFFFFF);
-        canvas.drawRoundRect(box, round, round, fill);
-        box.right = at;
-        fill.setColor(accent);
-        canvas.drawRoundRect(box, round, round, fill);
-        canvas.restoreToCount(saved);
-        if (focus > 0f) {
-            canvas.drawCircle(at, y, (gesture == SEEK ? 8f : 5.5f) * bar * dp * focus, fill);
-            text.setColor(0xFFFFFF | (Math.round(190 * focus) << 24));
-            text.setTextSize(10.5f * bar * dp);
-            float base = y - (text.ascent() + text.descent()) / 2f;
-            canvas.drawText(left, ends / 2f, base, text);
-            canvas.drawText(right, width - ends / 2f, base, text);
-        }
+        clip.addRoundRect(box, radius, radius, Path.Direction.CW);
+        listen(!paused && focused && (opt("play_options", 0) & PlayLook.BEATS) != 0);
+        drawTitle(canvas);
+        boolean again = drawPane(canvas, width);
+        again |= drawExtras(canvas);
+        again |= drawButtons(canvas, dt);
+        again |= drawLine(canvas, width, height);
 
         float half = edge.getStrokeWidth() / 2f;
         box.set(half, half, width - half, height - half);
@@ -717,9 +1401,274 @@ public final class Popup extends FrameLayout {
             canvas.drawRoundRect(box, radius - half, radius - half, pulled);
         }
         canvas.restoreToCount(whole);
+        if (again && isShown()) {
+            postInvalidateOnAnimation();
+        } else {
+            lastFrame = 0;
+        }
     }
 
-    private static void glyph(Canvas canvas, Drawable icon, float x, float y, float size) {
+    private void drawBack(Canvas canvas, float width, float height, float radius) {
+        int solid = Math.round(255 * between(opt("back_alpha", 100), 20, 100) / 100f);
+        box.set(0, 0, width, height);
+        if (behindShader == null) {
+            fill.setColor(back);
+            fill.setAlpha(solid);
+            canvas.drawRoundRect(box, radius, radius, fill);
+            return;
+        }
+        float scale = Math.max(width / behind.getWidth(), height / behind.getHeight());
+        matrix.setScale(scale, scale);
+        matrix.postTranslate((width - behind.getWidth() * scale) / 2f, (height - behind.getHeight() * scale) / 2f);
+        behindShader.setLocalMatrix(matrix);
+        picture.setShader(behindShader);
+        picture.setAlpha(solid);
+        canvas.drawRoundRect(box, radius, radius, picture);
+        fill.setColor(0xFF0E0E10);  // a light cover must not swallow the white buttons and words
+        fill.setAlpha(Math.round(solid * between(opt("back_dim", 40), 0, 90) / 100f));
+        canvas.drawRoundRect(box, radius, radius, fill);
+    }
+
+    /** The client's analyzer feeds the pulse; it runs only while the card shows them. */
+    private void listen(boolean on) {
+        if (on) {
+            Beat.listen(true);
+        } else if (listening && SystemClock.uptimeMillis() - Frame.shownAt > 500) {
+            Beat.listen(false);  // an open player looks after it itself
+        }
+        listening = on;
+    }
+
+    private void drawTitle(Canvas canvas) {
+        float alpha = at[TITLE_A];
+        float width = at[TITLE_W] * dp;
+        if (alpha < 0.02f || width < 12f * dp) {
+            return;
+        }
+        float s = at[TITLE_S];
+        float middle = at[TITLE_Y] * dp;
+        name.setFakeBoldText(true);
+        name.setTextSize(13.5f * s * dp);
+        row(canvas, word("title"), width, middle - 3f * s * dp, white(alpha));
+        name.setFakeBoldText(false);
+        name.setTextSize(11.5f * s * dp);
+        row(canvas, word("artist"), width, middle + 12f * s * dp, white(0.66f * alpha));
+    }
+
+    private void row(Canvas canvas, String words, float width, float base, int color) {
+        CharSequence shown = TextUtils.ellipsize(words, name, width, TextUtils.TruncateAt.END);
+        name.setColor(color);
+        float free = width - name.measureText(shown, 0, shown.length());
+        canvas.drawText(shown, 0, shown.length(), at[TITLE_X] * dp + free / 2f * at[TITLE_C], base, name);
+    }
+
+    private boolean drawPane(Canvas canvas, float width) {
+        if (at[PANE_A] < 0.02f || pane == 0) {
+            return false;
+        }
+        PopupPane shown = pane == 1 ? words : queue;
+        float side = (pane == 1 ? 12f : 6f) * dp;
+        shown.at.set(side, at[PANE_T] * dp, width - side, (at[PANE_T] + at[PANE_H]) * dp);
+        // the letters follow the size in focus and stay so at rest: nothing is laid out again on the way
+        int rows = opt("lyric_rows", 0);
+        float high = fulls[PANE_H];
+        float size = rows > 0 ? high / (rows * 1.5f) : Math.min(high / 5f, (width / dp) / 12f);
+        words.size = Math.round(between(size, rows > 0 ? 9f : 11.5f, rows > 0 ? 30f : 20f) * 2f) / 2f * dp;
+        words.align = opt("lyric_align", 0);
+        return shown.draw(canvas, at[PANE_A]);
+    }
+
+    private boolean drawExtras(Canvas canvas) {
+        float alpha = at[EXTRA_A] * Math.max(0f, focus * 2f - 1f);
+        if (alpha < 0.02f) {
+            return false;
+        }
+        float y = at[EXTRA_Y] * dp;
+        boolean glides = carriedLately();
+        slide.begin();
+        if (carry != null) {  // the place for the button under the finger
+            plate(canvas, 6f * dp, y - 15f * dp, wide - 6f * dp, y + 15f * dp, 15f * dp, 0.5f * alpha);
+        }
+        for (int i = 0; i < extra.size(); i++) {
+            String key = extra.get(i);
+            float x = slide.to(key, (at[EXTRA_X] + at[EXTRA_STEP] * i) * dp, y, glides, dp / 2f)[0];
+            boolean on = isOn(key);
+            boolean touched = gesture == PRESS && part == EXTRA_PART + i;
+            boolean carried = carry != null && key.equals(carry.key);
+            if (on || touched || carried) {
+                float half = 13.5f * dp;
+                plate(canvas, x - half, y - half, x + half, y + half, half, alpha * (touched || carried ? 2f : 1.2f));
+            }
+            if (!carried) {
+                icon(canvas, key, x, y, 19f * dp, on ? lit(alpha) : white(0.78f * alpha));
+            }
+        }
+        return slide.moving();
+    }
+
+    boolean isOn(String key) {
+        return "lyrics".equals(key) ? paneShown(1) : "queue".equals(key) ? paneShown(2) : opt("on_" + key, 0) != 0;
+    }
+
+    /** One of the client's icons, whose number Python sent ("icon_<key>"), in a color of ours. */
+    void icon(Canvas canvas, String key, float x, float y, float size, int color) {
+        boolean back10 = "back10".equals(key);
+        if (back10 || "next10".equals(key)) {
+            skip(canvas, x, y, size, color, back10);
+            return;
+        }
+        if ("lyrics".equals(key)) {
+            stroke.setColor(color);
+            stroke.setStrokeWidth(size * 0.085f);
+            float half = size * 0.37f;
+            for (int i = 0; i < 4; i++) {
+                float row = y + (i - 1.5f) * size * 0.22f;
+                canvas.drawLine(x - half, row, x + half * (i == 1 ? 0.35f : i == 3 ? -0.1f : 1f), row, stroke);
+            }
+            return;
+        }
+        int id = opt("icon_" + key, 0);
+        if (id == 0) {
+            return;
+        }
+        Drawable drawable = icons.get(id);
+        if (drawable == null) {
+            try {
+                drawable = getContext().getDrawable(id).mutate();
+            } catch (Throwable e) {
+                Log.w(TAG, "popup icon " + key + ": " + e);
+                OPTIONS.put("icon_" + key, 0);
+                return;
+            }
+            icons.put(id, drawable);
+        }
+        drawable.setColorFilter(color | 0xFF000000, PorterDuff.Mode.SRC_IN);
+        drawable.setAlpha(color >>> 24);
+        glyph(canvas, drawable, x, y, size);
+    }
+
+    /** Ten seconds back or on: an arrow round the number. */
+    private void skip(Canvas canvas, float x, float y, float size, int color, boolean back) {
+        float r = size * 0.4f;
+        stroke.setColor(color);
+        stroke.setStrokeWidth(size * 0.085f);
+        box.set(x - r, y - r, x + r, y + r);
+        canvas.drawArc(box, -90f, back ? 300f : -300f, false, stroke);
+        float way = back ? 1f : -1f;
+        float head = size * 0.14f;
+        canvas.drawLine(x, y - r, x + way * head, y - r - head, stroke);
+        canvas.drawLine(x, y - r, x + way * head, y - r + head, stroke);
+        text.setColor(color);
+        text.setTextSize(size * 0.4f);
+        canvas.drawText("10", x, y - (text.ascent() + text.descent()) / 2f, text);
+    }
+
+    private boolean drawButtons(Canvas canvas, float dt) {
+        int look = opt("play", PlayLook.BARE);
+        int options = opt("play_options", 0);
+        float s = at[BUTTON_S];
+        float step = at[BUTTON_STEP] * dp;
+        float y = at[BUTTON_Y] * dp;
+        boolean again = false;
+        playing += ((paused ? 0f : 1f) - playing) * Math.min(1f, dt * 12f);
+        if (Math.abs((paused ? 0f : 1f) - playing) < 0.01f) {
+            playing = paused ? 0f : 1f;
+        } else {
+            again = true;
+        }
+        boolean shaped = look >= PlayLook.CIRCLE && look != PlayLook.BARE;
+        for (int i = 0; i < 3; i++) {
+            float x = at[BUTTON_X] * dp + step * (i - 1);
+            boolean touched = gesture == PRESS && part == i;
+            if (i == 1 && shaped) {
+                boolean broad = look == PlayLook.PILL || look == PlayLook.MORPH || look == PlayLook.REMOTE;
+                float side = Math.min(36f * s * dp, step * (broad ? 0.72f : 0.98f));
+                boolean moves = (options & PlayLook.MOTION) != 0 && focused;
+                float hit = moves && !paused && (options & PlayLook.BEATS) != 0 ? Beat.hit() : 0f;
+                if (moves && !paused) {  // at rest it stands: no frames are spent over other apps
+                    angle = (angle + 30f * dt) % 3600f;
+                    again = true;
+                }
+                float k = (touched ? 0.92f : 1f) * (1f + 0.05f * hit);
+                if ((options & PlayLook.GLOW) != 0) {
+                    drawGlow(canvas, x, y, side * (0.95f + 0.12f * hit));
+                }
+                int tint = PlayLook.shape(canvas, look, x, y, side, side, k, playing, hit, dp, options, accent,
+                        onAccent(), 0xFFFFFFFF, angle);
+                Drawable icon = paused ? play : pause;
+                icon.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+                glyph(canvas, icon, x, y, side * 0.6f);
+                continue;
+            }
+            if (touched) {
+                fill.setColor(0x26FFFFFF);
+                canvas.drawCircle(x, y, Math.min(step / 2f, 19f * s * dp), fill);
+            }
+            Drawable icon = i == 0 ? previous : i == 2 ? next : paused ? play : pause;
+            icon.setColorFilter(null);
+            glyph(canvas, icon, x, y, (i == 1 ? 26f : 22f) * s * dp);
+        }
+        return again;
+    }
+
+    private void drawGlow(Canvas canvas, float x, float y, float radius) {
+        glow.setShader(new RadialGradient(x, y, radius, new int[]{lit(0.55f), lit(0.28f), lit(0f)},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawCircle(x, y, radius, glow);
+    }
+
+    /** The hairline along the bottom edge and the seek bar are one line: focus carries it from one to the other. */
+    private boolean drawLine(Canvas canvas, float width, float height) {
+        float bar = at[BAR_S];
+        float ends = at[BAR_ENDS] * dp;
+        float from = ends;
+        float to = width - ends;
+        int style = opt("seek", 0);
+        float styled = style == 0 ? 0f : Math.max(0f, focus * 2f - 1f);
+        float thick = (2.5f + (4f * bar - 2.5f) * focus) * dp;
+        float y = Math.min(at[BAR_Y] * dp, height - thick / 2f);
+        float head = from + (to - from) * progress;
+        boolean again = false;
+        if (styled < 1f) {
+            float round = thick / 2f * focus;
+            int saved = canvas.save();
+            if (focus < 1f) {
+                canvas.clipPath(clip);
+            }
+            box.set(from, y - thick / 2f, to, y + thick / 2f);
+            fill.setColor(white(0.19f * (1f - styled)));
+            canvas.drawRoundRect(box, round, round, fill);
+            box.right = head;
+            fill.setColor(lit(1f - styled));
+            canvas.drawRoundRect(box, round, round, fill);
+            canvas.restoreToCount(saved);
+            if (focus > 0f && style == 0) {
+                canvas.drawCircle(head, y, (gesture == SEEK ? 8f : 5.5f) * bar * dp * focus, fill);
+            }
+        }
+        if (styled > 0f) {
+            if (style == 5) {
+                SeekLine.Line.pulseShown = true;
+            }
+            int saved = styled < 1f ? canvas.saveLayerAlpha(0, y - 24f * dp, width, height, Math.round(255 * styled))
+                    : canvas.save();
+            line.freeSpeed = MediaController.getInstance().getPlaybackSpeed(true);
+            again = line.drawFree(canvas, style, from, to, y, progress, gesture == SEEK, !paused, accent,
+                    white(0.2f), onAccent());
+            canvas.restoreToCount(saved);
+        }
+        if (focus > 0f) {
+            text.setColor(white(0.75f * focus));
+            text.setTextSize(10.5f * bar * dp);
+            float base = y - (text.ascent() + text.descent()) / 2f;
+            float half = 18f * bar * dp;
+            canvas.drawText(left, half, base, text);
+            canvas.drawText(right, width - half, base, text);
+        }
+        return again && focused;
+    }
+
+    static void glyph(Canvas canvas, Drawable icon, float x, float y, float size) {
         int half = Math.round(size / 2f);
         int cx = Math.round(x);
         int cy = Math.round(y);
@@ -747,33 +1696,43 @@ public final class Popup extends FrameLayout {
                 return true;
             case MotionEvent.ACTION_DOWN:
                 if (moving != null) {
-                    moving.cancel();
+                    moving.end();
                 }
                 downX = rawX;
                 downY = rawY;
-                startX = cardX;
-                startY = cardY;
-                float x = event.getX() - (cardX - params.x);
-                float y = event.getY() - (cardY - params.y);
+                lastY = rawY;
+                startX = left();
+                startY = top();
+                float x = event.getX() - (left() - params.x);
+                float y = event.getY() - (top() - params.y);
                 part = partAt(x, y);
                 removeCallbacks(rest);
                 velocity = VelocityTracker.obtain();
                 track(event);
                 if (focus > 0.5f && edgeAt(x, y)) {
                     gesture = EDGE;
-                } else if (focus > 0.5f && y > cardHeight() - BAR * bar() * dp) {
+                } else if (focus > 0.5f && y > (at[BAR_Y] - 15f * at[BAR_S]) * dp
+                        && (!paneFits || y < (at[BAR_Y] + 14f * at[BAR_S]) * dp)) {
                     gesture = SEEK;
                     seek(x);
                 } else {
                     gesture = PRESS;
+                    if (part == COVER_PART || part >= EXTRA_PART) {
+                        postDelayed(hold, HOLD_MS);
+                    } else if (part == PANE_PART && focused) {
+                        shownPane().hold();
+                    }
                 }
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
                 track(event);
-                if (gesture == SEEK) {
-                    seek(event.getX() - (cardX - params.x));
-                } else if (gesture == EDGE && Math.hypot(rawX - downX, rawY - downY) > slop) {
+                boolean far = Math.hypot(rawX - downX, rawY - downY) > slop;
+                if (gesture == CARRY) {
+                    moveCarry(rawX, rawY);
+                } else if (gesture == SEEK) {
+                    seek(event.getX() - (left() - params.x));
+                } else if (gesture == EDGE && far) {
                     // along the edge, not across it: the card is taken by its side and carried
                     boolean across = pullX != 0 && pullY != 0
                             || Math.abs(rawX - downX) > Math.abs(rawY - downY) == (pullX != 0);
@@ -782,19 +1741,29 @@ public final class Popup extends FrameLayout {
                     } else {
                         startDrag();
                     }
-                } else if (gesture == PRESS && Math.hypot(rawX - downX, rawY - downY) > slop) {
-                    startDrag();
+                } else if (gesture == PRESS && far) {
+                    removeCallbacks(hold);
+                    if (part == PANE_PART && focused && Math.abs(rawY - downY) > Math.abs(rawX - downX)) {
+                        gesture = SCROLL;
+                        lastY = rawY;
+                    } else {
+                        startDrag();
+                    }
                 }
                 if (gesture == RESIZE) {
                     resize(rawX, rawY);
-                }
-                if (gesture == DRAG) {
+                } else if (gesture == DRAG) {
                     drag(rawX, rawY);
+                } else if (gesture == SCROLL) {
+                    shownPane().drag(rawY - lastY);
+                    lastY = rawY;
+                    invalidate();
                 }
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 track(event);
+                removeCallbacks(hold);
                 release(event.getActionMasked() == MotionEvent.ACTION_UP);
                 return true;
             default:
@@ -802,22 +1771,31 @@ public final class Popup extends FrameLayout {
         }
     }
 
+    private PopupPane shownPane() {
+        return pane == 2 ? queue : words;
+    }
+
     /** The finger is up; lifted is false when the system took the touch away: nothing is done then. */
     private void release(boolean lifted) {
         int was = gesture;
         gesture = NONE;
         boolean outside = false;
+        if (was == CARRY) {
+            endCarry(lifted);
+        }
         if (was == EDGE && lifted && part == OUTSIDE) {
             outside = true;  // a tap beside the card
         } else if ((was == PRESS || was == EDGE) && lifted) {
             press();
         } else if (was == RESIZE) {
             endResize();
+        } else if (was == SCROLL && velocity != null) {
+            velocity.computeCurrentVelocity(1000);
+            shownPane().thrown(velocity.getYVelocity());
         } else if (was == SEEK && lifted) {
-            MediaController controller = MediaController.getInstance();
-            MessageObject song = controller.getPlayingMessageObject();
+            MessageObject song = song();
             if (song != null) {
-                controller.seekToProgress(song, seekTo);
+                MediaController.getInstance().seekToProgress(song, seekTo);
             }
         } else if (was == DRAG) {
             if (overCross && lifted) {
@@ -832,7 +1810,9 @@ public final class Popup extends FrameLayout {
             velocity = null;
         }
         if (!closed) {
-            setFocus(!outside && (was != DRAG || focused));
+            if (was != HELD && was != CARRY) {
+                setFocus(!outside && (was != DRAG || focused));
+            }
             invalidate();
         }
     }
@@ -848,17 +1828,31 @@ public final class Popup extends FrameLayout {
         copy.recycle();
     }
 
-    private int partAt(float x, float y) {
-        if (x < 0 || y < 0 || x > wide || y > cardHeight()) {
+    private int partAt(float px, float py) {
+        if (px < 0 || py < 0 || px > wide || py > cardHeight()) {
             return OUTSIDE;
         }
-        if (y > cardHeight() - BAR * bar() * dp * focus) {
-            return -1;
-        }
-        if (x < coverLeft() + coverSize() + dp) {
+        float x = px / dp;
+        float y = py / dp;
+        float cover = at[COVER_S] / 2f + 2f;
+        if (Math.abs(x - at[COVER_X] - at[COVER_S] / 2f) < cover && Math.abs(y - at[COVER_Y]) < cover) {
             return COVER_PART;
         }
-        return (int) between((x - buttonsLeft()) / slot(), 0f, 2f);
+        if (at[EXTRA_A] > 0.5f && focus > 0.7f && !extra.isEmpty() && Math.abs(y - at[EXTRA_Y]) < 15f) {
+            float from = at[EXTRA_X] - at[EXTRA_STEP] / 2f;
+            int index = (int) Math.floor((x - from) / at[EXTRA_STEP]);
+            if (index >= 0 && index < extra.size()) {
+                return EXTRA_PART + index;
+            }
+        }
+        float reach = Math.max(20f, 22f * at[BUTTON_S]);
+        if (Math.abs(y - at[BUTTON_Y]) < reach && Math.abs(x - at[BUTTON_X]) < at[BUTTON_STEP] * 1.5f + 3f) {
+            return (int) between((x - at[BUTTON_X]) / at[BUTTON_STEP] + 1.5f, 0f, 2f);
+        }
+        if (at[PANE_A] > 0.5f && y > at[PANE_T] && y < at[PANE_T] + at[PANE_H]) {
+            return PANE_PART;
+        }
+        return -1;
     }
 
     /** Whether the finger is on the card's rim; pullX and pullY say which edge or corner it took. */
@@ -879,10 +1873,266 @@ public final class Popup extends FrameLayout {
         return true;
     }
 
+    private void press() {
+        MediaController controller = MediaController.getInstance();
+        MessageObject song = controller.getPlayingMessageObject();
+        if (part == COVER_PART) {
+            if (focused) {  // the first touch only wakes it: a stray one over another app opens nothing
+                leave(open);
+            }
+            return;
+        }
+        if (song == null || part < 0) {
+            return;
+        }
+        if (part == PANE_PART) {
+            if (focused) {
+                shownPane().tap(downX - left(), downY - top());
+            }
+        } else if (part >= EXTRA_PART) {
+            if (part - EXTRA_PART < extra.size()) {
+                act(extra.get(part - EXTRA_PART));
+            }
+            return;
+        } else if (part == 0) {
+            controller.playPreviousMessage();
+        } else if (part == 2) {
+            controller.playNextMessage();
+        } else if (controller.isMessagePaused()) {
+            controller.playMessage(song);
+        } else {
+            controller.pauseMessage(song);
+        }
+        soon();
+    }
+
+    /** A small button, or the same one in the menu. */
+    void act(String key) {
+        switch (key) {
+            case "lyrics":
+                togglePane(1);
+                break;
+            case "queue":
+                togglePane(2);
+                break;
+            case "menu":
+                if (menu != null) {
+                    menu.close();
+                } else {
+                    openMenu(PopupMenu.MAIN);
+                }
+                break;
+            case "sleep":
+                openMenu(PopupMenu.SLEEP);
+                break;
+            case "speed":
+                openMenu(PopupMenu.SPEED);
+                break;
+            case "fav":
+                send(FAVORITE, 0, 0);
+                break;
+            case "shuffle":
+                send(SHUFFLE, 0, 0);
+                break;
+            case "repeat":
+                send(REPEAT, 0, 0);
+                break;
+            case "settings":
+                send(SETTINGS, 0, 0);
+                break;
+            case "open":
+                leave(open);
+                break;
+            case "close":
+                leave(ended);
+                break;
+            case "back10":
+            case "next10":
+                seekMs(Math.max(0, (long) (progress * length * 1000) + (key.equals("next10") ? 10000 : -10000)));
+                break;
+            default:
+                break;
+        }
+    }
+
+    void openMenu(int page) {
+        if (menu != null) {
+            menu.close();
+        }
+        send(STATES, 0, 0);
+        removeCallbacks(rest);
+        menu = PopupMenu.open(this, windows, page);
+    }
+
+    /** The menu is gone: the card's time in focus starts over. */
+    void menuClosed() {
+        menu = null;
+        if (focused && !closed) {
+            setFocus(true);
+        }
+    }
+
+    // -- the small buttons' places
+
+    private void readOrder() {
+        if (carry != null) {
+            return;
+        }
+        row.clear();
+        grid.clear();
+        for (String key : word("row").split(",")) {
+            if (!key.isEmpty()) {
+                row.add(key);
+            }
+        }
+        for (String key : word("grid").split(",")) {
+            if (!key.isEmpty()) {
+                grid.add(key);
+            }
+        }
+    }
+
+    /** What the menu shows: the card's buttons that are not in sight, then its own. */
+    ArrayList<String> menuKeys() {
+        ArrayList<String> keys = new ArrayList<>();
+        for (String key : row) {
+            if (!key.equals("menu") && !(fulls[EXTRA_A] > 0f && extra.contains(key))) {
+                keys.add(key);
+            }
+        }
+        keys.addAll(grid);
+        return keys;
+    }
+
+    /** Whether a touch is on the card's small buttons: the menu stays open then. */
+    boolean onExtras(float rawX, float rawY) {
+        return partAt(rawX - left(), rawY - top()) >= EXTRA_PART;
+    }
+
+    boolean startCarry(String key, float rawX, float rawY) {
+        if (carry != null || closed) {
+            return false;
+        }
+        carry = PopupCarry.start(this, windows, key, rawX, rawY);
+        if (carry == null) {
+            return false;
+        }
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        prefs.edit().putBoolean("carried", true).apply();
+        placeCover();
+        showOrder();
+        return true;
+    }
+
+    void moveCarry(float rawX, float rawY) {
+        if (carry != null) {
+            carry.move(rawX, rawY);
+        }
+    }
+
+    void endCarry(boolean dropped) {
+        PopupCarry old = carry;
+        if (old == null) {
+            return;
+        }
+        old.end(dropped);
+        carry = null;
+        carriedAt = SystemClock.uptimeMillis();
+        WORDS.put("row", TextUtils.join(",", row));
+        WORDS.put("grid", TextUtils.join(",", grid));
+        if (!closed) {
+            placeCover();
+            showOrder();
+            send(ORDER, 0, 0);
+        }
+    }
+
+    String carried() {
+        return carry == null ? null : carry.key;
+    }
+
+    boolean carriedLately() {
+        return carry != null || SystemClock.uptimeMillis() - carriedAt < 500;
+    }
+
+    /** The menu's hint on moving the buttons is there until the first one was moved. */
+    boolean knowsCarry() {
+        return prefs.getBoolean("carried", false);
+    }
+
+    /** The button under the finger takes its place among the others at once; false when it is over neither window. */
+    boolean carryTo(String key, float rawX, float rawY) {
+        float x = (rawX - left()) / dp;
+        float y = (rawY - top()) / dp;
+        ArrayList<String> others;
+        int index;
+        boolean onCard = fulls[EXTRA_A] > 0f && x > 0f && x < wide / dp && Math.abs(y - fulls[EXTRA_Y]) < 26f;
+        if (onCard) {
+            others = new ArrayList<>(extra);
+            index = (int) Math.floor((x - fulls[EXTRA_X]) / fulls[EXTRA_STEP] + 0.5f);
+        } else if (menu != null && !key.equals("menu") && menu.page() == PopupMenu.MAIN && menu.over(rawX, rawY)) {
+            others = menuKeys();
+            index = menu.placeAt(rawX, rawY);
+        } else {
+            return false;
+        }
+        others.remove(key);
+        index = Math.max(0, Math.min(index, others.size()));
+        ArrayList<String> newRow = new ArrayList<>(row);
+        ArrayList<String> newGrid = new ArrayList<>(grid);
+        newRow.remove(key);
+        newGrid.remove(key);
+        if (index < others.size()) {
+            String after = others.get(index);
+            ArrayList<String> list = newRow.contains(after) ? newRow : newGrid;
+            list.add(list.indexOf(after), key);
+        } else if (onCard) {
+            newRow.add(others.isEmpty() ? 0 : newRow.indexOf(others.get(others.size() - 1)) + 1, key);
+        } else {
+            newGrid.add(key);
+        }
+        order(newRow, newGrid);
+        return true;
+    }
+
+    void order(ArrayList<String> newRow, ArrayList<String> newGrid) {
+        if (newRow.equals(row) && newGrid.equals(grid)) {
+            return;
+        }
+        row.clear();
+        row.addAll(newRow);
+        grid.clear();
+        grid.addAll(newGrid);
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        placeCover();
+        showOrder();
+    }
+
+    private void showOrder() {
+        invalidate();
+        if (menu != null) {
+            menu.reorder();
+        }
+    }
+
+    private void seek(float x) {
+        float from = at[BAR_ENDS] * dp;
+        seekTo = between((x - from) / Math.max(1f, wide - 2f * from), 0f, 1f);
+        soon();
+    }
+
     // -- another size
 
     private void startResize() {
         gesture = RESIZE;
+        if (growing != null) {
+            growing.cancel();
+        }
+        if (focusing != null) {
+            focusing.end();
+        }
+        startX = left();
+        startY = top();
         startWide = wide;
         startTall = tall;
         heldWide = true;
@@ -898,16 +2148,14 @@ public final class Popup extends FrameLayout {
      * pull it takes that size, with a tick under the finger; it goes into the magnet and out of it smoothly.
      */
     private void resize(float rawX, float rawY) {
-        Point room = room();
-        int margin = px(MARGIN);
         float width = startWide;
         float height = startTall;
         if (pullX != 0) {
-            float most = pullX > 0 ? room.x - margin - startX : startX + startWide - margin;
+            float most = pullX > 0 ? area.right - startX : startX + startWide - area.left;
             width = between(startWide + pullX * (rawX - downX), MIN_WIDE * dp, Math.max(MIN_WIDE * dp, most));
         }
         if (pullY != 0) {
-            float most = Math.min(maxTall(room), pullY > 0 ? room.y - margin - startY : startY + startTall - margin);
+            float most = pullY > 0 ? area.bottom - startY : startY + startTall - area.top;
             height = between(startTall + pullY * (rawY - downY), MIN_TALL * dp, Math.max(MIN_TALL * dp, most));
         }
         boolean holdWide = Math.abs(width - startWide) < MAGNET * dp;
@@ -935,12 +2183,9 @@ public final class Popup extends FrameLayout {
     private void applySize() {
         wide = aimWide + lagWide * lag;
         tall = aimTall + lagTall * lag;
-        if (pullX < 0) {
-            cardX = startX + startWide - wide;
-        }
-        if (pullY < 0) {
-            cardY = startY + startTall - tall;
-        }
+        place();
+        offX = (pullX < 0 ? startX + startWide - wide : startX) - cardX;
+        offY = (pullY < 0 ? startY + startTall - tall : startY) - topAt(cardHeight());
         placeCover();
         invalidate();
     }
@@ -975,42 +2220,15 @@ public final class Popup extends FrameLayout {
         applySize();
         stage = false;
         if (!heldWide || !heldTall) {
-            prefs.edit().putFloat("wide", wide / dp).putFloat("tall", tall / dp).apply();
+            if (!heldTall) {
+                tallBefore = 0f;
+                queueBefore = 0f;
+            }
+            keepSize();
         }
-        placeWindow();
         fitCover();
         settle(false);
-    }
-
-    private void press() {
-        MediaController controller = MediaController.getInstance();
-        MessageObject song = controller.getPlayingMessageObject();
-        if (part == COVER_PART) {
-            if (focused) {  // the first touch only wakes it: a stray one over another app opens nothing
-                leave(open);
-            }
-            return;
-        }
-        if (song == null || part < 0) {
-            return;
-        }
-        if (part == 0) {
-            controller.playPreviousMessage();
-        } else if (part == 2) {
-            controller.playNextMessage();
-        } else if (controller.isMessagePaused()) {
-            controller.playMessage(song);
-        } else {
-            controller.pauseMessage(song);
-        }
-        read();
-    }
-
-    private void seek(float x) {
-        float from = TIMES * bar() * dp;
-        seekTo = between((x - from) / Math.max(1f, wide - 2f * from), 0f, 1f);
-        read();
-        invalidate();
+        placeWindow();
     }
 
     private void startDrag() {
@@ -1020,9 +2238,10 @@ public final class Popup extends FrameLayout {
     }
 
     private void drag(float rawX, float rawY) {
-        Point room = room();
-        cardX = between(startX + rawX - downX, 0f, room.x - wide);
-        cardY = between(startY + rawY - downY, 0f, room.y - cardHeight());
+        int margin = px(MARGIN);
+        offX = between(startX + rawX - downX, area.left - margin, area.right + margin - wide) - cardX;
+        offY = between(startY + rawY - downY, area.top - margin, area.bottom + margin - cardHeight())
+                - topAt(cardHeight());
         placeWindow();
         boolean over = cross != null && cross.near(rawX, rawY);
         if (over != overCross) {
@@ -1033,9 +2252,23 @@ public final class Popup extends FrameLayout {
         }
     }
 
-    /** Let go: on to the left, the middle or the right, wherever the throw would carry it; its height stays. */
+    /** One way of a place: near an end of it or (when asked) its middle it goes right there, else it stays. */
+    private static float stick(float value, float from, float room, float ends, float middle) {
+        float part = value - from;
+        if (part < ends) {
+            return 0f;
+        }
+        if (part > room - ends) {
+            return 1f;
+        }
+        if (middle > 0f && Math.abs(part - room / 2f) < middle) {
+            return 0.5f;
+        }
+        return part / room;
+    }
+
+    /** Let go: it rests where the throw would carry it, at the screen's edge or the middle when it is near them. */
     private void settle(boolean thrown) {
-        Point room = room();
         float speedX = 0f;
         float speedY = 0f;
         if (thrown && velocity != null) {
@@ -1043,25 +2276,37 @@ public final class Popup extends FrameLayout {
             speedX = velocity.getXVelocity();
             speedY = velocity.getYVelocity();
         }
+        if (Math.hypot(speedX, speedY) < 400f * dp) {
+            speedX = 0f;  // put down, not thrown
+            speedY = 0f;
+        }
         animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start();
-        int margin = px(MARGIN);
-        float x = (cardX - margin + speedX * 0.12f) / sideRoom(room);
-        sideways = Math.round(Math.max(0f, Math.min(1f, x)) * 2f) / 2f;
-        down = Math.max(0f, Math.min(1f, (cardY - margin + speedY * 0.08f) / downRoom(room)));
+        final float fromX = left();
+        final float fromY = top();
+        float height = cardHeight();
+        sideways = stick(fromX + speedX * 0.12f, area.left, sideRoom(), SIDE_MAGNET * dp, MIDDLE_MAGNET * dp);
+        float y = fromY + speedY * 0.08f;
+        if (y + height > area.bottom - MIDDLE_MAGNET * dp) {
+            down = 1f;  // at the bottom, whatever its height is: it rests on the very bottom
+        } else {
+            down = stick(Math.min(y, area.top + downRoom()), area.top, downRoom(), MIDDLE_MAGNET * dp, 0f);
+        }
         prefs.edit().putFloat("x", sideways).putFloat("y", down).apply();
-        final float fromX = cardX;
-        final float fromY = cardY;
-        final int toX = margin + Math.round(sideways * sideRoom(room));
-        final int toY = margin + Math.round(down * downRoom(room));
-        moving = ValueAnimator.ofFloat(0f, 1f);
+        cardX = area.left + sideways * sideRoom();
+        cardY = area.top + down * downRoom();
+        offX = fromX - cardX;
+        offY = fromY - topAt(height);
+        final float startOffX = offX;
+        final float startOffY = offY;
+        moving = ValueAnimator.ofFloat(1f, 0f);
         moving.setDuration(260);
         moving.setInterpolator(new DecelerateInterpolator(2f));
         moving.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
             public void onAnimationUpdate(ValueAnimator animator) {
                 float t = (Float) animator.getAnimatedValue();
-                cardX = fromX + (toX - fromX) * t;
-                cardY = fromY + (toY - fromY) * t;
+                offX = startOffX * t;
+                offY = startOffY * t;
                 placeWindow();
             }
         });

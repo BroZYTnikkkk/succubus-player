@@ -1476,6 +1476,10 @@ class SculptPlayerPlugin(BasePlugin):
                     changed()
                 except Exception as e:
                     self.report("lyrics_pane settings", e)
+        try:
+            self.popup.settings_changed()
+        except Exception as e:
+            self.report("popup settings", e)
         player = self.player
         if player is None:
             return

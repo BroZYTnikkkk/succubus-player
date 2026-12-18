@@ -226,6 +226,9 @@ public final class SeekLine {
         final RectF rect = new RectF();
         final Matrix matrix = new Matrix();
         int style;
+        boolean free;  // no client's bar under it: the popup player gives everything to drawFree
+        float freeSpeed = 1f;
+        Bitmap freeCover;
         long lastFrame;
         float shown = -1f;  // the progress drawn, gliding (glide)
         float[] grown = new float[0];  // BARS: each bar's drawn height, easing to its heard one
@@ -337,6 +340,21 @@ public final class SeekLine {
             }
         }
 
+        /** The popup player's line: no client's bar, every value given. True while it wants the next frame. */
+        boolean drawFree(Canvas canvas, int look, float x0, float x1, float cy, float reported, boolean held,
+                         boolean playing, int wave, int track, int onWave) {
+            style = look;
+            long now = SystemClock.uptimeMillis();
+            float dt = lastFrame == 0 || now - lastFrame > 400 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
+            lastFrame = now;
+            grab += ((held ? 1f : 0f) - grab) * Math.min(1f, dt * 14f);
+            float progress = glide(Math.max(0f, Math.min(1f, reported)), held, playing, dt);
+            float hx = x0 + (x1 - x0) * progress;
+            level = beats ? Beat.hit() : 0f;
+            boolean moving = drawStyle(canvas, x0, x1, cy, hx, hx, wave, track, track, onWave, playing, dt, progress);
+            return moving || playing || grab > 0.01f && grab < 0.99f;
+        }
+
         /**
          * The client moves the progress in steps (its timer, not every frame): between them the head goes on at
          * the song's own pace and leans gently toward the reported place, so it glides instead of hopping. A seek,
@@ -351,7 +369,7 @@ public final class SeekLine {
             if (playing) {
                 float speed = 1f;
                 try {
-                    speed = Math.max(0.25f, Math.min(4f, speedField.getFloat(bar)));
+                    speed = Math.max(0.25f, Math.min(4f, free ? freeSpeed : speedField.getFloat(bar)));
                 } catch (Throwable ignored) {
                 }
                 shown += (float) (dt * speed / length);
@@ -590,7 +608,7 @@ public final class SeekLine {
                 case APPLE: {
                     // resting a little in from the ends; held, it swells to the full width and twice as thick
                     int ink = wave;
-                    if (bubbleField != null) {
+                    if (!free && bubbleField != null) {
                         try {
                             ink = bubbleField.getInt(bar) | 0xff000000;
                         } catch (Throwable ignored) {
@@ -697,7 +715,7 @@ public final class SeekLine {
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
                     line(canvas, x0, hx, cy, 3f * d, wave);
                     float radius = (11f + 2f * grab) * d;
-                    Bitmap bitmap = cover();
+                    Bitmap bitmap = freeCover != null ? freeCover : cover();
                     if (bitmap == null) {
                         dot(canvas, hx, cy, radius * 0.6f, wave);
                         return false;
@@ -729,7 +747,7 @@ public final class SeekLine {
                     String label = clock(duration() * progress);
                     float w = text.measureText(label) + 14f * d;
                     float h = (18f + 2f * grab) * d;
-                    float left = Math.max(0f, Math.min(bar.getWidth() - w, hx - w / 2f));
+                    float left = Math.max(0f, Math.min((free ? x1 : bar.getWidth()) - w, hx - w / 2f));
                     line(canvas, x0, left + h / 2f, cy, 3f * d, wave);
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.FILL);
@@ -927,7 +945,7 @@ public final class SeekLine {
 
         /** ONE_UI 9: the mounds' colors, the cover's most vivid hues (shades of the line's color when there is none). */
         void tone(int wave, float cy) {
-            Bitmap bitmap = cover();
+            Bitmap bitmap = freeCover != null ? freeCover : cover();
             if (!toned || bitmap != toneSource || wave != toneWave) {
                 toneSource = bitmap;
                 toneWave = wave;

@@ -16,6 +16,14 @@ public class MessageObject {
         return false;
     }
 
+    public String getMusicTitle() {
+        return null;
+    }
+
+    public String getMusicAuthor() {
+        return null;
+    }
+
     public int getId() {
         return 0;
     }

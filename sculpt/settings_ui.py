@@ -133,6 +133,7 @@ class SettingsRoot(Screen):
         parts = ((("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."),
                  (("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
+                 (("msg_openin", "msg_media"), tr("Попап-плеер"), owner.open_popup, "popup."),
                  (("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
                  (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings, "library."),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power, "power."))
@@ -1111,6 +1112,110 @@ class MiniScreen(LookScreen):
             mini.viz_changed()
 
 
+class PopupScreen(LookScreen):
+    """The popup player over every app (P-140): its views, background, seek bar, play button and small buttons."""
+
+    LINK = "popup"
+
+    def __init__(self, owner):
+        ExtScreen.__init__(self, owner, tr("Попап-плеер"))
+        self.plugin = owner.plugin
+        self.options = None
+        self.sliders = []
+        self.page()
+        self.start_body()
+        self.show()
+
+    def show(self):
+        from .kit import release_sliders, slider_row
+        from .lyrics_fx import ALIGN_LABELS
+        from .popup import BUTTONS, FOCUS_SECONDS, ROWS, places
+        release_sliders(self)
+        self.clear_body()
+        get = self.plugin.get_setting
+        like = bool(get("popup_like", False))
+        percent = lambda v: "%d%%" % v
+
+        def slide(key, title, low, high, step, born, label):
+            slider_row(self, self.body, title, low, high, step, float(get(key, born)), label,
+                       lambda v: self.save(key, int(v)), link=key)
+
+        self.note(self.body, tr("Открывается кнопкой на мини-плеере. В фокусе карточка тянется за края, и вид меняется по "
+                                "размеру. Долгое нажатие на обложку открывает меню; значки в нём и на карточке "
+                                "переставляются: удержите и перетащите."))
+        self.choice("popup_like", tr("Дизайн"), [tr("Свой"), tr("Как в плеере")], 0, values=[0, 1], current=int(like))
+        self.choice("popup_focus", tr("Сколько держится фокус"),
+                    [tr("Пока не нажмёшь мимо") if s == 0 else tr("%d с") % s for s in FOCUS_SECONDS], 4,
+                    values=FOCUS_SECONDS)
+        self.section(self.body, tr("Текст и очередь"))
+        self.toggle("popup_rest_pane", tr("Видны и без фокуса"),
+                    tr("Когда карточка достаточно высокая, текст или очередь остаются на ней в покое."))
+        self.choice("popup_rows", tr("Строк текста"), [tr("По размеру карточки") if n == 0 else str(n) for n in ROWS], 0,
+                    values=ROWS)
+        if not like:
+            self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
+            self.own_look(get, slide, percent)
+        self.section(self.body, tr("Форма"))
+        slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
+        slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25, percent)
+        self.section(self.body, tr("Маленькие кнопки"))
+        self.note(self.body, tr("На карточке они видны, когда ей хватает высоты; иначе они тоже в меню."))
+        row, grid = places(get)
+        for key, label in BUTTONS:
+            spots = [tr("На карточке"), tr("В меню"), tr("Убрана")]
+            spot = 0 if key in row else 1 if key in grid else 2
+            if key == "menu":  # the menu cannot be in itself
+                del spots[1]
+                self.choice("popup_at_menu", tr(label), spots, 0, values=[0, 2], current=spot)
+            else:
+                self.choice("popup_at_" + key, tr(label), spots, 0, current=spot)
+
+    def own_look(self, get, slide, percent):
+        """What the card has of its own while it does not follow the player."""
+        from .common import PLAY_STYLES, SEEK_STYLES
+        from .popup import BACK_COLOR, BACKS, PLAY_BORN, SEEK_BORN, dim_born
+        self.section(self.body, tr("Фон"))
+        self.choice("popup_back", tr("Фон карточки"), [tr(label) for label, _ in BACKS], BACK_COLOR,
+                    values=[value for _, value in BACKS])
+        if int(get("popup_back", BACK_COLOR)) != BACK_COLOR:
+            slide("popup_blur", tr("Сила размытия"), 0, 100, 10, 50, percent)
+            slide("popup_dim", tr("Затемнение"), 0, 90, 10, dim_born(int(get("popup_back", BACK_COLOR))), percent)
+        slide("popup_alpha", tr("Непрозрачность фона"), 20, 100, 5, 100, percent)
+        self.section(self.body, tr("Прогресс"))
+        self.choice("popup_seek", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES[2:]], SEEK_BORN,
+                    values=range(1, len(SEEK_STYLES) - 1))
+        self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни вместо её длины."),
+                    default=False)
+        self.section(self.body, tr("Кнопка плея"))
+        looks = [(label, value) for label, value in PLAY_STYLES if value > 1]
+        self.choice("popup_play", tr("Вид кнопки плея"), [tr(label) for label, _ in looks], PLAY_BORN,
+                    values=[value for _, value in looks])
+        self.toggle("popup_glow", tr("Свечение кнопки"), tr("Мягкий ореол в цвет обложки."), default=False)
+        self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе: в покое карточка не тратит заряд."))
+
+    def put(self, key, spot):
+        """A small button goes to the end of the card's row (0) or of the menu (1), or away (2)."""
+        from .popup import places
+        lists = places(self.plugin.get_setting)
+        for at, keys in enumerate(lists):
+            if key in keys and at != spot:
+                keys.remove(key)
+            elif key not in keys and at == spot:
+                last = len(keys) - 1 if keys and keys[-1] == "menu" else len(keys)
+                keys.insert(last, key)
+        for setting, keys in zip(("popup_row", "popup_grid"), lists):
+            self.plugin.set_setting(setting, ",".join(keys))
+
+    def save(self, key, value):
+        if key.startswith("popup_at_"):
+            self.put(key[len("popup_at_"):], int(value))
+        else:
+            self.plugin.set_setting(key, value)
+        self.plugin.popup.settings_changed()
+        if key in ("popup_back", "popup_like"):
+            run_on_ui_thread(lambda: self.alive and self.show())  # other rows come or go
+
+
 class PowerScreen(LookScreen):
     """Graphics level (P-112) and power saving (P-20): Auto / Low / Medium / High for weak phones, then power saving
     (off, Telegram's LiteMode, own battery threshold) and the level it drops to, or its own five switches."""
@@ -1619,6 +1724,9 @@ class SettingsView(MornyeView):
     def open_mini(self):
         self.push(MiniScreen(self))
 
+    def open_popup(self):
+        self.push(PopupScreen(self))
+
     def open_sound(self):
         self.push(SoundScreen(self))
 
@@ -1677,7 +1785,8 @@ class SettingsView(MornyeView):
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
         opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
-                  "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini, "dock": self.open_dock, "sound": self.open_sound,
+                  "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
+                  "popup": self.open_popup, "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "power": self.open_power, "graphics": self.open_power,
                   "gfx_own": lambda: (self.open_power(), self.open_own_graphics(False)),
