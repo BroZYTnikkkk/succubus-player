@@ -26,7 +26,7 @@ import org.telegram.messenger.MessageObject;
  */
 public final class BarSwipes {
     private static final int NONE = 0, DOWN = 1, SIDE = 2;
-    private static final float OPEN_DP = 28f, SWITCH_DP = 64f, FLING_DP = 500f, STRETCH_DP = 14f;
+    private static final float OPEN_DP = 28f, SWITCH_DP = 64f, FLING_DP = 500f, STRETCH_DP = 5f;
 
     private static XC_MethodHook.Unhook intercept, touch;
     private static Method touchMethod;
