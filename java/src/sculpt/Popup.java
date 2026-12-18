@@ -152,6 +152,9 @@ public final class Popup extends FrameLayout {
     private static final int PANE_T = 18;
     private static final int PANE_H = 19;
     private static final int PANE_A = 20;
+    private static final float REST_LINE = 12f;  // dp a seek bar at rest adds under the buttons
+    private static final float REST_SCALE = 0.7f;  // of its size in focus
+    private static final long REST_FRAME_MS = 33;
     private static final int BAR_Y = 21;
     private static final int BAR_ENDS = 22;
     private static final int BAR_S = 23;
@@ -297,6 +300,7 @@ public final class Popup extends FrameLayout {
     private float angle;
     private long lastFrame;
 
+    private final Runnable restFrame = this::invalidate;
     private final Runnable rest = new Runnable() {
         @Override
         public void run() {
@@ -734,6 +738,7 @@ public final class Popup extends FrameLayout {
         removeCallbacks(tick);
         removeCallbacks(rest);
         removeCallbacks(hold);
+        removeCallbacks(restFrame);
         for (ValueAnimator animator : new ValueAnimator[]{recolor, focusing, moving, catching, growing, morphing}) {
             if (animator != null) {
                 animator.cancel();
@@ -741,7 +746,9 @@ public final class Popup extends FrameLayout {
         }
         listen(false);
         endCarry(false);
-        SeekLine.Line.pulseShown = false;  // an open player's own line sets it again
+        if (SystemClock.uptimeMillis() - Frame.shownAt > 500) {
+            SeekLine.Line.pulseShown = false;  // not an open player's
+        }
         dropCross();
         if (menu != null) {
             menu.close();
@@ -1028,18 +1035,22 @@ public final class Popup extends FrameLayout {
         float high = low > 0f ? between(low, MIN_LOW, h)
                 : open ? Math.min(h, Math.max(h / 2f, head + 62f)) : between(h / 2f, MIN_LOW - 8f, 86f);
         open = open && high >= 98f;
-        float strip = open ? between(high - 54f, 46f, head) : high - 2f;
+        boolean line = opt("rest_seek", -1) >= 0;  // a seek bar at rest takes more room than the hairline at the edge
+        if (line && !open && low <= 0f) {
+            high = Math.min(h, high + REST_LINE);
+        }
+        float strip = open ? between(high - 54f, 46f, head) : line ? high - 2f - REST_LINE : high - 2f;
         int found = stand(o, w, strip, false);
         o[HIGH] = high;
         o[EXTRA_X] = full[EXTRA_X];
         o[EXTRA_STEP] = full[EXTRA_STEP];
         o[EXTRA_Y] = high - 8f;
-        o[PANE_T] = open ? strip + 8f : Math.min(full[PANE_T], high);
+        o[PANE_T] = open ? strip + (line ? 14f : 8f) : Math.min(full[PANE_T], high);
         o[PANE_A] = open ? 1f : 0f;
-        o[PANE_H] = open ? high - strip - 14f : 0f;
+        o[PANE_H] = open ? high - strip - (line ? 20f : 14f) : 0f;
         o[BAR_S] = full[BAR_S];
-        o[BAR_Y] = open ? strip + 2.5f : high - 1.25f;
-        o[BAR_ENDS] = open ? 10f : 0f;
+        o[BAR_Y] = open ? strip + (line ? 6f : 2.5f) : line ? high - 11f : high - 1.25f;
+        o[BAR_ENDS] = line ? 14f : open ? 10f : 0f;
         return found;
     }
 
@@ -1172,8 +1183,14 @@ public final class Popup extends FrameLayout {
         if (focused) {
             postInvalidateOnAnimation();
         } else {
-            postInvalidateDelayed(33);
+            restFrame();
         }
+    }
+
+    /** The next frame at rest. One timer: with postInvalidateDelayed every other redraw started one more of its own. */
+    private void restFrame() {
+        removeCallbacks(restFrame);
+        postDelayed(restFrame, REST_FRAME_MS);
     }
 
     boolean stands() {
@@ -1450,7 +1467,8 @@ public final class Popup extends FrameLayout {
         clip.reset();
         box.set(0, 0, width, height);
         clip.addRoundRect(box, radius, radius, Path.Direction.CW);
-        listen(!paused && focused && (opt("play_options", 0) & PlayLook.BEATS) != 0);
+        listen(!paused && (focused ? (opt("play_options", 0) & PlayLook.BEATS) != 0 || moves(opt("seek", 0))
+                : opt("rest_moves", 1) != 0 && moves(opt("rest_seek", -1))));
         drawTitle(canvas);
         boolean again = drawPane(canvas, width);
         again |= drawExtras(canvas);
@@ -1702,6 +1720,11 @@ public final class Popup extends FrameLayout {
         canvas.drawCircle(x, y, radius, glow);
     }
 
+    /** The pulse, the comet, the turning cover, the bars and One UI's wave; the other looks stand still. */
+    private static boolean moves(int look) {
+        return look == 5 || look == 6 || look == 7 || look == 9 || look == 10;
+    }
+
     /** The hairline along the bottom edge and the seek bar are one line: focus carries it from one to the other. */
     private boolean drawLine(Canvas canvas, float width, float height) {
         float bar = at[BAR_S];
@@ -1709,25 +1732,34 @@ public final class Popup extends FrameLayout {
         float from = ends;
         float to = width - ends;
         int style = opt("seek", 0);
-        float styled = style == 0 ? 0f : Math.max(0f, focus * 2f - 1f);
-        float thick = (2.5f + (4f * bar - 2.5f) * focus) * dp;
+        int resting = opt("rest_seek", -1);  // -1 the hairline, -2 none, else a look of its own, as "seek"
+        boolean same = style > 0 && resting == style;
+        boolean early = !same && focus < 0.5f;  // two looks: one fades into the plain line, the other out of it
+        float styled = same ? 1f : early ? resting > 0 ? 1f - focus * 2f : 0f : style > 0 ? focus * 2f - 1f : 0f;
+        if (early) {
+            style = Math.max(0, resting);
+        }
+        float small = resting >= 0 ? REST_SCALE + (1f - REST_SCALE) * focus : 1f;
+        float thin = resting >= 0 ? 3f : 2.5f;
+        float seen = resting == -2 ? focus : 1f;
+        float thick = (thin + (4f * bar - thin) * focus) * dp;
         float y = Math.min(at[BAR_Y] * dp, height - thick / 2f);
         float head = from + (to - from) * progress;
         boolean again = false;
         if (styled < 1f) {
-            float round = thick / 2f * focus;
+            float round = thick / 2f * (resting >= 0 ? 1f : focus);
             int saved = canvas.save();
             if (focus < 1f) {
                 canvas.clipPath(clip);
             }
             box.set(from, y - thick / 2f, to, y + thick / 2f);
-            fill.setColor(white(0.19f * (1f - styled)));
+            fill.setColor(white(0.19f * (1f - styled) * seen));
             canvas.drawRoundRect(box, round, round, fill);
             box.right = head;
-            fill.setColor(lit(1f - styled));
+            fill.setColor(lit((1f - styled) * seen));
             canvas.drawRoundRect(box, round, round, fill);
             canvas.restoreToCount(saved);
-            if (focus > 0f && style == 0) {
+            if (focus > 0f && opt("seek", 0) == 0) {
                 canvas.drawCircle(head, y, (gesture == SEEK ? 8f : 5.5f) * bar * dp * focus, fill);
             }
         }
@@ -1738,7 +1770,9 @@ public final class Popup extends FrameLayout {
             int saved = styled < 1f ? canvas.saveLayerAlpha(0, y - 24f * dp, width, height, Math.round(255 * styled))
                     : canvas.save();
             line.freeSpeed = MediaController.getInstance().getPlaybackSpeed(true);
-            again = line.drawFree(canvas, style, from, to, y, progress, gesture == SEEK, !paused, accent,
+            canvas.translate(0f, y);
+            canvas.scale(small, small);
+            again = line.drawFree(canvas, style, from / small, to / small, 0f, progress, gesture == SEEK, !paused, accent,
                     white(0.2f), onAccent());
             canvas.restoreToCount(saved);
         }
@@ -1750,7 +1784,14 @@ public final class Popup extends FrameLayout {
             canvas.drawText(left, half, base, text);
             canvas.drawText(right, width - half, base, text);
         }
-        return again && focused;
+        if (again && !focused && focus == 0f) {
+            // at rest only the looks that move are drawn by themselves, and half as often; the rest go with the tick
+            if (moves(style) && opt("rest_moves", 1) != 0 && !paused && isShown()) {
+                restFrame();
+            }
+            return false;
+        }
+        return again;
     }
 
     static void glyph(Canvas canvas, Drawable icon, float x, float y, float size) {

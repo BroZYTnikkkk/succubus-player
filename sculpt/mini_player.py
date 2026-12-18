@@ -527,7 +527,8 @@ class MiniPlayer(SongCover):
 
     def tab_changed(self, index):
         # songs chosen (selection.py): their panel stands here instead
-        shown = index != PANEL_ACTIVE and self.enabled() and self.message() is not None and not self.choosing()
+        shown = (index != PANEL_ACTIVE and self.enabled() and self.message() is not None and not self.choosing()
+                 and self.plugin.popup.cover is None)  # the popup player stands in for it
         was_shown = self.shown
         self.show(shown)
         if shown:

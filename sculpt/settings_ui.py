@@ -1158,6 +1158,9 @@ class PopupScreen(LookScreen):
         if not like:
             self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
             self.own_look(get, slide, percent)
+        else:
+            self.section(self.body, tr("Прогресс"))
+            self.rest_seek()
         self.section(self.body, tr("Форма"))
         self.toggle("popup_rim", tr("Светлый край"), tr("Карточка кажется закруглённой к краям."))
         slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
@@ -1190,6 +1193,7 @@ class PopupScreen(LookScreen):
         self.section(self.body, tr("Прогресс"))
         self.choice("popup_seek", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES[2:]], SEEK_BORN,
                     values=range(1, len(SEEK_STYLES) - 1))
+        self.rest_seek()
         self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни вместо её длины."),
                     default=False)
         self.section(self.body, tr("Кнопка плея"))
@@ -1198,6 +1202,15 @@ class PopupScreen(LookScreen):
                     values=[value for _, value in looks])
         self.toggle("popup_glow", tr("Свечение кнопки"), tr("Мягкий ореол в цвет обложки."), default=False)
         self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе: в покое карточка не тратит заряд."))
+
+    def rest_seek(self):
+        """The seek bar of the card at rest; its numbers are sculpt.SeekLine's, one less than "popup_seek"."""
+        from .common import SEEK_STYLES
+        from .popup import REST_AS_FOCUS, REST_HAIRLINE, REST_NONE
+        looks = [("Линия по краю", REST_HAIRLINE), ("Как в фокусе", REST_AS_FOCUS)]
+        looks += [(label, value) for value, label in enumerate(SEEK_STYLES[2:])] + [("Без полоски", REST_NONE)]
+        self.choice("popup_rest_seek", tr("Полоска без фокуса"), [tr(label) for label, _ in looks], REST_HAIRLINE,
+                    values=[value for _, value in looks])
 
     def put(self, key, spot):
         """A small button goes to the end of the card's row (0) or of the menu (1), or away (2)."""

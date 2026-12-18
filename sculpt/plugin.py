@@ -470,6 +470,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume popup", self.popup.resumed, on_before=False))
         except Exception as e:
             _log("resume lifecycle hooks: %s" % type(e).__name__)
+        self.popup.install_bar()
 
     def start_updates(self):
         """After an update through the player its notes; then, twice a day at most, a look for a newer release."""
@@ -781,6 +782,7 @@ class SculptPlayerPlugin(BasePlugin):
 
         def take_out():
             self.popup.hide()
+            self.popup.remove_bar()
             song_words.release()
             from .hooks import clear_full_cover
             clear_full_cover()
@@ -1408,7 +1410,6 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("dispose previous player: %s" % e)
             self.player = None
         self.invalidate_visual_cache()
-        self.popup.hide()  # the player itself is here: its card over the apps goes
         player = Player(self, sheet)
         player.build(context)
         self.player = player

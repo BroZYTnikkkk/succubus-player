@@ -1,8 +1,8 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The popup player (P-140): a small card over every app, opened by the button on the mini player, like a picture in
-picture. The player closes and the card stays with the song; a tap on its cover opens the card's menu, "Плеер" in it
-brings the player back.
+picture. While it is on, the mini player and Telegram's bar over the chats are away (minis); an open player stays under
+it. A tap on its cover opens the card's menu, "Плеер" in it brings the player back.
 
 The window, its drawing and its touches are sculpt.Popup (own DEX), its menu sculpt.PopupMenu, the lyrics and the queue
 in it sculpt.PopupPane. Here: the permission to show over other apps, the settings (LOOKS: "popup_..." keys), the
@@ -15,7 +15,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
-from .common import CONFIG, MEDIA_CONTROLLER, _log, profile_order, sculpt_method
+from .common import CONFIG, MEDIA_CONTROLLER, PANEL_ACTIVE, _java_class, _log, profile_order, sculpt_method
 from .i18n import tr
 from .mini_player import SongCover
 from .music import local_path
@@ -46,6 +46,8 @@ BACK_NEAREST = {1: 2, 4: 2, 5: 2, 6: 3}
 # the popup's own look when it does not follow the player ("popup_like")
 SEEK_BORN = 1  # a straight line
 PLAY_BORN = 2  # a circle
+# "popup_rest_seek", the line without focus: one of these or a look of sculpt.SeekLine (0 the straight line)
+REST_HAIRLINE, REST_NONE, REST_AS_FOCUS = -1, -2, -3
 
 FOCUS_SECONDS = (2, 4, 7, 12, 0)  # 0: until a touch outside
 ROWS = (0, 3, 4, 5, 6, 7, 8, 10)  # lines of the lyrics in sight, 0 by the size
@@ -135,13 +137,11 @@ class Popup(SongCover):
     # -- in
 
     def open(self, sheet):
-        """The button on the mini player: the card comes out and the player closes."""
+        """The button on the mini player: the card comes out in its place, over the open player."""
         if not self.allowed():
             self.ask(sheet)
             return
-        if self.show():
-            sheet.dismiss()
-        else:
+        if not self.show():
             self.plugin.bulletin(sheet, "error", tr("Не удалось показать попап-плеер"))
 
     def ask(self, sheet):
@@ -180,7 +180,36 @@ class Popup(SongCover):
             self.ended()
             return False
         self.song_started()
+        self.minis(False)
         return True
+
+    def install_bar(self):
+        """Once, at the plugin's load: the hook that lets Telegram's bar be put away."""
+        install = sculpt_method("sculpt.ChatBar", "install")
+        if install is None:
+            return
+        try:
+            why = str(install.invoke(None, _java_class("org.telegram.ui.Components.FragmentContextView")))
+        except Exception as e:
+            why = str(e)
+        if why:
+            _log("popup: the bar over the chats stays (%s)" % why)
+
+    @staticmethod
+    def remove_bar():
+        remove = sculpt_method("sculpt.ChatBar", "uninstall")
+        if remove is not None:
+            remove.invoke(None)
+
+    def minis(self, shown):
+        """The popup stands in for the mini player and for Telegram's bar over the chats (BroNik 2026-12-18)."""
+        bar = sculpt_method("sculpt.ChatBar", "show")
+        if bar is not None:
+            activity = jclass(LAUNCH).instance
+            bar.invoke(None, JBoolean(shown), activity.getWindow().getDecorView() if activity is not None else None)
+        player = self.plugin.player
+        if player is not None and player.mini is not None:
+            player.mini.tab_changed(player.active_tab)
 
     # -- what the card looks like
 
@@ -216,6 +245,9 @@ class Popup(SongCover):
         if seek == 0 or seek in SEEK_OLD_ONE_UI:
             seek = SEEK_ONE_UI  # exteraGram draws its wave in a view of its own: One UI's is the nearest
         _option("seek", max(0, seek - 1))
+        rest = int(get("popup_rest_seek", REST_HAIRLINE))
+        _option("rest_seek", max(0, seek - 1) if rest == REST_AS_FOCUS else rest)
+        _option("rest_moves", not power.cut_motion)
         one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
         if one_ui is not None:
             one_ui.invoke(None, JInteger(int(get("oneui_wave", ONE_UI_LATEST))))
@@ -529,32 +561,45 @@ class Popup(SongCover):
         self.cover = None
         self.cover_wanted = None
         self.events = None
+        self.minis(True)
 
     def hide(self):
-        if self.cover is None:
-            return
-        method = sculpt_method("sculpt.Popup", "hide")
+        method = sculpt_method("sculpt.Popup", "hide")  # asked even with no cover here: a card must never outlive the plugin
         if method is not None:
             method.invoke(None)
-        self.ended()
+        if self.cover is not None:
+            self.ended()
 
     def back(self):
         """"Плеер" in the menu: Telegram comes to the front and its player opens on the song."""
         self.ended()
         self.returning = True
+        if not jclass("org.telegram.messenger.ApplicationLoader").mainInterfacePaused:
+            self.return_now()  # Telegram is in front already
+            return
         try:
             context = self.context()
+            # its window comes up as it was: a new intent would close an open player (seen 2026-12-18)
+            tasks = context.getSystemService("activity").getAppTasks() if jclass(LAUNCH).instance is not None else None
+            if tasks is not None and tasks.size() > 0:
+                tasks.get(0).moveToFront()
+                run_on_ui_thread(self.return_now, 900)  # if no onResume comes
+                return
             intent = jclass("android.content.Intent")(context, jclass(LAUNCH))
             intent.addFlags(0x10000000)  # FLAG_ACTIVITY_NEW_TASK
             context.startActivity(intent)
         except Exception as e:
             self.plugin.report("popup back", e)
-        run_on_ui_thread(self.return_now, 700)  # Telegram was in front already: no onResume comes
+        run_on_ui_thread(self.return_now, 900)
 
     def return_now(self):
         if self.returning and jclass(LAUNCH).instance is not None:
             self.returning = False
-            self.plugin.open_from_menu(home=False)
+            player = self.plugin.player
+            if player is not None:  # it is open under the card: its own tab comes
+                player.show_tab(PANEL_ACTIVE)
+            else:
+                self.plugin.open_from_menu(home=False)
             if self.to_settings:
                 self.to_settings = False
                 run_on_ui_thread(lambda: self.plugin.open_setting_link("popup.", 8), 500)
