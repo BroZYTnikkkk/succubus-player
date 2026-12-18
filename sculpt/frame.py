@@ -541,7 +541,7 @@ class FrameLink:
                 # Bars lost its static state (a cold start, a hot reload): config, layout, colors once more
                 vis._sync_config()
                 vis._sent_layout = None
-                vis.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+                vis.set_layout(getattr(player, "landscape", False), getattr(player, "page_floor", 0.0), getattr(player, "land", None))
                 vis._sync_colors(force=True)
                 player.layout.invalidate()
             if asked & REQ_PARTS and vis is not None:
@@ -601,7 +601,7 @@ def prepare(vis, player):
         vis._sync_config()
     # sent only when it changed (set_layout keeps the last); the posted push may come before the layout pass, the
     # next one (four times a second) brings what that pass found
-    vis.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+    vis.set_layout(getattr(player, "landscape", False), getattr(player, "page_floor", 0.0), getattr(player, "land", None))
     if vis.built_key is None:
         vis.built_key = True
         if vis._inv_m is not None:

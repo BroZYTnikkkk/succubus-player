@@ -95,6 +95,8 @@ PANEL_STACKS = (PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANE
 DEFAULT_ORDER = (PANEL_QUEUE, PANEL_ACTIVE, PANEL_LIBRARY, PANEL_SEARCH, PANEL_PLAYLISTS, PANEL_MORNYE, PANEL_DOWNLOADS,
                  PANEL_SETTINGS)
 DOCK_DOWNLOADS = "dock_downloads"  # set once the owner stored an order that knows the Downloads tab
+NO_PLAYER_TAB = "no_player_tab"
+FOLD_MODULES = "fold_modules"  # without the Player button: the owner wants Modules in the panel beside Downloads too
 PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
 
 
@@ -113,12 +115,28 @@ def tab_available(plugin, index):
         return has_downloads(plugin)
     if index == PANEL_PLAYLISTS:
         return not has_downloads(plugin)
+    if index == PANEL_MORNYE:
+        return not modules_give_way(plugin)
     return True
+
+
+def modules_give_way(plugin):
+    """Without the Player button Downloads, while it is in the panel, stands for Modules (BroNik 2026-12-18): five tabs,
+    Home in the middle; the modules' menus are in Settings -> Modules then."""
+    return (no_player_tab(plugin) and has_downloads(plugin) and PANEL_DOWNLOADS in saved_order(plugin)
+            and not plugin.get_setting(FOLD_MODULES, False))
+
+
+def no_player_tab(plugin):
+    """The mode without the Player button (fold.py, P-138)."""
+    return bool(plugin.get_setting(NO_PLAYER_TAB, False))
 
 
 def main_tab(plugin):
     """The main button: the tab on the accent pill in the middle of the panel (setting dock_main), Home unless the
-    owner picked another; Settings is never it."""
+    owner picked another; Settings is never it. None in the mode without the Player button: no tab stands out."""
+    if no_player_tab(plugin):
+        return None
     try:
         index = int(plugin.get_setting("dock_main", PANEL_SEARCH))
     except (TypeError, ValueError):
@@ -135,11 +153,13 @@ def dock_order(plugin, saved=False):
     saved: the order as stored, with the tabs of modules that are not there now (written back by the settings)."""
     order = saved_order(plugin)
     main = main_tab(plugin)
-    if main not in order:
+    if main is not None and main not in order:
         order.append(main)
     if saved:
         return order
     rest = [index for index in order if tab_available(plugin, index) and index != main]
+    if main is None:
+        return [index for index in rest if index != PANEL_ACTIVE]
     rest.insert((len(rest) + 1) // 2, main)
     return rest
 

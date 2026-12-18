@@ -454,7 +454,7 @@ class Visualizer:
                 self._sync_config()
             if self.built_key is None:
                 self.built_key = True
-                self.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+                self.set_layout(getattr(player, "landscape", False), getattr(player, "page_floor", 0.0), getattr(player, "land", None))
                 if self._inv_m is not None:
                     self._inv_m.invoke(None)
             flags = int(self.bars[3].invoke(None, canvas, self.paint, player.sheet, player.layout, player.coverView))
@@ -468,7 +468,7 @@ class Visualizer:
                     # Bars lost static state (e.g. cold start / hot reload): push config, layout, colors once
                     self._sync_config()
                     self._sent_layout = None
-                    self.set_layout(getattr(player, "landscape", False), getattr(player, "panel_top", 0.0), getattr(player, "land", None))
+                    self.set_layout(getattr(player, "landscape", False), getattr(player, "page_floor", 0.0), getattr(player, "land", None))
                     self._sync_colors(force=True)
                     flags = int(self.bars[3].invoke(None, canvas, self.paint, player.sheet, player.layout, player.coverView))
                     self.flags = flags & 7
@@ -589,7 +589,7 @@ class Visualizer:
             if getattr(player, "landscape", False):
                 full_left = left = float(f.int(lay, "stageLeft") + _dp(MARGIN))
                 full_size = size = float(max(0, f.int(lay, "stageWidth") - 2 * _dp(MARGIN)))
-                top = float(player.panel_top - _dp(8))
+                top = float(player.page_floor - _dp(8))
             else:
                 full_left = left = float(f.int(lay, "paneLeft") + _dp(MARGIN))
                 full_size = size = float(f.int(lay, "paneWidth") - 2 * _dp(MARGIN))

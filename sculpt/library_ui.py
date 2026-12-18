@@ -2651,7 +2651,7 @@ class LibraryView:
             top.view.setTranslationX(0.0)
             top.refresh()
         else:
-            self.player.show_tab(PANEL_ACTIVE)
+            self.player.leave_tab()
 
     def to_root(self):
         """Straight back to the first screen, as a second press on the tab asks; already there, the screen

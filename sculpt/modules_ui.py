@@ -297,7 +297,8 @@ class ModulesTab(ExtScreen):
     "tab_menu:<id>", built like its settings page), else a row to its page; under them, the modules themselves and
     the catalog."""
 
-    def __init__(self, owner):
+    def __init__(self, owner, large=True):
+        """large: a tab's first screen; without the Player button it opens from Settings, with a way back."""
         super().__init__(owner, tr("Модули"))
         self.plugin = owner.plugin
         self.host = owner.plugin.modules
@@ -305,7 +306,7 @@ class ModulesTab(ExtScreen):
         if self.host is not None:
             self.host.listeners.append(self.listener)
         self.installing = set()  # module ids being updated now
-        self.page(large=True)
+        self.page(large=large)
         self.start_body()
         self.show()
         if self.host is not None and self.host.catalog is None:

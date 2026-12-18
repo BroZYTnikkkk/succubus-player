@@ -1165,6 +1165,16 @@ class SwipeAreaHook(_Hook):
         except Exception as e:
             self.fail(e)
 
+    def after_hooked_method(self, param):
+        """Without the Player button the player open whole is not dragged away: the same drag folds it (fold.py)."""
+        try:
+            player = self.plugin.player
+            if player is not None and player.fold.expanded():
+                player.fold.area = bool(param.getResult())
+                param.setResult(JBoolean.FALSE)
+        except Exception as e:
+            self.fail(e)
+
 
 class ArtworkHook(_Hook):
     """MessageObject.getArtworkUrl(boolean): the file's own cover for a song from the library, never a search by title."""

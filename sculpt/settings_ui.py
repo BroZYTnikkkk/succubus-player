@@ -7,7 +7,7 @@ from android_utils import run_on_ui_thread
 from java import cast, dynamic_proxy, jboolean, jclass
 
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import SECTION_MARK, ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
@@ -202,10 +202,12 @@ class SettingsRoot(Screen):
         from .common import VERSION
         host = self.plugin.modules
         count = len(host.installed()) if host is not None else 0
-        self.count(self.modules_count, str(count) if count else "")
+        from . import notices
+        fresh = notices.module_count(self.plugin) if self.owner.player.modules_tab() == PANEL_SETTINGS else 0
+        self.count(self.modules_count, " · ".join(
+            ([str(count)] if count else []) + ([tr("обновлений: %d") % fresh] if fresh else [])))
         self.count(self.updates_count, "%s · %s" % (VERSION, updater.CHANNELS[updater.channel(self.plugin)]))
         self.count(self.dev_count, tr("Вкл.") if devmode.is_on(self.plugin) else "")
-        from . import notices
         unread = notices.player_count(self.plugin)
         if self.updates_badge is not None:
             self.updates_badge.setVisibility(0 if unread else 8)
@@ -1071,10 +1073,15 @@ class MiniScreen(LookScreen):
         from .mini_player import VIZ_LABELS, VIZ_HEIGHT_LABELS, VIZ_BACK, VIZ_COLOR_LABELS, VIZ_COVER
         self.clear_body()
         title = tr("Мини-плеер")
-        switch = self.switch(bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
-        self.item_row(self.body, title, tr("Карточка над нижней панелью во вкладках. Нажатие открывает плеер, "
-                                           "перетаскивание вверх-вниз двигает её, свайп вбок переключает песню."),
-                      trailing=switch, link="mini_player")
+        from .common import no_player_tab
+        folds = no_player_tab(self.plugin)
+        switch = self.switch(folds or bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
+        if folds:
+            hint = tr("Включён всегда, пока работает режим без кнопки плеера: через него плеер открывается на весь экран.")
+        else:
+            hint = tr("Карточка над нижней панелью во вкладках. Нажатие открывает плеер, "
+                      "перетаскивание вверх-вниз двигает её, свайп вбок переключает песню.")
+        self.item_row(self.body, title, hint, trailing=switch, link="mini_player")
         self.choice("mini_viz", tr("Визуализатор"), VIZ_LABELS, VIZ_BACK)
         if int(self.plugin.get_setting("mini_viz", VIZ_BACK)) != 0:
             self.choice("mini_viz_height", tr("Высота визуализатора"), VIZ_HEIGHT_LABELS, 1)
@@ -1084,6 +1091,13 @@ class MiniScreen(LookScreen):
                     tr("Полоска с песней над чатами окрашивается в цвета обложки."), "onCoverColorsChanged")
 
     def mini_changed(self, on):
+        from .common import no_player_tab
+        if no_player_tab(self.plugin):
+            if not on:
+                self.plugin.bulletin(self.owner.player.sheet, "info", tr(
+                    "Мини-плеер нужен режиму без кнопки плеера. Режим выключается в настройке «Вкладки плеера»."))
+                run_on_ui_thread(lambda: self.alive and self.show())  # the switch goes back
+            return
         self.plugin.set_setting("mini_player", bool(on))
         player = self.owner.player
         if player.mini is not None:
@@ -1263,21 +1277,29 @@ class DockScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .common import PANEL_REQUIRED, PANEL_TABS, dock_order, main_tab
+        from .common import NO_PLAYER_TAB, PANEL_ACTIVE, PANEL_REQUIRED, PANEL_TABS, dock_order, main_tab, no_player_tab
         self.clear_body()
+        folds = no_player_tab(self.plugin)
+        self.toggle(NO_PLAYER_TAB, tr("Режим без кнопки плеера"),
+                    tr("Нажатие на мини-плеер открывает плеер на весь экран, без панели вкладок. Стрелка вниз, свайп вниз "
+                       "и «Назад» сворачивают его обратно в мини-плеер."), default=False)
         main = main_tab(self.plugin)
         order = dock_order(self.plugin)
         movable = [index for index in order if index != main]
-        self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
-                                "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
-        title, icons = PANEL_TABS[main]
-        self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons, link="dock_main")
-        from .icons import PLAYER_TAB
-        styles = (tr("Плей"), tr("Плей в кружке"))
-        style = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
-        self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
-                      action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",),
-                      link=PLAYER_TAB)
+        if folds:
+            self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
+                                    "«Настройки» остаются всегда."), top=4)
+        else:
+            self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
+                                    "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
+            title, icons = PANEL_TABS[main]
+            self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons, link="dock_main")
+            from .icons import PLAYER_TAB
+            styles = (tr("Плей"), tr("Плей в кружке"))
+            style = int(self.plugin.get_setting(PLAYER_TAB, 0) or 0)
+            self.item_row(self.body, tr("Значок «Плеера»"), styles[style if 0 <= style < len(styles) else 0],
+                          action=self.pick_player_icon, icons=(("su_player_circle",) if style == 1 else ("su_player",)) + ("msg_played",),
+                          link=PLAYER_TAB)
         # values: landscape.AS_UPRIGHT, DOCK_RIGHT, DOCK_LEFT, DOCK_BOTTOM
         self.choice("land_dock", tr("Панель в горизонтальном положении"),
                     (tr("Как в вертикальном положении"), tr("Справа"), tr("Слева"), tr("Внизу")), 0,
@@ -1301,13 +1323,15 @@ class DockScreen(LookScreen):
             if index not in PANEL_REQUIRED:
                 row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
             self.item_row(self.body, title, None, icons=icons, trailing=row, link="tab_%d" % index)
-        from .common import tab_available
-        hidden = [index for index in range(len(PANEL_TABS)) if index not in order and tab_available(self.plugin, index)]
+        from .common import PANEL_MORNYE, tab_available
+        hidden = [index for index in range(len(PANEL_TABS)) if index not in order
+                  and (tab_available(self.plugin, index) or index == PANEL_MORNYE) and not (folds and index == PANEL_ACTIVE)]
         if hidden:
             self.section(self.body, tr("Скрыты"), link="hidden_tabs")
             for index in hidden:
                 title, icons = PANEL_TABS[index]
-                self.item_row(self.body, title, None, icons=icons,
+                away = folds and index == PANEL_MORNYE
+                self.item_row(self.body, title, tr("Сейчас они в «Настройки → Модули».") if away else None, icons=icons,
                               trailing=self.switch(False, lambda on, i=index: self.shown(i, on), title), link="tab_%d" % index)
         self.action_row(tr("Как было"), self.reset)
         self.section(self.body, tr("Списки песен"))
@@ -1319,10 +1343,16 @@ class DockScreen(LookScreen):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"), link="dock_reset")
 
     def save(self, key, value):
+        from .common import NO_PLAYER_TAB
         LookScreen.save(self, key, value)
         player = getattr(self.owner, "player", None)
-        if player is not None:
-            player.layout.requestLayout()  # the bar goes to its side at once
+        if player is None:
+            return
+        if key == NO_PLAYER_TAB:
+            player.dock_changed()
+            run_on_ui_thread(lambda: self.alive and self.show())  # other rows; not inside the switch's own callback
+            return
+        player.layout.requestLayout()  # the bar goes to its side at once
 
     def store(self, order):
         from .common import DOCK_DOWNLOADS
@@ -1380,8 +1410,14 @@ class DockScreen(LookScreen):
             self.store(order)
 
     def shown(self, index, on):
-        from .common import DEFAULT_ORDER, dock_order
+        from .common import DEFAULT_ORDER, FOLD_MODULES, PANEL_MORNYE, dock_order, no_player_tab
         order = dock_order(self.plugin, saved=True)
+        if index == PANEL_MORNYE and no_player_tab(self.plugin):
+            self.plugin.set_setting(FOLD_MODULES, bool(on))  # this mode's own choice; off, the panel with the button keeps it
+            from .common import modules_give_way
+            if not on and modules_give_way(self.plugin):
+                self.store(order)
+                return
         if on and index not in order:
             # back at its usual place among the ones shown
             rank = DEFAULT_ORDER.index
@@ -1392,8 +1428,9 @@ class DockScreen(LookScreen):
         self.store(order)
 
     def reset(self):
-        from .common import DEFAULT_ORDER, PANEL_SEARCH
+        from .common import DEFAULT_ORDER, FOLD_MODULES, PANEL_SEARCH
         self.plugin.set_setting("dock_main", PANEL_SEARCH)
+        self.plugin.set_setting(FOLD_MODULES, False)
         self.store(list(DEFAULT_ORDER))
 
 
@@ -1621,7 +1658,10 @@ class SettingsView(MornyeView):
         (module.lyricfy): its screen, the row lit. settings.<key> is the first screen itself."""
         self.to_root()
         if screen == "module":
-            self.open_modules()
+            if key and self.plugin.modules is not None:
+                self.open_module_list()  # it can point at a module, installed or in the catalog
+            else:
+                self.open_modules()
             top = self.stack[-1] if self.stack else None
             if key and top is not None and hasattr(top, "point_at"):
                 top.point_at(key)
@@ -1656,6 +1696,15 @@ class SettingsView(MornyeView):
         if self.plugin.modules is None:
             self.plugin.bulletin(self.player.sheet, "info", tr("Модули не запустились: подробности в журнале плагина."))
             return
+        if self.player.modules_tab() == PANEL_SETTINGS:  # no tab of their own: their menus open here
+            from . import notices
+            from .modules_ui import ModulesTab
+            notices.modules_seen(self.plugin)
+            self.push(ModulesTab(self, large=False))
+        else:
+            self.open_module_list()
+
+    def open_module_list(self):
         from .modules_ui import ModulesScreen
         self.push(ModulesScreen(self))
 

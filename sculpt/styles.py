@@ -194,7 +194,7 @@ class ClassicStyle:
                 label.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
                 label.setGravity(17)  # center
                 label.setImportantForAccessibility(2)  # the button says it already
-                p.layout.addOwnView(label)
+                p.add_own(label)
                 labels[name] = label
             label.setText(tr(text))
         for name, label in labels.items():
@@ -222,7 +222,7 @@ class ClassicStyle:
                 return
             line = p.volume_line = jclass("android.view.View")(p.context)
             line.setContentDescription(tr("Громкость"))
-            p.layout.addOwnView(line)
+            p.add_own(line)
         self._volume_color = None
         if not self.volume_slider:
             self.stow((line,))
@@ -283,7 +283,7 @@ class ClassicStyle:
                 listener = OnClickListener(lambda _view, k=key: p.style.text_tab(k))
                 p.text_tab_listeners.append(listener)
                 view.setOnClickListener(listener)
-                p.layout.addOwnView(view)
+                p.add_own(view)
                 tabs[key] = view
             view.setText(tr(text))
         for key, view in tabs.items():
@@ -430,7 +430,7 @@ class ClassicStyle:
     def geometry(self, height):
         """All the numbers PlayerLayout.onLayout and applyTransitions read, built from the bottom up."""
         p = self.p
-        transport_top = p.panel_top - _dp(4) - _dp(TRANSPORT_H)
+        transport_top = p.page_floor - _dp(4) - _dp(TRANSPORT_H)
         line_center = transport_top - _dp(20)
         toolbar_top = line_center - _dp(24) - _dp(BUTTON)
         title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
@@ -457,9 +457,9 @@ class ClassicStyle:
             has_tool_labels=self.land_tool_labels,
             pill=quality is not None and quality.where() == 1,
             bars=visualizer.wanted_rows() if visualizer is not None else (0, 0),
-            dock_h=None if p.dock_side == "bottom" else 0,
+            dock_h=None if p.dock_side == "bottom" and not p.fold.on else 0,
             # beside a bar at a side the visualizer may use the strip of the system's gestures too
-            bars_floor=None if p.dock_side == "bottom" else height + p.nav_bottom(),
+            bars_floor=None if p.dock_side == "bottom" and not p.fold.on else height + p.nav_bottom(),
             dp=_dp,
         )
         p.land = g
@@ -763,7 +763,7 @@ class SculptStyle(ClassicStyle):
 
     def geometry(self, height):
         p = self.p
-        transport_top = p.panel_top - _dp(8) - _dp(TRANSPORT_H)
+        transport_top = p.page_floor - _dp(8) - _dp(TRANSPORT_H)
         line_center = transport_top - _dp(20)
         toolbar_top = line_center - _dp(24) - _dp(BUTTON)
         title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
@@ -815,7 +815,7 @@ class ExpressiveStyle(ClassicStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.panel_top - _dp(12) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(12) - _dp(BUTTON)
         transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(10) - _dp(18)
         line_center = times_top - _dp(14)  # the times sit under the wave, clear of its thumb
@@ -952,7 +952,7 @@ class MornyeWebStyle(ExpressiveStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
         transport_top = toolbar_top - _dp(12) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(10) - _dp(18)
         line_center = times_top - _dp(12)
@@ -1146,7 +1146,7 @@ class SuccubusStyle(MornyeWebStyle):
     def geometry(self, height):
         p = self.p
         # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
-        toolbar_top = p.panel_top - _dp(6) - (_dp(self.NAME_H) - _dp(6)) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(6) - (_dp(self.NAME_H) - _dp(6)) - _dp(BUTTON)
         transport_top = toolbar_top - _dp(10) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(8) - _dp(18)
         line_center = times_top - _dp(12)
@@ -1540,7 +1540,7 @@ class SpotifyStyle(_StartRowStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
         transport_top = toolbar_top - _dp(8) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(6) - _dp(18)
         line_center = times_top - _dp(10)
@@ -1631,7 +1631,7 @@ class YouTubeMusicStyle(_StartRowStyle):
 
     def geometry(self, height):
         p = self.p
-        tabs_top = p.panel_top - _dp(4) - _dp(TEXT_TAB_H)
+        tabs_top = p.page_floor - _dp(4) - _dp(TEXT_TAB_H)
         transport_top = tabs_top - _dp(8) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(8) - _dp(18)
         line_center = times_top - _dp(10)
@@ -1652,7 +1652,7 @@ class YouTubeMusicStyle(_StartRowStyle):
         if tabs:
             left, right, _ = self.edges()
             width = (right - left) // len(tabs)
-            top = p.panel_top - _dp(4) - _dp(TEXT_TAB_H)
+            top = p.page_floor - _dp(4) - _dp(TEXT_TAB_H)
             for index, view in enumerate(tabs):
                 put(view, left + index * width, top)
 
@@ -1742,7 +1742,7 @@ class AppleMusicStyle(_StartRowStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.panel_top - _dp(8) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
         self.volume_top = toolbar_top - _dp(6) - _dp(self.VOLUME_H)
         transport_top = self.volume_top - _dp(2) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(6) - _dp(18)

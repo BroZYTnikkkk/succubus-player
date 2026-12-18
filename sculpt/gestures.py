@@ -95,6 +95,10 @@ class TabPager:
         if action == 2:  # move
             if self.start is None:
                 return False
+            fold = self.player.fold
+            if fold.dragging:
+                fold.drag(float(event.getRawY()))
+                return True
             if self.dragging:
                 x = float(event.getRawX())
                 now = time.monotonic()
@@ -107,6 +111,10 @@ class TabPager:
             dx, dy = x - x0, y - y0
             if abs(dy) > self.slop * 1.5 and abs(dy) >= abs(dx):
                 self.can_drag = False  # a scroll up or down: not a page any more
+                if dy > 0 and fold.wants_drag() and self.under(x0, y0) != DRAG:
+                    self.cancel_views(event)
+                    fold.begin(y)
+                    return True
                 return False
             if abs(dx) > self.slop * 1.5 and abs(dx) > 1.5 * abs(dy):
                 if self.under(x0, y0) == DRAG:
@@ -117,12 +125,18 @@ class TabPager:
         if action == 0:  # down
             if self.animator is not None:
                 self.animator.end()  # a new touch while a tab settles: it lands at once
+            self.player.fold.stop()
             self.start = (float(event.getRawX()), float(event.getRawY()), time.monotonic())
             self.can_drag = True  # what is under the finger is looked up once a drag or a tap needs it
             self.dragging = False
             return False
         if self.start is None:
             return False
+        fold = self.player.fold
+        if fold.dragging and action in (1, 3, 5):
+            self.start = None
+            fold.release(cancelled=action != 1)
+            return action == 1
         if action == 5 or action == 3:  # a second finger, or taken over
             self.release(cancelled=True)
             return False
@@ -150,6 +164,9 @@ class TabPager:
         self.width = float(max(1, page if page > 0 else layout.getWidth()))
         self.last = (x, time.monotonic())
         self.speed = 0.0
+        self.cancel_views(event)
+
+    def cancel_views(self, event):
         cancel = jclass("android.view.MotionEvent").obtain(event)
         cancel.setAction(3)
         self.player.layout.dispatchTouchEvent(cancel)

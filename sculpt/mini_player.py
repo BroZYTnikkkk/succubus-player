@@ -158,7 +158,8 @@ class MiniPlayer:
         self.fields = []  # (top, bottom) px of the open tab's input fields, read when a drag starts
 
     def enabled(self):
-        return bool(self.plugin.get_setting("mini_player", True))
+        # without the Player button it is the only way to the player: always there (fold.py)
+        return self.player.fold.on or bool(self.plugin.get_setting("mini_player", True))
 
     def viz_mode(self):
         if self.plugin.power.cut_vis:
@@ -519,6 +520,7 @@ class MiniPlayer:
         root.animate().cancel()
         if shown:
             root.setVisibility(0)
+            root.setTransitionAlpha(1.0)  # fold.py leaves it unseen under the player open whole
             if self.colors_dirty:
                 self.colors(self.colors_now)
             root.bringToFront()

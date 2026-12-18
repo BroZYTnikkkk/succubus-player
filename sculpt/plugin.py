@@ -927,7 +927,7 @@ class SculptPlayerPlugin(BasePlugin):
             if tries > 0:
                 run_on_ui_thread(lambda: self.open_setting_link(alias, tries - 1), 250)
             return
-        player.show_tab(PANEL_SETTINGS)
+        player.show_tab(PANEL_SETTINGS, fresh=True)
         stack = getattr(player, "settings", None)
         if stack is None or not alias:  # no alias: the settings tab itself
             return
@@ -936,7 +936,7 @@ class SculptPlayerPlugin(BasePlugin):
     def open_library(self):
         from .common import PANEL_LIBRARY
         if self.player is not None:
-            self.player.show_tab(PANEL_LIBRARY)
+            self.player.show_tab(PANEL_LIBRARY, fresh=True)
 
     def reopen_tab(self, player):
         """A tap on the playing song opens the player on the tab that was open when it closed, not always on the
@@ -947,12 +947,12 @@ class SculptPlayerPlugin(BasePlugin):
             return
         if last != PANEL_QUEUE and player.dock_pos(last) < 0:
             return
-        run_on_ui_thread(lambda: self.player is player and player.show_tab(last), 120)
+        run_on_ui_thread(lambda: self.player is player and player.show_tab(last, fresh=True), 120)
 
     def open_home(self):
         from .common import PANEL_SEARCH
         if self.player is not None:
-            self.player.show_tab(PANEL_SEARCH)
+            self.player.show_tab(PANEL_SEARCH, fresh=True)
 
     def install_predictive_back(self):
         """BottomSheet's back callback is an anonymous class: the one that implements OnBackAnimationCallback.
@@ -1561,7 +1561,7 @@ class SculptPlayerPlugin(BasePlugin):
     def open_settings_tab(self):
         from .common import PANEL_SETTINGS
         if self.player is not None:
-            self.player.show_tab(PANEL_SETTINGS)
+            self.player.show_tab(PANEL_SETTINGS, fresh=True)
 
     def create_settings(self):
         """The player's page in the client's plugin settings: who it is, the way into its own settings (they all live

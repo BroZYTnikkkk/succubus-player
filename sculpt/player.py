@@ -16,6 +16,7 @@ from .player_taps import Taps
 from .cover_swipes import CoverSwipes
 from .quality import QualityPill
 from .lyrics_fx import LyricsEffects
+from .fold import Fold
 from .gestures import TabPager
 from .music import local_path
 from .library_ui import LibraryView, Run, release_on_dismiss
@@ -32,6 +33,7 @@ ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
 MAIN_POWER = 1.8
+PAGE_END = 14.0  # dp: without the Player button the player's page ends this much over the system's navigation
 SIDE_OVER = 4.0  # dp: how much wider than a bar at a side its tabs are, each way
 ICON_OPTICAL = 19.5  # dp: the tab icons' drawings are brought to this optical size, sqrt(width * height) of what is drawn
 ICON_OPTICAL_MAIN = 17.0  # dp: the main button's icon, which sits on its pill
@@ -201,6 +203,7 @@ class Player:
         self.dock_bar = (0, 0)  # at a side: (left, right) of the whole bar, out to the screen's edge
         self.dock_top = 0  # at a side: where the slots begin, under the status bar
         self.panel_top = 0
+        self.page_floor = 0  # where the player's own page ends: at the tab bar, or lower with no bar under it (fold.py)
         self.divider = None
         self.indicator = None
         self.badges = {}  # tab -> the count on its icon
@@ -208,6 +211,8 @@ class Player:
         self.notice_listener = None
         self.badge_listener = None
         self.panel_hidden = False
+        self.keyboard_hid = False  # hidden for the keyboard, not for the player open whole (hide_panel)
+        self.fold = Fold(self)
         self._tints = {}
         self._tab_label_colors = {}
         self._tab_bg_owner = None
@@ -390,6 +395,7 @@ class Player:
         pill.setLayerSize(0, _dp(52), _dp(36))
         pill.setLayerGravity(0, 17)  # Gravity.CENTER
         self.search_pill = pill
+        self.fold.read()
         self.main_tab = None
         self.set_main(main_tab(self.plugin))
         try:
@@ -442,6 +448,7 @@ class Player:
             self.plugin.report("selection panel", e)
         if self.backdrop is not None:
             self.backdrop.attach_glass()  # live glass under the tabs, used by the glass kinds of "Фон"
+        self.hide_panel()
 
     def dock_pos(self, index):
         """The tab's place in the panel, -1 when it is hidden from it."""
@@ -468,14 +475,17 @@ class Player:
             tab.setScaleX(1.0)
             tab.setScaleY(1.0)
         self.main_tab = index
-        tab = self.tabs[index]
-        tab.setBackground(self.search_pill)
-        # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
-        tab.setOutlineProvider(None)
-        tab.setTranslationZ(float(_dp(2)))
-        if old is not None:
+        tab = self.tabs[index] if index is not None else None
+        if tab is not None:
+            tab.setBackground(self.search_pill)
+            # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
+            tab.setOutlineProvider(None)
+            tab.setTranslationZ(float(_dp(2)))
+        if self.indicator is not None:  # the panel is built
+            self._search_accent = None  # the icons get their colors again: the main one's reads on its pill
+            self._tints.clear()
             # the icons are sized again: the main one sits on its pill at a size of its own
-            for each in (self.tabs[old], tab):
+            for each in [view for view in (self.tabs[old] if old is not None else None, tab) if view is not None]:
                 resource = self.icon_ids.get(each.hashCode())
                 if isinstance(resource, str):
                     each.setImageDrawable(drawn_icon(resource))
@@ -491,11 +501,15 @@ class Player:
 
     def dock_changed(self):
         """Settings → the bottom panel: other tabs or another order. An open tab taken off goes to the player."""
+        self.fold.read()
         self.set_main(main_tab(self.plugin))
         self.dock = dock_order(self.plugin)
+        self.hide_panel()
         self.layout.requestLayout()
-        if self.dock_pos(self.active_tab) < 0 and self.active_tab != PANEL_QUEUE:
-            self.show_tab(PANEL_ACTIVE)
+        if self.mini is not None:
+            self.mini.tab_changed(self.active_tab)  # the mode without the Player button keeps it on
+        if self.dock_pos(self.active_tab) < 0 and self.active_tab not in (PANEL_QUEUE, PANEL_ACTIVE):
+            self.show_tab(self.fold.home() if self.fold.on else PANEL_ACTIVE)
         else:
             self.place_indicator()
 
@@ -532,7 +546,7 @@ class Player:
         extensions = getattr(self.plugin, "extensions", None)
         counts = dict.fromkeys(badges, 0)
         counts[self.badge_tab()] += extensions.active_count() if extensions is not None else 0
-        counts[PANEL_MORNYE] += self.notice_counts[0]
+        counts[self.modules_tab()] += self.notice_counts[0]
         counts[PANEL_SETTINGS] += self.notice_counts[1]
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         for index, badge in badges.items():
@@ -551,7 +565,11 @@ class Player:
 
     def badge_tab(self):
         """The count of downloads sits on Downloads when it is in the panel, on Modules otherwise."""
-        return PANEL_DOWNLOADS if self.dock_pos(PANEL_DOWNLOADS) >= 0 else PANEL_MORNYE
+        return PANEL_DOWNLOADS if self.dock_pos(PANEL_DOWNLOADS) >= 0 else self.modules_tab()
+
+    def modules_tab(self):
+        """Where the modules' menus are: their own tab, or Settings when Downloads stands in its place (fold.py)."""
+        return PANEL_SETTINGS if self.fold.on and self.dock_pos(PANEL_MORNYE) < 0 else PANEL_MORNYE
 
     @staticmethod
     def rounded_plate(color, radius):
@@ -577,11 +595,14 @@ class Player:
         elif index == PANEL_QUEUE and self.queue_visible() and self.queue_screen.query:
             self.queue_screen.search.setText("")
 
-    def show_tab(self, index, swiped=False):
-        """swiped: the tab is on the screen already, brought in by a finger: it does not fade in again."""
+    def show_tab(self, index, swiped=False, fresh=False):
+        """swiped: the tab is on the screen already, brought in by a finger: it does not fade in again.
+        fresh: the player just opened on it, or folded over it (fold.py): Back does not return to the player from it."""
+        self.fold.stop()
         if index == self.active_tab:
             return
-        self.active_tab = index
+        was, self.active_tab = self.active_tab, index
+        self.fold.moved(was, index, fresh)
         if index == PANEL_MORNYE and self.notice_counts[0]:
             from . import notices  # the tab opened: its updates are looked at, the count goes
             notices.modules_seen(self.plugin)
@@ -615,6 +636,9 @@ class Player:
         if index == PANEL_ACTIVE:
             self.flush_bind()
         self.plugin.last_tab = index  # the next opening comes back here
+        self.hide_panel()
+        if self.fold.on and self.dock_side != "bottom" and PANEL_ACTIVE in (was, index):
+            self.layout.requestLayout()  # the player alone takes the side bar's place too
         if self.mini is not None:
             self.mini.tab_changed(index)
             self.mini.raise_up()
@@ -624,6 +648,16 @@ class Player:
         self.place_indicator()
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.refresh_glass()
+        if self.fold.expanded():
+            self.fold.rise()
+
+    def leave_tab(self):
+        """Back on a tab's first screen: to the player's tab; without the Player button, out to Telegram, unless the tab
+        was opened from the player."""
+        if self.fold.on and not self.fold.side_trip:
+            self.sheet.dismiss()
+        else:
+            self.show_tab(PANEL_ACTIVE)
 
     # -- paging between tabs with a finger (gestures.TabPager)
 
@@ -761,6 +795,7 @@ class Player:
         if self.dock_side != "bottom":
             f = self.plugin.layout_fields
             lay = self.layout
+            alone = self.fold.expanded()  # no bar beside it: the page keeps its width
             left, width = f.int(lay, "contentLeft"), f.int(lay, "contentWidth")
             box = landscape.side_dock(
                 self.dock_side, left, width, f.int(lay, "paneWidth"),
@@ -768,7 +803,8 @@ class Player:
             for name, value in (("contentLeft", box["content_left"]), ("contentWidth", box["content_width"]),
                                 ("stageLeft", box["content_left"]), ("paneLeft", box["pane_left"]), ("paneWidth", box["pane_width"]),
                                 ("stageWidth", box["content_width"] if f.bool(lay, "keyboardLayout") else box["stage_width"])):
-                f.set_int(lay, name, value)
+                if not alone:
+                    f.set_int(lay, name, value)
             self.dock_strip, self.dock_bar = box["strip"], box["bar"]
             self.dock_top = f.int(lay, "contentTop")
         return old != (self.dock_side, self.dock_up)
@@ -876,6 +912,18 @@ class Player:
                 method.invoke(None, *args)
             except Exception as e:
                 self.plugin.report("TabLight." + name, e)
+
+    def add_own(self, view):
+        """A view a design makes the first time it is picked: with a tab open (the design is picked in the settings) it
+        goes under the tab like the player's other views, not over it, where it was seen and took the touches."""
+        self.layout.addOwnView(view)
+        tab = getattr(self, "active_tab", PANEL_ACTIVE)
+        if tab not in PANEL_STACKS and tab != PANEL_QUEUE:
+            return
+        params = view.getLayoutParams()
+        self.layout.removeView(view)
+        self.layout.addView(view, 0, params)
+        view.setTransitionAlpha(0.0)
 
     def cover_player(self, hidden):
         """A tab over the player: the player's own views step aside, its glow (drawn under all of them) stays.
@@ -1146,7 +1194,7 @@ class Player:
 
     def wants_back(self):
         """Whether back has a step to take inside the player before it closes."""
-        return self.library_visible() or self.queue_visible() or self.mode() != MODE_PLAYER
+        return self.library_visible() or self.queue_visible() or self.mode() != MODE_PLAYER or self.fold.expanded()
 
     def go_back(self):
         """One step back: up the library, out of the queue's search, out of the queue or the lyrics."""
@@ -1156,9 +1204,11 @@ class Player:
             if self.queue_screen.query:
                 self.queue_screen.search.setText("")
             else:
-                self.show_tab(PANEL_ACTIVE)
-        else:
+                self.leave_tab()
+        elif self.mode() != MODE_PLAYER:
             self.set_mode(MODE_PLAYER)
+        else:
+            self.fold.collapse()
 
     def set_mode(self, mode):
         """The player's own switch, without saving it as the mode the next opening starts in."""
@@ -1305,7 +1355,7 @@ class Player:
             self._pill_size = floor
             pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
             self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
-        if self.search_shape is not None:
+        if self.search_shape is not None and self.main_tab is not None:
             accent = int(colors.accent)
             if self._search_accent != accent:
                 self._search_accent = accent
@@ -1566,6 +1616,7 @@ class Player:
         if getattr(self, "immersive", None) is not None:
             self.immersive.dispose()
         self.immersive = None
+        self.fold.dispose()
         if getattr(self, "gestures", None) is not None:
             self.gestures.dispose()
         self.gestures = None
@@ -1662,20 +1713,42 @@ class Player:
         if last is not None:
             last.setRightIcon(icon("msg_arrowright"))
 
-    def hide_panel(self, hidden):
-        """Search in the queue opens the keyboard: the panel gives way, like the rest of the controls."""
-        if hidden == self.panel_hidden or self.divider is None:
+    def hide_panel(self, keyboard=None):
+        """Search in the queue opens the keyboard: the panel gives way, like the rest of the controls. Without the Player
+        button it is not there under the player open whole either (fold.py). keyboard: None, as it was."""
+        if self.divider is None:
             return
-        self.panel_hidden = hidden
+        typed = self.keyboard_hid
+        if keyboard is not None:
+            self.keyboard_hid = bool(keyboard)
+        alone = self.fold.whole()
+        hidden = self.keyboard_hid or alone
+        if hidden == self.panel_hidden and typed == self.keyboard_hid:
+            return
+        was, self.panel_hidden = self.panel_hidden, hidden
         self._lyrics_at_zero = False
         if self.backdrop is not None:
             self.backdrop.invalidate_box()
         extra = [self.mini.root] if self.mini is not None and self.mini.root is not None else []
         if self.selection.root() is not None:
             extra.append(self.selection.root())
-        for view in self.tabs + self.labels + [self.divider, self.indicator] + extra:
+        for view in extra if typed != self.keyboard_hid else ():  # over the player open whole they are not shown anyway
+            view.setAlpha(0.0 if self.keyboard_hid else 1.0)
+            view.setEnabled(not self.keyboard_hid)
+        if hidden == was:
+            return
+        for view in self.tabs + self.labels + [self.divider, self.indicator]:
+            view.animate().cancel()
             view.setAlpha(0.0 if hidden else 1.0)
             view.setEnabled(not hidden)
+        for view in [self.light_holder] + list(self.badges.values()):
+            view.setAlpha(0.0 if alone else 1.0)
+        for index, tab in enumerate(self.tabs):
+            # an unseen button would still take the touches of the player's own ones under it
+            tab.setVisibility(0 if self.dock_pos(index) >= 0 and not alone else 4)
+            if self.fold.on and not hidden and self.fold.target is None and not self.fold.rising:
+                tab.setAlpha(0.0)
+                tab.animate().alpha(1.0).setDuration(160).start()
 
     def apply_play(self, colors=None):
         """The play button's look chosen in the settings (sculpt.PlayLook), with the player's colors of the moment."""
@@ -2432,6 +2505,11 @@ class Player:
         turned = self.place_dock(height)
         if self.landscape:
             self.style.landscape_geometry(height)
+            self.page_floor = self.panel_top
+            if self.fold.on and self.dock_side == "bottom":  # the page goes on where the tabs have their bar
+                from .landscape import DOCK_H
+                self.panel_h = _dp(DOCK_H)
+                self.panel_top = height - self.panel_h
             self.cramped = self.keyboard_open()
             if self.cramped:
                 self.panel_top = height + _dp(MAIN_LIFT)  # under the keyboard, with the raised main tab
@@ -2439,9 +2517,10 @@ class Player:
             self.land = None
             self.panel_h = _dp(PANEL_H)
             self.panel_top = height - self.panel_h
+            self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
             self.style.geometry(height)
         if getattr(self, "visualizer", None) is not None:
-            self.visualizer.set_layout(self.landscape, self.panel_top, self.land)
+            self.visualizer.set_layout(self.landscape, self.page_floor, self.land)
         if changed:
             self.on_orientation_changed()
         elif turned:  # the phone turned over to its other side, or the setting did
@@ -2608,8 +2687,9 @@ class Player:
         if found is None:
             return
         opener, saved = found
-        self.show_tab(PANEL_MORNYE)
-        self.mornye.open_link_remote(opener, saved)
+        index = self.modules_tab()
+        self.show_tab(index)
+        dict(self.stacks())[index].open_link_remote(opener, saved)
 
     def step(self):
         return self.style.step()
@@ -2699,7 +2779,7 @@ class Player:
         for index, tab in enumerate(self.tabs):
             pos = self.dock_pos(index)
             # a view of no size still draws its icon, unclipped: a corner of it stood at the screen's top left
-            tab.setVisibility(0 if pos >= 0 else 4)
+            tab.setVisibility(0 if pos >= 0 and not self.fold.whole() else 4)
             if pos < 0:
                 tab.layout(0, 0, 0, 0)  # off the panel (Settings → the bottom panel)
                 continue

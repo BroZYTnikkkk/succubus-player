@@ -227,6 +227,9 @@ python build.py                        # всегда перед установ�
 - Свои `RenderNode` теряют display list — проверять `hasDisplayList`.
 - В Java `long` + `float` даёт `float` (эпоха как float — шаг 128 с): `start + (long) length`, не `(long)(start + length)`.
 - `owner.tint` ставит `setColorFilter` SRC_IN — он красит и картинку, поставленную позже: `clearColorFilter()` перед обложкой.
+- Свой вид плеера, созданный позже листа (дизайн, выбранный в Настройках), — через `player.add_own`, не `layout.addOwnView`: иначе он ложится поверх открытой вкладки и забирает её нажатия.
+- Режим без кнопки плеера (P-138, `sculpt/fold.py`, `no_player_tab`): вкладки `PANEL_ACTIVE` в панели нет, `main_tab()` — None, под развёрнутым плеером панели нет. Низ плеера брать у `player.page_floor`, не у `panel_top`; где лежат «Модули» — у `player.modules_tab()`.
+- Тестовые свайпы в плеере не начинать на обложке: там свои жесты (громкость, смена песни).
 - `PlayerLayout` — это `FrameLayout`: свой вид в нём с `setLayoutParams` — только `FrameLayout.LayoutParams`, иначе `ClassCastException` в `layoutChildren` при открытии плеера, и клиент уходит в «Безопасный режим» (2026-12-14). Вид, который меняет слова часто (плашка качества), — фиксированного размера и прячется INVISIBLE, не GONE: тогда `setText` и показ не раскладывают весь плеер. Название и исполнитель (переключатели клиента) меняются внутри `Words.hold`/`release`: запрос раскладки останавливается на переключателе.
 - Каждый `requestLayout` внутри вкладки доходит до листа плеера, а у того раскладка на хуках Python (10+ мс): часто
   меняемый список — в `sculpt.Fence` (ScrollView, где раскладка останавливается). `LayoutTransition` с
