@@ -41,6 +41,8 @@ abstract class PopupPane {
     private long heldAt;
     private long lastFrame;
     private boolean jump = true;
+    float dt;  // seconds since the last frame
+    boolean follows;  // it goes by itself now, not under the finger
     private final Paint rub = new Paint();
     private final Matrix matrix = new Matrix();
 
@@ -48,7 +50,9 @@ abstract class PopupPane {
         this.host = host;
         this.dp = dp;
         fling = new OverScroller(host.getContext());
-        rub.setShader(new LinearGradient(0f, 0f, 0f, 1f, 0xFF000000, 0, Shader.TileMode.CLAMP));
+        // nothing at all is left of the first tenth: a letter cut by the very edge would show as a line of pixels
+        rub.setShader(new LinearGradient(0f, 0f, 0f, 1f, new int[]{0xFF000000, 0xFF000000, 0x70000000, 0},
+                new float[]{0f, 0.12f, 0.55f, 1f}, Shader.TileMode.CLAMP));
         rub.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
     }
 
@@ -59,16 +63,20 @@ abstract class PopupPane {
             return false;
         }
         long now = SystemClock.uptimeMillis();
-        float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
+        dt = lastFrame == 0 || now - lastFrame > 200 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
         lastFrame = now;
+        at.set((float) Math.floor(at.left), (float) Math.floor(at.top), (float) Math.ceil(at.right),
+                (float) Math.ceil(at.bottom));
         int saved = canvas.saveLayer(at, null);
         measure();
         boolean moving = false;
+        follows = false;
         if (fling.computeScrollOffset()) {
             scroll = fling.getCurrY();
             moving = true;
         } else if (now - heldAt > HOLD_MS) {
             float target = Math.max(0f, Math.min(most, wanted()));
+            follows = !jump;
             if (jump) {
                 scroll = target;
                 jump = false;
@@ -80,7 +88,7 @@ abstract class PopupPane {
             }
         }
         scroll = Math.max(0f, Math.min(most, scroll));
-        paint(canvas, alpha);
+        moving |= paint(canvas, alpha);
         fade(canvas);
         canvas.restoreToCount(saved);
         if (!moving) {
@@ -117,25 +125,26 @@ abstract class PopupPane {
 
     /** What is drawn fades out at the ends where there is more, instead of being cut. */
     private void fade(Canvas canvas) {
-        float edge = Math.min(16f * dp, at.height() / 6f);
+        float edge = Math.min(20f * dp, at.height() / 5f);
         float above = Math.min(1f, scroll / edge);
         float below = Math.min(1f, (most - scroll) / edge);
         if (above > 0.01f) {
             matrix.setScale(1f, edge);
             matrix.postTranslate(0f, at.top);
-            strip(canvas, at.top, at.top + edge, above);
+            strip(canvas, at.top - 2f, at.top + edge, above);
         }
         if (below > 0.01f) {
             matrix.setScale(1f, -edge);
             matrix.postTranslate(0f, at.bottom);
-            strip(canvas, at.bottom - edge, at.bottom, below);
+            strip(canvas, at.bottom - edge, at.bottom + 2f, below);
         }
     }
 
+    /** Reaches past the pane: at a fractional place its last row of pixels would be left half erased. */
     private void strip(Canvas canvas, float top, float bottom, float strength) {
         rub.getShader().setLocalMatrix(matrix);
         rub.setAlpha(Math.round(255 * strength));
-        canvas.drawRect(at.left, top, at.right, bottom, rub);
+        canvas.drawRect(at.left - 1f, top, at.right + 1f, bottom, rub);
     }
 
     final void message(Canvas canvas, String words, float alpha) {
@@ -158,9 +167,11 @@ abstract class PopupPane {
     /** Where it would stand by itself. */
     abstract float wanted();
 
-    abstract void paint(Canvas canvas, float alpha);
+    /** True while something in it moves. */
+    abstract boolean paint(Canvas canvas, float alpha);
 
-    abstract void tap(float x, float y);
+    /** False when there was nothing to touch. */
+    abstract boolean tap(float x, float y);
 
     // -- the lyrics
 
@@ -181,7 +192,14 @@ abstract class PopupPane {
         private float laidSize;
         private int laidAlign;
         private int current = -1;
-        private long paintedAt;
+        private float[] own = new float[0];  // each line's own scroll: the lower ones come a little later
+        private long[][] wordAt = new long[0][];  // start and end of each word, in turn; null: the line has no times
+        private int[][] wordIn = new int[0][];  // and its letters, from and to
+        private float[][] wordX = new float[0][];  // the row and the two ends of each, found when it is first sung
+        private String marked;
+        private final Matrix sweep = new Matrix();
+        private final LinearGradient lighting = new LinearGradient(0f, 0f, 1f, 0f, 0xFFFFFFFF, 0x66FFFFFF,
+                Shader.TileMode.CLAMP);
         float size;  // px of the letters
         int align;  // 0 left, 1 center, 2 right
 
@@ -203,6 +221,7 @@ abstract class PopupPane {
             lines = new String[0];
             laid = new StaticLayout[0];
             current = -1;
+            marked = null;
             fresh();
         }
 
@@ -217,6 +236,7 @@ abstract class PopupPane {
                 List<?> all = (List<?>) lyrics.getClass().getField("lines").get(lyrics);
                 ArrayList<Long> when = new ArrayList<>();
                 ArrayList<String> what = new ArrayList<>();
+                ArrayList<Object> whose = new ArrayList<>();
                 Field time = null;
                 Field words = null;
                 plain = false;
@@ -239,20 +259,160 @@ abstract class PopupPane {
                     }
                     when.add(time.getLong(line));
                     what.add(value);
+                    whose.add(line);
                 }
                 if (what.isEmpty()) {
                     return;
                 }
-                times = new long[when.size()];
-                for (int i = 0; i < times.length; i++) {
-                    times[i] = when.get(i);
+                hold(when, what);
+                for (int i = 0; i < lines.length; i++) {
+                    readWords(i, whose.get(i));
                 }
-                lines = what.toArray(new String[0]);
-                lit = new float[lines.length];
-                laidWidth = 0;
-                state = READY;
             } catch (Throwable error) {
                 android.util.Log.w("SculptPlayer", "popup lyrics: " + error, error);
+            }
+        }
+
+        /** exteraGram 13.2 has the words' times in its lines; 13.1 has not: LyricFy's text comes by marked(). */
+        private void readWords(int index, Object line) {
+            try {
+                List<?> all = (List<?>) line.getClass().getField("words").get(line);
+                if (all == null || all.isEmpty()) {
+                    return;
+                }
+                String whole = (String) line.getClass().getField("text").get(line);
+                int cut = whole.indexOf(lines[index]);
+                long[] when = new long[all.size() * 2];
+                int[] where = new int[all.size() * 2];
+                for (int i = 0; i < all.size(); i++) {
+                    Object word = all.get(i);
+                    Class<?> kind = word.getClass();
+                    when[2 * i] = ((Number) kind.getField("start").get(word)).longValue();
+                    when[2 * i + 1] = ((Number) kind.getField("end").get(word)).longValue();
+                    where[2 * i] = ((Number) kind.getField("from").get(word)).intValue() - cut;
+                    where[2 * i + 1] = ((Number) kind.getField("to").get(word)).intValue() - cut;
+                }
+                putWords(index, when, where);
+            } catch (Throwable ignored) {
+                // a line without words
+            }
+        }
+
+        private void putWords(int index, long[] when, int[] where) {
+            int size = lines[index].length();
+            for (int i = 0; i < where.length; i++) {
+                where[i] = Math.max(0, Math.min(size, where[i]));
+            }
+            wordAt[index] = when;
+            wordIn[index] = where;
+            wordX[index] = null;
+        }
+
+        /**
+         * LyricFy's text. Enhanced LRC: "[mm:ss.xx]<mm:ss.xx>word <mm:ss.xx>word<mm:ss.xx>", or "[mm:ss.xx]words" for a
+         * line without its words' times. False when nothing can be read from it: what was shown stays.
+         */
+        boolean marked(String lrc) {
+            if (lrc.equals(marked) && state == READY) {
+                return true;
+            }
+            ArrayList<Long> starts = new ArrayList<>();
+            ArrayList<String> what = new ArrayList<>();
+            ArrayList<ArrayList<long[]>> whole = new ArrayList<>();
+            for (String line : lrc.split("\n")) {
+                int open = line.indexOf(']');
+                long start = open < 0 ? -1 : stamp(line.substring(1, open));
+                if (start < 0) {
+                    continue;
+                }
+                ArrayList<Long> when = new ArrayList<>();
+                ArrayList<Integer> where = new ArrayList<>();
+                StringBuilder words = new StringBuilder();
+                int at = open + 1;
+                while (at < line.length()) {
+                    int mark = line.indexOf('<', at);
+                    int end = mark < 0 ? -1 : line.indexOf('>', mark);
+                    if (end < 0) {
+                        words.append(line, at, line.length());
+                        break;
+                    }
+                    words.append(line, at, mark);
+                    long ms = stamp(line.substring(mark + 1, end));
+                    if (ms < 0) {
+                        words.append(line, mark, end + 1);  // it was not a mark
+                    } else {
+                        when.add(ms);
+                        where.add(words.length());
+                    }
+                    at = end + 1;
+                }
+                String bare = words.toString().trim();
+                if (bare.isEmpty()) {
+                    continue;
+                }
+                int cut = words.indexOf(bare);
+                ArrayList<long[]> all = new ArrayList<>();
+                for (int i = 0; i < when.size(); i++) {
+                    int a = Math.max(0, where.get(i) - cut);
+                    int b = Math.min((i + 1 < where.size() ? where.get(i + 1) : words.length()) - cut, bare.length());
+                    while (b > a && bare.charAt(b - 1) == ' ') {
+                        b--;
+                    }
+                    if (b > a) {
+                        all.add(new long[]{when.get(i), i + 1 < when.size() ? when.get(i + 1) : when.get(i) + 400, a, b});
+                    }
+                }
+                starts.add(start);
+                what.add(bare);
+                whole.add(all);
+            }
+            if (what.isEmpty()) {
+                return false;
+            }
+            forget();
+            marked = lrc;
+            plain = false;
+            hold(starts, what);
+            for (int i = 0; i < lines.length; i++) {
+                ArrayList<long[]> all = whole.get(i);
+                if (all.isEmpty()) {
+                    continue;
+                }
+                long[] one = new long[all.size() * 2];
+                int[] two = new int[all.size() * 2];
+                for (int k = 0; k < all.size(); k++) {
+                    one[2 * k] = all.get(k)[0];
+                    one[2 * k + 1] = all.get(k)[1];
+                    two[2 * k] = (int) all.get(k)[2];
+                    two[2 * k + 1] = (int) all.get(k)[3];
+                }
+                putWords(i, one, two);
+            }
+            return true;
+        }
+
+        private void hold(ArrayList<Long> when, ArrayList<String> what) {
+            times = new long[when.size()];
+            for (int i = 0; i < times.length; i++) {
+                times[i] = when.get(i);
+            }
+            lines = what.toArray(new String[0]);
+            lit = new float[lines.length];
+            own = new float[lines.length];
+            wordAt = new long[lines.length][];
+            wordIn = new int[lines.length][];
+            wordX = new float[lines.length][];
+            laidWidth = 0;
+            state = READY;
+        }
+
+        private static long stamp(String value) {
+            try {
+                int colon = value.indexOf(':');
+                return Math.round((Integer.parseInt(value.substring(0, colon)) * 60
+                        + Double.parseDouble(value.substring(colon + 1))) * 1000);
+            } catch (RuntimeException e) {
+                return -1;
             }
         }
 
@@ -285,6 +445,7 @@ abstract class PopupPane {
             laidWidth = width;
             laidSize = letters;
             laidAlign = align;
+            wordX = new float[lines.length][];
             text.setTextSize(letters);
             text.setFakeBoldText(true);  // all lines as bold as the sung one: it gets lit, nothing is laid out again
             laid = new StaticLayout[lines.length];
@@ -312,58 +473,132 @@ abstract class PopupPane {
         }
 
         private float top(int line) {
-            return at.top + at.height() * 0.44f + tops[line] - scroll;
+            return at.top + at.height() * 0.44f + tops[line] - own[line];
+        }
+
+        /** Where each word of the line stands; null when its letters do not simply go from left to right. */
+        private float[] places(int line) {
+            if (wordX[line] == null) {
+                StaticLayout layout = laid[line];
+                int[] where = wordIn[line];
+                float[] found = new float[where.length / 2 * 3];
+                for (int i = 0; i < where.length / 2; i++) {
+                    int row = layout.getLineForOffset(where[2 * i]);
+                    int to = where[2 * i + 1];
+                    boolean over = to >= layout.getLineVisibleEnd(row);
+                    found[3 * i] = layout.getParagraphDirection(row) < 0 ? -1f : row;
+                    found[3 * i + 1] = layout.getPrimaryHorizontal(where[2 * i]);
+                    found[3 * i + 2] = over ? layout.getLineRight(row) : layout.getPrimaryHorizontal(to);
+                }
+                wordX[line] = found;
+            }
+            return wordX[line].length == 0 || wordX[line][0] < 0f ? null : wordX[line];
+        }
+
+        /** The sung line with the light going through its words. True while it goes. */
+        private boolean sing(Canvas canvas, int line, float alpha, float[] words) {
+            StaticLayout layout = laid[line];
+            long[] when = wordAt[line];
+            long ms = host.songMs() + 60;
+            int word = -1;
+            for (int i = 0; i < when.length / 2 && when[2 * i] <= ms; i++) {
+                word = i;
+            }
+            float soft = laidSize * 0.9f;
+            int sungRow = word < 0 ? 0 : (int) words[3 * word];
+            float edge = -soft;
+            if (word >= 0) {
+                float part = Popup.between((ms - when[2 * word]) / (float) Math.max(60, when[2 * word + 1]
+                        - when[2 * word]), 0f, 1f);
+                // the soft edge comes in with the row's first word and is gone with its last one
+                boolean first = word == 0 || (int) words[3 * word - 3] != sungRow;
+                float from = words[3 * word + 1] - (first ? soft : 0f);
+                edge = from + (words[3 * word + 2] - from) * part;
+            }
+            text.setShader(lighting);
+            text.setColor(Popup.white(alpha));
+            for (int row = 0; row < layout.getLineCount(); row++) {
+                float x = row < sungRow ? at.width() + soft : row > sungRow ? -soft : edge;
+                sweep.setScale(soft, 1f);
+                sweep.postTranslate(x, 0f);
+                lighting.setLocalMatrix(sweep);
+                int saved = canvas.save();
+                canvas.clipRect(-soft, layout.getLineTop(row), at.width() + soft, layout.getLineBottom(row));
+                layout.draw(canvas);
+                canvas.restoreToCount(saved);
+            }
+            text.setShader(null);
+            return !host.stands() && ms < when[when.length - 1];
         }
 
         @Override
-        void paint(Canvas canvas, float alpha) {
+        boolean paint(Canvas canvas, float alpha) {
             if (state != READY) {
                 message(canvas, Popup.word(state == MISSING ? "no_lyrics" : "looking"), alpha);
-                return;
+                return false;
             }
-            long now = SystemClock.uptimeMillis();
-            float ease = Math.min(1f, (now - paintedAt) / 160f);
-            paintedAt = now;
+            boolean moves = Popup.opt("lyric_motion", 1) != 0;
             boolean turning = false;
+            boolean sings = false;
             text.setTextSize(laidSize);
             text.setFakeBoldText(true);
             for (int i = 0; i < laid.length; i++) {
                 float target = plain ? 0.75f : i == current ? 1f : 0f;
-                if (Math.abs(target - lit[i]) > 0.01f) {
-                    lit[i] += (target - lit[i]) * ease;
+                if (moves && Math.abs(target - lit[i]) > 0.01f) {
+                    lit[i] += (target - lit[i]) * (1f - (float) Math.exp(-dt * 9f));
                     turning = true;
                 } else {
                     lit[i] = target;
+                }
+                float behind = scroll - own[i];
+                if (!moves || !follows || Math.abs(behind) < 0.5f || Math.abs(behind) > at.height() * 1.5f) {
+                    own[i] = scroll;
+                } else {
+                    float late = Math.max(0, Math.min(5, i - current));
+                    own[i] += behind * (1f - (float) Math.exp(-dt * 22f / (1f + 0.55f * late)));
+                    turning = true;
                 }
                 float y = top(i);
                 float height = laid[i].getHeight();
                 if (y > at.bottom || y + height < at.top) {
                     continue;
                 }
-                text.setColor(Popup.white(alpha * (0.4f + 0.6f * lit[i])));
                 int saved = canvas.save();
                 canvas.translate(at.left, y);
-                laid[i].draw(canvas);
+                if (moves && !plain) {  // the sung line comes nearer
+                    float scale = 0.94f + 0.06f * lit[i];
+                    float pivot = align == 1 ? at.width() / 2f : align == 2 ? at.width() : 0f;
+                    canvas.scale(scale, scale, pivot, height / 2f);
+                }
+                float[] words = moves && i == current && wordAt[i] != null ? places(i) : null;
+                if (words != null) {
+                    sings |= sing(canvas, i, alpha, words);
+                } else {
+                    text.setColor(Popup.white(alpha * (0.4f + 0.6f * lit[i])));
+                    laid[i].draw(canvas);
+                }
                 canvas.restoreToCount(saved);
             }
-            if (turning) {
-                host.postInvalidateOnAnimation();
+            if (sings) {
+                host.again();
             }
+            return turning;
         }
 
         @Override
-        void tap(float x, float y) {
+        boolean tap(float x, float y) {
             if (state != READY || plain) {
-                return;
+                return false;
             }
             for (int i = 0; i < laid.length; i++) {
                 float top = top(i) - laidSize * 0.25f;
                 if (y >= top && y < top + laid[i].getHeight() + laidSize * 0.5f) {
                     host.seekMs(times[i]);
                     follow();
-                    return;
+                    return true;
                 }
             }
+            return false;
         }
     }
 
@@ -437,10 +672,10 @@ abstract class PopupPane {
         }
 
         @Override
-        void paint(Canvas canvas, float alpha) {
+        boolean paint(Canvas canvas, float alpha) {
             if (count == 0) {
                 message(canvas, Popup.word("no_queue"), alpha);
-                return;
+                return false;
             }
             int width = Math.round(at.width());
             if (namesWidth != width || names.size() > 300) {
@@ -484,15 +719,17 @@ abstract class PopupPane {
                 text.setColor(Popup.white(alpha * (i < playing ? 0.35f : 0.6f)));
                 canvas.drawText(name[1], 0, name[1].length(), at.left + 8f * dp, top + 28f * dp, text);
             }
+            return false;
         }
 
         @Override
-        void tap(float x, float y) {
+        boolean tap(float x, float y) {
             int row = (int) ((y - at.top + scroll) / row());
             if (row >= 0 && row < count && row != playing) {
                 host.send(Popup.JUMP, place(row), 0);
                 follow();
             }
+            return row >= 0 && row < count;
         }
     }
 }

@@ -1140,9 +1140,10 @@ class PopupScreen(LookScreen):
             slider_row(self, self.body, title, low, high, step, float(get(key, born)), label,
                        lambda v: self.save(key, int(v)), link=key)
 
-        self.note(self.body, tr("Открывается кнопкой на мини-плеере. В фокусе карточка тянется за края, и вид меняется по "
-                                "размеру. Долгое нажатие на обложку открывает меню; значки в нём и на карточке "
-                                "переставляются: удержите и перетащите."))
+        self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер меняется за углы, в фокусе и без него отдельно, и "
+                                "вид меняется вместе с ним. Нажатие на обложку открывает меню; значки в нём и на "
+                                "карточке переставляются: удержите и перетащите. Нажатие на пустое место включает и "
+                                "убирает фокус."))
         self.choice("popup_like", tr("Дизайн"), [tr("Свой"), tr("Как в плеере")], 0, values=[0, 1], current=int(like))
         self.choice("popup_focus", tr("Сколько держится фокус"),
                     [tr("Пока не нажмёшь мимо") if s == 0 else tr("%d с") % s for s in FOCUS_SECONDS], 4,
@@ -1152,10 +1153,13 @@ class PopupScreen(LookScreen):
                     tr("Когда карточка достаточно высокая, текст или очередь остаются на ней в покое."))
         self.choice("popup_rows", tr("Строк текста"), [tr("По размеру карточки") if n == 0 else str(n) for n in ROWS], 0,
                     values=ROWS)
+        self.toggle("popup_lyric_motion", tr("Анимация текста"),
+                    tr("Слова загораются вместе с пением, строки подъезжают плавно."))
         if not like:
             self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
             self.own_look(get, slide, percent)
         self.section(self.body, tr("Форма"))
+        self.toggle("popup_rim", tr("Светлый край"), tr("Карточка кажется закруглённой к краям."))
         slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
         slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25, percent)
         self.section(self.body, tr("Маленькие кнопки"))
@@ -1167,6 +1171,8 @@ class PopupScreen(LookScreen):
             if key == "menu":  # the menu cannot be in itself
                 del spots[1]
                 self.choice("popup_at_menu", tr(label), spots, 0, values=[0, 2], current=spot)
+            elif key == "open":  # the only way back to the player
+                self.choice("popup_at_open", tr(label), spots[:2], 1, current=spot)
             else:
                 self.choice("popup_at_" + key, tr(label), spots, 0, current=spot)
 

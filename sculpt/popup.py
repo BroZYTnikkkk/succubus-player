@@ -1,12 +1,14 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """The popup player (P-140): a small card over every app, opened by the button on the mini player, like a picture in
-picture. The player closes and the card stays with the song; a tap on its cover brings the player back.
+picture. The player closes and the card stays with the song; a tap on its cover opens the card's menu, "Плеер" in it
+brings the player back.
 
 The window, its drawing and its touches are sculpt.Popup (own DEX), its menu sculpt.PopupMenu, the lyrics and the queue
 in it sculpt.PopupPane. Here: the permission to show over other apps, the settings (LOOKS: "popup_..." keys), the
 cover, the song's lyrics and queue when the card asks for them, the buttons' actions and states, the ways in and out."""
 
+import threading
 import time
 
 from android_utils import run_on_ui_thread
@@ -32,7 +34,7 @@ BUTTONS = (("fav", "В любимые"), ("shuffle", "Перемешать"), ("
 # their places, moved by holding them in the popup itself: "popup_row" on the card, "popup_grid" in its menu; the rest
 # are put away
 ROW_BORN = "fav,shuffle,queue,menu"
-GRID_BORN = "repeat,lyrics,sleep,speed,settings,close"
+GRID_BORN = "open,repeat,lyrics,sleep,speed,settings,close"
 
 # "popup_back": the card's background. Labels are tr() keys; the numbers are sculpt.Backdrop's kinds.
 BACK_COLOR, BACK_COVER = 0, 99
@@ -66,6 +68,8 @@ def places(get):
         keys = [key for key in str(get(setting, born)).split(",") if key in known]
         known.difference_update(keys)
         found.append(keys)
+    if "open" in known:
+        found[1].insert(0, "open")  # the only way back to the player: never away
     return found
 
 
@@ -238,6 +242,8 @@ class Popup(SongCover):
         _say("grid", ",".join(grid))
         _option("rest_pane", bool(get("popup_rest_pane", True)))
         _option("focus_ms", int(get("popup_focus", 4)) * 1000)
+        _option("rim", bool(get("popup_rim", True)))
+        _option("lyric_motion", bool(get("popup_lyric_motion", True)) and not power.cut_motion)
         _option("lyric_rows", get("popup_rows", 0))
         _option("lyric_align", own("popup_align", 0, get("lyrics_align", 0)))
 
@@ -404,39 +410,94 @@ class Popup(SongCover):
         controller.playMessage(songs.get(index))
 
     def find_lyrics(self):
-        from .lyrics_more import REPOSITORY, TRACK_QUERY
+        """The playing song's text: the one at hand (the file's tags, the client's memory) is shown at once, and
+        LyricFy is asked by itself: its text with the words' times is better than any of them. Without LyricFy, or when
+        it finds nothing, the client's own search."""
+        from .lyrics_more import REPOSITORY, TRACK_QUERY, rank
         from .lyrics_next import PLAIN_MARK, _callback, text_of
         message = _controller().getPlayingMessageObject()
         if message is None:
             return
         song = self.plugin.song_identity(message)
 
-        def answer(lyrics):
-            if self.cover is None or self.plugin.song_identity(_controller().getPlayingMessageObject()) != song:
-                return
-            _invoke("lyrics", text_of(self.plugin, message, lyrics), PLAIN_MARK)
+        def current():
+            return self.cover is not None and self.plugin.song_identity(_controller().getPlayingMessageObject()) == song
+
+        def show(lyrics):
+            if current():
+                _invoke("lyrics", text_of(self.plugin, message, lyrics), PLAIN_MARK)
 
         repository = jclass(REPOSITORY)
+        query = jclass(TRACK_QUERY).forMessage(message)
         lyrics = repository.fromTags(message)
-        query = jclass(TRACK_QUERY).forMessage(message) if lyrics is None else None
-        if query is None:
-            answer(lyrics)
-            return
+        if lyrics is None and query is not None:
+            lyrics = repository.getCached(query)
+        have = rank(lyrics)
+        if have:
+            show(lyrics)
+
+        def search():
+            if not current() or have:
+                return
+            if query is None or not bool(jclass(CONFIG).getLyricsOnline()) or repository.isKnownMissing(query):
+                show(None)
+                return
+            began = time.monotonic()
+
+            def done(found, status):
+                _log("popup lyrics: %s in %.1f s" % ("found" if found is not None else "none (%d)" % status,
+                                                     time.monotonic() - began))
+                run_on_ui_thread(lambda: show(found))
+
+            repository.fetch(query, _callback(done))
+
+        if have < 3 and query is not None and bool(jclass(CONFIG).getLyricsOnline()):
+            if self.ask_lyricfy(query, current, have, search):
+                return
+        search()
+
+    def ask_lyricfy(self, query, current, have, otherwise):
+        """LyricFy's text for the query, off the UI thread, over a text of the rank `have` (lyrics_more.rank).
+        otherwise() when it has none. False: LyricFy is not installed or off."""
+        from .lyrics_save import exporter
         upgrade = getattr(self.plugin, "lyrics_upgrade", None)
-        if upgrade is not None and upgrade.ready() is not None:
-            upgrade.step_aside(query)  # LyricFy's search runs, not the old caches
-        lyrics = repository.getCached(query)
-        if lyrics is not None or repository.isKnownMissing(query) or not bool(jclass(CONFIG).getLyricsOnline()):
-            answer(lyrics)
+        export = exporter(self.plugin)
+        if export is None or upgrade is None or upgrade.ready() is None:
+            return False
+        title, artist, seconds = str(query.title() or ""), str(query.artist() or ""), int(query.duration())
+
+        def work():
+            began = time.monotonic()
+            try:
+                found = export(title, artist, seconds) or {}
+            except Exception as e:
+                _log("popup lyricfy: %s" % e)
+                found = {}
+            text = found.get("words") or (found.get("lrc") if have < 2 else None)
+            _log("popup lyricfy: %s, %s in %.1f s" % (
+                found.get("source") or "nothing", "words" if found.get("words") else "lines" if found.get("lrc")
+                else "no times", time.monotonic() - began))
+            run_on_ui_thread(lambda: give(text))
+
+        def give(text):
+            if not current():
+                return
+            if text:
+                _invoke("marked", text)
+            else:
+                otherwise()
+
+        threading.Thread(target=work, name="popup-lyricfy", daemon=True).start()
+        return True
+
+    def lyrics_changed(self, query):
+        """LyricFy has a better text for the playing song than it gave before, or the listener has picked another.
+        UI thread."""
+        if self.cover is None:
             return
-        began = time.monotonic()
-
-        def done(found, status):
-            _log("popup lyrics: %s in %.1f s" % ("found" if found is not None else "none (%d)" % status,
-                                                 time.monotonic() - began))
-            run_on_ui_thread(lambda: answer(found))
-
-        repository.fetch(query, _callback(done))
+        song = self.plugin.song_identity(_controller().getPlayingMessageObject())
+        self.ask_lyricfy(query, lambda: self.cover is not None and self.plugin.song_identity(
+            _controller().getPlayingMessageObject()) == song, 0, lambda: None)
 
     # -- the song
 
@@ -478,7 +539,7 @@ class Popup(SongCover):
         self.ended()
 
     def back(self):
-        """A tap on the cover: Telegram comes to the front and its player opens on the song."""
+        """"Плеер" in the menu: Telegram comes to the front and its player opens on the song."""
         self.ended()
         self.returning = True
         try:

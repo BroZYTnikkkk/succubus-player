@@ -18,8 +18,8 @@ import android.view.animation.DecelerateInterpolator;
 import java.util.ArrayList;
 
 /**
- * The popup player's menu: a small window beside the card with the buttons that are not on it, opened by holding the
- * cover. The sleep timer and the speed have pages of their own in it. A button that only switches something leaves the
+ * The popup player's menu: a small window beside the card with the buttons that are not on it, opened by a tap on
+ * the cover. The sleep timer and the speed have pages of their own in it. A button that only switches something leaves the
  * menu open; a touch outside closes it. A held button comes off and goes to another place, here or on the card.
  */
 final class PopupMenu extends View {
@@ -248,6 +248,7 @@ final class PopupMenu extends View {
         box.set(half, half, getWidth() - half, getHeight() - half);
         fill.setColor(Popup.mix(host.back(), 0xFF000000, 0.15f));
         canvas.drawRoundRect(box, round, round, fill);
+        host.rim(canvas, getWidth(), getHeight(), round);
         canvas.drawRoundRect(box, round, round, edge);
         float pad = PAD * dp;
         float wide = (getWidth() - 2f * pad) / columns;

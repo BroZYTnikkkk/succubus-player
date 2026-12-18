@@ -268,6 +268,9 @@ class Upgrade:
                 self.forced.add(key)  # whatever its timing: it once kept the client from asking LyricFy at all
                 self.missing.remove(key)
                 self.memory.remove(key)
+                popup = getattr(self.plugin, "popup", None)
+                if popup is not None:
+                    popup.lyrics_changed(query)
                 player = self.plugin.player
                 sheet = player.sheet if player is not None else None
                 if sheet is None:
