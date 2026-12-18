@@ -1186,6 +1186,7 @@ class PopupScreen(LookScreen):
                     [tr("Пока не нажмёшь мимо") if s == 0 else tr("%d с") % s for s in FOCUS_SECONDS], 4,
                     values=FOCUS_SECONDS)
         self.rest_seek()
+        self.toggle("popup_swipe", tr("Свайп по названию"), tr("Влево — следующая песня, вправо — предыдущая."))
         self.section(self.body, tr("Текст и очередь"))
         self.toggle("popup_rest_pane", tr("Видны и без фокуса"),
                     tr("Когда карточка достаточно высокая, текст или очередь остаются на ней в покое."))
@@ -1196,6 +1197,8 @@ class PopupScreen(LookScreen):
         self.section(self.body, tr("Карточка"))
         self.slide("popup_alpha", tr("Непрозрачность фона"), 20, 100, 5, 100)
         self.toggle("popup_rim", tr("Светлый край"), tr("Карточка кажется закруглённой к краям."))
+        self.toggle("popup_vis", tr("Визуализатор"), tr("Столбики под музыку у нижнего края. Тратит больше заряда."),
+                    default=False)
         self.slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
         self.slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25)
 

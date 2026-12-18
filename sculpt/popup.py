@@ -306,6 +306,8 @@ class Popup(SongCover):
         _option("rest_pane", bool(get("popup_rest_pane", True)))
         _option("focus_ms", int(get("popup_focus", 4)) * 1000)
         _option("rim", bool(get("popup_rim", True)))
+        _option("title_swipe", bool(get("popup_swipe", True)))
+        _option("vis", bool(get("popup_vis", False)) and not power.cut_vis)
         _option("lyric_motion", bool(get("popup_lyric_motion", True)) and not power.cut_motion)
         _option("lyric_rows", get("popup_rows", 0))
         _option("lyric_align", own("popup_align", 0, get("lyrics_align", 0)))

@@ -122,6 +122,7 @@ public final class Popup extends FrameLayout {
     private static final int RESIZE = 5;
     private static final int SCROLL = 6;  // the lyrics or the queue under the finger
     private static final int HELD = 7;  // the menu has opened, the finger is still down
+    private static final int SWIPE = 9;  // the title goes sideways with the finger: another song
     private static final int CARRY = 8;  // a small button under the finger, on its way to another place
 
     // parts of the card: 0 previous, 1 pause, 2 next
@@ -152,7 +153,11 @@ public final class Popup extends FrameLayout {
     private static final int PANE_T = 18;
     private static final int PANE_H = 19;
     private static final int PANE_A = 20;
-    private static final float REST_LINE = 12f;  // dp a seek bar at rest adds under the buttons
+    // the seek bar stands almost at the bottom edge (BroNik 2026-12-18)
+    private static final float REST_LINE = 9f;  // dp a seek bar at rest adds under the buttons
+    private static final float REST_UP = 6.5f;  // its middle over the edge
+    private static final float SEEK_PART = 27f;  // dp, times BAR_S: the seek bar's part of the card in focus
+    private static final float SEEK_UP = 13f;  // its middle over that part's end
     private static final float REST_SCALE = 0.7f;  // of its size in focus
     private static final long REST_FRAME_MS = 33;
     private static final int BAR_Y = 21;
@@ -298,6 +303,12 @@ public final class Popup extends FrameLayout {
 
     private float playing;  // 0 paused .. 1 playing, eased: the play button's shape follows it
     private float angle;
+    private PopupViz viz;  // made when the setting is first on
+
+    private float slideX;  // px, how far the title is from its place
+    private ValueAnimator sliding;
+    private String slideFrom;  // the title that has gone: the next one comes in when the words change
+    private long slideTill;
     private long lastFrame;
 
     private final Runnable restFrame = this::invalidate;
@@ -331,6 +342,9 @@ public final class Popup extends FrameLayout {
             try {
                 if (power != null && !power.isInteractive()) {
                     wait = 2000;
+                    if (listening) {
+                        listen(false);  // nothing is drawn on a dark screen; the next frame asks for it again
+                    }
                 } else {
                     wait = focused ? 200 : 500;
                     wait = Math.min(wait, read());
@@ -739,7 +753,9 @@ public final class Popup extends FrameLayout {
         removeCallbacks(rest);
         removeCallbacks(hold);
         removeCallbacks(restFrame);
-        for (ValueAnimator animator : new ValueAnimator[]{recolor, focusing, moving, catching, growing, morphing}) {
+        removeCallbacks(slideIn);
+        for (ValueAnimator animator : new ValueAnimator[]{recolor, focusing, moving, catching, growing, morphing,
+                sliding}) {
             if (animator != null) {
                 animator.cancel();
             }
@@ -991,28 +1007,28 @@ public final class Popup extends FrameLayout {
         boolean any = !extra.isEmpty() || carry != null;  // a button on its way needs a place to go to
         boolean broad = w >= 280f;
         boolean more = false;
-        float b = between(w / 156f, 0.85f, 1.15f);  // the seek bar's part is 32 of these
+        float b = between(w / 156f, 0.85f, 1.15f);  // the seek bar's part is SEEK_PART of these
         float foot = h;
         paneFits = false;
         head = broad ? 56f : between(w * 0.44f, 78f, 92f);
         if (pane != 0) {
-            more = any && h - head - EXTRAS - 32f * b >= READ;
+            more = any && h - head - EXTRAS - SEEK_PART * b >= READ;
             if (!more) {
-                head = between(h - 32f * b - READ, broad ? 54f : TILE, head);
+                head = between(h - SEEK_PART * b - READ, broad ? 54f : TILE, head);
             }
             foot = head + (more ? EXTRAS : 0f);
-            paneFits = h - foot - 32f * b >= READ - 2f;
+            paneFits = h - foot - SEEK_PART * b >= READ - 2f;
         }
         if (!paneFits) {
             b = between(Math.min(h / 96f, w / 156f), 0.85f, 1.4f);
-            foot = h - 32f * b;
+            foot = h - SEEK_PART * b;
             more = any && foot - EXTRAS >= (broad ? 50f : TILE);
         }
-        float body = foot + 32f * b;
+        float body = foot + SEEK_PART * b;
         int found = stand(o, w, foot, more);
         o[HIGH] = h;
         o[BAR_S] = b;
-        o[BAR_Y] = body - 17f * b;
+        o[BAR_Y] = body - SEEK_UP * b;
         o[BAR_ENDS] = 36f * b;
         o[PANE_T] = body + 1f;
         o[PANE_A] = paneFits ? 1f : 0f;
@@ -1049,9 +1065,22 @@ public final class Popup extends FrameLayout {
         o[PANE_A] = open ? 1f : 0f;
         o[PANE_H] = open ? high - strip - (line ? 20f : 14f) : 0f;
         o[BAR_S] = full[BAR_S];
-        o[BAR_Y] = open ? strip + (line ? 6f : 2.5f) : line ? high - 11f : high - 1.25f;
-        o[BAR_ENDS] = line ? 14f : open ? 10f : 0f;
+        o[BAR_Y] = open ? strip + (line ? 6f : 2.5f) : line ? high - REST_UP : high - 1.25f;
+        o[BAR_ENDS] = line ? Math.max(12f, open ? 0f : cornerIn(w, high, REST_UP - 2f) + 4f) : open ? 10f : 0f;
         return found;
+    }
+
+    /** The card's corner radius, dp, at this size. */
+    private float corner(float w, float h) {
+        float round = opt("round", 0) > 0 ? opt("round", 0) : RADIUS * between(h / 96f, 0.85f, 1.5f);
+        return Math.min(round, Math.min(w, h) / 2f);
+    }
+
+    /** How far in, dp, the rounded corner reaches at this height over the bottom edge. */
+    private float cornerIn(float w, float h, float up) {
+        float r = corner(w, h);
+        float over = Math.max(0f, r - up);
+        return r - (float) Math.sqrt(r * r - over * over);
     }
 
     // -- the lyrics and the queue
@@ -1467,10 +1496,12 @@ public final class Popup extends FrameLayout {
         clip.reset();
         box.set(0, 0, width, height);
         clip.addRoundRect(box, radius, radius, Path.Direction.CW);
-        listen(!paused && (focused ? (opt("play_options", 0) & PlayLook.BEATS) != 0 || moves(opt("seek", 0))
+        boolean vis = opt("vis", 0) != 0 && (focused || opt("rest_moves", 1) != 0);
+        listen(!paused && (vis || focused ? vis || (opt("play_options", 0) & PlayLook.BEATS) != 0 || moves(opt("seek", 0))
                 : opt("rest_moves", 1) != 0 && moves(opt("rest_seek", -1))));
+        boolean again = vis && drawViz(canvas, width, height, dt);
         drawTitle(canvas);
-        boolean again = drawPane(canvas, width);
+        again |= drawPane(canvas, width);
         again |= drawExtras(canvas);
         again |= drawButtons(canvas, dt);
         again |= drawLine(canvas, width, height);
@@ -1542,8 +1573,115 @@ public final class Popup extends FrameLayout {
         listening = on;
     }
 
+    private boolean drawViz(Canvas canvas, float width, float height, float dt) {
+        if (viz == null) {
+            viz = new PopupViz(dp);
+        }
+        int saved = canvas.save();
+        canvas.clipPath(clip);
+        boolean moving = viz.draw(canvas, width, height, lit(0.24f), !paused, dt);
+        canvas.restoreToCount(saved);
+        if (moving && !focused && focus == 0f) {
+            if (isShown()) {
+                restFrame();  // half as often over other apps
+            }
+            return false;
+        }
+        return moving;
+    }
+
     private void drawTitle(Canvas canvas) {
-        float alpha = at[TITLE_A];
+        if (slideX == 0f) {
+            titleRows(canvas, 1f);
+            return;
+        }
+        // it goes under the edges of its own place, not over the cover
+        float from = at[TITLE_X] * dp;
+        float width = Math.max(1f, at[TITLE_W] * dp);
+        int saved = canvas.save();
+        canvas.clipRect(from, 0f, from + width, cardHeight());
+        canvas.translate(slideX, 0f);
+        titleRows(canvas, 1f - between(Math.abs(slideX) / width, 0f, 1f));
+        canvas.restoreToCount(saved);
+    }
+
+    // -- a swipe over the title: another song (BroNik 2026-12-18)
+
+    private boolean onTitle(float px, float py) {
+        float x = px / dp - at[TITLE_X];
+        return at[TITLE_A] > 0.5f && x > -6f && x < at[TITLE_W] + 6f
+                && Math.abs(py / dp - at[TITLE_Y]) < 18f * at[TITLE_S] + 4f;
+    }
+
+    private void endSwipe(boolean lifted) {
+        float speed = 0f;
+        if (velocity != null) {
+            velocity.computeCurrentVelocity(1000);
+            speed = velocity.getXVelocity();
+        }
+        boolean on = lifted && song() != null && (Math.abs(slideX) > 44f * dp && speed * slideX >= 0f
+                || Math.abs(speed) > 420f * dp && speed * slideX > 0f);
+        if (!on) {
+            slideTo(0f, 180, null);
+            return;
+        }
+        boolean forth = slideX < 0f;
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        slideTo((forth ? -1f : 1f) * at[TITLE_W] * dp, 110, () -> {
+            slideFrom = word("title");
+            slideTill = SystemClock.uptimeMillis() + 600;
+            MediaController controller = MediaController.getInstance();
+            MessageObject playing = controller.getPlayingMessageObject();
+            try {
+                if (forth) {
+                    controller.playNextMessage();
+                } else if (playing != null) {
+                    playing.audioProgressSec = 0;  // the song before, not this one from its start
+                    controller.playPreviousMessage();
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "popup swipe: " + e, e);
+            }
+            slideX = -slideX;
+            post(slideIn);
+        });
+    }
+
+    private final Runnable slideIn = new Runnable() {
+        @Override
+        public void run() {
+            if (word("title").equals(slideFrom) && SystemClock.uptimeMillis() < slideTill) {
+                postDelayed(this, 30);
+                return;
+            }
+            soon();
+            slideTo(0f, 220, null);
+        }
+    };
+
+    private void slideTo(float x, int ms, Runnable then) {
+        if (sliding != null) {
+            sliding.cancel();
+        }
+        ValueAnimator animator = ValueAnimator.ofFloat(slideX, x);
+        animator.setDuration(ms);
+        animator.setInterpolator(new DecelerateInterpolator());
+        animator.addUpdateListener(a -> {
+            slideX = (float) a.getAnimatedValue();
+            invalidate();
+            if (a.getAnimatedFraction() >= 1f && sliding == a) {
+                sliding = null;
+                if (then != null && !closed) {
+                    then.run();
+                }
+            }
+        });
+        sliding = animator;
+        animator.start();
+    }
+
+    private void titleRows(Canvas canvas, float seen) {
+        float alpha = at[TITLE_A] * seen;
         float width = at[TITLE_W] * dp;
         if (alpha < 0.02f || width < 12f * dp) {
             return;
@@ -1769,6 +1907,9 @@ public final class Popup extends FrameLayout {
             }
             int saved = styled < 1f ? canvas.saveLayerAlpha(0, y - 24f * dp, width, height, Math.round(255 * styled))
                     : canvas.save();
+            if (style == 6 && focus < 1f) {
+                canvas.clipPath(clip);  // the comet's glow would go over the edge
+            }
             line.freeSpeed = MediaController.getInstance().getPlaybackSpeed(true);
             canvas.translate(0f, y);
             canvas.scale(small, small);
@@ -1786,7 +1927,8 @@ public final class Popup extends FrameLayout {
         }
         if (again && !focused && focus == 0f) {
             // at rest only the looks that move are drawn by themselves, and half as often; the rest go with the tick
-            if (moves(style) && opt("rest_moves", 1) != 0 && !paused && isShown()) {
+            // (on a pause the bars still grow when their song's file has been read)
+            if (moves(style) && opt("rest_moves", 1) != 0 && (!paused || style == 9) && isShown()) {
                 restFrame();
             }
             return false;
@@ -1865,6 +2007,11 @@ public final class Popup extends FrameLayout {
                     if (part == PANE_PART && focused && Math.abs(rawY - downY) > Math.abs(rawX - downX)) {
                         gesture = SCROLL;
                         lastY = rawY;
+                    } else if (part == -1 && opt("title_swipe", 1) != 0 && sliding == null && slideX == 0f
+                            && Math.abs(rawX - downX) > 1.4f * Math.abs(rawY - downY)
+                            && onTitle(downX - left(), downY - top())) {
+                        gesture = SWIPE;
+                        startX = rawX;
                     } else {
                         startDrag();
                     }
@@ -1873,6 +2020,9 @@ public final class Popup extends FrameLayout {
                     resize(rawX, rawY);
                 } else if (gesture == DRAG) {
                     drag(rawX, rawY);
+                } else if (gesture == SWIPE) {
+                    slideX = rawX - startX;
+                    invalidate();
                 } else if (gesture == SCROLL) {
                     shownPane().drag(rawY - lastY);
                     lastY = rawY;
@@ -1906,6 +2056,8 @@ public final class Popup extends FrameLayout {
             wanted = press();
         } else if (was == RESIZE) {
             endResize();
+        } else if (was == SWIPE) {
+            endSwipe(lifted);
         } else if (was == SCROLL && velocity != null) {
             velocity.computeCurrentVelocity(1000);
             shownPane().thrown(velocity.getYVelocity());

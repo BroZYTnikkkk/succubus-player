@@ -363,7 +363,7 @@ public final class SeekLine {
             level = beats ? Beat.hit() : 0f;
             pace = Math.max(0.2f, Math.min(1f, (x1 - x0) / full));
             if (now - playerAt > 300) {
-                swings = (float) Math.sqrt(pace);
+                swings = FREE_SWINGS;
             }
             boolean moving = drawStyle(canvas, x0, x1, cy, hx, hx, wave, track, track, onWave, playing, dt, progress);
             return moving || playing || grab > 0.01f && grab < 0.99f;
@@ -476,6 +476,13 @@ public final class SeekLine {
         static final float TRACE_STEP = 1f;  // dp between two samples
         static final float TRACE_TALL = 11f;  // dp: a full swing above or below the line
         static final float SPRING_W = (float) (2 * Math.PI * 3.2);  // 3.2 swings a second: one some 12 dp wide
+        // the popup's line stands almost at the card's bottom edge (BroNik 2026-12-18): what moves rises over it and
+        // barely goes under it, and its fine patterns are coarser than the same ones on the player's line
+        static final float FREE_SWINGS = 0.48f;  // the spring is slower
+        static final float FREE_RUN = 1.35f;  // and the trace runs faster: together a swing is almost twice as wide
+        static final float FREE_SLOWEST = 0.45f;  // in focus the line is shorter, the trace on it is the same
+        static final float FREE_RISE = 1.25f;
+        static final float FREE_COARSE = 1.35f;  // the bars', beads' and dashes' step, the hills' period
         static final float TRACE_TAIL = 0.5f;  // how high the tail stays at the very start
         static final float SPRING_DAMP = 0.3f;  // a hit rings for about two swings
 
@@ -563,7 +570,17 @@ public final class SeekLine {
 
         /** A full swing's height, px: lower on a short line, as its swings are narrower there. */
         float tall() {
-            return TRACE_TALL * dp * (float) Math.sqrt(pace);
+            return TRACE_TALL * dp * (free ? (float) Math.sqrt(Math.max(FREE_SLOWEST, pace)) * FREE_RISE : 1f);
+        }
+
+        /** A swing as it is drawn: as it is on the player's line, on the popup's a quarter of it goes under the line. */
+        float swung(float y) {
+            return free ? 0.625f * y + 0.375f * ((float) Math.sqrt(y * y + 0.0225f) - 0.15f) : y;
+        }
+
+        /** What a fine pattern's step is times. */
+        float coarse() {
+            return free ? FREE_COARSE : 1f;
         }
 
         /** The played line as the trace: the head at the spring's height now, the samples behind it; fading toward
@@ -571,19 +588,20 @@ public final class SeekLine {
         void pulse(Canvas canvas, float x0, float hx, float cy, int wave) {
             float d = dp;
             float tall = tall();
-            float gap = TRACE_STEP * d * pace;  // the samples are moments of time: a short line packs them closer
+            float run = free ? Math.max(FREE_SLOWEST, pace * FREE_RUN) : 1f;
+            float gap = TRACE_STEP * d * run;  // the samples are moments of time: a short line packs them closer
             path.reset();
             // a touch of smoothing (BroNik 2026-12-16): each point is a light 1-6-1 average of its neighbours, and the
             // line bends through the midpoints between them instead of turning sharp corners
-            float prevX = hx, prevY = cy - traced(0) * tall;
+            float prevX = hx, prevY = cy - swung(traced(0)) * tall;
             path.moveTo(prevX, prevY);
-            float x = hx - traceRun * d * pace;
+            float x = hx - traceRun * d * run;
             // the whole trace calms from the head toward the line's start, on a curve, to half its height, not flat
             // (BroNik 2026-12-16)
             float calm = Math.max(1f, hx - x0);
             for (int i = 1; i <= TRACE_KEPT - 2 && prevX > x0; i++) {
                 float u = 1f - Math.max(0f, Math.min(1f, (x - x0) / calm));  // 0 at the head, 1 at the start
-                float y = cy - (traced(i - 1) + 6f * traced(i) + traced(i + 1)) / 8f * tall
+                float y = cy - swung((traced(i - 1) + 6f * traced(i) + traced(i + 1)) / 8f) * tall
                         * (1f - (1f - TRACE_TAIL) * u * u);  // stays tall near the head, shrinks faster toward the start
                 if (x <= x0) {  // the line's start: the last piece up to it
                     float t = (prevX - x0) / Math.max(0.0001f, prevX - x);
@@ -612,7 +630,6 @@ public final class SeekLine {
             canvas.drawPath(path, paint);
             paint.setShader(null);
             paint.setStrokeJoin(Paint.Join.MITER);
-            paint.setStrokeCap(Paint.Cap.BUTT);
         }
 
         /** Draws the style; true while it moves on its own and wants the next frame. */
@@ -652,7 +669,7 @@ public final class SeekLine {
                     return false;
                 }
                 case BEADS: {
-                    float step = 7f * d;
+                    float step = 7f * d * coarse();
                     int count = Math.max(2, (int) ((x1 - x0) / step));
                     float gap = (x1 - x0) / count;
                     paint.setShader(null);
@@ -667,8 +684,8 @@ public final class SeekLine {
                     return false;
                 }
                 case DASHES: {
-                    float dash = 6f * d;
-                    float gap = 3.5f * d;
+                    float dash = 6f * d * coarse();
+                    float gap = 3.5f * d * coarse();
                     float thick = 3f * d;
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.STROKE);
@@ -695,7 +712,7 @@ public final class SeekLine {
                     drawnAt = now;
                     pulse(canvas, x0, hx, cy, wave);
                     // the dot rides the trace a little: a third of its swing
-                    dot(canvas, hx, cy - springY * tall() * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
+                    dot(canvas, hx, cy - swung(springY) * tall() * 0.33f, (5.5f + 1.5f * level + 2f * grab) * d, wave);
                     tick();
                     return stirring(playing);
                 }
@@ -708,6 +725,9 @@ public final class SeekLine {
                             gradientColor = wave;
                             gradientFrom = x0;
                             gradientTo = hx;
+                        }
+                        if (free) {
+                            paint.setColor(wave);  // the track's alpha would dim the tail away
                         }
                         paint.setShader(gradient);
                         paint.setStyle(Paint.Style.STROKE);
@@ -735,7 +755,8 @@ public final class SeekLine {
                 case COVER: {
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
                     line(canvas, x0, hx, cy, 3f * d, wave);
-                    float radius = (11f + 2f * grab) * d;
+                    float radius = ((free ? 9f : 11f) + 2f * grab) * d;
+                    cy -= free ? 4.5f * d : 0f;  // it stands on the popup's line, there is no room under it
                     Bitmap bitmap = freeCover != null ? freeCover : cover();
                     if (bitmap == null) {
                         dot(canvas, hx, cy, radius * 0.6f, wave);
@@ -770,6 +791,7 @@ public final class SeekLine {
                     float h = (18f + 2f * grab) * d;
                     float left = Math.max(0f, Math.min((free ? x1 : bar.getWidth()) - w, hx - w / 2f));
                     line(canvas, x0, left + h / 2f, cy, 3f * d, wave);
+                    cy -= free ? 4f * d : 0f;
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(wave);
@@ -784,7 +806,7 @@ public final class SeekLine {
                     // as a voice message in Telegram: the whole song's loudness as rounded bars (Waveform, read
                     // from its file), the played ones in the line's color, the rest in the track's; dots while the
                     // file is read, then the bars grow out of them
-                    float step = 4.5f * d;
+                    float step = 4.5f * d * coarse();
                     int count = Math.max(4, (int) ((x1 - x0) / step));
                     float gap = (x1 - x0) / count;
                     float[] wave2 = null;
@@ -815,7 +837,7 @@ public final class SeekLine {
                     // fills bit by bit as the head passes over it
                     drawBars(canvas, x0, gap, count, cy, bx, false, wave, track, buffer);
                     int clip = canvas.save();
-                    canvas.clipRect(0f, 0f, hx, bar.getHeight());
+                    canvas.clipRect(0f, cy - 30f * d, hx, cy + 30f * d);  // the popup's line is at 0: not from the top
                     drawBars(canvas, x0, gap, count, cy, bx, true, wave, track, buffer);
                     canvas.restoreToCount(clip);
                     if (grab > 0.01f) {  // held: a thin thumb shows where the song will go on from
@@ -1086,7 +1108,7 @@ public final class SeekLine {
                 return;
             }
             ends *= pace;
-            float k = 2f * (float) Math.PI / (period * pace);
+            float k = 2f * (float) Math.PI / (period * pace * coarse());
             float step = 2f * dp;
             path.rewind();
             path.moveTo(from, cy);
@@ -1119,9 +1141,10 @@ public final class SeekLine {
                     paint.setStyle(Paint.Style.FILL);
                     canvas.drawCircle(x, cy, 1.3f * d, paint);
                 } else {
-                    float half = (1.3f + 8.7f * grown[i]) * d;
+                    float up = (1.3f + (free ? 12f : 8.7f) * grown[i]) * d;
+                    float down = free ? (1.3f + 1.7f * grown[i]) * d : up;
                     paint.setStyle(Paint.Style.STROKE);
-                    canvas.drawLine(x, cy - half, x, cy + half, paint);
+                    canvas.drawLine(x, cy - up, x, cy + down, paint);
                 }
             }
         }

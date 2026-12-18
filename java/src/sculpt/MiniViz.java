@@ -124,7 +124,8 @@ public final class MiniViz {
         broken = false;
     }
 
-    private static float[] bands() {
+    /** The analyzer's band levels now; null on a pause or without one. */
+    static float[] bands() {
         if (broken) {
             return null;
         }
