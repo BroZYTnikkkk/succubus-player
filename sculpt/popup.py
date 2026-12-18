@@ -247,6 +247,7 @@ class Popup(SongCover):
         if configure is not None:
             get = self.plugin.get_setting
             configure.invoke(None, JBoolean(bool(get("bar_open", True))), JBoolean(bool(get("bar_skip", True))))
+        self.plugin.morph.install()
 
     @staticmethod
     def remove_bar():

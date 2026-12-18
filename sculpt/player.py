@@ -9,7 +9,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
 from .icons import drawn as drawn_icon
-from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, _dp, _log, sculpt_method
+from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -186,7 +186,6 @@ class Player:
         self._f0 = JFloat(0.0)
         self._f1 = JFloat(1.0)
         self._fneg1 = JFloat(-1.0)
-        self._jints = tuple(JInteger(i) for i in range(32))
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None
@@ -646,6 +645,7 @@ class Player:
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
         if index == PANEL_ACTIVE:
             self.flush_bind()
+            self.plugin.morph.soon(self)
         self.plugin.last_tab = index  # the next opening comes back here
         self.hide_panel()
         if self.fold.on and self.dock_side != "bottom" and PANEL_ACTIVE in (was, index):
@@ -1166,7 +1166,7 @@ class Player:
                     shown_j = JFloat(float(self.canvas_swipe[0]))
                     focus_j = JFloat(float(self.canvas_swipe[1]))
                 if method.invoke(None, canvas, self.sheet, self.layout, self.coverView,
-                                 shift_j, shown_j, focus_j, self._jints[flags]):
+                                 shift_j, shown_j, focus_j, JINTS[flags]):
                     return
             except Exception as e:
                 self._canvas_draw_frame = False

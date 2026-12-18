@@ -50,6 +50,7 @@ class Selection:
         self.screens = []  # song lists shown now: they mark the chosen rows again on every change
         self.owner = None  # the library stack the last song was chosen in: covers, menus and pushes go through it
         self.panel = None
+        self.context = None
 
     # -- the choice
 
@@ -99,6 +100,11 @@ class Selection:
                 screen.selection_changed()
             except Exception as e:
                 self.plugin.report("selection", e)
+        if self.items:
+            try:
+                self.ensure_panel()
+            except Exception as e:
+                self.plugin.report("selection panel", e)
         if self.panel is not None:
             self.panel.update()
 
@@ -112,8 +118,14 @@ class Selection:
     # -- the player's calls
 
     def build(self, context):
-        self.panel = Panel(self)
-        self.panel.build(context)
+        self.context = context  # the panel itself is made with the first chosen song: most openings never need it
+
+    def ensure_panel(self):
+        if self.panel is None and self.context is not None:
+            panel = Panel(self)
+            panel.build(self.context)
+            self.panel = panel
+            self.player.layout.requestLayout()
 
     def measure(self, measure, pane):
         if self.panel is not None:
@@ -144,6 +156,7 @@ class Selection:
 
     def dispose(self):
         self.screens = []
+        self.context = None
         if self.panel is not None:
             self.panel.dispose()
             self.panel = None

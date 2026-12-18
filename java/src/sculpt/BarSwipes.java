@@ -7,34 +7,38 @@ import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 
 /**
- * Swipes on Telegram's bar with the song over the chats (BroNik 2026-12-18): down opens the player, sideways changes
- * the song. Up stays the client's own (it closes the bar), and so does everything while the bar shows a voice
+ * Swipes on Telegram's bar with the song over the chats (BroNik 2026-12-18): down the bar grows into the player
+ * (Morph), sideways its cover and words go and the other song's come, the bar itself stands. Up stays the client's own (it closes the bar), and so does everything while the bar shows a voice
  * message, a call or a location. One finger at a time, so one static state; everything runs on the UI thread.
  */
 public final class BarSwipes {
     private static final int NONE = 0, DOWN = 1, SIDE = 2;
-    private static final float OPEN_DP = 28f, SWITCH_DP = 64f, FLING_DP = 500f, STRETCH_DP = 5f;
+    private static final float OPEN_DP = 28f, GROW_DP = 60f, SWITCH_DP = 64f, FLING_DP = 500f, STRETCH_DP = 5f;
 
     private static XC_MethodHook.Unhook intercept, touch;
     private static Method touchMethod;
     private static Field style, location;
     private static boolean opens, switches;
+    private static Runnable dress, opening;  // Python: what the bar grows into; the player is about to open
 
     private static View bar;  // the one under the finger
-    private static boolean watching, ready, busy;
+    private static boolean watching, ready, busy, growing;
+    private static final List<View> WORDS = new ArrayList<>();
     private static int drag;
     private static float startX, startY, baseY;
     private static VelocityTracker velocity;
@@ -47,9 +51,15 @@ public final class BarSwipes {
         switches = change;
     }
 
+    /** Null for both: down opens the player the plain way, with no picture (less motion, or the plugin is leaving). */
+    public static void grow(Runnable ready, Runnable arrived) {
+        dress = ready;
+        opening = arrived;
+    }
+
     /** "" when both hooks went in, else why not. */
     public static String install(Class<?> type) {
-        uninstall();
+        unhook();
         try {
             style = type.getDeclaredField("currentStyle");
             style.setAccessible(true);
@@ -78,12 +88,18 @@ public final class BarSwipes {
             touch = XposedBridge.hookMethod(touchMethod, hook);
             return intercept != null && touch != null ? "" : "no hook";
         } catch (Throwable e) {
-            uninstall();
+            unhook();
             return String.valueOf(e);
         }
     }
 
     public static void uninstall() {
+        unhook();
+        dress = opening = null;
+        Morph.drop();
+    }
+
+    private static void unhook() {
         for (XC_MethodHook.Unhook hook : new XC_MethodHook.Unhook[]{intercept, touch}) {
             if (hook != null) {
                 try {
@@ -193,6 +209,20 @@ public final class BarSwipes {
         }
         view.setPressed(false);
         view.animate().cancel();
+        growing = false;
+        if (drag == DOWN && dress != null) {
+            try {
+                dress.run();
+                View small = cover(view);
+                float radius = view.getWidth() < view.getRootView().getWidth() ? view.getHeight() / 2f : 0f;
+                Morph.begin((ViewGroup) view.getRootView(), view, small, radius, false);
+                growing = Morph.active();
+            } catch (Throwable e) {
+                Log.w("SculptPlayer", "bar morph: " + e);
+            }
+        } else if (drag == SIDE) {
+            readWords(view);
+        }
         return true;
     }
 
@@ -201,11 +231,18 @@ public final class BarSwipes {
         boolean now;
         if (drag == DOWN) {
             float way = Math.max(0f, dy) / density;
-            view.setTranslationY(baseY + STRETCH_DP * density * (1f - (float) Math.exp(-way / 40f)));
-            now = way >= OPEN_DP;
+            if (growing) {
+                Morph.follow(dy);
+            } else {
+                view.setTranslationY(baseY + STRETCH_DP * density * (1f - (float) Math.exp(-way / 40f)));
+            }
+            now = way >= (growing ? GROW_DP : OPEN_DP);
         } else {
-            view.setTranslationX(dx * 0.7f);
-            view.setAlpha(1f - 0.5f * Math.min(1f, Math.abs(dx) / Math.max(1f, view.getWidth() * 0.6f)));
+            float gone = Math.min(1f, Math.abs(dx) / Math.max(1f, view.getWidth() * 0.6f));
+            for (View word : WORDS) {
+                word.setTranslationX(dx * 0.7f);
+                word.setAlpha(1f - 0.7f * gone);
+            }
             now = Math.abs(dx) >= SWITCH_DP * density;
         }
         if (now != ready) {
@@ -232,51 +269,117 @@ public final class BarSwipes {
         forget();
         if (!go || song(view) == null) {
             rest(view);
+        } else if (kind == DOWN && growing) {
+            busy = true;
+            growing = false;
+            Morph.settle(true, new Runnable() {
+                @Override
+                public void run() {
+                    busy = false;
+                    Runnable ready = opening;
+                    if (ready != null) {
+                        ready.run();
+                    }
+                    view.performClick();
+                }
+            });
+            release(view, 1200);
         } else if (kind == DOWN) {
             rest(view);
+            if (opening != null) {
+                opening.run();
+            }
             view.performClick();  // the client's own way to the player, the one a tap takes
         } else {
             change(view, dx < 0);
         }
     }
 
+    /** What names the song: the cover and the words, not the card under them and not the buttons. */
+    private static void readWords(View view) {
+        WORDS.clear();
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            boolean card = child.getWidth() >= group.getWidth() * 0.97f;
+            if (child.getVisibility() == View.VISIBLE && child.getWidth() > 0 && child.getAlpha() > 0.5f
+                    && !card && !child.hasOnClickListeners()) {
+                WORDS.add(child);
+            }
+        }
+        if (WORDS.isEmpty()) {  // a bar of another kind: it moves whole
+            WORDS.add(view);
+        }
+    }
+
+    private static View cover(View view) {
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE && child.getClass().getName().endsWith("CoverView")) {
+                return child;
+            }
+        }
+        return null;
+    }
+
     private static void change(final View view, final boolean next) {
         busy = true;
-        final float away = view.getWidth() * 0.4f * (next ? -1f : 1f);
-        view.animate().translationX(view.getTranslationX() + away).alpha(0f).setDuration(120)
-                .setInterpolator(new DecelerateInterpolator()).withEndAction(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            MediaController controller = MediaController.getInstance();
-                            MessageObject playing = controller.getPlayingMessageObject();
-                            if (next) {
-                                controller.playNextMessage();
-                            } else if (playing != null) {
-                                playing.audioProgressSec = 0;  // the song before, not this one from its start
-                                controller.playPreviousMessage();
-                            }
-                        } catch (Throwable e) {
-                            Log.w("SculptPlayer", "bar swipe: " + e);
-                        }
-                        view.setTranslationX(-away);
-                        view.animate().translationX(0f).alpha(1f).setDuration(220)
-                                .setInterpolator(new DecelerateInterpolator(1.6f)).withEndAction(null);
-                        busy = false;
+        final List<View> words = new ArrayList<>(WORDS);
+        final float away = view.getWidth() * 0.3f * (next ? -1f : 1f);
+        for (View word : words) {
+            word.animate().translationX(word.getTranslationX() + away).alpha(0f).setStartDelay(0).setDuration(130)
+                    .setInterpolator(new DecelerateInterpolator());
+        }
+        view.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    MediaController controller = MediaController.getInstance();
+                    MessageObject playing = controller.getPlayingMessageObject();
+                    if (next) {
+                        controller.playNextMessage();
+                    } else if (playing != null) {
+                        playing.audioProgressSec = 0;  // the song before, not this one from its start
+                        controller.playPreviousMessage();
                     }
-                });
-        // an animation cut off with the view never reports its end
+                } catch (Throwable e) {
+                    Log.w("SculptPlayer", "bar swipe: " + e);
+                }
+                for (View word : words) {
+                    word.animate().cancel();
+                    word.setTranslationX(-away);
+                    word.setAlpha(0f);
+                    // a little later: the song's start holds the thread, and the way in would be lost with it
+                    word.animate().translationX(0f).alpha(1f).setStartDelay(32).setDuration(240)
+                            .setInterpolator(new DecelerateInterpolator(1.8f));
+                }
+                busy = false;
+            }
+        }, 140);
+        release(view, 500);
+    }
+
+    /** An animation cut off with the view never reports its end. */
+    private static void release(View view, long wait) {
         view.postDelayed(new Runnable() {
             @Override
             public void run() {
                 busy = false;
             }
-        }, 400);
+        }, wait);
     }
 
     private static void rest(View view) {
-        view.animate().translationX(0f).translationY(baseY).alpha(1f).setDuration(260)
-                .setInterpolator(new OvershootInterpolator(1.2f)).withEndAction(null);
+        if (growing) {
+            growing = false;
+            Morph.settle(false, null);
+        }
+        view.animate().translationY(baseY).setDuration(220).setInterpolator(new DecelerateInterpolator(1.6f));
+        for (View word : WORDS) {
+            word.animate().translationX(0f).alpha(1f).setStartDelay(0).setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator(1.6f));
+        }
     }
 
     /** In screen coordinates: the bar moves under the finger. */

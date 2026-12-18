@@ -5,7 +5,7 @@ background and under its views (DrawHook). The pictures are made once per cover 
 from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
-from .common import PANEL_H, _dp, _log, sculpt_method
+from .common import JINTS, PANEL_H, _dp, _log, sculpt_method
 from .styles import BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
     BACKDROP_STYLE
 
@@ -62,7 +62,6 @@ class Backdrop:
         self._kind_jint = None
         self._strength_jfloat = None
         self._density_jfloat = None
-        self._jints = tuple(JInteger(i) for i in range(512))
         self._neg_one = JFloat(-1.0)
         self._plate_box = None
         self._plate_box_java = None
@@ -164,7 +163,7 @@ class Backdrop:
             swipe_j = self._neg_one if player.canvas_swipe is None else JFloat(float(player.canvas_swipe[0]))
             res = int(method.invoke(
                 None, canvas, player.sheet, player.layout, player.coverView,
-                kind_j, strength_j, self.plugin.cover_radius_jfloat(), density_j, self._jints[flags], swipe_j))
+                kind_j, strength_j, self.plugin.cover_radius_jfloat(), density_j, JINTS[flags], swipe_j))
             if res < 0:
                 self.failed = True  # one report, then the player goes on without it
                 why = sculpt_method("sculpt.Backdrop", "why")

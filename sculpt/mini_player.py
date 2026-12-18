@@ -33,6 +33,7 @@ LONG_MS = 450  # a press this long opens the song's menu
 FADE_MS = 160
 TOP_LIMIT = 72.0  # dp from the top of the player that the card may step up to
 LIFT_DP = 36.0  # a swipe up longer than this opens the player
+GROW_DP = 56.0  # and this long, it stays open once the finger lets go of the growing card
 LIFT_FOLLOW = 0.5  # how much of the finger's way up the card goes
 FIELD_TAG = "succubus_field"  # on the tabs' search pills and titles: kept free like the input fields
 AVOID_GAP = 8.0  # dp the card keeps from a search field it would stand over
@@ -195,7 +196,7 @@ class MiniPlayer(SongCover):
         self.offset = 0.0  # px above its place over the tab bar, stepped off a tab's search field; how far up it may go
         self.max_offset = 0.0
         self.base_top = 0
-        self.gesture = None  # None, "tap", "lift", "swipe", "menu" or "held" (the player comes instead) while a finger is down
+        self.gesture = None  # None, "tap", "lift", "swipe", "menu", "grow" or "held" (the player comes instead) while a finger is down
         self.down = (0.0, 0.0)
         self.touched = 0  # counts touches: a long press is of the one it began with
         self.track = []  # (time ms, x, y) of the last moves, for a fling's speed
@@ -728,11 +729,13 @@ class MiniPlayer(SongCover):
                 if self.sliding:
                     self.gesture = None  # a song is still sliding in: this touch does nothing
                     return True
-                self.gesture = "swipe" if abs(dx) > abs(dy) else "held" if self.player.fold.on else "lift"
+                self.gesture = "swipe" if abs(dx) > abs(dy) else self.lift_kind()
                 parent = self.card.getParent()
                 if parent is not None:
                     parent.requestDisallowInterceptTouchEvent(True)
-            if self.gesture == "lift":
+            if self.gesture == "grow":
+                self.plugin.morph.follow(dy)
+            elif self.gesture == "lift":
                 self.root.setTranslationY(-self.offset + min(0.0, dy) * LIFT_FOLLOW)
             elif self.gesture == "swipe":
                 self.slider.setTranslationX(dx)
@@ -742,6 +745,10 @@ class MiniPlayer(SongCover):
             gesture, self.gesture = self.gesture, None
             if gesture == "tap" and action == 1:
                 self.open_player()
+            elif gesture == "grow":
+                speed = self.speed(2) if action == 1 else 0.0
+                going = action == 1 and speed < FLING_PX_S and (-dy > _dp(GROW_DP) or speed < -FLING_PX_S)
+                self.plugin.morph.settle(going, self.grown)
             elif gesture == "lift":
                 if action == 1 and dy < 0 and (-dy > _dp(LIFT_DP) or -self.speed(2) > FLING_PX_S):
                     self.open_player()
@@ -1072,7 +1079,24 @@ class MiniPlayer(SongCover):
     # -- buttons
 
     def open_player(self):
-        self.player.show_tab(PANEL_ACTIVE)
+        if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
+            self.plugin.morph.settle(True, self.grown)
+        else:
+            self.player.show_tab(PANEL_ACTIVE)
+
+    def lift_kind(self):
+        """A finger goes up over the card: it grows into the player, or with less motion is lifted a little ("held":
+        the fold brings the player instead)."""
+        if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
+            return "grow"
+        return "held" if self.player.fold.on else "lift"
+
+    def grown(self):
+        """The card has become the screen: the player comes under the picture, which then melts away."""
+        if self.disposed:
+            return
+        self.player.show_tab(PANEL_ACTIVE, swiped=True)
+        self.plugin.morph.leave()
 
     def toggle_pause(self):
         message = self.message()

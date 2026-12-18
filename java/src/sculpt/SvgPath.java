@@ -1,7 +1,10 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.shapes.PathShape;
 
 /**
  * SVG path data (M L H V C S Q T A Z, absolute and relative) turned into an android.graphics.Path: the Succubus
@@ -24,6 +27,21 @@ public final class SvgPath {
             // what was read stands
         }
         return path;
+    }
+
+    /** The icon's drawable: a stroked path of the 24 x 24 grid, size px wide. One call instead of Python's ten. */
+    public static ShapeDrawable icon(Path path, float width, int size, boolean filled) {
+        ShapeDrawable shape = new ShapeDrawable(new PathShape(path, 24f, 24f));
+        Paint paint = shape.getPaint();
+        paint.setAntiAlias(true);
+        paint.setStyle(filled ? Paint.Style.FILL_AND_STROKE : Paint.Style.STROKE);
+        paint.setStrokeWidth(width);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setColor(0xFF000000);
+        shape.setIntrinsicWidth(size);
+        shape.setIntrinsicHeight(size);
+        return shape;
     }
 
     private void read(Path path) {

@@ -8,6 +8,7 @@ import traceback
 
 from android_utils import copy_to_clipboard, run_on_ui_thread
 from java import jboolean, jclass, jint
+from java.lang import Integer as JInteger
 from ui.bulletin import BulletinHelper
 from .i18n import tr
 
@@ -528,6 +529,18 @@ def swallow_touches(screen):
         method.invoke(None, screen)
     else:
         screen.setClickable(True)
+
+
+class _JInts(dict):
+    """Java ints for calls on the draw path, each made once, when first asked for: all of them at once cost 0.14 s
+    of the first opening."""
+
+    def __missing__(self, value):
+        made = self[value] = JInteger(value)
+        return made
+
+
+JINTS = _JInts()
 
 
 def _dp(value):

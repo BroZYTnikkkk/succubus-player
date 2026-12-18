@@ -85,6 +85,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.speed = None
         from .popup import Popup
         self.popup = Popup(self)  # the player over other apps (P-140)
+        from .morph import Morph
+        self.morph = Morph(self)  # a mini player grows into the player (P-154)
         self.speed_click_hooked = False
         self.speed_long_hooked = False
         self.power = PowerSaver(self)
@@ -511,6 +513,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.report("file open hook", e)
         self.register_file_icons()
         import threading
+        from . import warmup
+        warmup.start(self)
         # compiling a big module takes a moment: never on the UI thread, and after the player itself is up
         threading.Thread(target=self.load_modules, name="succubus-modules", daemon=True).start()
 
@@ -1179,6 +1183,7 @@ class SculptPlayerPlugin(BasePlugin):
                 self.queues.save()
             if self.player is not None:
                 self.player.flush_bind()
+                self.morph.soon(self.player)
             self.update_pill()
             self.warm_neighbors()
             self.want_passports()
@@ -1427,10 +1432,14 @@ class SculptPlayerPlugin(BasePlugin):
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        grown = self.morph.arrive(player)
         if self.frame is not None:
             self.frame.attach(player)
         self.sync_canvas_fx()
-        self.reopen_tab(player)
+        if not grown:
+            self.reopen_tab(player)
+        self.morph.kept = None  # the buttons or the tabs may be others since the last time
+        self.morph.soon(player)
         try:
             colors = self.sheet_fields.get(sheet, "colors")
             if colors is not None:

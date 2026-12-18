@@ -1,0 +1,242 @@
+# Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
+
+"""A swipe on a mini player grows it into the player (sculpt.Morph draws it, BroNik 2026-12-18): up on the player's own
+mini player, down on Telegram's bar over the chats. Here is what Java cannot know: where the big cover stands, what
+the player is made of (its views are kept as a picture each time it has stood open for a moment), its colors, the
+cover's file, and how the player comes under the finished picture."""
+
+import os
+
+from java import jarray, jclass, jint
+from android_utils import run_on_ui_thread
+from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger
+
+from . import storage
+from .common import Fields, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, sculpt_method
+from .styles import design_of
+
+BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
+KEEP_MS = 900  # the player has stood this long: its picture is taken
+# what a view is for the morph, as in sculpt.MorphScene
+REST, CONTROLS, TITLE, ARTIST, OF_SONG, ACCENT, DOCK = range(7)
+KINDS = {"controlsView": CONTROLS, "titleView": TITLE, "artistView": ARTIST, "timeView": OF_SONG, "durationView": OF_SONG,
+         "album": OF_SONG, "seekBar": ACCENT}
+
+
+class Morph:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        self.opening = False  # Telegram's bar has grown to the whole screen: the sheet made now comes under it
+        self.colors = (None, 0, 0)  # (song, the player's background and accent with it)
+        self.token = 0
+        self.kept = None  # what the kept picture is of: the same is not taken again
+        self.runs = ()
+        self.done = None
+
+    def ready(self):
+        size = jclass("org.telegram.messenger.AndroidUtilities").displaySize
+        return (int(size.x) < int(size.y) and bool(jclass("android.animation.ValueAnimator").areAnimatorsEnabled())
+                and sculpt_method("sculpt.Morph", "begin") is not None)
+
+    def call(self, name, *args):
+        method = sculpt_method("sculpt.Morph", name)
+        return method.invoke(None, *args) if method is not None else None
+
+    # -- what it grows into
+
+    def song(self):
+        return jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+
+    def file(self):
+        return os.path.join(storage.cache_dir(), "morph_scene.png")
+
+    def look(self):
+        """The kept picture is good only for the same design on the same screen."""
+        size = jclass("org.telegram.messenger.AndroidUtilities").displaySize
+        return "1 %d %d %d %d" % (design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
+                                  int(size.x), int(size.y))
+
+    def load(self):
+        """The description of the player kept by an earlier run of the app."""
+        try:
+            with open(self.file() + ".txt", encoding="utf-8") as f:
+                text = f.read()
+            self.call("use", self.file(), text)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            _log("morph: kept scene: %s" % e)
+
+    def dress(self, player=None, buttons=None):
+        message = self.song()
+        song = self.plugin.song_identity(message) if message is not None else None
+        back, accent = self.colors[1:] if self.colors[0] == song else (0, 0)
+        if player is not None:
+            back, accent = self.player_colors(player)
+        elif not back and message is not None:
+            back, accent = self.seeded(message)
+        title = str(message.getMusicTitle() or "") if message is not None else ""
+        artist = str(message.getMusicAuthor() or "") if message is not None else ""
+        View = jclass("android.view.View")
+        self.call("dress", self.picture(message), JInteger(back), JInteger(accent), self.look(), self.key(song), title,
+                  artist, jarray(View)(buttons) if buttons else None)
+
+    @staticmethod
+    def key(song):
+        return repr(song).replace("\n", " ")
+
+    def player_colors(self, player):
+        colors = self.plugin.sheet_fields.get(player.sheet, "colors")
+        return int(colors.background), int(colors.accent)
+
+    @staticmethod
+    def seeded(message):
+        """The player's colors for a song it has not been open with, when the client has read the cover already."""
+        try:
+            package = "com.exteragram.messenger.player."
+            seed = jclass(package + "CoverColorExtractor").getCachedSeed(message)
+            if seed:
+                colors = jclass(package + "PlayerColors").fromSeed(int(seed), True)
+                return int(colors.background), int(colors.accent)
+        except Exception as e:
+            _log("morph: no color: %s" % e)
+        return 0, 0
+
+    def picture(self, message):
+        if message is None:
+            return None
+        from .hooks import audio_file
+        path = audio_file(message)
+        if path is None:
+            return None
+        covers = self.plugin.music.covers
+        return covers.big(path) or covers.cached(path)[1]
+
+    def place(self, player):
+        """The big cover in the sheet, px, or None when it is not laid out as a cover now (the lyrics are open)."""
+        if player is None or player.landscape or player.mode() != MODE_PLAYER:
+            return None
+        view = player.coverView
+        rect = view.getCoverRect()
+        if rect is None or rect.width() <= 0:
+            return None
+        fields = self.plugin.cover_fields
+        compact = min(1.0, max(0.0, fields.float(view, "compact")))
+        pause = fields.float(view, "pauseScale")
+        side = rect.width() * (pause + (1.0 - pause) * compact)
+        return (view.getLeft() + rect.centerX() - side / 2.0, view.getTop() + rect.centerY() - side / 2.0, side,
+                self.plugin.cover_radius_px())
+
+    def soon(self, player):
+        """The player opened, came back from a tab or has another song: its picture is taken once it stands still."""
+        self.token += 1
+        token = self.token
+        run_on_ui_thread(lambda: token == self.token and self.plugin.player is player and self.remember(player), KEEP_MS)
+
+    def remember(self, player):
+        try:
+            message = self.song()
+            if message is None or player.active_tab != PANEL_ACTIVE:
+                return
+            song = self.plugin.song_identity(message)
+            self.colors = (song,) + self.player_colors(player)
+            place = self.place(player)
+            what = (self.look(), self.colors, place)
+            if place is None or what == self.kept:
+                return
+            kinds = {}
+            for name, kind in KINDS.items():
+                view = getattr(player, name, None)
+                if view is not None:
+                    kinds[view.hashCode()] = kind
+            if getattr(player.quality, "view", None) is not None:
+                kinds[player.quality.view.hashCode()] = OF_SONG
+            skip = {player.coverView.hashCode()}
+            for root in (getattr(getattr(player, "backdrop", None), "holder", None), getattr(player.mini, "root", None),
+                         getattr(player, "light_holder", None),
+                         player.selection.root()):
+                if root is not None:
+                    skip.add(root.hashCode())
+            own = [(v, kinds.get(v.hashCode(), REST)) for v in player.own_views() if v.hashCode() not in skip]
+            own += [(v, DOCK) for v in player.panel_views() if v is not None and v.hashCode() not in skip]
+            own.sort(key=lambda pair: pair[1] != ACCENT)  # cut out of the picture before anything is drawn over it
+            View = jclass("android.view.View")
+            self.call("keep", player.layout, jarray(View)([v for v, _ in own]), jarray(jint)([k for _, k in own]),
+                      self.file(), self.look(), self.key(song), JInteger(self.colors[2]),
+                      *[JFloat(float(v)) for v in place])
+            self.kept = what
+        except Exception as e:
+            self.plugin.report("morph", e)
+
+    # -- the player's own mini player
+
+    def grow(self, player, card, cover, buttons):
+        """The card starts growing under the finger. False: it does not (animations off in the system, no DEX)."""
+        if not self.ready():
+            return False
+        try:
+            self.dress(player, buttons)
+            from .library_ui import shaped
+            self.call("begin", player.layout, card, cover, JFloat(float(shaped(_dp(18)))), JBoolean(True))
+            return bool(self.call("active"))
+        except Exception as e:
+            self.plugin.report("morph", e)
+            return False
+
+    def follow(self, dy):
+        self.call("follow", JFloat(float(dy)))
+
+    def settle(self, going, done):
+        from .library_ui import Run
+        self.done = Run(done)  # held until it runs
+        self.call("settle", JBoolean(bool(going)), self.done)
+
+    def leave(self):
+        self.call("leave")
+
+    # -- Telegram's bar over the chats
+
+    def install(self):
+        """Tells the bar's swipes (sculpt.BarSwipes) what to ask; again when the settings change."""
+        grow = sculpt_method("sculpt.BarSwipes", "grow")
+        if grow is None:
+            return
+        from .library_ui import Run
+        moving = bool(jclass("android.animation.ValueAnimator").areAnimatorsEnabled())
+        self.load()
+        self.runs = (Run(self.dressed) if moving else None, Run(self.arrived))
+        grow.invoke(None, *self.runs)
+
+    def dressed(self):
+        try:
+            self.dress()
+        except Exception as e:
+            self.plugin.report("morph", e)
+
+    def arrived(self):
+        self.opening = True
+
+    def arrive(self, player):
+        """A sheet is being made (plugin.open_player). True: a swipe on Telegram's bar opens it, on the player's own
+        tab, and under the grown picture it comes in by fading instead of sliding from below."""
+        opening, self.opening = self.opening, False
+        if not opening:
+            self.hurry(player)
+            return False
+        self.plugin.last_tab = PANEL_ACTIVE
+        if self.call("active"):
+            try:
+                Fields(BOTTOM_SHEET).field("showWithoutAnimation").setBoolean(player.sheet, True)
+                self.call("rise", player.layout, player.sheet.getBackDrawable())
+            except Exception as e:
+                self.call("drop")
+                self.plugin.report("morph", e)
+        return True
+
+    def hurry(self, player):
+        """A tap: the client waits 150 ms before the sheet starts to slide in. It starts as soon as it is drawn."""
+        try:
+            field = Fields(BOTTOM_SHEET).field("startAnimationRunnable")
+            self.call("hurry", player.sheet, player.layout, field)
+        except Exception as e:
+            _log("morph: no early start: %s" % e)

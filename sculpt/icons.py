@@ -4,8 +4,9 @@
 name in the icon lists (common.PANEL_TABS): where it is not known, the next name in the list is taken."""
 
 from java import jclass, jint
+from java.lang import Boolean as JBoolean, Float as JFloat
 
-from .common import _dp
+from .common import JINTS, _dp
 
 
 def _house():
@@ -143,6 +144,10 @@ def drawn(name):
             return None
         entry = (lambda: path, THIN)
     make, width = entry
+    from .common import sculpt_method
+    icon = sculpt_method("sculpt.SvgPath", "icon")
+    if icon is not None:
+        return icon.invoke(None, make(), JFloat(width), JINTS[_dp(24)], JBoolean(name in FILLED))
     shape = jclass("android.graphics.drawable.ShapeDrawable")(jclass("android.graphics.drawable.shapes.PathShape")(make(), 24.0, 24.0))
     Paint = jclass("android.graphics.Paint")
     paint = shape.getPaint()
