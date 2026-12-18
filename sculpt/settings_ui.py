@@ -371,7 +371,7 @@ class UpdatesScreen(ExtScreen):
         title = tr("Проверять при запуске")
         switch = self.switch(bool(self.plugin.get_setting("update_auto", True)),
                              lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
-        self.item_row(self.body, title, tr("Не чаще двух раз в день; о новой версии скажет сообщение внизу экрана."),
+        self.item_row(self.body, title, tr("Не чаще двух раз в день. О новой версии скажет сообщение внизу."),
                       trailing=switch, link="update_auto")
 
     def notice(self, text):
@@ -417,15 +417,12 @@ class UpdatesScreen(ExtScreen):
         sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
         sheet.title(tr("Dev-сборки: без гарантий"))
         sheet.text(tr("Прочитай до конца: кнопка заработает через %d секунд.") % self.DEV_WAIT)
-        sheet.plate(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. "
-                       "Его никто не проверял, даже автор.\n\n"
-                       "Автор не гарантирует вообще ничего: плеер может не открыться, падать, ломать вкладки, "
-                       "терять настройки, очереди и плейлисты, ронять сам клиент. Сломанная сборка может прийти "
-                       "в любой момент, а исправление — неизвестно когда. Жалобы на dev-сборки не принимаются.\n\n"
-                       "Назад на стабильную версию плеер сам не откатится: только когда выйдет стабильная новее, "
-                       "или переустановкой вручную.\n\n"
-                       "Хочешь новое раньше — выбери «Бета». Dev — только для тех, кто тестирует и присылает "
-                       "отчёты об ошибках.")
+        sheet.plate(tr("Dev-сборка — сырой код прямо из репозитория, собранный после каждого изменения. Его никто "
+                       "не проверял, даже автор.\n\nГарантий нет никаких: плеер может не открыться, падать, терять "
+                       "настройки, очереди и плейлисты, ронять сам клиент. Когда придёт исправление — неизвестно. "
+                       "Жалобы на dev-сборки не принимаются.\n\nСам на стабильную версию плеер не откатится: только "
+                       "когда выйдет стабильная новее, или переустановкой вручную.\n\nХочешь новое раньше — выбери "
+                       "«Бета». Dev — только для тех, кто тестирует и присылает отчёты об ошибках.")
                     + "\n\n" + tr("У dev-сборок нет подписи авторов: их собирает GitHub, а не автор на своём компьютере."))
         sheet.button(tr("Не включать"), None, kind="primary")
         sheet.button(tr("Всё равно включить"), enable, kind="danger", wait=self.DEV_WAIT)
@@ -578,8 +575,8 @@ class LookScreen(ExtScreen):
         get = self.plugin.get_setting
         self.choice("player_design", tr("Дизайн"), [tr(label) for _, label in DESIGN_CHOICES], DESIGN_SCULPT,
                     values=[value for value, _ in DESIGN_CHOICES], current=design_of(self.plugin))
-        self.note(self.body, tr("Дизайн меняет и экраны вкладок: заголовки, строки и обложки, чипы, кнопки, пустые экраны, очередь, "
-                                "подписи и отметку на нижней панели. Вкладка перестраивается, когда её открываешь снова."))
+        self.note(self.body, tr("Дизайн меняет и вкладки: заголовки, строки, обложки, кнопки, очередь и нижнюю "
+                                "панель. Вкладка обновится, когда откроешь её снова."))
         self.section(self.body, tr("Фон"))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
         drawn = int(get("backdrop", BACKDROP_STYLE))
@@ -588,13 +585,12 @@ class LookScreen(ExtScreen):
         if drawn not in BACKDROPS_FIXED:
             slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
                        lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
-        self.note(self.body, tr("Стекло (матовое, жидкое и ColorOS) лежит под нижней панелью вкладок, а размытая обложка — "
-                     "на фоне всего плеера. Жидкое стекло преломляет фон по краям на Android 13 и новее, "
-                     "на старых телефонах оно рисуется как обычное стекло."))
+        self.note(self.body, tr("Стекло лежит под нижней панелью, размытая обложка — за всем плеером. Жидкому "
+                                "стеклу нужен Android 13, на старых телефонах оно выглядит обычным."))
         self.native("getPlayerCoverColors", "setPlayerCoverColors", tr("Цвета обложки в плеере"),
                     tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged")
         self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки над чатами"),
-                    tr("Полоска Telegram с песней над чатами окрашивается в цвета обложки."), "onCoverColorsChanged")
+                    tr("Полоска с песней над чатами красится в цвета обложки."), "onCoverColorsChanged")
         self.native("getPlayerRhythmBackground", "setPlayerRhythmBackground", tr("Фон в такт музыке"),
                     tr("Свечение за обложкой двигается под музыку."), "onRhythmBackgroundChanged", rebuild=True)
         self.native("getPlayerParticles", "setPlayerParticles", tr("Частицы"), tr("Частицы на фоне плеера."),
@@ -602,8 +598,7 @@ class LookScreen(ExtScreen):
         config = jclass(CONFIG)
         if config.getPlayerRhythmBackground() or config.getPlayerParticles():  # else nothing moves under the tabs
             self.toggle("glow_under_tabs", tr("Живое свечение под вкладками"),
-                        tr("Фон плеера продолжает двигаться под Медиатекой, Поиском и другими вкладками. "
-                        "Выключи, если телефон греется: тогда свечение под вкладками замирает."))
+                        tr("Фон движется и под другими вкладками. Телефон греется — выключи."))
         self.section(self.body, tr("Прогресс"))
         from .common import ONE_UI_LATEST, ONE_UI_WAVES, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI, SEEK_STYLES, SEEK_VALUES
         self.choice("seek_style", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES], SEEK_BY_DESIGN,
@@ -614,30 +609,30 @@ class LookScreen(ExtScreen):
         if seek == SEEK_ONE_UI or seek in SEEK_OLD_ONE_UI:  # the version only means something for that wave
             self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
-                                "ровная линия."))
+                                "линия."))
         self.toggle("time_left", tr("Сколько осталось"),
-                    tr("Справа от полоски — время до конца песни вместо её длины. Нажатие на время тоже переключает."),
+                    tr("Справа от полоски — время до конца песни. Нажатие на время тоже переключает."),
                     default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
         self.section(self.body, tr("Кнопка плея"))
         from .common import PLAY_BY_DESIGN, PLAY_STYLES
         self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
                     values=[value for _, value in PLAY_STYLES])
-        self.note(self.body, tr("По дизайну: в Succubus — круг с ореолом, в Material 3 Expressive — капсула exteraGram, "
-                                "в Apple Music и Mornye — крупный значок без подложки. «Морф» на паузе квадрат, а играя "
-                                "вытягивается в капсулу; «Пульт» собирает перемотку и плей на одной подложке."))
+        self.note(self.body, tr("По дизайну: в Succubus — круг с ореолом, в Material 3 Expressive — капсула, в "
+                                "Apple Music и Mornye — просто значок. «Морф» на паузе квадрат, а играя — капсула; "
+                                "«Пульт» держит перемотку и плей на одной подложке."))
         self.toggle("play_glow", tr("Свечение кнопки"),
-                    tr("Кнопка светится своей формой: цветок — цветком, квадрат — квадратом. "
-                       "Светится цветом кнопки и ярче на ударах. В Succubus «По дизайну» круглый ореол есть всегда."),
+                    tr("Ореол повторяет форму и цвет кнопки и вспыхивает на ударах. В Succubus «По дизайну» круглый "
+                       "ореол есть всегда."),
                     default=False)
         self.toggle("play_motion", tr("Анимация кнопки"),
-                    tr("Пока играет музыка: «Цветок», «Солнце» и «Клевер» крутятся, по «Орбите» бежит точка, «Стекло» "
-                       "переливается, «Неон» мерцает, остальные подпрыгивают на ударах. На паузе всё замирает."))
+                    tr("Под музыку «Цветок», «Солнце» и «Клевер» крутятся, «Орбита», «Стекло» и «Неон» живут "
+                       "по-своему, остальные подпрыгивают на ударах."))
         self.section(self.body, tr("В такт музыке"))
         self.toggle("seek_beat", tr("Полоска в такт"),
-                    tr("«Пульс» подпрыгивает от ударов музыки: тихие чуть дрожат, громкие подбрасывают линию, «Комета» и холмы "
-                       "«Волны One UI» вздрагивают. Выключено — спокойная полоска."))
+                    tr("«Пульс», «Комета» и «Волна One UI» вздрагивают от ударов: чем громче, тем сильнее. "
+                       "Выключено — спокойная полоска."))
         self.toggle("play_beat", tr("Кнопка плея в такт"),
-                    tr("Ореол вокруг кнопки плея дышит под музыку, кнопка подпрыгивает на ударах. Выключено — ровно."))
+                    tr("Ореол вокруг кнопки дышит под музыку, а сама она подпрыгивает на ударах."))
 
     def toggle(self, key, title, hint, default=True):
         switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)
@@ -720,22 +715,22 @@ class CoverScreen(LookScreen):
                 run_on_ui_thread(lambda: self.alive and self.show())
             switch = self.switch(bool(get("cover_radius_all", False)), every, tr("Во всех дизайнах"))
             row, _, _ = self.item_row(self.body, tr("Во всех дизайнах"),
-                                      tr("Ползунок меняет углы и в этом дизайне. Выключено: дизайн рисует свои углы."),
+                                      tr("Ползунок меняет углы и в этом дизайне. Выключено — у дизайна свои."),
                                       trailing=switch)
             self.linked(row, "cover_radius_all")
         self.choice("cover_tap", tr("Нажатие на обложку"), list(COVER_ACTIONS), COVER_DEFAULT)
         self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),
                     tr("Анимированные обложки там, где они есть."), "onMotionCoversChanged")
-        self.note(self.body, tr("Предпочитать оригинал: картинка из интернета, непохожая на обложку песни, её не заменит."))
+        self.note(self.body, tr("Предпочитать оригинал: непохожая картинка из интернета обложку песни не заменит."))
         self.toggle("own_cover_phone", tr("Оригинал у песен с телефона"),
                     tr("Живая обложка показывается, только если это та же картинка."))
         self.toggle("own_cover_chat", tr("Оригинал у песен из Telegram"),
-                    tr("То же для медиатеки Telegram и подмешанных песен, и для обычных обложек тоже."))
+                    tr("То же для медиатеки Telegram и подмешанных песен, вместе с обычными обложками."))
         self.toggle("cover_online", tr("Искать обложки в интернете"),
-                    tr("Песне с телефона без своей картинки обложка находится в iTunes или Deezer. Туда уходят только название и исполнитель."))
+                    tr("Для песен без картинки — из iTunes или Deezer. Туда уходят только название и исполнитель."))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
-                    tr("Картинка из видео с однотонными полосами по краям показывается без них: только квадрат обложки."))
+                    tr("У картинок из видео убираются однотонные поля: остаётся квадрат обложки."))
 
 
 class VisScreen(LookScreen):
@@ -761,8 +756,7 @@ class VisScreen(LookScreen):
         slider_row(self, self.body, tr("Количество столбиков"), 16, 96, 8, float(bars), lambda v: "%d" % v,
                    lambda v: self.save("vis_bars", int(v)), link="vis_bars")
         self.choice("vis_color_mode", tr("Цвет"), VIS_COLORS, 0)
-        self.note(self.body, tr("Где столбики стоят при открытом тексте — в настройках текста песни, у мини-плеера — "
-                                "в настройках мини-плеера."))
+        self.note(self.body, tr("Где столбики стоят при тексте и у мини-плеера — в настройках текста и мини-плеера."))
 
 
 class CanvasScreen(LookScreen):
@@ -778,25 +772,25 @@ class CanvasScreen(LookScreen):
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
-        self.note(self.body, tr("Canvas — короткое видео из Spotify или Яндекс Музыки, которое играет вместо обложки. "
-                                "Источники и вход в них — внизу."), top=4)
+        self.note(self.body, tr("Короткое видео из Spotify или Яндекс Музыки вместо обложки. Источники и вход в них "
+                                "— внизу."), top=4)
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
         self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
-        self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато шире виден кадр, а его края плавно уходят в размытие."))
+        self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато кадр виден шире, а края уходят в "
+                                "размытие."))
         self.toggle("smart_canvas", tr("Умный Canvas"),
-                    tr("Если видео — это та же обложка в движении, оно играет на месте обложки, а фон остаётся обычным. "
-                       "Другое видео играет за плеером."))
+                    tr("Видео с той же обложкой играет на её месте, любое другое — за плеером."))
         old = 2 if get("canvas_blur_always", False) else 0
         if get("canvas_blur_mode", None) is None and old:
             self.plugin.set_setting("canvas_blur_mode", old)
         self.choice("canvas_blur_mode", tr("Размытие видео"),
                     [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
-        self.note(self.body, tr("«Только за обложкой»: видео размыто там, где сквозь него видна обложка, а вокруг остаётся чётким. "
-                                "«Везде»: размыт весь экран за плеером."))
+        self.note(self.body, tr("«Только за обложкой»: видео размыто под обложкой, вокруг чёткое. «Везде»: размыт "
+                                "весь фон плеера."))
         self.toggle("canvas_pause", tr("Пауза видео"),
-                    tr("Видео Canvas останавливается вместе с песней и идёт дальше, когда она играет."))
+                    tr("Видео останавливается и идёт дальше вместе с песней."))
         self.toggle("canvas_grain", tr("Зерно на видео"),
-                    tr("Лёгкий шум поверх видео, чтобы растянутое видео не выглядело мылом. Чем ниже его качество, тем зерна больше."),
+                    tr("Лёгкий шум, чтобы растянутое видео не мылило. Чем хуже качество, тем его больше."),
                     True)
         slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)), link="canvas_cover_alpha")
@@ -824,13 +818,13 @@ class LyricsScreen(LookScreen):
         self.clear_body()
         self.choice("lyricfy_mode", "LyricFy", (tr("Не использовать"), tr("В плеере"), tr("Свой экран")), 1)
         if self.plugin.modules is None or self.plugin.modules.get("lyrics_source") is None:
-            self.note(self.body, tr("Модуль LyricFy не установлен или выключен. Поставить — Настройки → Модули."))
+            self.note(self.body, tr("Модуля LyricFy нет или он выключен: Настройки → Модули."))
         else:
-            self.note(self.body, tr("«В плеере»: когда плеер не нашёл текст по словам, его ищет LyricFy (кэш, .lrc в Избранном, "
-                                    "свой поиск), а показывает родной экран. Полноэкранный LyricFy — кнопка в углу экрана текста. "
+            self.note(self.body, tr("«В плеере»: если текста по словам нет, его найдёт LyricFy (кэш, .lrc в "
+                                    "Избранном, свой поиск), а покажет родной экран; весь LyricFy — кнопка в углу. "
                                     "«Свой экран»: кнопка текста сразу открывает LyricFy."))
         self.native("getLyricsOnline", "setLyricsOnline", tr("Автоматический поиск текста"),
-                    tr("Если в файле нет текста, он ищется сам: сначала в расширениях с текстами, затем на LRCLIB и lrcmux."), "onLyricsOnlineChanged")
+                    tr("Если в файле текста нет: сначала расширения, потом LRCLIB и lrcmux."), "onLyricsOnlineChanged")
         self.lyrics_next_rows()
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
@@ -865,16 +859,16 @@ class LyricsScreen(LookScreen):
         on = bool(self.plugin.get_setting(AHEAD_KEY, True))
         title = tr("Искать текст следующей песни заранее")
         switch = self.switch(on, ahead, title)
-        row, _, _ = self.item_row(self.body, title, tr("Пока играет песня, текст следующей ищется в фоне: на смене он есть сразу. "
-                                                      "Нужно для бесконечного текста."), trailing=switch)
+        row, _, _ = self.item_row(self.body, title, tr("Текст следующей песни ищется, пока играет эта, и на смене "
+                                                       "уже готов. Нужно для бесконечного текста."), trailing=switch)
         self.linked(row, AHEAD_KEY)
         if not devmode.is_on(self.plugin):
             return
         self.choice(ENDLESS_KEY, tr("Бесконечный текст"),
                     (tr("Выключен"), tr("Только с AutoMix"), tr("С AutoMix и кроссфейдом"), tr("Всегда")), ENDLESS_DEFAULT)
-        self.note(self.body, tr("Текст следующей песни идёт под текстом этой, после строки с её названием, одной лентой. "
-                                "Во время перехода горят строки обеих песен. Работает, когда текст ищется заранее.")
-                  if on else tr("Бесконечному тексту нужен поиск текста заранее: включи его выше."))
+        self.note(self.body, tr("Под текстом песни, после строки с названием, сразу идёт текст следующей. На "
+                                "переходе горят строки обеих. Нужен поиск заранее.")
+                  if on else tr("Сначала включи выше поиск текста заранее."))
 
     def open_module(self, module_id):
         from .modules_ui import ModuleScreen
@@ -957,8 +951,8 @@ class SoundScreen(LookScreen):
         passports = getattr(self.plugin, "passports", None)
         self.section(self.body, tr("Анализ песен"))
         self.toggle(SETTING_KEY, tr("Слушать медиатеку на зарядке"),
-                    tr("Плеер один раз слушает каждую песню: темп, громкость, энергия — для AutoMix и бесконечного "
-                       "плейлиста. Только на зарядке от 40 % и если телефон не горячий."),
+                    tr("Темп, громкость и энергия каждой песни — для AutoMix и бесконечного плейлиста. Один раз, на "
+                       "зарядке от 40 %, если телефон не горячий."),
                     default=True)
         if passports is None:
             return
@@ -973,8 +967,8 @@ class SoundScreen(LookScreen):
             state = tr("отдыхает между песнями")
         else:
             state = why.get(passports.guard.why, tr("ждёт"))
-        self.note(self.body, tr("Посчитано %d из %d, %s. Если заряд начал падать — пауза на полчаса. Играющая и "
-                                "следующая песня считаются и без зарядки.") % (done, total, state))
+        self.note(self.body, tr("Посчитано %d из %d, %s. Заряд падает — пауза на полчаса. Играющая и следующая "
+                                "песня считаются и без зарядки.") % (done, total, state))
 
     def show(self):
         from .common import advanced
@@ -1005,25 +999,23 @@ class SoundScreen(LookScreen):
                             [tr("Только уверенно"), tr("Чаще"), tr("Почти всегда")], 0)
             self.choice("automix_skip", tr("Вступление и концовка"),
                         [tr("Целиком"), tr("Где звучит хорошо"), tr("Смело")], 0)
-            self.note(self.body, tr("AutoMix слушает конец песни и начало следующей и сводит их по такту, как диджей: "
-                                    "следующая начинается с первой доли и сначала чуть подстраивает темп. Если такт не "
-                                    "найден или темпы слишком разные, будет плавный кроссфейд. Длинный переход меняет "
-                                    "песню на экране в своей середине."))
-            self.note(self.body, tr("«Целиком» — песни звучат до конца и с самого начала. «Где звучит хорошо» — тихое "
-                                    "вступление или затухание в конце пропускается, если оно не длиннее 16 с. «Смело» — "
-                                    "до 30 с. Посчитанные песни (Анализ песен ниже) AutoMix ещё и сводит на границе "
-                                    "фразы, выравнивает их громкость и выбирает вид перехода по их энергии."))
+            self.note(self.body, tr("AutoMix сводит песни по такту, как диджей, и чуть подстраивает темп следующей. "
+                                    "Такта нет или темпы слишком разные — будет плавный кроссфейд. На длинном "
+                                    "переходе песня на экране меняется в середине."))
+            self.note(self.body, tr("«Целиком» — песни звучат полностью. «Где звучит хорошо» — тихое начало и конец "
+                                    "пропускаются, до 16 с; «Смело» — до 30 с. Песни из «Анализа песен» ниже "
+                                    "AutoMix сводит ещё точнее: по фразам, громкости и энергии."))
         elif mode != MIX_OFF:
-            self.note(self.body, tr("Конец песни плавно затихает, а следующая в это время уже звучит. Песня из чата, "
-                                    "которая ещё не скачана, начинается как обычно."))
+            self.note(self.body, tr("Конец песни затихает, а следующая уже звучит. Нескачанная песня из чата "
+                                    "начнётся как обычно."))
         self.choice("skip_fade", tr("Плавно при переключении"),
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in SKIP_SECONDS],
                     SKIP_DEFAULT)
-        self.note(self.body, tr("Когда ты сам переключаешь песню, прошлая затихает за это время, а новая нарастает."))
+        self.note(self.body, tr("Переключаешь песню сам — прошлая затихает, новая нарастает."))
         self.choice("pause_fade", tr("Плавно при паузе и запуске"),
                     [tr("Выключен") if s == 0 else (tr("%s с") % ("%g" % s).replace(".", ",")) for s in PAUSE_SECONDS],
                     PAUSE_DEFAULT)
-        self.note(self.body, tr("Музыка затихает за это время, когда ставишь паузу, и нарастает, когда включаешь снова."))
+        self.note(self.body, tr("На паузе музыка плавно затихает, потом так же возвращается."))
         if devmode.is_on(self.plugin) and getattr(self.plugin, "transitions", None) is not None:
             self.item_row(self.body, tr("Скопировать отчёт о переходах"), tr("Последние 20 переходов: что было "
                           "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report), link="mix_report")
@@ -1048,27 +1040,28 @@ class SoundScreen(LookScreen):
                     tr("Выключено — песня начинается сначала."),
                     default=True)
         self.toggle(GUARD_KEY, tr("Песни из чатов не забивают очереди"),
-                    tr("Песни из чата становятся очередью, только если одну из них слушали долго или дослушали до конца. Иначе после них возвращается твоя очередь."),
+                    tr("Чат становится очередью, только если слушать его песню долго или до конца. Иначе вернётся "
+                       "твоя очередь."),
                     default=True)
         if bool(self.plugin.get_setting(GUARD_KEY, True)):
             self.choice(GUARD_SECONDS_KEY, tr("Сколько слушать одну песню"),
                         [tr("%d с") % s if s < 60 else tr("%d мин") % (s // 60) for s in GUARD_SECONDS_VALUES],
                         int(GUEST_SECONDS), values=GUARD_SECONDS_VALUES)
         self.toggle(VOICE_KEY, tr("Музыка дальше после голосовых"),
-                    tr("После голосового или кружка музыка играет дальше, если играла до них."),
+                    tr("После голосового или кружка музыка продолжится, если играла до них."),
                     default=True)
         self.section(self.body, tr("Когда очередь кончилась"))
         from .new_round import SETTING_KEY as RESHUFFLE_KEY
         self.toggle(RESHUFFLE_KEY, tr("Перемешать заново"),
-                    tr("Если включено перемешивание, следующий круг очереди идёт в новом порядке. Без повтора музыка "
-                       "остановится, а новый порядок начнётся, когда нажмёшь «играть»."), default=True)
+                    tr("Каждый круг перемешанной очереди — в новом порядке. Без повтора он начнётся, когда нажмёшь "
+                       "«играть»."), default=True)
         labels = vibes.endless_names()
         self.choice(vibes.ENDLESS_KEY, tr("Бесконечный плейлист"), [labels[m] for m in vibes.ENDLESS_ORDER],
                     vibes.E_AUTO, values=vibes.ENDLESS_ORDER)
         self.note(self.body, vibes.endless_descriptions()[vibes.endless_mode(self.plugin)] + " " + tr(
-            "Включается кнопкой повтора в плеере: выключено → ∞ → повтор очереди → повтор песни; долгое нажатие — "
-            "режимы. С ∞, когда начинается последняя песня очереди, в конец сами добавляются 5 песен с телефона; "
-            "недавно слышанные не берутся, часто игравшие идут реже. В очереди они помечены ∞.")
+            "Кнопка повтора в плеере: выключено → ∞ → повтор очереди → повтор песни; удержание — режимы. С ∞ на "
+            "последней песне в конец добавляются 5 песен с телефона: недавние не берутся, частые идут реже. В "
+            "очереди у них значок ∞.")
                   + (vibes.analysed_note(self.plugin) if vibes.endless_mode(self.plugin) in (vibes.E_CALM, vibes.E_ENERGETIC)
                      else ""))
 
@@ -1106,10 +1099,10 @@ class MiniScreen(LookScreen):
         folds = no_player_tab(self.plugin)
         switch = self.switch(folds or bool(self.plugin.get_setting("mini_player", True)), self.mini_changed, title)
         if folds:
-            hint = tr("Включён всегда, пока работает режим без кнопки плеера: через него плеер открывается на весь экран.")
+            hint = tr("В режиме без кнопки плеера включён всегда: через него открывается плеер.")
         else:
-            hint = tr("Карточка над нижней панелью во вкладках. Нажатие или свайп вверх открывает плеер, "
-                      "свайп вбок переключает песню, долгое нажатие — меню песни.")
+            hint = tr("Карточка над нижней панелью. Нажатие или свайп вверх — плеер, свайп вбок — другая песня, "
+                      "удержание — меню.")
         self.item_row(self.body, title, hint, trailing=switch, link="mini_player")
         self.toggle("mini_skips", tr("Кнопки «назад» и «вперёд»"),
                     tr("Без них у названия больше места, а песни листаются свайпом вбок."), skips(self.plugin.get_setting))
@@ -1126,7 +1119,7 @@ class MiniScreen(LookScreen):
         if no_player_tab(self.plugin):
             if not on:
                 self.plugin.bulletin(self.owner.player.sheet, "info", tr(
-                    "Мини-плеер нужен режиму без кнопки плеера. Режим выключается в настройке «Вкладки плеера»."))
+                    "Мини-плеер нужен режиму без кнопки плеера. Выключить режим — в «Вкладках плеера»."))
                 run_on_ui_thread(lambda: self.alive and self.show())  # the switch goes back
             return
         self.plugin.set_setting("mini_player", bool(on))
@@ -1171,10 +1164,9 @@ class PopupScreen(LookScreen):
         from .popup import FOCUS_SECONDS, ROWS, follows, places
         release_sliders(self)
         self.clear_body()
-        self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер меняется за углы, в фокусе и без него отдельно, и "
-                                "вид меняется вместе с ним. Нажатие на обложку открывает меню; значки в нём и на "
-                                "карточке переставляются: удержите и перетащите. Нажатие на пустое место включает и "
-                                "убирает фокус."))
+        self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер тянется за углы, в фокусе и без него — "
+                                "свой. Нажатие на пустое место включает фокус, на обложку — открывает меню. Значки "
+                                "переставляются: удержите и перетащите."))
         self.choice("popup_like", tr("Оформление"), [tr("Как в плеере"), tr("Своё оформление")], 1, values=[1, 0],
                     current=int(follows(self.plugin.get_setting)),
                     gear=(tr("Своё оформление"), self.owner.open_popup_look))
@@ -1189,7 +1181,7 @@ class PopupScreen(LookScreen):
         self.toggle("popup_swipe", tr("Свайп по названию"), tr("Влево — следующая песня, вправо — предыдущая."))
         self.section(self.body, tr("Текст и очередь"))
         self.toggle("popup_rest_pane", tr("Видны и без фокуса"),
-                    tr("Когда карточка достаточно высокая, текст или очередь остаются на ней в покое."))
+                    tr("Если карточка достаточно высокая, текст или очередь остаются на ней."))
         self.choice("popup_rows", tr("Строк текста"), [tr("По размеру карточки") if n == 0 else str(n) for n in ROWS], 0,
                     values=ROWS)
         self.toggle("popup_lyric_motion", tr("Анимация текста"),
@@ -1236,8 +1228,7 @@ class PopupLookScreen(PopupScreen):
         release_sliders(self)
         self.clear_body()
         if follows(self.plugin.get_setting):
-            self.note(self.body, tr("Сейчас попап выглядит как плеер. Измени здесь что угодно, и включится своё "
-                                    "оформление."), top=4)
+            self.note(self.body, tr("Сейчас попап выглядит как плеер. Любая правка здесь включит своё оформление."), top=4)
         self.section(self.body, tr("Фон"))
         self.choice("popup_back", tr("Фон карточки"), [tr(label) for label, _ in BACKS], BACK_COLOR,
                     values=[value for _, value in BACKS])
@@ -1249,14 +1240,14 @@ class PopupLookScreen(PopupScreen):
         self.section(self.body, tr("Прогресс"))
         self.choice("popup_seek", tr("Вид полоски"), [tr(label) for label in SEEK_STYLES[2:]], SEEK_BORN,
                     values=range(1, len(SEEK_STYLES) - 1))
-        self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни вместо её длины."),
+        self.toggle("popup_time_left", tr("Сколько осталось"), tr("Справа от полоски — время до конца песни."),
                     default=False)
         self.section(self.body, tr("Кнопка плея"))
         looks = [(label, value) for label, value in PLAY_STYLES if value > 1]
         self.choice("popup_play", tr("Вид кнопки плея"), [tr(label) for label, _ in looks], PLAY_BORN,
                     values=[value for _, value in looks])
         self.toggle("popup_glow", tr("Свечение кнопки"), tr("Мягкий ореол в цвет обложки."), default=False)
-        self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе: в покое карточка не тратит заряд."))
+        self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе, чтобы в покое не тратить заряд."))
         self.section(self.body, tr("Текст и очередь"))
         self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
 
@@ -1280,7 +1271,7 @@ class PopupButtonsScreen(PopupScreen):
     def show(self):
         from .popup import BUTTONS, places
         self.clear_body()
-        self.note(self.body, tr("На карточке они видны, когда ей хватает высоты; иначе они тоже в меню."), top=4)
+        self.note(self.body, tr("Видны на карточке, если ей хватает высоты, иначе — в меню."), top=4)
         row, grid = places(self.plugin.get_setting)
         for key, label in BUTTONS:
             spots = [tr("На карточке"), tr("В меню"), tr("Убрана")]
@@ -1342,8 +1333,8 @@ class PowerScreen(LookScreen):
         level = graphics.level(self.plugin)
         self.note(self.body, tr(graphics.HINTS[level]))
         if graphics.chosen(self.plugin) == graphics.AUTO:
-            self.note(self.body, tr("Авто: Telegram считает этот телефон «%s»; по нему выбран уровень. "
-                                    "Отдельные эффекты по-прежнему включаются в своих настройках.")
+            self.note(self.body, tr("Авто: Telegram считает этот телефон «%s», по нему и уровень. Отдельные эффекты "
+                                    "включаются в своих настройках.")
                       % tr(graphics.PERFORMANCE_LABELS[device]))
 
         self.section(self.body, tr("Энергосбережение"))
@@ -1356,21 +1347,21 @@ class PowerScreen(LookScreen):
             slider_row(self, self.body, tr("Включать ниже заряда"), 5, 100, 5, float(power.threshold()),
                        lambda v: tr("Всегда") if int(v) >= 100 else "%d%%" % int(v),
                        lambda v: self.save_threshold(int(v)), link="power_threshold")
-            self.note(self.body, tr("При пороге до 95% экономия включается, только когда телефон не на зарядке; "
-                                    "«Всегда» — независимо от заряда. Когда телефон снова зарядится, эффекты вернутся сами."))
+            self.note(self.body, tr("До 95% — экономит, только когда телефон не на зарядке; «Всегда» — при любом "
+                                    "заряде. Телефон зарядится — эффекты вернутся сами."))
         elif mode == MODE_TELEGRAM:
-            self.note(self.body, tr("Следует за режимом энергосбережения Telegram (Настройки → Энергосбережение)."))
+            self.note(self.body, tr("Включается вместе с энергосбережением Telegram (Настройки → Энергосбережение)."))
         choices = (graphics.LOW, graphics.MEDIUM, graphics.CUSTOM)
         saving = graphics.saving_choice(self.plugin)
         self.choice("power_gfx", tr("Графика при экономии"), [tr(graphics.LABELS[value]) for value in choices],
                     graphics.LOW, values=choices, current=saving,
                     gear=(tr("Что отключать при экономии"), lambda: self.owner.open_own_graphics(True)))
-        self.note(self.body, tr("Пока экономия включена, графика не выше этого уровня. Если уровень графики и так ниже, "
-                                "остаётся он."))
+        self.note(self.body, tr("При экономии графика не поднимется выше этого уровня. Если она и так ниже, ничего "
+                                "не изменится."))
 
         self.section(self.body, tr("Нагрузка"))
         self.item_row(self.body, tr("Нагрузка на телефон"),
-                      tr("Кадры, процессор и память, плашка поверх плеера и проверка, какой эффект тяжелее"),
+                      tr("Кадры, процессор, память и проверка, какой эффект тяжелее"),
                       action=self.owner.open_profiler, icons=("msg_stats", "msg_statistics"), link="profiler")
 
     def refresh(self):
@@ -1432,7 +1423,7 @@ class CutsScreen(LookScreen):
         self.clear_body()
         own = graphics.own_set(self.plugin, self.saving)
         if not self.picked():
-            self.note(self.body, tr("Сейчас здесь эффекты выбранного уровня. Измени любой — и включится свой набор."),
+            self.note(self.body, tr("Здесь эффекты выбранного уровня. Измени любой — включится свой набор."),
                       top=4)
         if not self.saving:
             self.section(self.body, tr("Частота и качество"))
@@ -1441,8 +1432,8 @@ class CutsScreen(LookScreen):
                         values=fps, current=own["fps"])
             self.choice("hd", tr("Обложка"), [tr("В размер экрана"), tr("Высокое качество")], 1, values=[0, 1],
                         current=int(bool(own["hd"])))
-            self.note(self.body, tr("30 кадров в секунду и обложка в размер экрана заметно легче для слабого телефона. "
-                                    "Новый размер обложки — со следующей песни."))
+            self.note(self.body, tr("Слабому телефону легче с 30 кадрами в секунду и обложкой в размер экрана. "
+                                    "Размер обложки сменится со следующей песни."))
         self.section(self.body, tr("Что отключать") if self.saving else tr("Эффекты"))
         for flag, title, hint in graphics.EFFECTS:
             on = own[flag] if self.saving else not own[flag]
@@ -1479,18 +1470,18 @@ class DockScreen(LookScreen):
         self.clear_body()
         folds = no_player_tab(self.plugin)
         self.toggle(NO_PLAYER_TAB, tr("Режим без кнопки плеера"),
-                    tr("Нажатие на мини-плеер или свайп вверх по нему открывает плеер на весь экран, без панели вкладок. "
-                       "Стрелка вниз, свайп вниз и «Назад» сворачивают его обратно. Свайп вверх по плееру поднимает очередь."),
+                    tr("Плеер открывается с мини-плеера, нажатием или свайпом вверх, на весь экран и без вкладок. "
+                       "Свернуть — стрелка, свайп вниз или «Назад». Свайп вверх по плееру — очередь."),
                     default=False)
         main = main_tab(self.plugin)
         order = dock_order(self.plugin)
         movable = [index for index in order if index != main]
         if folds:
-            self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
-                                    "«Настройки» остаются всегда."), top=4)
+            self.note(self.body, tr("Стрелки меняют порядок, переключатель убирает вкладку. «Настройки» остаются "
+                                    "всегда."), top=4)
         else:
-            self.note(self.body, tr("Стрелки меняют порядок вкладок, переключатель убирает вкладку из панели. "
-                                    "«Плеер» и «Настройки» остаются всегда. Главная кнопка всегда стоит в центре."), top=4)
+            self.note(self.body, tr("Стрелки меняют порядок, переключатель убирает вкладку. «Плеер» и «Настройки» "
+                                    "остаются всегда, главная кнопка — в центре."), top=4)
             title, icons = PANEL_TABS[main]
             self.item_row(self.body, tr("Главная кнопка"), title, action=self.pick_main, icons=icons, link="dock_main")
             from .icons import PLAYER_TAB
@@ -1535,8 +1526,7 @@ class DockScreen(LookScreen):
         self.action_row(tr("Как было"), self.reset)
         self.section(self.body, tr("Списки песен"))
         self.toggle("row_more", tr("Кнопка «Ещё» (⋯) у песен"),
-                    tr("Справа в строке песни — её меню. Без кнопки долгое нажатие выбирает песни, и всё нужное есть "
-                       "в «Опциях» выбора."))
+                    tr("Меню песни справа в строке. Без кнопки удержите песню: всё нужное — в «Опциях»."))
 
     def action_row(self, title, action):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"), link="dock_reset")
@@ -1654,7 +1644,7 @@ class LibrarySettingsScreen(LookScreen):
         count = self.plugin.music.hidden_count()
         # DESIGN: decide what other library settings belong on this screen and how the hidden count is shown
         row, _, _ = self.item_row(self.body, tr("Скрытые песни (%d)") % count,
-                                  tr("Песни, скрытые из списков медиатеки. Файлы остаются на телефоне."),
+                                  tr("Их не видно в медиатеке, но файлы остаются на телефоне."),
                                   action=self.owner.open_hidden_songs,
                                   icons=("msg_archive_hide", "msg_archive", "msg_block"))
         self.linked(row, "hidden")
@@ -1754,9 +1744,8 @@ class PresetScreen(LookScreen):
             return
         from .sheets import confirm
         confirm(self.owner.context, tr("Применить пресет?"),
-                tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; "
-                   "чего в пресете нет, вернётся к исходному. Входы в сервисы, история и установленные "
-                   "модули останутся как есть.") % presets.count(preset),
+                tr("Настроек в пресете: %d. Они заменят вид плеера, столбики, текст и настройки модулей; остальное "
+                   "в них вернётся к исходному. Входы в сервисы, история и модули останутся.") % presets.count(preset),
                 tr("Применить"), lambda: self.guarded(self.apply_preset, preset), owner=self.owner,
                 icons=("msg_customize", "msg_palette", "msg_theme"), long_text=True)
 

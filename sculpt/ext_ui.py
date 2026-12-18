@@ -253,7 +253,7 @@ class ExtScreen(Screen):
 
     # -- building blocks
 
-    def note(self, container, text, role="textSecondary", size=14, top=8):
+    def note(self, container, text, role="textSecondary", size=13, top=8):
         label = self.label(size, role)
         label.setSingleLine(False)
         label.setText(text)
@@ -304,7 +304,7 @@ class ExtScreen(Screen):
         column.addView(name)
         second = None
         if subtitle:
-            second = self.label(13, "textSecondary")
+            second = self.label(13 if image is not None else 12, "textSecondary")  # a description is quieter than a song
             second.setSingleLine(False)
             second.setMaxLines(3)
             second.setText(subtitle)
