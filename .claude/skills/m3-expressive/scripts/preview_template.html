@@ -133,7 +133,7 @@
   .controls {
     display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center;
     background: var(--surface-low); padding: 8px 12px; border-radius: 28px;
-    border: 1px solid var(--outline-var); max-width: 980px;
+    max-width: 980px;
   }
   .controls .sep { width: 1px; height: 20px; background: var(--outline-var); margin: 0 2px; }
   .controls button {
@@ -149,7 +149,6 @@
   .phone {
     width: 392px; height: 844px; border-radius: 40px;
     background: var(--surface);
-    border: 1px solid var(--outline-var);
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.44);
     position: relative; overflow: hidden;
     display: flex; flex-direction: column;
@@ -191,7 +190,7 @@
   .phone.dock-attached:not(.p138) .player-screen { padding-bottom: 84px; }
   .phone.landscape .player-screen {
     flex-direction: row; align-items: center; gap: 24px;
-    padding: 20px 124px 20px 24px;
+    padding: 58px 124px 20px 24px;
   }
   .phone.landscape.p138 .player-screen { padding-right: 24px; }
 
@@ -199,21 +198,31 @@
     height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
     flex-shrink: 0;
   }
-  .phone.landscape .player-topbar { display: none; }
+  .phone.landscape .player-topbar {
+    position: absolute; top: 12px; left: 24px; right: 124px; z-index: 6;
+  }
+  .phone.landscape.p138 .player-topbar { right: 24px; }
+  /* When P-138 is OFF in landscape, collapse arrow moves to top-right */
+  .phone.landscape:not(.p138) .player-topbar { flex-direction: row-reverse; }
   .player-top-label { flex: 1; text-align: center; min-width: 0; }
   .player-top-kicker { font-size: 13px; font-weight: 600; color: var(--on-surface); line-height: 1.2; }
   .player-top-sub { font-size: 11px; font-weight: 400; color: var(--on-surface-var); line-height: 1.2; margin-top: 2px; }
 
   .cover-col { width: 100%; display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
-  .phone.landscape .cover-col { width: 320px; }
+  .phone.landscape .cover-col { width: 296px; }
 
-  /* Flush 352px width inside 392px phone (20px margins on both sides) */
+  /* Flush 352px width inside 392px phone; carousel mode bleeds edge-to-edge so neighbors peek */
   .cover-stage {
     width: 100%; max-width: 352px; aspect-ratio: 1;
     position: relative; overflow: hidden; border-radius: 28px;
     cursor: grab; touch-action: pan-y;
   }
-  .phone.landscape .cover-stage { max-width: 320px; }
+  .phone.cover-carousel:not(.landscape) .cover-stage {
+    width: calc(100% + 40px); max-width: none; margin: 0 -20px;
+    height: 292px; aspect-ratio: auto; border-radius: 0;
+  }
+  .phone.landscape .cover-stage { max-width: 296px; }
+  .phone.landscape.cover-carousel .cover-stage { height: 276px; aspect-ratio: auto; border-radius: 0; }
 
   .cover {
     position: absolute; inset: 0;
@@ -221,6 +230,13 @@
     overflow: hidden;
     transform-origin: center; will-change: transform, opacity;
     background: var(--surface-high);
+  }
+  .phone.cover-carousel .cover {
+    inset: auto; top: 0; left: 50%;
+    width: 292px; height: 292px; margin-left: -146px;
+  }
+  .phone.landscape.cover-carousel .cover {
+    width: 228px; height: 228px; top: 24px; margin-left: -114px;
   }
   .cover svg { width: 100%; height: 100%; display: block; }
 
@@ -230,7 +246,7 @@
   .meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .phone.title-centered .meta { justify-content: center; position: relative; }
   .phone.title-centered .meta-text { text-align: center; padding: 0 52px; }
-  .phone.title-centered #like-btn { position: absolute; right: 0; }
+  .phone.title-centered #lyrics-meta-btn { position: absolute; right: 0; }
   .meta-text { min-width: 0; flex: 1; }
   .title {
     font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -0.2px;
@@ -332,7 +348,6 @@
     background: var(--surface-high); color: var(--on-surface);
     font-size: 12px; font-weight: 600;
     display: none; align-items: center; gap: 6px;
-    border: 1px solid var(--outline-var);
   }
   .phone.lyrics-immersive .lyrics-overlay.open .immersive-exit { display: inline-flex; }
 
@@ -452,8 +467,8 @@
   .chips-row { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
   .chips-row::-webkit-scrollbar { display: none; }
   .m3-chip {
-    height: 36px; padding: 0 14px; border: 1px solid var(--outline-var);
-    background: var(--surface-low); color: var(--on-surface);
+    height: 36px; padding: 0 14px; border: none;
+    background: var(--surface-high); color: var(--on-surface);
     font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 8px;
     white-space: nowrap; flex-shrink: 0;
     transition: border-radius 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), background-color 0.18s ease, transform 0.12s ease;
@@ -461,7 +476,7 @@
   .m3-chip:active { transform: scale(0.95); border-radius: 14px; }
   .m3-chip.active {
     background: var(--secondary-container); color: var(--on-secondary-container);
-    border-color: transparent; border-radius: 18px; font-weight: 600;
+    border-radius: 18px; font-weight: 600;
   }
 
   .action-row {
@@ -480,7 +495,7 @@
   .split-menu {
     position: absolute; top: 52px; left: 0; min-width: 220px; z-index: 30;
     background: var(--surface-high); border-radius: 20px; padding: 4px;
-    border: 1px solid var(--outline-var);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     display: none; flex-direction: column; gap: 2px;
   }
   .split-menu.open { display: flex; }
@@ -545,12 +560,10 @@
   .g-row.playing .g-sub, .g-row.playing .g-dur { color: var(--on-primary-container); opacity: 0.8; }
 
   /* Flat list comparison mode */
-  .phone.flat-lists .grouped-list { gap: 0; }
+  .phone.flat-lists .grouped-list { gap: 4px; }
   .phone.flat-lists .g-row:not(.playing) {
-    background: transparent; border-radius: 0 !important;
-    border-bottom: 1px solid var(--outline-var);
+    background: transparent; border-radius: 12px !important;
   }
-  .phone.flat-lists .g-row:last-child { border-bottom: none; }
 
   /* Settings rows: allow clean text wrapping, zero awkward truncation */
   .g-row.compact { min-height: 60px; padding: 12px 16px; align-items: center; }
@@ -611,14 +624,14 @@
   .cg-btn.active { background: var(--primary-container); color: var(--on-primary-container); }
 
   .m3-switch {
-    width: 52px; height: 32px; border-radius: 16px; border: 2px solid var(--outline);
+    width: 52px; height: 32px; border-radius: 16px; border: none;
     background: var(--surface-highest); position: relative; cursor: pointer; flex-shrink: 0;
   }
-  .m3-switch.on { background: var(--primary); border-color: var(--primary); }
+  .m3-switch.on { background: var(--primary); }
   .m3-switch-thumb {
-    position: absolute; top: 50%; left: 6px;
+    position: absolute; top: 50%; left: 8px;
     width: 16px; height: 16px; border-radius: 50%;
-    background: var(--outline); transform: translateY(-50%);
+    background: var(--on-surface-var); transform: translateY(-50%);
   }
   .m3-switch.on .m3-switch-thumb { background: var(--on-primary); }
 
@@ -659,7 +672,6 @@
     position: absolute; left: 16px; right: 16px; bottom: 88px; z-index: 15;
     height: 60px; border-radius: 30px; /* Full pill / capsule */
     background: var(--surface-high);
-    border: 1px solid var(--outline-var);
     padding: 8px 8px 8px 8px;
     display: flex; align-items: center; gap: 10px;
     overflow: hidden; cursor: grab;
@@ -725,7 +737,6 @@
     position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 20;
     height: 64px; border-radius: 32px;
     background: var(--surface-high);
-    border: 1px solid var(--outline-var);
     padding: 4px 8px; display: flex; justify-content: space-around; align-items: center;
     transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease,
                 border-radius 0.22s ease, left 0.24s ease, right 0.24s ease, height 0.22s ease;
@@ -738,7 +749,6 @@
   .phone.dock-compact:not(.landscape) .dock-pill { top: 8px; height: 34px; width: 52px; border-radius: 17px; }
   .phone.dock-attached:not(.landscape) .dock {
     left: 0; right: 0; bottom: 0; border-radius: 0;
-    border-left: none; border-right: none; border-bottom: none;
     height: 68px; padding-bottom: 8px;
   }
   .phone.p138.on-player .dock {
@@ -843,15 +853,15 @@
     <!-- ==================== 0. PLAYER ==================== -->
     <div class="screen player-screen active" id="screen-0">
       <div class="player-topbar">
-        <button class="icon-btn sm" onclick="collapsePlayer()" title="Свернуть плеер">
+        <button class="icon-btn sm" id="top-collapse-btn" onclick="collapsePlayer()" title="Свернуть плеер">
           <svg viewBox="0 0 24 24"><path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>
         </button>
         <div class="player-top-label">
           <div class="player-top-kicker">Сейчас играет</div>
           <div class="player-top-sub" id="top-queue-name">Основная очередь</div>
         </div>
-        <button class="icon-btn sm" id="top-lyrics-btn" onclick="toggleLyrics()" title="Текст песни">
-          <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h12v2H4zm0 5h14v2H4z"/></svg>
+        <button class="icon-btn sm" id="top-right-btn" onclick="triggerTopRightAction()" title="Очередь">
+          <svg viewBox="0 0 24 24" id="top-right-svg"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
         </button>
       </div>
 
@@ -869,8 +879,8 @@
             <div class="title" id="p-title">Midnight Signal</div>
             <div class="artist" id="p-artist">Klangwerk</div>
           </div>
-          <button class="icon-btn" id="like-btn" title="Нравится">
-            <svg viewBox="0 0 24 24" id="like-svg"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>
+          <button class="icon-btn" id="lyrics-meta-btn" title="Текст песни">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h12v2H4zm0 5h14v2H4z"/></svg>
           </button>
         </div>
 
@@ -900,8 +910,8 @@
           <button class="tray-btn" data-key="shuffle" title="Перемешать">
             <svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
           </button>
-          <button class="tray-btn" data-key="lyrics" title="Текст песни">
-            <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h12v2H4zm0 5h14v2H4z"/></svg>
+          <button class="tray-btn" data-key="like" id="tray-like-btn" title="Нравится">
+            <svg viewBox="0 0 24 24" id="like-svg"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/></svg>
           </button>
           <button class="tray-btn" data-key="repeat" title="Повтор">
             <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
@@ -1297,6 +1307,8 @@ const cfg = {
   // Плеер
   springs: true,
   morph: true,
+  coverStyle: 'Карусель',    // 'Карусель' | 'Одиночная'
+  topRightAction: 'Очередь', // 'Очередь' | 'Текст' | 'Лайк' | 'Эквалайзер' | 'О треке'
   playShape: 'Квадрат 20dp', // 'Квадрат 20dp' | 'Капсула' | 'Cookie 12'
   seekStyle: 'Волна M3E',    // 'Волна M3E' | 'Тонкая' | 'Капсула'
   titleAlign: 'Слева',       // 'Слева' | 'По центру'
@@ -1380,7 +1392,7 @@ trayState.forEach(st => {
   st.el.addEventListener('pointerdown', () => { if (cfg.morph) st.r.target = 14; });
   st.el.addEventListener('pointerleave', () => { st.r.target = (cfg.morph && st.active) ? 18 : 6; });
   st.el.addEventListener('click', () => {
-    if (st.key === 'lyrics') { toggleLyrics(); return; }
+    if (st.key === 'like') { toggleLike(); return; }
     if (st.key === 'more') { openSheet(); return; }
     st.active = !st.active;
     st.el.classList.toggle('active', st.active);
@@ -1389,6 +1401,50 @@ trayState.forEach(st => {
     if (st.key === 'repeat') showToast(st.active ? 'Повтор очереди включён' : 'Повтор выключен');
   });
 });
+
+// Configurable Top-Right Player Action
+const TOP_RIGHT_ACTIONS = {
+  'Очередь': {
+    title: 'Очередь',
+    icon: '<path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/>',
+    run: () => switchTab(2)
+  },
+  'Текст': {
+    title: 'Текст песни',
+    icon: '<path d="M4 6h16v2H4zm0 5h12v2H4zm0 5h14v2H4z"/>',
+    run: () => toggleLyrics()
+  },
+  'Лайк': {
+    title: 'Нравится',
+    icon: null,
+    run: () => toggleLike()
+  },
+  'Эквалайзер': {
+    title: 'Эквалайзер',
+    icon: '<path d="M10 20h4V4h-4v16zm-6 0h4v-8H4v8zM16 9v11h4V9h-4z"/>',
+    run: () => showToast('Эквалайзер: Плоский (0 дБ)')
+  },
+  'О треке': {
+    title: 'О треке',
+    icon: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>',
+    run: () => openSheet()
+  }
+};
+
+function syncTopRightBtn() {
+  const btn = document.getElementById('top-right-btn');
+  const svg = document.getElementById('top-right-svg');
+  const act = TOP_RIGHT_ACTIONS[cfg.topRightAction] || TOP_RIGHT_ACTIONS['Очередь'];
+  btn.title = act.title;
+  svg.innerHTML = cfg.topRightAction === 'Лайк' ? (liked ? HEART_IN : HEART_OUT) : act.icon;
+  const isActive = (cfg.topRightAction === 'Текст' && lyricsOpen) || (cfg.topRightAction === 'Лайк' && liked);
+  btn.classList.toggle('active', isActive);
+}
+
+function triggerTopRightAction() {
+  const act = TOP_RIGHT_ACTIONS[cfg.topRightAction] || TOP_RIGHT_ACTIONS['Очередь'];
+  act.run();
+}
 
 // Connected Group (Settings — 4 tabs)
 const cgBtns = Array.from(document.querySelectorAll('.cg-btn'));
@@ -1421,7 +1477,9 @@ function syncUIWithConfig() {
   phone.classList.toggle('title-centered', cfg.titleAlign === 'По центру');
   phone.classList.toggle('dock-attached', cfg.dockStyle === 'Прижатый');
   phone.classList.toggle('dock-compact', cfg.dockCompact);
+  phone.classList.toggle('cover-carousel', cfg.coverStyle === 'Карусель');
   phone.classList.toggle('lyrics-immersive', cfg.lyricsImmersive && lyricsOpen);
+  syncTopRightBtn();
 
   document.getElementById('dock-tab-player').classList.toggle('hidden-tab', cfg.p138);
   document.getElementById('btn-p138').classList.toggle('active', cfg.p138);
@@ -1490,7 +1548,9 @@ function renderSettings() {
       title: 'Экран плеера',
       items: [
         { k: 'springs', t: 'Пружинная физика M3E', s: 'Живой overshoot vs плоский MD3', type: 'sw' },
-        { k: 'morph', t: 'Морфинг форм кнопок', s: 'Play, Лайк и панель меняют углы', type: 'sw' },
+        { k: 'morph', t: 'Морфинг форм кнопок', s: 'Play, Текст и панель меняют углы', type: 'sw' },
+        { k: 'coverStyle', t: 'Обложка трека', type: 'chips', opts: ['Карусель', 'Одиночная'] },
+        { k: 'topRightAction', t: 'Кнопка справа сверху', type: 'chips', opts: ['Очередь', 'Текст', 'Лайк', 'Эквалайзер', 'О треке'] },
         { k: 'playShape', t: 'Форма кнопки Play', type: 'chips', opts: ['Квадрат 20dp', 'Капсула', 'Cookie 12'] },
         { k: 'seekStyle', t: 'Стиль ползунка', type: 'chips', opts: ['Волна M3E', 'Тонкая', 'Капсула'] },
         { k: 'titleAlign', t: 'Заголовок трека', type: 'chips', opts: ['Слева', 'По центру'] },
@@ -1553,7 +1613,7 @@ function renderSettings() {
       `;
       const sw = row.querySelector('.m3-switch');
       const thumb = sw.querySelector('.m3-switch-thumb');
-      const st = { sw, thumb, on, x: new Spring1D(on ? 24 : 4, 0.6, 800), sz: new Spring1D(on ? 24 : 16, 0.6, 800) };
+      const st = { sw, thumb, on, x: new Spring1D(on ? 24 : 8, 0.6, 800), sz: new Spring1D(on ? 24 : 16, 0.6, 800) };
       switchStates.push(st);
       row.addEventListener('click', () => {
         if (item.k === 'miniPlayer' && cfg.p138 && cfg.miniPlayer) {
@@ -1564,7 +1624,7 @@ function renderSettings() {
         cfg[item.k] = !cfg[item.k];
         st.on = cfg[item.k];
         sw.classList.toggle('on', st.on);
-        st.x.target = st.on ? 24 : 4;
+        st.x.target = st.on ? 24 : 8;
         st.sz.target = st.on ? 24 : 16;
         syncUIWithConfig();
       });
@@ -1790,9 +1850,14 @@ function selectTrack(i, syncPalette = false) {
   renderLyricsView();
 }
 
+function getCoverStep() {
+  if (cfg.coverStyle === 'Карусель') return isLandscape ? 240 : 304;
+  return (coverStage.clientWidth || 352) + 16;
+}
+
 function nextTrack(dir) {
   sMiniSwipeX.value = dir > 0 ? 52 : -52; sMiniSwipeX.target = 0;
-  const step = (coverStage.clientWidth || 352) + 16;
+  const step = getCoverStep();
   sCoverX.value = dir > 0 ? step : -step;
   sCoverX.target = 0;
   selectTrack(trackIdx + dir, true);
@@ -1813,12 +1878,12 @@ function cycleQueue() {
 function toggleLyrics(force) {
   lyricsOpen = typeof force === 'boolean' ? force : !lyricsOpen;
   document.getElementById('lyrics-overlay').classList.toggle('open', lyricsOpen);
-  document.getElementById('top-lyrics-btn').classList.toggle('active', lyricsOpen);
+  document.getElementById('lyrics-meta-btn').classList.toggle('active', lyricsOpen);
   document.getElementById('phone').classList.toggle('lyrics-immersive', cfg.lyricsImmersive && lyricsOpen);
   sLyricsY.target = lyricsOpen ? 0 : 36;
   sLyricsOp.target = lyricsOpen ? 1 : 0;
-  const st = trayState.find(x => x.key === 'lyrics');
-  if (st) { st.active = lyricsOpen; st.el.classList.toggle('active', lyricsOpen); st.r.target = (cfg.morph && lyricsOpen) ? 18 : 6; }
+  sLikeRadius.target = (cfg.morph && lyricsOpen) ? 14 : 22;
+  syncTopRightBtn();
   if (lyricsOpen) syncActiveLyric(true);
 }
 
@@ -1927,22 +1992,36 @@ coverStage.addEventListener('pointermove', e => {
 coverStage.addEventListener('pointerup', e => {
   if (coverDownX === null) return;
   const dx = e.clientX - coverDownX; coverDownX = null;
-  if (Math.abs(dx) > 64) nextTrack(dx < 0 ? 1 : -1);
-  else sCoverX.target = 0;
+  if (Math.abs(dx) > 64) { nextTrack(dx < 0 ? 1 : -1); return; }
+  if (cfg.coverStyle === 'Карусель' && Math.abs(dx) < 8) {
+    const r = coverStage.getBoundingClientRect();
+    const localX = e.clientX - r.left;
+    if (localX < 52) { nextTrack(-1); return; }
+    if (localX > r.width - 52) { nextTrack(1); return; }
+  }
+  sCoverX.target = 0;
 });
 
-// Like morph
-const likeBtn = document.getElementById('like-btn');
-const likeSvg = document.getElementById('like-svg');
+// Lyrics button (in title row) + Like (in action tray)
+const lyricsMetaBtn = document.getElementById('lyrics-meta-btn');
 const HEART_OUT = '<path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/>';
 const HEART_IN  = '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>';
-likeBtn.addEventListener('pointerdown', () => { if (cfg.morph) sLikeRadius.target = 12; });
-likeBtn.addEventListener('pointerleave', () => { sLikeRadius.target = (cfg.morph && liked) ? 14 : 22; });
-likeBtn.addEventListener('click', () => {
-  liked = !liked; likeBtn.classList.toggle('active', liked);
-  likeSvg.innerHTML = liked ? HEART_IN : HEART_OUT;
-  sLikeRadius.target = (cfg.morph && liked) ? 14 : 22;
-});
+lyricsMetaBtn.addEventListener('pointerdown', () => { if (cfg.morph) sLikeRadius.target = 12; });
+lyricsMetaBtn.addEventListener('pointerleave', () => { sLikeRadius.target = (cfg.morph && lyricsOpen) ? 14 : 22; });
+lyricsMetaBtn.addEventListener('click', () => toggleLyrics());
+
+function toggleLike() {
+  liked = !liked;
+  const st = trayState.find(x => x.key === 'like');
+  if (st) {
+    st.active = liked;
+    st.el.classList.toggle('active', liked);
+    st.r.target = (cfg.morph && liked) ? 18 : 6;
+  }
+  document.getElementById('like-svg').innerHTML = liked ? HEART_IN : HEART_OUT;
+  syncTopRightBtn();
+  showToast(liked ? 'Добавлено в Избранное' : 'Убрано из Избранного');
+}
 
 // Split Button
 const splitMain = document.getElementById('split-main');
@@ -2253,20 +2332,21 @@ function loop(now) {
   const sr = Math.max(8, sSideRadius.value) + 'px';
   btnPrev.style.borderRadius = sr;
   btnNext.style.borderRadius = sr;
-  const step = (coverStage.clientWidth || 352) + 16;
+  const step = getCoverStep();
   const cx = sCoverX.value;
+  const isCar = cfg.coverStyle === 'Карусель';
   [
     [coverPrev, cx - step],
     [cover, cx],
     [coverNext, cx + step]
   ].forEach(([el, x]) => {
     const dist = Math.min(1, Math.abs(x) / step);
-    const sc = sCoverScale.value * (1 - 0.16 * dist);
-    const op = 1 - 0.35 * dist;
+    const sc = sCoverScale.value * (1 - (isCar ? 0.12 : 0.16) * dist);
+    const op = 1 - (isCar ? 0.28 : 0.35) * dist;
     el.style.transform = `translateX(${x.toFixed(1)}px) scale(${sc.toFixed(4)})`;
     el.style.opacity = op.toFixed(3);
   });
-  likeBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
+  lyricsMetaBtn.style.borderRadius = Math.max(8, sLikeRadius.value) + 'px';
   miniPlayBtn.style.borderRadius = '50%';
   const bgScale = Math.max(0, sMiniPlayBg.value);
   miniPlayBg.style.transform = `scale(${bgScale.toFixed(3)})`;
