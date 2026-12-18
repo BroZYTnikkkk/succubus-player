@@ -158,7 +158,7 @@ class Player:
         self.album = None
         self.volume = None
         self.equalizer = None
-        self.queue_tool = None  # MornyeStyle's bottom row: the Queue tab from the player
+        self.queue_tool = None  # the Queue from the player: in some designs, and in all with no Player button
         self.listeners = []
         self.speed_long_listener = None
         self.icon_ids = {}  # tab button hashCode -> its icon resource (even_icons)
@@ -505,6 +505,11 @@ class Player:
         self.set_main(main_tab(self.plugin))
         self.dock = dock_order(self.plugin)
         self.hide_panel()
+        try:
+            self.style.show_tool_names()  # the mode without the Player button has a Queue button in the player
+        except Exception as e:
+            self.plugin.report("show_tool_names", e)
+        self._lyrics_at_zero = False
         self.layout.requestLayout()
         if self.mini is not None:
             self.mini.tab_changed(self.active_tab)  # the mode without the Player button keeps it on
@@ -581,6 +586,8 @@ class Player:
     def tab_pressed(self, index):
         if index == self.active_tab:
             self.tab_again(index)
+        elif index == PANEL_QUEUE and self.fold.expanded():
+            self.fold.raise_queue()
         else:
             self.show_tab(index)
 
@@ -623,7 +630,8 @@ class Player:
             if self.queue_screen is None:
                 self.queue_screen = QueueScreen(self, self.context)
                 self.layout.requestLayout()
-            self.queue_screen.show()
+            if not (swiped and self.queue_screen.visible):  # a finger brought it in: it is filled already
+                self.queue_screen.show()
         if self.mode() == MODE_QUEUE:
             self.set_mode(MODE_PLAYER)
         if swiped:
@@ -649,12 +657,14 @@ class Player:
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.refresh_glass()
         if self.fold.expanded():
-            self.fold.rise()
+            self.fold.landed() if swiped else self.fold.rise()
 
     def leave_tab(self):
         """Back on a tab's first screen: to the player's tab; without the Player button, out to Telegram, unless the tab
         was opened from the player."""
-        if self.fold.on and not self.fold.side_trip:
+        if self.fold.returns():
+            self.fold.back()
+        elif self.fold.on:
             self.sheet.dismiss()
         else:
             self.show_tab(PANEL_ACTIVE)
@@ -700,6 +710,14 @@ class Player:
             screen.show()
         screen.root.animate().cancel()
         screen.root.setAlpha(1.0)
+
+    def ready_queue(self):
+        """The Queue's screen made and filled ahead of being opened (fold.py)."""
+        if self.queue_screen is None:
+            self.queue_screen = QueueScreen(self, self.context)
+            self.queue_screen.set_colors(self.plugin.sheet_fields.get(self.sheet, "colors"))
+            self.layout.requestLayout()
+        self.queue_screen.prepare()
 
     def end_peek(self, index):
         """The finger went back: the tab it brought in goes away again."""
@@ -2467,11 +2485,13 @@ class Player:
         # Reset portrait-only lyrics transition offsets/visibility so controls settle cleanly in the new orientation.
         for view in (self.titleView, self.artistView, self.album, self.moreButton, self.seekBar, self.timeView,
                      self.durationView, self.shuffleButton, self.repeatButton, self.controlsView,
-                     self.like, self.add, self.speedButton, self.volume, self.equalizer, self.lyricsButton):
+                     self.like, self.add, self.speedButton, self.volume, self.equalizer, self.queue_tool,
+                     self.lyricsButton):
             if view is not None:
                 view.setTranslationY(0.0)
                 view.setAlpha(1.0)
-        for view in (self.like, self.add, self.speedButton, self.volume, self.equalizer, self.moreButton):
+        for view in (self.like, self.add, self.speedButton, self.volume, self.equalizer, self.moreButton,
+                     self.queue_tool if self.style.queue_shown() else None):
             if view is not None:
                 view.setEnabled(True)
                 view.setVisibility(0)

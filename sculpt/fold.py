@@ -1,22 +1,27 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 """The mode without the Player button (P-138, setting no_player_tab, off by default): the tab bar has neither "Player"
 nor a main button in its middle. The mini player opens the player across the whole screen, with no tab bar under it; the
-down arrow, a drag down and Back fold it into the mini player again, over the tab it was opened from."""
+down arrow, a drag down and Back fold it into the mini player again, over the tab it was opened from.
 
-import time
+Two moves, each made by a finger or by itself, either way. The fold: the player goes down and the tab comes out from
+behind it; a swipe up on the mini player is the same move backwards. The lift: the Queue comes up from below over the
+player (a swipe up on the player, its Queue button), and goes down again into it (the arrow, Back, a drag down by the
+Queue's header)."""
 
-from android_utils import OnClickListener
+from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
 
-from .common import PANEL_ACTIVE, PANEL_SEARCH, _dp, no_player_tab
-from .gestures import Ends, Updates
+from .common import MODE_LYRICS, PANEL_ACTIVE, PANEL_QUEUE, PANEL_SEARCH, _dp, no_player_tab
+from .gestures import DRAG, Ends, Updates
 
-FOLD_MS, RISE_MS = 220, 240
+FOLD_MS, RISE_MS, LIFT_MS = 220, 240, 300
 TRAVEL = 0.45  # of the player's height: a drag this long folds it whole
-COMMIT = 0.28  # of that way: let go past it, the player folds
+COMMIT = 0.28  # of that way: let go past it, the move goes on to its end
 FLING_PX_S = 900.0
 FOLLOW = 0.55  # how much of the finger's way the player's own views go
+READY_MS = 900  # after the player opened: its own opening is over by then
 RISE = 64.0  # dp the player comes up from, opening
+FOLD, LIFT = "fold", "lift"
 
 
 class Fold:
@@ -24,13 +29,16 @@ class Fold:
         self.player = player
         self.on = no_player_tab(player.plugin)
         self.area = False  # the touch began where the client lets a drag down close the player (SwipeAreaHook)
-        self.side_trip = False  # the open tab was opened from the player itself (its Queue button): Back returns there
+        self.side_trip = False  # the open tab was opened from the player itself (its Queue): Back returns there
         self.dragging = False
         self.rising = False  # the player is coming up: the tab bar under it is still fading
-        self.target = None  # the tab that comes out from behind while the player folds
+        self.kind = FOLD
+        self.tab = None  # the tab at the other end of the move
+        self.target = None  # what the move brings in: that tab, or the player when the move goes back to it
         self.own, self.roots = [], []  # the views that move meanwhile
         self.shifted = {}  # view's hashCode -> (translationY set here, the shift in it)
-        self.share = 0.0  # 0: the player whole, 1: folded
+        self.share = 0.0  # 0: the player whole, 1: the tab
+        self.base = 0.0  # the share a finger began at
         self.start_y = 0.0
         self.last = (0.0, 0.0)
         self.speed = 0.0
@@ -46,6 +54,7 @@ class Fold:
             button = self.player.collapseButton
             button.setOnClickListener(OnClickListener(lambda *a: self.arrow()))
             self.player.listeners.append(button)
+            self.ready_queue(2 * READY_MS)
 
     def expanded(self):
         return self.on and self.player.active_tab == PANEL_ACTIVE
@@ -73,70 +82,146 @@ class Fold:
         else:
             self.side_trip = was == PANEL_ACTIVE and not fresh
 
+    def returns(self):
+        """The open tab was opened from the player: its arrow, Back and a drag down by its header go back there."""
+        return self.on and self.side_trip and self.player.active_tab != PANEL_ACTIVE
+
     def arrow(self):
         if self.expanded():
             self.collapse()
+        elif self.returns():
+            self.back()
         else:
             self.player.sheet.dismiss()
 
     def collapse(self):
         self.stop()
-        if not self.expanded() or self.dragging:
-            return
-        self.take()
-        self.settle(1.0, FOLD_MS)
+        if self.expanded() and not self.dragging:
+            self.take(self.home(), FOLD)
+            self.settle(1.0, FOLD_MS)
 
-    # -- a drag down (gestures.TabPager hands it on)
+    def raise_queue(self):
+        """The player's own Queue button."""
+        self.stop()
+        if self.expanded() and not self.dragging:
+            self.take(PANEL_QUEUE, LIFT)
+            self.settle(1.0, LIFT_MS)
 
-    def wants_drag(self):
-        return self.expanded() and self.area and self.animator is None
+    def back(self):
+        """From the tab that was opened from the player, down into the player."""
+        self.stop()
+        if self.returns() and not self.dragging:
+            self.take(self.player.active_tab, LIFT)
+            self.settle(0.0, LIFT_MS)
 
-    def begin(self, y):
+    # -- a drag up or down (gestures.TabPager hands it on)
+
+    def wanted(self, dy, x, y, pager):
+        """What a drag that began at (x, y) of the screen moves: (tab, FOLD or LIFT), or None."""
+        player = self.player
+        if not self.on or self.animator is not None:
+            return None
+        whole = player.active_tab == PANEL_ACTIVE
+        if dy > 0:
+            if not whole and not self.side_trip:
+                return None
+            if whole or not self.over_list(y, pager):
+                if not self.area or pager.under(x, y) == DRAG:
+                    return None
+            return (self.home(), FOLD) if whole else (player.active_tab, LIFT)
+        left, top, right, bottom = pager.bounds(player.layout)
+        if y > bottom - player.nav_bottom():
+            return None  # the system's own swipe up
+        if not whole:
+            mini = player.mini
+            if mini is None or not mini.shown or mini.gesture == "swipe":
+                return None
+            left, top, right, bottom = pager.bounds(mini.root)
+            return (player.active_tab, FOLD) if left <= x < right and top <= y < bottom else None
+        if player.mode() == MODE_LYRICS:
+            left, top, right, bottom = pager.bounds(player.lyricsView)
+            if left <= x < right and top <= y < bottom:
+                return None  # the lyrics scroll
+        return (PANEL_QUEUE, LIFT) if pager.under(x, y) != DRAG else None
+
+    def over_list(self, y, pager):
+        """On the Queue's two rows of buttons over its list."""
+        player = self.player
+        return player.queue_visible() and player.queue_screen.list is not None and y < pager.bounds(player.queue_screen.list)[1]
+
+    def begin(self, y, at, tab, kind):
         self.dragging = True
         self.start_y = y
-        self.last = (y, time.monotonic())
+        self.last = (y, at)
         self.speed = 0.0
-        self.take()
+        self.base = 0.0 if self.player.active_tab == PANEL_ACTIVE else 1.0
+        self.take(tab, kind)
 
-    def drag(self, y):
-        now = time.monotonic()
+    def drag(self, y, now):
+        """now: the event's own time, s. Events that waited for a busy frame come in one go, and by the clock the
+        finger would have seemed still."""
         last_y, last_t = self.last
         if now - last_t > 0.004:
             self.speed = 0.6 * self.speed + 0.4 * (y - last_y) / (now - last_t)
             self.last = (y, now)
         way = max(1.0, self.player.layout.getHeight() * TRAVEL)
-        self.place(max(0.0, min(1.0, (y - self.start_y) / way)))
+        down = (y - self.start_y) / way
+        self.place(max(0.0, min(1.0, self.base + (down if self.kind == FOLD else -down))))
 
     def release(self, cancelled=False):
         if not self.dragging:
             return
         self.dragging = False
-        going = not cancelled and self.speed > -FLING_PX_S and (self.share > COMMIT or self.speed > FLING_PX_S)
-        self.settle(1.0 if going else 0.0, FOLD_MS)
+        speed = self.speed if self.kind == FOLD else -self.speed  # toward the tab
+        done = self.share
+        if self.base:
+            speed, done = -speed, 1.0 - done
+        going = not cancelled and speed > -FLING_PX_S and (done > COMMIT or speed > FLING_PX_S)
+        self.settle(1.0 - self.base if going else self.base, FOLD_MS if self.kind == FOLD else LIFT_MS)
 
     # -- the move itself
 
-    def take(self):
-        """The tab behind is drawn, unseen yet; the player's own views are listed."""
+    def take(self, tab, kind):
+        """The other end of the move is drawn, unseen yet; the views that move are listed."""
         player = self.player
-        self.target = self.home()
+        whole = player.active_tab == PANEL_ACTIVE
+        self.tab, self.kind = tab, kind
+        self.target = tab if whole else PANEL_ACTIVE
         player.peek(self.target)
-        self.roots = player.tab_views(self.target)
+        self.roots = player.tab_views(tab)
         self.own = player.own_views()
-        player.hide_panel()  # the bar and the mini player come out with the tab
-        if player.mini is not None:
-            player.mini.tab_changed(self.target)
-        self.place(0.0)
+        if whole:
+            player.hide_panel()  # the bar and the mini player come out with the tab
+            if player.mini is not None:
+                player.mini.tab_changed(tab)
+        self.place(0.0 if whole else 1.0)
 
     def place(self, share):
         self.share = share
-        seen = 1.0 - min(1.0, share * 1.8)
+        way = self.player.layout.getHeight() * TRAVEL
+        lifted, opening = self.kind == LIFT, self.kind == FOLD and self.target == PANEL_ACTIVE
+        # how soon the player goes: under the Queue at once; under a finger that opens it, it shows earlier than it
+        # would go folding, and the tab leaves sooner
+        seen = 1.0 - min(1.0, share * (3.0 if lifted else 1.4 if opening else 1.8))
         self.bar(share)
         for view in self.own:
             view.setTransitionAlpha(seen)
-        self.shift(share * self.player.layout.getHeight() * TRAVEL * FOLLOW)
+        if lifted:
+            self.shift(-share * way * FOLLOW)
+            below = int((1.0 - share) * way)
+            for root in self.roots:
+                root.setAlpha(min(1.0, share * 1.5))
+                root.setTranslationY(float(below))
+                # what is still below its place does not show through the tab bar and the mini player
+                root.setClipBounds(jclass("android.graphics.Rect")(0, 0, root.getWidth(), max(0, root.getHeight() - below)))
+            return
+        self.shift(share * way * FOLLOW)
         for root in self.roots:
-            root.setAlpha(max(0.0, (share - 0.25) / 0.75))  # the player is mostly gone by then: no double picture
+            start = 0.5 if opening else 0.25
+            root.setAlpha(max(0.0, (share - start) / (1.0 - start)))  # the player is mostly gone by then: no double picture
+        mini = self.player.mini
+        if opening and mini is not None and mini.root is not None:
+            mini.root.setTranslationY(float(-mini.offset - (1.0 - share) * way))  # it goes up with the finger
 
     def bar(self, seen):
         for view in self.player.panel_views():
@@ -162,21 +247,38 @@ class Fold:
 
         def done():
             player = self.player
-            target, self.target = self.target, None
+            tab, target, self.target = self.tab, self.target, None
+            here = player.active_tab
+            goal = tab if end == 1.0 else PANEL_ACTIVE
             self.shift(0.0)
+            for root in self.roots:
+                root.setTranslationY(0.0)
+                root.setClipBounds(None)
             if target is not None:
-                if end == 1.0 and player.active_tab == PANEL_ACTIVE:
-                    self.bar(1.0)
-                    player.show_tab(target, swiped=True, fresh=True)
-                else:
-                    for view in self.own if player.active_tab == PANEL_ACTIVE else ():
-                        view.setTransitionAlpha(1.0)
+                if goal != here and goal == target:
+                    if goal != PANEL_ACTIVE:
+                        self.bar(1.0)
+                    player.show_tab(goal, swiped=True, fresh=self.kind == FOLD)
+                else:  # let go early
+                    if here == PANEL_ACTIVE:
+                        for view in self.own:
+                            view.setTransitionAlpha(1.0)
+                    else:
+                        for root in self.roots:
+                            root.setAlpha(1.0)
+                        if player.mini is not None and player.mini.root is not None:
+                            player.mini.root.setTranslationY(float(-player.mini.offset))
                     player.end_peek(target)
                     self.rest()
             self.own, self.roots = [], []
             self.share = 0.0
 
         self.run(lambda t: self.place(begin + (end - begin) * t), done, max(90, duration * abs(end - begin)))
+
+    def landed(self):
+        """The player was brought in by a move: it stands in its place already."""
+        self.rising = False
+        self.rest()
 
     def rise(self):
         """The player just opened whole: it comes up into its place."""
@@ -209,8 +311,19 @@ class Fold:
         if player.mini is not None:
             player.mini.tab_changed(player.active_tab)
         self.bar(1.0)
-        if self.whole() and player.mini is not None and player.mini.root is not None:
-            player.mini.root.setTransitionAlpha(0.0)  # its own fade out is not to be seen again (MiniPlayer.show)
+        if self.whole():
+            if player.mini is not None and player.mini.root is not None:
+                player.mini.root.setTransitionAlpha(0.0)  # its own fade out is not to be seen again (MiniPlayer.show)
+            self.ready_queue()
+
+    def ready_queue(self, wait=READY_MS):
+        """The Queue is one swipe away from the player: its screen is made and filled while the player stands still."""
+        def ready():
+            player = self.player
+            if player.plugin.player is player and self.whole() and not self.dragging:
+                player.ready_queue()
+
+        run_on_ui_thread(lambda: self.player.guarded_menu(ready), wait)
 
     def run(self, step, done, duration):
         animator = jclass("android.animation.ValueAnimator").ofFloat(0.0, 1.0)

@@ -6,7 +6,8 @@ behind its contents (setting mini_viz).
 
 Touches on the card: a tap opens the player tab; dragging up or down moves the card, which sticks to its place over
 the tab bar and to the top (setting mini_offset_dp keeps where it was left); a swipe sideways switches the song, the
-cover and the title sliding out and in with a motion blur while the buttons stay.
+cover and the title sliding out and in with a motion blur while the buttons stay. In the mode without the Player button
+(fold.py) the card always stands over the tab bar, and a swipe up on it brings the player in (gestures.TabPager).
 
 The visualizer follows the player's own (Settings -> Visualizer): its bar count, square or rounded style and color
 mode, in the colors of the playing song's cover.
@@ -144,7 +145,7 @@ class MiniPlayer:
         self.home = self.offset  # where the user left it; offset is where it shows, stepped off a tab's search field
         self.max_offset = 0.0
         self.base_top = 0
-        self.gesture = None  # None, "tap", "drag" or "swipe" while a finger is down
+        self.gesture = None  # None, "tap", "drag", "swipe" or "held" (the player comes instead) while a finger is down
         self.down = (0.0, 0.0)
         self.down_offset = 0.0
         self.track = []  # (time ms, x) of the last moves, for a fling's speed
@@ -497,15 +498,21 @@ class MiniPlayer:
         selection = getattr(self.player, "selection", None)
         return selection is not None and selection.active()
 
+    def rests_at(self):
+        """Where the card belongs: where the user left it, or over the tab bar in the mode without the Player button."""
+        return 0.0 if self.player.fold.on else self.home
+
     def step_aside(self):
         if self.disposed or not self.shown or self.gesture is not None or self.root is None:
             return
+        if self.player.fold.target is not None:
+            return  # a tab is on its way in or out (fold.py): its fields are not in their places, and it calls here again
         try:
             self.fields = self.input_fields()
         except Exception as e:
             self.plugin.report("mini player fields", e)
             return
-        target = self.avoid(max(0.0, min(self.home, self.max_offset)))
+        target = self.avoid(max(0.0, min(self.rests_at(), self.max_offset)))
         if abs(target - self.offset) < 1.0:
             return
         self.offset = target
@@ -528,7 +535,7 @@ class MiniPlayer:
             self.update(force=True)
             try:
                 self.fields = self.input_fields()
-                self.offset = self.avoid(max(0.0, min(self.home, self.max_offset)))
+                self.offset = self.avoid(max(0.0, min(self.rests_at(), self.max_offset)))
             except Exception as e:
                 self.plugin.report("mini player fields", e)
             root.setTranslationY(-self.offset + _dp(8))
@@ -661,7 +668,7 @@ class MiniPlayer:
                 if self.sliding:
                     self.gesture = None  # a song is still sliding in: this touch does nothing
                     return True
-                self.gesture = "swipe" if abs(dx) > abs(dy) else "drag"
+                self.gesture = "swipe" if abs(dx) > abs(dy) else "held" if self.player.fold.on else "drag"
                 parent = self.card.getParent()
                 if parent is not None:
                     parent.requestDisallowInterceptTouchEvent(True)

@@ -92,7 +92,8 @@ class ClassicStyle:
     tool_names = ()  # names under the bottom row's buttons: (attribute, label), start to end
     lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
     pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
-    queue_tool = False  # the player's own Queue button in the bottom row (MornyeStyle); hidden in the others
+    queue_tool = False  # the player's own Queue button in the bottom row; the other designs have it with no Player button
+    TIGHT = 4.0  # dp between the bottom row's buttons: with less, the speed goes to the ⋯ when the Queue button comes
     menu_tools = ()  # tools that live in the ⋯ instead of the page (PlayerSongMenu.tool_items): "add", "speed", "equalizer"
     text_tabs = ()  # words in a row at the page's bottom that open a place (YouTubeMusicStyle): (key, label); keys in text_tab()
     deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
@@ -108,6 +109,7 @@ class ClassicStyle:
 
     def __init__(self, player):
         self.p = player
+        self.stood = {}  # a button's name -> whether the row has it now (stand)
 
     # -- what the style sets on the views
 
@@ -144,9 +146,12 @@ class ClassicStyle:
         p.lyricsButton.setEnabled(True)
         tool = getattr(p, "queue_tool", None)
         if tool is not None:
-            tool.setVisibility(0 if self.queue_tool else 4)  # a view of no size still draws its icon
-            if not self.queue_tool:
-                tool.layout(0, 0, 0, 0)
+            tool.setVisibility(4)  # a view of no size still draws its icon; place_page brings it up (stand)
+            tool.layout(0, 0, 0, 0)
+            tool.setTranslationY(0.0)
+            tool.setAlpha(1.0)
+            tool.setEnabled(True)
+        self.stood = {}
         for view in (p.moreButton, p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton,
                      p.controlsView):
             view.setTranslationY(0.0)  # SuccubusStyle lowers them with the lyrics open
@@ -174,6 +179,29 @@ class ClassicStyle:
         except Exception as e:
             p.plugin.report("EdgeFade", e)
 
+    # -- the player's own Queue button: without the Player button (fold.py) the tab bar is not under the player
+
+    def queue_shown(self):
+        p = self.p
+        return getattr(p, "queue_tool", None) is not None and (self.queue_tool or (p.fold.on and not self.text_tabs_shown()))
+
+    def stand(self, name, shown):
+        """A button that the row has or not (the mode, the width): it comes up or goes away. place_page has put it in
+        its place already, and with the lyrics open it may be hidden there: only a change shows it."""
+        view = getattr(self.p, name, None)
+        if view is None:
+            return
+        if not shown:
+            self.stow((view,))
+        elif not self.stood.get(name):
+            view.setVisibility(0)
+        self.stood[name] = shown
+
+    def crowded(self, count):
+        """Whether a row of count buttons over the width would stand closer than TIGHT."""
+        left, right, _ = self.edges()
+        return right > left and (right - left - _dp(BUTTON)) / float(count - 1) < _dp(BUTTON + self.TIGHT)
+
     def show_tool_names(self):
         """The names under the bottom row's buttons: made the first time a design wants them, hidden in the rest."""
         p = self.p
@@ -196,6 +224,7 @@ class ClassicStyle:
                 label.setImportantForAccessibility(2)  # the button says it already
                 p.add_own(label)
                 labels[name] = label
+                self._tool_text_color = None
             label.setText(tr(text))
         for name, label in labels.items():
             label.setVisibility(0 if name in wanted else 8)
@@ -410,7 +439,7 @@ class ClassicStyle:
                 p.add.setBackground(jclass("android.graphics.drawable.InsetDrawable")(p.add_ring, _dp((BUTTON - 28.0) / 2.0)))
         if not getattr(self, "_bare_cleared", False):
             self._bare_cleared = True
-            for view in (p.like, p.volume, p.equalizer):
+            for view in (p.like, p.volume, p.equalizer, p.queue_tool):
                 if view is not None:
                     view.setBackground(None)
 
@@ -620,6 +649,9 @@ class ClassicStyle:
         put(p.like, left, toolbar_top)
         put(p.add, left + step, toolbar_top)
         self.place_mode_buttons()
+        if self.queue_shown():
+            put(p.queue_tool, left + 3 * step, toolbar_top)
+        self.stand("queue_tool", self.queue_shown())
         put(p.speedButton, right - size - 2 * step, toolbar_top)
         put(p.repeatButton, right - size - step, toolbar_top)
         put(p.shuffleButton, right - size, toolbar_top)
@@ -688,7 +720,10 @@ class ClassicStyle:
 
     def faded_in_lyrics(self):
         p = self.p
-        return (p.like, p.add, p.speedButton, p.repeatButton, p.shuffleButton)
+        return (p.like, p.add, p.speedButton, p.repeatButton, p.shuffleButton) + self.queue_faded()
+
+    def queue_faded(self):
+        return (self.p.queue_tool,) if self.queue_shown() else ()
 
     def lyrics_layout(self, progress):
         """With the lyrics open the icon row goes, the title drops into its place (lyrics_shift), and the lyrics
@@ -769,8 +804,11 @@ class SculptStyle(ClassicStyle):
         title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
         self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(16))
 
-    def row_x(self, index, count=6):
-        """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle."""
+    def row_x(self, index, count=None):
+        """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle; with the Queue
+        button in their middle, seven."""
+        if count is None:
+            count = 7 if self.queue_shown() else 6
         left, right, _ = self.edges()
         gap = (right - left - _dp(BUTTON)) / float(count - 1)
         return int(round(left + index * gap))
@@ -782,7 +820,10 @@ class SculptStyle(ClassicStyle):
         ClassicStyle.place_page(self, put)
         p = self.p
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
-        for index, view in ((0, p.like), (1, p.add), (3, p.speedButton), (4, p.repeatButton), (5, p.shuffleButton)):
+        more = 1 if self.queue_shown() else 0
+        if more:
+            put(p.queue_tool, self.row_x(3), top)
+        for index, view in ((0, p.like), (1, p.add), (3 + more, p.speedButton), (4 + more, p.repeatButton), (5 + more, p.shuffleButton)):
             put(view, self.row_x(index), top)
 
 
@@ -831,7 +872,21 @@ class ExpressiveStyle(ClassicStyle):
     def controls_width(self, full):
         return full
 
-    def row_x(self, index, count=8):
+    def tool_row(self):
+        """The bottom row, start to end. With the Queue button it is nine: where they do not fit, the speed goes to the ⋯."""
+        row = ("like", "add", "lyricsButton", "volume", "equalizer", "speedButton", "repeatButton", "shuffleButton")
+        if not self.queue_shown():
+            return row
+        row = row[:3] + ("queue_tool",) + row[3:]
+        return tuple(name for name in row if name != "speedButton") if self.crowded(len(row)) else row
+
+    @property
+    def menu_tools(self):
+        return () if "speedButton" in self.tool_row() else ("speed",)
+
+    def row_x(self, index, count=None):
+        if count is None:
+            count = len(self.tool_row())
         left, right, _ = self.edges()
         gap = (right - left - _dp(BUTTON)) / float(count - 1)
         return int(round(left + index * gap))
@@ -851,7 +906,7 @@ class ExpressiveStyle(ClassicStyle):
         mode = getattr(self, "_src_in", None)
         if mode is None:
             mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for idx, view in enumerate((p.like, p.add, p.volume, p.equalizer)):
+        for idx, view in enumerate((p.like, p.add, p.volume, p.equalizer, p.queue_tool)):
             if view is None:
                 continue
             entry = circles.get(idx)
@@ -890,10 +945,12 @@ class ExpressiveStyle(ClassicStyle):
         put(p.timeView, left, times_top)
         put(p.durationView, right - _dp(TIME_WIDTH), times_top)
         put(p.controlsView, left, transport_top)
-        row = (p.like, p.add, None, p.volume, p.equalizer, p.speedButton, p.repeatButton, p.shuffleButton)
-        for index, view in enumerate(row):
-            if view is not None:
-                put(view, self.row_x(index), toolbar_top)
+        row = self.tool_row()
+        for index, name in enumerate(row):
+            if name != "lyricsButton" and getattr(p, name) is not None:
+                put(getattr(p, name), self.row_x(index, len(row)), toolbar_top)
+        self.stand("queue_tool", self.queue_shown())
+        self.stand("speedButton", "speedButton" in row)
         self.place_mode_buttons()
 
     def recenter(self, progress=None):
@@ -927,8 +984,7 @@ class ExpressiveStyle(ClassicStyle):
                 switcher.setTranslationX(0.0)
 
     def faded_in_lyrics(self):
-        p = self.p
-        return (p.like, p.add, p.volume, p.equalizer, p.speedButton, p.repeatButton, p.shuffleButton)
+        return tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
 
 
 class MornyeWebStyle(ExpressiveStyle):
@@ -1097,8 +1153,7 @@ class MornyeStyle(MornyeWebStyle):
         put(p.volume, self.tools_x(1), top)
         if p.queue_tool is not None:
             put(p.queue_tool, self.tools_x(2), top)
-            if p.queue_tool.getVisibility() != 0:
-                p.queue_tool.setVisibility(0)
+        self.stand("queue_tool", self.queue_shown())
         self.stow((p.add, p.speedButton, p.equalizer))
 
 
@@ -1138,10 +1193,23 @@ class SuccubusStyle(MornyeWebStyle):
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
     lyrics_edges = (44.0, 56.0)  # the top one as tall as the lyrics' corner button: a line at rest stays clear of it
-    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
-                  ("equalizer", "Звук"))
+    TOOLS = (("lyricsButton", "Текст"), ("queue_tool", "Очередь"), ("add", "Добавить"), ("speedButton", "Скорость"),
+             ("volume", "Громкость"), ("equalizer", "Звук"))
     NAME_W = 64.0
     SIDE_GAP = 4.0  # between the heart or the ⋯ and the text
+
+    @property
+    def tool_names(self):
+        return self.TOOLS if self.queue_shown() else self.TOOLS[:1] + self.TOOLS[2:]
+
+    def tool_row(self):
+        """The bottom row, start to end: the Queue button makes it six, and where their names do not fit side by side
+        the speed goes to the ⋯."""
+        row = tuple(name for name, _ in self.tool_names)
+        left, right, _ = self.edges()
+        if "queue_tool" in row and 0 < (right - left) / float(len(row)) < _dp(self.NAME_W):
+            row = tuple(name for name in row if name != "speedButton")
+        return row
 
     def geometry(self, height):
         p = self.p
@@ -1166,7 +1234,7 @@ class SuccubusStyle(MornyeWebStyle):
     def row_x(self, index):
         """The tools spread with even room around each (flex's space-around in the webview)."""
         left, right, _ = self.edges()
-        count = len(self.tool_names)
+        count = len(self.tool_row())
         center = left + (index + 0.5) * (right - left) / float(count)
         return int(round(center - _dp(BUTTON) / 2.0))
 
@@ -1185,7 +1253,7 @@ class SuccubusStyle(MornyeWebStyle):
 
     def place_mode_buttons(self):
         p = self.p
-        x = self.row_x([name for name, _ in self.tool_names].index("lyricsButton"))
+        x = self.row_x(self.tool_row().index("lyricsButton"))
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
         size = _dp(BUTTON)
         p.lyricsButton.layout(x, top, x + size, top + size)
@@ -1329,21 +1397,26 @@ class SuccubusStyle(MornyeWebStyle):
         put(p.shuffleButton, left, center_y)
         put(p.repeatButton, right - size, center_y)
         put(p.controlsView, left + size + _dp(4), transport_top)
-        for index, (name, _) in enumerate(self.tool_names):
+        row = self.tool_row()
+        for index, name in enumerate(row):
             if name != "lyricsButton":
                 put(getattr(p, name), self.row_x(index), toolbar_top)
+        self.stand("queue_tool", self.queue_shown())
+        self.stand("speedButton", "speedButton" in row)
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         show_tool_labels = not (p.landscape and p.land is not None and not p.land["show_tool_labels"])
         top = toolbar_top + size - _dp(6)
-        for index, (name, _) in enumerate(self.tool_names):
-            label = labels.get(name)
-            if label is not None:
-                if show_tool_labels:
-                    center = self.row_x(index) + size // 2
-                    put(label, center - _dp(self.NAME_W) // 2, top)
-                else:
-                    label.layout(0, 0, 0, 0)
+        for name, label in labels.items():
+            if show_tool_labels and name in row:
+                center = self.row_x(row.index(name)) + size // 2
+                put(label, center - _dp(self.NAME_W) // 2, top)
+                if label.getVisibility() != 0:
+                    label.setVisibility(0)
+            else:
+                label.layout(0, 0, 0, 0)
+                if name not in row and label.getVisibility() == 0:
+                    label.setVisibility(4)  # a view of no size still draws its words
         self.recenter()
 
     def recenter(self, progress=None):
@@ -1358,8 +1431,7 @@ class SuccubusStyle(MornyeWebStyle):
                 switcher.setTranslationX(float(middle - (switcher.getLeft() + label.getLeft() + label.getWidth() / 2.0)))
 
     def faded_in_lyrics(self):
-        p = self.p
-        return (p.like, p.add, p.speedButton, p.volume, p.equalizer)
+        return (self.p.like,) + tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
 
     def lyrics_layout(self, progress):
         """With the lyrics open only the title, the author, the ⋯, the line, the transport and the lyrics button
@@ -1429,6 +1501,7 @@ class _StartRowStyle(ExpressiveStyle):
     tab_marker = "none"
     title_row = ()  # attribute names of the buttons at the end of the title's row, outermost first
     tools = ()  # attribute names of the bottom row, start to end ("lyricsButton" for the lyrics)
+    menu_tools = ()
     spread_tools = True  # the bottom row from edge to edge, or packed at the start
     strip_shift = 0.0  # the title stays with the lyrics open: the visualizer's strip stands on it, over the artist
     STRIP_ROOM = 44.0  # dp: the lyrics end this much higher while the strip is there, so the bars stay clear of them
@@ -1516,6 +1589,7 @@ class _StartRowStyle(ExpressiveStyle):
         for index, name in enumerate(self.tools):
             if name != "lyricsButton":
                 put(getattr(p, name), self.tool_x(index), toolbar_top)
+        self.stand("queue_tool", self.queue_shown())
         self.place_mode_buttons()
 
 
@@ -1533,7 +1607,11 @@ class SpotifyStyle(_StartRowStyle):
     backdrop = BACKDROP_GRADIENT
     shape_scale = 0.35
     title_row = ("like", "add")
-    tools = ("lyricsButton", "speedButton", "volume", "equalizer")
+
+    @property
+    def tools(self):
+        tools = ("lyricsButton", "speedButton", "volume", "equalizer")
+        return tools + ("queue_tool",) if self.queue_shown() else tools
 
     def cover_radius(self, chosen):
         return 8.0
@@ -1573,7 +1651,9 @@ class YouTubeMusicStyle(_StartRowStyle):
 
     @property
     def tools(self):
-        return self.CHIPS + ("lyricsButton",) if self.p.landscape else self.CHIPS
+        if not self.p.landscape:
+            return self.CHIPS
+        return self.CHIPS + ("lyricsButton",) + (("queue_tool",) if self.queue_shown() else ())
 
     text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))
 

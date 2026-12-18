@@ -1281,8 +1281,9 @@ class DockScreen(LookScreen):
         self.clear_body()
         folds = no_player_tab(self.plugin)
         self.toggle(NO_PLAYER_TAB, tr("Режим без кнопки плеера"),
-                    tr("Нажатие на мини-плеер открывает плеер на весь экран, без панели вкладок. Стрелка вниз, свайп вниз "
-                       "и «Назад» сворачивают его обратно в мини-плеер."), default=False)
+                    tr("Нажатие на мини-плеер или свайп вверх по нему открывает плеер на весь экран, без панели вкладок. "
+                       "Стрелка вниз, свайп вниз и «Назад» сворачивают его обратно. Свайп вверх по плееру поднимает очередь."),
+                    default=False)
         main = main_tab(self.plugin)
         order = dock_order(self.plugin)
         movable = [index for index in order if index != main]

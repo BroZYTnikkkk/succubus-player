@@ -97,7 +97,7 @@ class TabPager:
                 return False
             fold = self.player.fold
             if fold.dragging:
-                fold.drag(float(event.getRawY()))
+                fold.drag(float(event.getRawY()), event.getEventTime() / 1000.0)
                 return True
             if self.dragging:
                 x = float(event.getRawX())
@@ -111,9 +111,10 @@ class TabPager:
             dx, dy = x - x0, y - y0
             if abs(dy) > self.slop * 1.5 and abs(dy) >= abs(dx):
                 self.can_drag = False  # a scroll up or down: not a page any more
-                if dy > 0 and fold.wants_drag() and self.under(x0, y0) != DRAG:
+                move = fold.wanted(dy, x0, y0, self)
+                if move is not None:
                     self.cancel_views(event)
-                    fold.begin(y)
+                    fold.begin(y, event.getEventTime() / 1000.0, *move)
                     return True
                 return False
             if abs(dx) > self.slop * 1.5 and abs(dx) > 1.5 * abs(dy):
@@ -135,6 +136,8 @@ class TabPager:
         fold = self.player.fold
         if fold.dragging and action in (1, 3, 5):
             self.start = None
+            if action == 1:
+                fold.drag(float(event.getRawY()), event.getEventTime() / 1000.0)  # the last move may not have come
             fold.release(cancelled=action != 1)
             return action == 1
         if action == 5 or action == 3:  # a second finger, or taken over

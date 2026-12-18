@@ -1166,10 +1166,11 @@ class SwipeAreaHook(_Hook):
             self.fail(e)
 
     def after_hooked_method(self, param):
-        """Without the Player button the player open whole is not dragged away: the same drag folds it (fold.py)."""
+        """Without the Player button the player open whole is not dragged away: the same drag folds it; nor is the Queue
+        opened from it: that drag goes back to the player (fold.py)."""
         try:
             player = self.plugin.player
-            if player is not None and player.fold.expanded():
+            if player is not None and (player.fold.expanded() or player.fold.returns()):
                 player.fold.area = bool(param.getResult())
                 param.setResult(JBoolean.FALSE)
         except Exception as e:

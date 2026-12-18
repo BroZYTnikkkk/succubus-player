@@ -8,6 +8,7 @@ QueueStore, shown as they were left: a tap on a song of another queue switches t
 
 import os
 import random
+import threading
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
@@ -104,6 +105,8 @@ class QueueScreen:
         self.visible = False
         self.shown_key = None
         self.rows = []
+        self.sent = None  # what the list was last filled with; None when it may have changed since (a song dragged)
+        self.filled_key = None  # the queue whose rows the list holds
         self.order = []  # positions in rows of what the list shows (the search narrows it)
         self.query = ""
         self.refresh_posted = False
@@ -301,7 +304,55 @@ class QueueScreen:
         from .looks import current
         self.look = current()
         self.set_colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
+        if self.filled():
+            # a queue of a thousand songs takes a fifth of a second to read: the list it has is shown at once, under
+            # the finger that brings it, and is checked against the queue a moment later
+            self.heading()
+            current = self.current_index()
+            if current >= 0:
+                self.mark_here()
+                at = self.order.index(current) if current in self.order else -1
+                self.call("setCurrent", JInteger(at))
+                if at >= 0:
+                    self.call("scrollTo", JInteger(at), JInteger(_dp(120)))
+                self.counts(current)
+                self.refresh_soon()
+                return
         self.refresh(scroll=True)
+
+    def filled(self):
+        """Whether the list holds this very queue, as far as its length tells."""
+        if not self.rows or self.sent is None or self.filled_key != self.shown_key:
+            return False
+        kept = self.shown_entry() is not None and not self.is_active()
+        return kept or self.active_list()[0].size() == len(self.rows)
+
+    def prepare(self):
+        """Fills the list while nobody sees it: the rows are read aside, only the list itself on the UI thread."""
+        if self.visible or self.filled():
+            return
+        key = self.shown_key = self.store.active
+
+        def work():
+            try:
+                rows = self.build_rows()
+                covers = self.music.covers
+                for row in rows:
+                    if row.path:
+                        covers.cached(row.path)
+            except Exception as e:  # the queue changed meanwhile: read when it is opened
+                _log("queue ahead: %s" % e)
+                return
+            run_on_ui_thread(lambda: self.guarded(self.prepared, key, rows))
+
+        threading.Thread(target=work, name="succubus-queue", daemon=True).start()
+
+    def prepared(self, key, rows):
+        if self.visible or self.player.queue_screen is not self or not rows or not key == self.shown_key == self.store.active:
+            return
+        self.rows = rows
+        self.apply_filter()
+        self.show_rows()
 
     def hide(self):
         self.visible = False
@@ -516,9 +567,18 @@ class QueueScreen:
                 return index
         return -1
 
-    def refresh(self, scroll=False):
+    def refresh(self, scroll=False, checking=False):
+        """checking: the list may well hold these songs already, and is then left alone."""
         if not self.visible:
             return
+        self.heading()
+        self.rows = self.build_rows()
+        self.apply_filter()
+        current = self.current_index()
+        self.counts(current)
+        self.show_rows(current, scroll, checking)
+
+    def heading(self):
         entry = self.shown_entry()
         if entry is not None:
             self.picker_text.setText("%d. %s" % (self.number(entry["key"]), tr(entry["title"])))
@@ -527,13 +587,11 @@ class QueueScreen:
         else:
             self.picker_text.setText(tr("Очередь"))
         self.close.setAlpha(1.0 if entry is not None else 0.3)
-        self.rows = self.build_rows()
+
+    def counts(self, current):
         self.play_button.setVisibility(0 if self.rows else 8)
-        self.apply_filter()
-        current = self.current_index()
         self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
         self.length_text.setText(clock(sum(r.seconds for r in self.rows)))
-        self.show_rows(current, scroll)
 
     def refresh_soon(self):
         """The queue grew or was replaced: one refresh shortly after, however many parts arrive meanwhile."""
@@ -543,7 +601,7 @@ class QueueScreen:
 
         def later():
             self.refresh_posted = False
-            self.guarded(self.refresh)
+            self.guarded(self.refresh, False, True)
 
         run_on_ui_thread(later, 400)
 
@@ -559,7 +617,7 @@ class QueueScreen:
         """The bars by the current song bounce only in the queue that plays; in another one it is where it was left."""
         self.call("setHere", JBoolean(self.shown_key is None or self.shown_key == self.store.active))
 
-    def show_rows(self, current=None, scroll=False):
+    def show_rows(self, current=None, scroll=False, checking=False):
         if current is None:
             current = self.current_index()
         if self.list is None:
@@ -572,6 +630,12 @@ class QueueScreen:
         cover_paths = [covers.cached(r.path)[1] if r.path else None for r in rows]
         shown_current = self.order.index(current) if current in self.order else -1
         self.mark_here()
+        sent = [(r.title, r.artist, r.album, r.seconds, r.path or r.key(), c) for r, c in zip(rows, cover_paths)]
+        self.filled_key = self.shown_key
+        if checking and sent == self.sent:
+            self.call("setCurrent", JInteger(shown_current))
+            return
+        self.sent = sent
         self.call("setRows", jarray(String)([r.title for r in rows]), jarray(String)([r.artist for r in rows]),
                   jarray(String)([r.album for r in rows]), jarray(String)([clock(r.seconds) for r in rows]),
                   jarray(String)(cover_paths), JInteger(shown_current),
@@ -708,6 +772,7 @@ class QueueScreen:
 
     def moved(self, first, second):
         """A song dragged to another place: the queue that plays (or is kept) takes the new order."""
+        self.sent = None  # the list moved the row itself
         entry = self.shown_entry()
         if entry is None or self.is_active():
             playlist, backwards = self.active_list()
