@@ -228,6 +228,7 @@ public final class SeekLine {
         int style;
         boolean free;  // no client's bar under it: the popup player gives everything to drawFree
         float freeSpeed = 1f;
+        float rim;  // 0..1, free: the line stands on the card's very edge, what is under it is cut off by the card
         // this line's length against the player's: a short line's motion crosses it in the same time, not at the
         // same speed (BroNik 2026-12-18: the popup's pulse ran far too fast)
         float pace = 1f;
@@ -399,11 +400,17 @@ public final class SeekLine {
             if (to - from < 0.5f) {
                 return;
             }
+            thick = stout(thick);
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(thick);
             paint.setColor(color);
             canvas.drawLine(from + thick / 2f, cy, Math.max(from + thick / 2f, to - thick / 2f), cy, paint);
+        }
+
+        /** A thin stroke as it is drawn: on the popup's edge half of it is cut off, so it is thicker there. */
+        float stout(float thick) {
+            return free && thick < 6f * dp ? thick * (1f + 0.6f * rim) : thick;
         }
 
         void dot(Canvas canvas, float x, float cy, float radius, int color) {
@@ -575,7 +582,11 @@ public final class SeekLine {
 
         /** A swing as it is drawn: as it is on the player's line, on the popup's a quarter of it goes under the line. */
         float swung(float y) {
-            return free ? 0.625f * y + 0.375f * ((float) Math.sqrt(y * y + 0.0225f) - 0.15f) : y;
+            if (!free) {
+                return y;
+            }
+            float under = 0.375f + 0.125f * rim;  // on the edge there is nothing under the line
+            return (1f - under) * y + under * ((float) Math.sqrt(y * y + 0.0225f) - 0.15f);
         }
 
         /** What a fine pattern's step is times. */
@@ -624,7 +635,7 @@ public final class SeekLine {
             paint.setShader(hx - x0 > 1f ? gradient : null);
             paint.setColor(wave);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2.6f * d);
+            paint.setStrokeWidth(stout(2.6f * d));
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeCap(Paint.Cap.ROUND);
             canvas.drawPath(path, paint);
@@ -672,13 +683,14 @@ public final class SeekLine {
                     float step = 7f * d * coarse();
                     int count = Math.max(2, (int) ((x1 - x0) / step));
                     float gap = (x1 - x0) / count;
+                    cy -= free ? 1.6f * rim * d : 0f;  // whole beads, not halves
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.FILL);
                     for (int i = 0; i <= count; i++) {
                         float x = x0 + i * gap;
                         boolean played = x <= hx;
                         paint.setColor(played ? wave : x <= bx ? buffer : track);
-                        canvas.drawCircle(x, cy, (played ? 2.2f : 1.6f) * d, paint);
+                        canvas.drawCircle(x, cy, stout((played ? 2.2f : 1.6f) * d), paint);
                     }
                     dot(canvas, hx, cy, (5f + 2.5f * grab) * d, wave);
                     return false;
@@ -686,7 +698,7 @@ public final class SeekLine {
                 case DASHES: {
                     float dash = 6f * d * coarse();
                     float gap = 3.5f * d * coarse();
-                    float thick = 3f * d;
+                    float thick = stout(3f * d);
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(thick);
@@ -731,7 +743,7 @@ public final class SeekLine {
                         }
                         paint.setShader(gradient);
                         paint.setStyle(Paint.Style.STROKE);
-                        paint.setStrokeWidth(3.5f * d);
+                        paint.setStrokeWidth(stout(3.5f * d));
                         canvas.drawLine(x0 + 1.75f * d, cy, Math.max(x0 + 1.75f * d, hx), cy, paint);
                         paint.setShader(null);
                     }
@@ -756,7 +768,11 @@ public final class SeekLine {
                     rest(canvas, hx, bx, x1, cy, 3f * d, track, buffer);
                     line(canvas, x0, hx, cy, 3f * d, wave);
                     float radius = ((free ? 9f : 11f) + 2f * grab) * d;
-                    cy -= free ? 4.5f * d : 0f;  // it stands on the popup's line, there is no room under it
+                    if (free) {
+                        cy -= (4.5f + 4.5f * rim) * d;  // it stands on the popup's line, there is no room under it
+                        float in = (radius + 3f * d) * rim;  // the card's round corners
+                        hx = Math.max(x0 + in, Math.min(x1 - in, hx));
+                    }
                     Bitmap bitmap = freeCover != null ? freeCover : cover();
                     if (bitmap == null) {
                         dot(canvas, hx, cy, radius * 0.6f, wave);
@@ -791,7 +807,7 @@ public final class SeekLine {
                     float h = (18f + 2f * grab) * d;
                     float left = Math.max(0f, Math.min((free ? x1 : bar.getWidth()) - w, hx - w / 2f));
                     line(canvas, x0, left + h / 2f, cy, 3f * d, wave);
-                    cy -= free ? 4f * d : 0f;
+                    cy -= free ? (4f + 5f * rim) * d : 0f;
                     paint.setShader(null);
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(wave);

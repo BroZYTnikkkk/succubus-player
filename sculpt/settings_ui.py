@@ -1161,7 +1161,7 @@ class PopupScreen(LookScreen):
 
     def show(self):
         from .kit import release_sliders
-        from .popup import FOCUS_SECONDS, ROWS, follows, places
+        from .popup import FOCUS_SECONDS, ROWS, SKIPS_ALWAYS, VIS_OFF, follows, places
         release_sliders(self)
         self.clear_body()
         self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер тянется за углы, в фокусе и без него — "
@@ -1173,6 +1173,8 @@ class PopupScreen(LookScreen):
         row, grid = places(self.plugin.get_setting)
         self.item_row(self.body, tr("Маленькие кнопки"), tr("На карточке: %d, в меню: %d") % (len(row), len(grid)),
                       action=self.owner.open_popup_buttons, link="buttons")
+        self.choice("popup_skips", tr("Кнопки «назад» и «вперёд»"),
+                    [tr("Всегда на карточке"), tr("Убирать без фокуса"), tr("Убирать без фокуса и где тесно")], SKIPS_ALWAYS)
         self.section(self.body, tr("Фокус"))
         self.choice("popup_focus", tr("Сколько держится фокус"),
                     [tr("Пока не нажмёшь мимо") if s == 0 else tr("%d с") % s for s in FOCUS_SECONDS], 4,
@@ -1189,8 +1191,9 @@ class PopupScreen(LookScreen):
         self.section(self.body, tr("Карточка"))
         self.slide("popup_alpha", tr("Непрозрачность фона"), 20, 100, 5, 100)
         self.toggle("popup_rim", tr("Светлый край"), tr("Карточка кажется закруглённой к краям."))
-        self.toggle("popup_vis", tr("Визуализатор"), tr("Столбики под музыку у нижнего края. Тратит больше заряда."),
-                    default=False)
+        self.choice("popup_vis", tr("Визуализатор"), [tr("Выключен"), tr("Всегда"), tr("Только в фокусе"),
+                                                      tr("Только без фокуса")], VIS_OFF,
+                    gear=(tr("Визуализатор попапа"), self.owner.open_popup_vis))
         self.slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
         self.slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25)
 
@@ -1208,6 +1211,29 @@ class PopupScreen(LookScreen):
         self.plugin.popup.settings_changed()
         if key == "popup_like" and not value:
             run_on_ui_thread(lambda: self.alive and self.owner.open_popup_look(), 250)  # after the menu closed
+
+
+class PopupVisScreen(PopupScreen):
+    """The look of the popup's visualizer, behind the gear of its row."""
+
+    LINK = "popup_vis"
+    TITLE = "Визуализатор попапа"
+
+    def show(self):
+        from .kit import release_sliders
+        from .popup import VIS_BORN, VIS_OFF, VIS_SHAPES
+        release_sliders(self)
+        self.clear_body()
+        if int(self.plugin.get_setting("popup_vis", VIS_OFF)) == VIS_OFF:
+            self.note(self.body, tr("Сейчас визуализатор выключен. Включается на экране попапа."), top=4)
+        else:
+            self.note(self.body, tr("Рисуется у нижнего края карточки, за кнопками и текстом. Тратит больше заряда."), top=4)
+        self.choice("popup_vis_shape", tr("Вид"), [tr(label) for label in VIS_SHAPES], VIS_BORN["vis_shape"])
+        self.slide("popup_vis_tall", tr("Высота"), 10, 100, 10, VIS_BORN["vis_tall"])
+        self.slide("popup_vis_light", tr("Яркость"), 5, 100, 5, VIS_BORN["vis_light"])
+        self.slide("popup_vis_step", tr("Ширина столбика"), 3, 24, 1, VIS_BORN["vis_step"], lambda v: "%d dp" % v)
+        self.toggle("popup_vis_even", tr("Басы в середине"), tr("Обе половины одинаковые, самое громкое — в центре."),
+                    default=VIS_BORN["vis_even"])
 
 
 class PopupLookScreen(PopupScreen):
@@ -1812,6 +1838,9 @@ class SettingsView(MornyeView):
     def open_popup_look(self):
         self.push(PopupLookScreen(self))
 
+    def open_popup_vis(self):
+        self.push(PopupVisScreen(self))
+
     def open_popup_buttons(self):
         self.push(PopupButtonsScreen(self))
 
@@ -1881,6 +1910,7 @@ class SettingsView(MornyeView):
         opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
                   "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
                   "popup": self.open_popup, "popup_look": lambda: (self.open_popup(), self.open_popup_look()),
+                  "popup_vis": lambda: (self.open_popup(), self.open_popup_vis()),
                   "popup_buttons": lambda: (self.open_popup(), self.open_popup_buttons()), "dock": self.open_dock, "sound": self.open_sound,
                   "library": self.open_library_settings, "hidden": self.open_hidden_songs,
                   "power": self.open_power, "graphics": self.open_power,

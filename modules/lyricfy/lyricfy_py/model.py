@@ -11,10 +11,38 @@ import zlib
 MUSIC_GAP = 5.0  # seconds without singing that the views show as a pause
 
 
+_ENTITY = re.compile(r"&(?:#\d{1,6}|#[xX][0-9a-fA-F]{1,5}|[a-zA-Z]{2,8});")
+
+
+def _decoded(text, words):
+    """A line some services send with HTML entities in it (KuGou: "You&apos;re"), and its words' places after that."""
+    out, places, pos, size = [], [], 0, 0
+    for match in _ENTITY.finditer(text):
+        char = html.unescape(match.group())
+        out += [text[pos:match.start()], char]
+        size += match.start() - pos + len(char)
+        pos = match.end()
+        places.append((match.start(), pos, size))  # what stood after `pos` is now after `size`
+
+    def moved(at):
+        shift = 0
+        for start, end, now in places:
+            if at <= start:
+                break
+            if at < end:
+                return now
+            shift = end - now
+        return at - shift
+
+    return "".join(out) + text[pos:], [(w[0], w[1], moved(w[2]), moved(w[3])) for w in words or []]
+
+
 class Line:
     __slots__ = ("time", "end", "text", "words", "voice", "bg", "group")
 
     def __init__(self, time_, text, words=None, end=None, voice=0, bg=False, group=False):
+        if text and "&" in text and _ENTITY.search(text):
+            text, words = _decoded(text, words)
         self.time = time_  # seconds, or None in lyrics without timings
         self.end = end
         self.text = text

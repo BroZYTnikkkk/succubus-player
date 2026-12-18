@@ -180,6 +180,7 @@ abstract class PopupPane {
         private static final int LOOKING = 1;
         private static final int READY = 2;
         private static final int MISSING = 3;
+        private static final float LINE_AT = 0.44f;  // of the pane's height: where the sung line's middle stands
 
         private int state = NONE;
         private long[] times = new long[0];
@@ -469,11 +470,52 @@ abstract class PopupPane {
                 return 0f;
             }
             int line = Math.max(0, current);
-            return tops[line] + laid[line].getHeight() / 2f;
+            float tall = laid[line].getHeight();
+            float most = at.height() - 2f * margin();
+            if (tall <= most) {
+                return tops[line] + tall / 2f;
+            }
+            // a line taller than the card goes by as it is sung: from its first row at the top to its last at the bottom
+            float from = tops[line] + at.height() * LINE_AT - margin();
+            return Popup.between(tops[line] + sung(line) * tall, from, from + tall - most);
+        }
+
+        /** px at the ends of the pane a line that is taller than it keeps clear: the fade is there. */
+        private float margin() {
+            return Math.min(10f * dp, at.height() / 8f);
+        }
+
+        /** How much of the line has been sung, 0..1, by its words' times or by its own. */
+        private float sung(int line) {
+            if (line != current) {
+                return 0f;
+            }
+            long ms = host.songMs() + 60;
+            float[] words = wordAt[line] != null && Popup.opt("lyric_motion", 1) != 0 ? places(line) : null;
+            StaticLayout layout = laid[line];
+            if (words != null) {
+                long[] when = wordAt[line];
+                int word = 0;
+                for (int i = 0; i < when.length / 2 && when[2 * i] <= ms; i++) {
+                    word = i;
+                }
+                int row = (int) words[3 * word];
+                float part = Popup.between(words[3 * word + 1] / Math.max(1f, at.width()), 0f, 1f);
+                return (row + part) / layout.getLineCount();
+            }
+            long room = line + 1 < times.length ? times[line + 1] - times[line] : Long.MAX_VALUE;
+            long sings = Math.min(room, 600 + lines[line].length() * 130L);  // a break may follow the line
+            return Popup.between((ms - times[line]) / (float) Math.max(1, sings), 0f, 1f);
+        }
+
+        /** The sung line does not fit: the pane moves all the time it is sung. */
+        private boolean passes() {
+            return !plain && current >= 0 && current < laid.length && !host.stands()
+                    && laid[current].getHeight() > at.height() - 2f * margin() && sung(current) < 1f;
         }
 
         private float top(int line) {
-            return at.top + at.height() * 0.44f + tops[line] - own[line];
+            return at.top + at.height() * LINE_AT + tops[line] - own[line];
         }
 
         /** Where each word of the line stands; null when its letters do not simply go from left to right. */
@@ -579,7 +621,7 @@ abstract class PopupPane {
                 }
                 canvas.restoreToCount(saved);
             }
-            if (sings) {
+            if (sings || passes()) {
                 host.again();
             }
             return turning;

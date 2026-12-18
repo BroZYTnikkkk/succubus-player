@@ -12,7 +12,7 @@ import threading
 import time
 
 from android_utils import run_on_ui_thread
-from java import dynamic_proxy, jclass
+from java import dynamic_proxy, jarray, jclass, jint
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .common import CONFIG, MEDIA_CONTROLLER, PANEL_ACTIVE, _java_class, _log, profile_order, sculpt_method
@@ -50,6 +50,13 @@ PLAY_BORN = 2  # a circle
 REST_HAIRLINE, REST_NONE, REST_AS_FOCUS = -1, -2, -3
 
 OWN_LOOK = ("popup_back", "popup_seek", "popup_time_left", "popup_play", "popup_glow", "popup_motion", "popup_align")
+
+# "popup_vis": when the visualizer is seen; "popup_vis_...": its look (sculpt.PopupViz)
+VIS_OFF, VIS_ALWAYS, VIS_FOCUS, VIS_REST = range(4)
+VIS_SHAPES = ("Столбики", "Волна", "Линия")
+VIS_BORN = {"vis_shape": 0, "vis_tall": 50, "vis_light": 25, "vis_step": 7, "vis_even": False}
+# "popup_skips": the previous and the next button
+SKIPS_ALWAYS, SKIPS_NOT_AT_REST, SKIPS_ROOM = range(3)
 
 FOCUS_SECONDS = (2, 4, 7, 12, 0)  # 0: until a touch outside
 ROWS = (0, 3, 4, 5, 6, 7, 8, 10)  # lines of the lyrics in sight, 0 by the size
@@ -187,11 +194,29 @@ class Popup(SongCover):
         self.push_settings()
         self.push_words()
         self.push_states()
+        born = self.push_birth()
         if not show.invoke(None, context, self.cover, self.events):
             self.ended()
             return False
         self.song_started()
-        self.minis(False)
+        if born:  # the card's first frame takes a moment, and the mini player is what it comes out of
+            run_on_ui_thread(lambda: self.minis(False) if self.cover is not None else None, 70)
+        else:
+            self.minis(False)
+        return True
+
+    def push_birth(self):
+        """Where the mini player stands on the screen: the card comes out of it. 0 wide: there is none in sight."""
+        _option("from_w", 0)
+        player = self.plugin.player
+        mini = player.mini if player is not None else None
+        root = mini.root if mini is not None and mini.shown else None
+        if root is None or not root.isShown() or root.getWidth() < 1 or self.plugin.power.cut_motion:
+            return False
+        place = jarray(jint)(2)
+        root.getLocationOnScreen(place)
+        for key, value in zip("xyhw", (place[0], place[1], root.getHeight(), root.getWidth())):
+            _option("from_" + key, value)
         return True
 
     def install_bar(self):
@@ -307,7 +332,10 @@ class Popup(SongCover):
         _option("focus_ms", int(get("popup_focus", 4)) * 1000)
         _option("rim", bool(get("popup_rim", True)))
         _option("title_swipe", bool(get("popup_swipe", True)))
-        _option("vis", bool(get("popup_vis", False)) and not power.cut_vis)
+        _option("vis", 0 if power.cut_vis else int(get("popup_vis", VIS_OFF)))  # a bool in 0.99.0's first builds
+        for key, born in VIS_BORN.items():
+            _option(key, get("popup_" + key, born))
+        _option("skips", get("popup_skips", SKIPS_ALWAYS))
         _option("lyric_motion", bool(get("popup_lyric_motion", True)) and not power.cut_motion)
         _option("lyric_rows", get("popup_rows", 0))
         _option("lyric_align", own("popup_align", 0, get("lyrics_align", 0)))
