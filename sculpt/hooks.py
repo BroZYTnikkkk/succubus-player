@@ -437,6 +437,7 @@ class CanvasBackgroundHook(_Hook):
     def __init__(self, plugin, name):
         super().__init__(plugin, name)
         self.swiping = False
+        self.nothing = JFloat(0.0)
 
     def before_hooked_method(self, param):
         self.swiping = False
@@ -453,6 +454,8 @@ class CanvasBackgroundHook(_Hook):
             param.setResult(JBoolean.FALSE)
             return
         # draw(canvas, rect, radius, alpha, currentAlpha, offset, pageWidth, previousAlpha, nextAlpha)
+        if player is not None and player.canvas_band and self.plugin.frame is not None and self.plugin.frame.on:
+            param.args[4] = self.nothing  # the video stands between the header and the tab bar (CanvasFx.drawBand)
         if player is not None and not player.canvas_swipe_broken and param.args[5] and param.args[3] > 0.0:
             self.swiping = True
             self.current = param.args[4]

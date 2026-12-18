@@ -765,7 +765,7 @@ class CanvasScreen(LookScreen):
 
     TITLE = "Видео Canvas"
     LINK = "canvas"
-    KEYS = ("canvas_place", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
+    KEYS = ("canvas_place", "canvas_size", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
             "canvas_cover_alpha")
 
     def show(self):
@@ -776,6 +776,8 @@ class CanvasScreen(LookScreen):
         self.note(self.body, tr("Canvas — короткое видео из Spotify или Яндекс Музыки, которое играет вместо обложки. "
                                 "Источники и вход в них — внизу."), top=4)
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
+        self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
+        self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато шире виден кадр, а его края плавно уходят в размытие."))
         old = 2 if get("canvas_blur_always", False) else 0
         if get("canvas_blur_mode", None) is None and old:
             self.plugin.set_setting("canvas_blur_mode", old)

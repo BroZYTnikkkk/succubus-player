@@ -488,6 +488,9 @@ public final class Frame {
             if (!covered) {
                 shownAt = SystemClock.uptimeMillis();  // Beat.wake: the player itself is on screen
             }
+            if (!swipeOn && (f & (VIDEO_CUT | IN_COVER)) == 0) {
+                CanvasFx.drawBand(canvas, sheet, layout, (f & CUT_BLUR) != 0);  // first: it stands for the player's own background
+            }
             boolean backdrop = (f & BACKDROP) != 0 && (f & BACKDROP_FAILED) == 0 && !backdropFailed;
             if (backdrop) {
                 backdrop(canvas, layout, f);

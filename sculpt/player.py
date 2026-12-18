@@ -28,6 +28,7 @@ from .mini_player import MiniPlayer
 from .selection import Selection
 
 CANVAS_SWIPE_BLUR = 10  # dp: the Canvas video's blur halfway through a swipe to another song
+CANVAS_BAND_FADE = 72  # dp: the Canvas video between the header and the tab bar melts into its blurred copy
 MAIN_LIFT = 4.5  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
 ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
@@ -176,6 +177,8 @@ class Player:
         self.canvas_swipe_broken = False
         self._no_animator = False  # a client without the sheet's colorAnimator: every step is taken for the last
         self._canvas_swipe = None  # CanvasFx.swipe, found when first needed
+        self.canvas_band = False  # the Canvas video stands between the header and the tab bar (sync_canvas_band)
+        self._canvas_band_sent = None
         self._canvas_grain = None  # CanvasFx.grain, False when missing or broken
         self._canvas_draw_frame = None
         self._canvas_sq_moved = None
@@ -1042,6 +1045,26 @@ class Player:
         except Exception as e:
             self.canvas_swipe_broken = True
             self.plugin.report("canvas_swipe", e)
+
+    def sync_canvas_band(self):
+        """Where the Canvas video stands (setting canvas_size): between the header and the tab bar, its blurred copy past
+        them, or over the whole player (CanvasFx.setBand). Only the Java frame draws the band."""
+        try:
+            on = int(self.plugin.get_setting("canvas_size", 1)) == 1 and not self.landscape
+            top = self.plugin.layout_fields.int(self.layout, "headerBottom")
+            state = (on, int(top), int(self.panel_top))
+            if state == self._canvas_band_sent:
+                return
+            method = sculpt_method("sculpt.CanvasFx", "setBand")
+            if method is None:
+                return
+            method.invoke(None, JBoolean(on), JFloat(float(top)), JFloat(float(self.panel_top)), JFloat(float(_dp(CANVAS_BAND_FADE))))
+            self._canvas_band_sent = state
+            self.canvas_band = bool(sculpt_method("sculpt.CanvasFx", "banded").invoke(None))
+            self.layout.invalidate()
+        except Exception as e:
+            self.canvas_band = False
+            self.plugin.report("canvas_band", e)
 
     def canvas_focus(self):
         """1 with the Canvas video in focus, 0 halfway through a swipe to another song."""
@@ -2773,6 +2796,7 @@ class Player:
             dock_fn = self._canvas_dock = sculpt_method("sculpt.CanvasFx", "setDockBox") or False
         if dock_fn:
             dock_fn.invoke(None, JInteger(int(bar[0])), JInteger(int(bar[1])), JInteger(int(bar[2])), JInteger(int(bar[3])))
+        self.sync_canvas_band()
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None

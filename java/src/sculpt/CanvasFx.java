@@ -122,8 +122,12 @@ public final class CanvasFx {
             if (!node.hasDisplayList() || nodeFrameKey[which] != frameKey || nodeW[which] != rw || nodeH[which] != rh) {
                 node.setPosition(0, 0, rw, rh);
                 RecordingCanvas recording = node.beginRecording();
-                dst.set(0, 0, rw, rh);
-                recording.drawBitmap(frame, src, dst, paint);
+                if (bandOn) {
+                    spread(recording, frame, rect, rw, rh);
+                } else {
+                    dst.set(0, 0, rw, rh);
+                    recording.drawBitmap(frame, src, dst, paint);
+                }
                 node.endRecording();
                 nodeFrameKey[which] = frameKey;
                 nodeW[which] = rw;
@@ -144,9 +148,13 @@ public final class CanvasFx {
                 small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
                 smallCanvas = new Canvas(small);
             }
-            dst.set(0, 0, tw, th);
             paint.setAlpha(255);
-            smallCanvas.drawBitmap(frame, src, dst, paint);
+            if (bandOn) {
+                spread(smallCanvas, frame, rect, tw, th);
+            } else {
+                dst.set(0, 0, tw, th);
+                smallCanvas.drawBitmap(frame, src, dst, paint);
+            }
             paint.setAlpha(Math.round(255 * Math.min(1f, amount)));
             canvas.drawBitmap(small, null, rect, paint);
             paint.setAlpha(255);
@@ -225,23 +233,7 @@ public final class CanvasFx {
             return -1f;
         }
         try {
-            if (swProgress == null) {
-                Class<?> type = background.getClass();
-                swSlots = field(type, "slots");
-                swOutgoing = field(type, "outgoing");
-                swDirection = field(type, "outgoingDirection");
-                swScrim = field(type, "scrimPaint");
-                Class<?> slot = swSlots.getType().getComponentType();
-                swReceiver = field(slot, "receiver");
-                swThumb = field(slot, "thumbReceiver");
-                swShownAt = field(slot, "shownAt");
-                swHasFrame = slot.getDeclaredMethod("hasFrame");
-                swHasFrame.setAccessible(true);
-                swCheckVideo = slot.getDeclaredMethod("checkVideo");
-                swCheckVideo.setAccessible(true);
-                swSpring = field(sheet.getClass(), "canvasSpring");
-                swProgress = field(sheet.getClass(), "canvasProgress");
-            }
+            names(background, sheet);
             Object[] slots = (Object[]) swSlots.get(background);
             int side = offset > 0f ? -1 : 1;
             Object current = slots[1];
@@ -277,19 +269,20 @@ public final class CanvasFx {
             float blur = Math.max(soft * focusLost(away), heavy * base);
 
             canvas.save();
-            if (radius > 0f) {
-                corners.rewind();
-                radii[0] = radii[1] = radii[2] = radii[3] = radius;
-                corners.addRoundRect(rect, radii, android.graphics.Path.Direction.CW);
-                canvas.clipPath(corners);
-            } else {
-                canvas.clipRect(rect);
-            }
+            clipTop(canvas, rect, radius);
             if (leftAlpha > 0f && rightAlpha < 1f) {
-                page(0, left, canvas, rect, leftAlpha * mode, blur);
+                if (bandOn) {
+                    bandPage(0, left, canvas, rect, leftAlpha * mode, blur);
+                } else {
+                    page(0, left, canvas, rect, leftAlpha * mode, blur);
+                }
             }
             if (rightAlpha > 0f) {
-                page(1, right, canvas, rect, rightAlpha * mode, blur);
+                if (bandOn) {
+                    bandPage(1, right, canvas, rect, rightAlpha * mode, blur);
+                } else {
+                    page(1, right, canvas, rect, rightAlpha * mode, blur);
+                }
             }
             Paint shade = (Paint) swScrim.get(background);
             if (shade.getShader() != null) {
@@ -309,6 +302,27 @@ public final class CanvasFx {
             swBroken = true;  // another build of the app: the videos move with the covers as the player has it
             return -1f;
         }
+    }
+
+    private static void names(Object background, Object sheet) throws Exception {
+        if (swProgress != null) {
+            return;
+        }
+        Class<?> type = background.getClass();
+        swSlots = field(type, "slots");
+        swOutgoing = field(type, "outgoing");
+        swDirection = field(type, "outgoingDirection");
+        swScrim = field(type, "scrimPaint");
+        Class<?> slot = swSlots.getType().getComponentType();
+        swReceiver = field(slot, "receiver");
+        swThumb = field(slot, "thumbReceiver");
+        swShownAt = field(slot, "shownAt");
+        swHasFrame = slot.getDeclaredMethod("hasFrame");
+        swHasFrame.setAccessible(true);
+        swCheckVideo = slot.getDeclaredMethod("checkVideo");
+        swCheckVideo.setAccessible(true);
+        swSpring = field(sheet.getClass(), "canvasSpring");
+        swProgress = field(sheet.getClass(), "canvasProgress");
     }
 
     /** 0..1: nothing with a cover in its place, the most halfway between two songs. */
@@ -371,6 +385,252 @@ public final class CanvasFx {
         receiver.draw(canvas);  // not its bitmap: drawing is what moves the video on
     }
 
+    // -- the video between the header and the tab bar (setting canvas_size): less tall, so more of its width shows. Past
+    // its edges the same frame goes on mirrored and blurred, and the sharp picture melts into that over bandFade.
+
+    private static boolean bandOn;
+    private static float bandTop;
+    private static float bandBottom;
+    private static float bandFade;
+    private static boolean bandCheap;  // no blur effects now (power saving, low graphics): a tiny copy stretched
+    private static final float BAND_BLUR_DP = 30f;
+    private static final RectF band = new RectF();
+    private static final RectF strip = new RectF();
+    private static final RenderNode[] spreads = new RenderNode[2];
+    private static final int[] spreadBlur = {-1, -1};
+    private static final long[] spreadKey = {Long.MIN_VALUE, Long.MIN_VALUE};
+    private static final Bitmap[] tiny = new Bitmap[2];
+    private static final Paint fadeDown = new Paint();
+    private static final Paint fadeUp = new Paint();
+
+    /** top, bottom: the header's and the tab bar's edges in the player; fade: how long the picture takes to melt, across the edge. */
+    public static void setBand(boolean on, float top, float bottom, float fade) {
+        boolean good = on && fade > 0f && bottom - top > fade * 3f;
+        if (good == bandOn && top == bandTop && bottom == bandBottom && fade == bandFade) {
+            return;
+        }
+        bandOn = good;
+        bandTop = top;
+        bandBottom = bottom;
+        bandFade = fade;
+        forgetFrames();
+        if (good) {
+            android.graphics.PorterDuffXfermode keep = new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN);
+            fadeDown.setXfermode(keep);
+            fadeUp.setXfermode(keep);
+            // eased at both ends: a straight ramp shows where it begins
+            int[] out = new int[9];
+            int[] in = new int[9];
+            for (int i = 0; i < 9; i++) {
+                float t = i / 8f;
+                int a = Math.round(255 * t * t * (3f - 2f * t));
+                in[i] = a << 24;
+                out[8 - i] = a << 24;
+            }
+            float up = top - fade / 2f;
+            fadeDown.setShader(new android.graphics.LinearGradient(0, up, 0, up + fade, out, null, Shader.TileMode.CLAMP));
+            float low = bottom + fade / 2f;
+            fadeUp.setShader(new android.graphics.LinearGradient(0, low - fade, 0, low, in, null, Shader.TileMode.CLAMP));
+        }
+    }
+
+    public static boolean banded() {
+        return bandOn;
+    }
+
+    private static void forgetFrames() {
+        for (int i = 0; i < 2; i++) {
+            nodeFrameKey[i] = Long.MIN_VALUE;
+            spreadKey[i] = Long.MIN_VALUE;
+        }
+    }
+
+    /** Where the sharp picture stands in rect: its edges are the middles of the melting. */
+    private static void bandIn(RectF rect) {
+        band.set(rect.left, Math.max(rect.top, bandTop - bandFade / 2f), rect.right, Math.min(rect.bottom, bandBottom + bandFade / 2f));
+    }
+
+    /** The frame over the whole rect, drawn into w x h: in the band as the sharp one stands there, mirrored past its edges. */
+    private static void spread(Canvas into, Bitmap frame, RectF rect, int w, int h) {
+        bandIn(rect);
+        float k = h / rect.height();
+        float top = (band.top - rect.top) * k;
+        float bottom = (band.bottom - rect.top) * k;
+        float scale = Math.max(band.width() / frame.getWidth(), band.height() / frame.getHeight());
+        int sw = Math.round(band.width() / scale);
+        int sh = Math.round(band.height() / scale);
+        int sx = (frame.getWidth() - sw) / 2;
+        int sy = (frame.getHeight() - sh) / 2;
+        src.set(sx, sy, sx + sw, sy + sh);
+        dst.set(0, top, w, bottom);
+        into.drawBitmap(frame, src, dst, paint);
+        if (top > 0f) {
+            into.save();
+            into.scale(1f, -1f, 0f, top);
+            into.drawBitmap(frame, src, dst, paint);
+            into.restore();
+        }
+        if (bottom < h) {
+            into.save();
+            into.scale(1f, -1f, 0f, bottom);
+            into.drawBitmap(frame, src, dst, paint);
+            into.restore();
+        }
+    }
+
+    /**
+     * The current song's video in the band, instead of the player's own full-height one (its draw keeps only its books:
+     * CanvasBackgroundHook). Called first in the frame, under everything else of the plugin's. A swipe draws its two
+     * videos itself (swipe). cheap: no blur effects now. Throws when this build of the app has other names.
+     */
+    static void drawBand(Canvas canvas, Object sheet, View layout, boolean cheap) throws Exception {
+        bandCheap = cheap;
+        if (!bandOn) {
+            return;
+        }
+        float mode = clamp01(getFloat(sheet, "modeProgress"));
+        float shown = clamp01(getFloat(sheet, "canvasProgress")) * (1f - mode);
+        Object background = getCanvasBg(sheet);
+        RectF rect = (RectF) getObj(layout, "backgroundRect");
+        if (shown <= 0f || background == null || rect == null || rect.isEmpty()) {
+            return;
+        }
+        names(background, sheet);
+        Object slot = ((Object[]) swSlots.get(background))[1];
+        float in = arrived(slot);
+        if (in <= 0f) {
+            return;
+        }
+        if (in < 1f) {
+            layout.postInvalidateOnAnimation();
+        }
+        shown *= 1f - (1f - in) * (1f - in);
+        canvas.save();
+        clipTop(canvas, rect, callFloat(layout, "getTopRadius"));
+        bandPage(0, slot, canvas, rect, shown, 0f);
+        Paint shade = (Paint) swScrim.get(background);
+        if (shade.getShader() != null) {
+            shade.setAlpha(Math.round(255 * shown));
+            canvas.drawRect(rect, shade);
+        }
+        canvas.restore();
+    }
+
+    private static void bandPage(int which, Object slot, Canvas canvas, RectF rect, float alpha, float blur) throws Exception {
+        ImageReceiver thumb = (Boolean) swCheckVideo.invoke(slot) ? null : (ImageReceiver) swThumb.get(slot);
+        ImageReceiver video = (ImageReceiver) swReceiver.get(slot);
+        bandIn(rect);
+        boolean layer = alpha < 0.996f;  // its parts lie over each other: they fade as one picture
+        if (layer) {
+            canvas.saveLayerAlpha(rect, Math.round(255 * Math.max(0f, alpha)));
+        }
+        if (blur >= 0.5f && Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()) {
+            strip.set(band);
+            page(which, slot, canvas, strip, 1f, blur);
+        } else {
+            picture(canvas, thumb, band.left, band.top, band.width(), band.height(), 1f);
+            picture(canvas, video, band.left, band.top, band.width(), band.height(), 1f);
+        }
+        Bitmap frame = video.getBitmap();
+        if (frame == null && thumb != null) {
+            frame = thumb.getBitmap();
+        }
+        if (frame != null && !frame.isRecycled() && frame.getWidth() > 0 && frame.getHeight() > 0) {
+            // whole pixels: the solid part and the melting one meet without a seam
+            float top = (float) Math.ceil(band.top);
+            float topIn = (float) Math.ceil(band.top + bandFade);
+            float low = (float) Math.floor(band.bottom);
+            float lowIn = (float) Math.floor(band.bottom - bandFade);
+            int key = readySpread(which, frame, rect, Math.max(blur, BAND_BLUR_DP * cfgDensity), canvas);
+            piece(canvas, which, key, rect, rect.top, top, null);
+            piece(canvas, which, key, rect, top, topIn, fadeDown);
+            piece(canvas, which, key, rect, lowIn, low, fadeUp);
+            piece(canvas, which, key, rect, low, rect.bottom, null);
+        }
+        if (layer) {
+            canvas.restore();
+        }
+    }
+
+    /** Records the blurred copy if the frame is new. 1: a RenderNode, 0: the tiny picture. */
+    private static int readySpread(int which, Bitmap frame, RectF rect, float radius, Canvas canvas) {
+        long key = ((long) System.identityHashCode(frame) << 32) ^ frame.getGenerationId();
+        if (bandCheap || Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated()) {
+            int w = 24;
+            int h = Math.max(1, Math.round(w * rect.height() / rect.width()));
+            if (tiny[which] == null || tiny[which].getHeight() != h) {
+                tiny[which] = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            }
+            paint.setAlpha(255);
+            spread(new Canvas(tiny[which]), frame, rect, w, h);
+            bandIn(rect);
+            return 0;
+        }
+        RenderNode node = spreads[which];
+        if (node == null) {
+            node = spreads[which] = new RenderNode("sculptCanvasSpread" + which);
+            spreadBlur[which] = -1;
+            spreadKey[which] = Long.MIN_VALUE;
+        }
+        int w = Math.max(1, Math.round(rect.width() / BLUR_DOWNSCALE));
+        int h = Math.max(1, Math.round(rect.height() / BLUR_DOWNSCALE));
+        int r = Math.max(1, Math.round(radius / BLUR_DOWNSCALE));
+        if (spreadBlur[which] != r) {
+            spreadBlur[which] = r;
+            node.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP));
+        }
+        if (!node.hasDisplayList() || spreadKey[which] != key || node.getWidth() != w || node.getHeight() != h) {
+            node.setPosition(0, 0, w, h);
+            RecordingCanvas recording = node.beginRecording();
+            try {
+                paint.setAlpha(255);
+                spread(recording, frame, rect, w, h);
+            } finally {
+                node.endRecording();
+            }
+            spreadKey[which] = key;
+        }
+        bandIn(rect);
+        return 1;
+    }
+
+    private static void piece(Canvas canvas, int which, int kind, RectF rect, float top, float bottom, Paint mask) {
+        if (bottom <= top) {
+            return;
+        }
+        int saved;
+        if (mask != null) {
+            saved = canvas.saveLayer(rect.left, top, rect.right, bottom, null);
+        } else {
+            saved = canvas.save();
+            canvas.clipRect(rect.left, top, rect.right, bottom);
+        }
+        if (kind == 0) {
+            canvas.drawBitmap(tiny[which], null, rect, paint);
+        } else {
+            canvas.save();
+            canvas.translate(rect.left, rect.top);
+            canvas.scale(rect.width() / spreads[which].getWidth(), rect.height() / spreads[which].getHeight());
+            canvas.drawRenderNode(spreads[which]);
+            canvas.restore();
+        }
+        if (mask != null) {
+            canvas.drawRect(rect.left, top, rect.right, bottom, mask);
+        }
+        canvas.restoreToCount(saved);
+    }
+
+    private static void clipTop(Canvas canvas, RectF rect, float radius) {
+        if (radius > 0f) {
+            corners.rewind();
+            radii[0] = radii[1] = radii[2] = radii[3] = radius;
+            corners.addRoundRect(rect, radii, android.graphics.Path.Direction.CW);
+            canvas.clipPath(corners);
+        } else {
+            canvas.clipRect(rect);
+        }
+    }
+
     // -- grain over the sharp video (setting canvas_grain): a Canvas video is often 720p or less and looks soft
     // stretched over the screen; fine noise hides that. More of it the more the video is stretched, grains of about
     // half a dp whatever the screen, a new pattern with every new frame of the video: it moves at the video's rate
@@ -419,7 +679,8 @@ public final class CanvasFx {
             grainY = grainRandom.nextInt(GRAIN_TILE);
         }
         // how many screen pixels one pixel of the video covers
-        float stretch = Math.max(rect.width() / frame.getWidth(), rect.height() / frame.getHeight());
+        float tall = bandOn ? bandBottom - bandTop + bandFade : rect.height();
+        float stretch = Math.max(rect.width() / frame.getWidth(), tall / frame.getHeight());
         float strength = Math.max(0.07f, Math.min(0.22f, 0.07f + (stretch - 1f) * 0.06f));
         float cell = Math.max(1f, density * 0.5f);
         grainMatrix.setScale(cell, cell);
@@ -885,6 +1146,13 @@ public final class CanvasFx {
             }
             pages[i] = null;
             pageBlur[i] = -1;
+            if (spreads[i] != null) {
+                spreads[i].discardDisplayList();
+            }
+            spreads[i] = null;
+            spreadBlur[i] = -1;
+            spreadKey[i] = Long.MIN_VALUE;
+            tiny[i] = null;
         }
         small = null;
         smallCanvas = null;

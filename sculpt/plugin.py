@@ -1303,6 +1303,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
         self._canvas_cover_alpha = None
         self.sync_canvas_fx()
+        if self.player is not None:
+            self.player.sync_canvas_band()
         pause = bool(self.get_setting("canvas_pause", True))
         if pause != self.canvas_pause:
             self.canvas_pause = pause
