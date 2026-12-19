@@ -35,6 +35,7 @@ public final class BarSwipes {
     private static Field style, location;
     private static boolean opens, switches;
     private static Runnable dress, opening;  // Python: what the bar grows into; the player is about to open
+    private static Runnable dressTap, openingTap;  // the same for a tap: it opens the last tab, not always the player
 
     private static View bar;  // the one under the finger
     private static boolean watching, ready, busy, growing;
@@ -52,9 +53,11 @@ public final class BarSwipes {
     }
 
     /** Null for both: down opens the player the plain way, with no picture (less motion, or the plugin is leaving). */
-    public static void grow(Runnable ready, Runnable arrived) {
+    public static void grow(Runnable ready, Runnable arrived, Runnable readyTap, Runnable arrivedTap) {
         dress = ready;
         opening = arrived;
+        dressTap = readyTap;
+        openingTap = arrivedTap;
     }
 
     /** "" when both hooks went in, else why not. */
@@ -71,7 +74,7 @@ public final class BarSwipes {
             XC_MethodHook hook = new XC_MethodHook() {
                 @Override
                 public void beforeHookedMethod(MethodHookParam param) {
-                    if (!opens && !switches) {
+                    if (!opens && !switches && dressTap == null) {
                         return;
                     }
                     try {
@@ -95,7 +98,7 @@ public final class BarSwipes {
 
     public static void uninstall() {
         unhook();
-        dress = opening = null;
+        dress = opening = dressTap = openingTap = null;
         Morph.drop();
     }
 
@@ -162,8 +165,10 @@ public final class BarSwipes {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (drag == NONE) {
+                    boolean tapped = own && action == MotionEvent.ACTION_UP && dressTap != null
+                            && event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout();
                     forget();
-                    return false;
+                    return tapped && tap(view, event);
                 }
                 track(event);
                 finish(view, event.getRawX() - startX, event.getRawY() - startY, action == MotionEvent.ACTION_UP);
@@ -171,6 +176,58 @@ public final class BarSwipes {
             default:
                 return drag != NONE;
         }
+    }
+
+    /** The bar has seen the finger come down: no tap, no long press, no swipe of the client's. */
+    private static void cancel(View view, MotionEvent event) {
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try {
+            XposedBridge.invokeOriginalMethod(touchMethod, view, new Object[]{cancel});
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "bar swipe: " + e);
+        }
+        cancel.recycle();
+    }
+
+    /** A tap grows the bar too. False: it does not, and the client takes the tap. */
+    private static boolean tap(View view, MotionEvent event) {
+        if (song(view) == null || Morph.active()) {
+            return false;
+        }
+        try {
+            dressTap.run();
+            morph(view);
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "bar morph: " + e);
+        }
+        if (!Morph.active()) {
+            return false;
+        }
+        cancel(view, event);
+        view.setPressed(false);
+        open(view, openingTap);
+        return true;
+    }
+
+    private static void morph(View view) {
+        float radius = view.getWidth() < view.getRootView().getWidth() ? view.getHeight() / 2f : 0f;
+        Morph.begin((ViewGroup) view.getRootView(), view, cover(view), radius, false);
+    }
+
+    private static void open(final View view, final Runnable telling) {
+        busy = true;
+        Morph.settle(true, new Runnable() {
+            @Override
+            public void run() {
+                busy = false;
+                if (telling != null) {
+                    telling.run();
+                }
+                view.performClick();
+            }
+        });
+        release(view, 1200);
     }
 
     /** The finger has gone far enough to tell a swipe of ours from a tap, the client's own swipe up, or neither. */
@@ -197,15 +254,8 @@ public final class BarSwipes {
             view.getParent().requestDisallowInterceptTouchEvent(true);
         }
         view.cancelLongPress();
-        if (own) {  // the bar has seen the finger come down: no tap, no long press, no swipe of the client's
-            MotionEvent cancel = MotionEvent.obtain(event);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            try {
-                XposedBridge.invokeOriginalMethod(touchMethod, view, new Object[]{cancel});
-            } catch (Throwable e) {
-                Log.w("SculptPlayer", "bar swipe: " + e);
-            }
-            cancel.recycle();
+        if (own) {
+            cancel(view, event);
         }
         view.setPressed(false);
         view.animate().cancel();
@@ -213,9 +263,7 @@ public final class BarSwipes {
         if (drag == DOWN && dress != null) {
             try {
                 dress.run();
-                View small = cover(view);
-                float radius = view.getWidth() < view.getRootView().getWidth() ? view.getHeight() / 2f : 0f;
-                Morph.begin((ViewGroup) view.getRootView(), view, small, radius, false);
+                morph(view);
                 growing = Morph.active();
             } catch (Throwable e) {
                 Log.w("SculptPlayer", "bar morph: " + e);
@@ -270,20 +318,8 @@ public final class BarSwipes {
         if (!go || song(view) == null) {
             rest(view);
         } else if (kind == DOWN && growing) {
-            busy = true;
             growing = false;
-            Morph.settle(true, new Runnable() {
-                @Override
-                public void run() {
-                    busy = false;
-                    Runnable ready = opening;
-                    if (ready != null) {
-                        ready.run();
-                    }
-                    view.performClick();
-                }
-            });
-            release(view, 1200);
+            open(view, opening);
         } else if (kind == DOWN) {
             rest(view);
             if (opening != null) {

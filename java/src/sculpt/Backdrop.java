@@ -57,6 +57,8 @@ public final class Backdrop {
     private static final int SHADOW_PAUSE = 256;  // the cover's shadow fades as the paused cover shrinks
 
     private static final int SIZE = 128;
+    private static final int SMALLEST = 88;  // the blurred picture's side, px: small for a strong blur, large for a weak one
+    private static final int LARGEST = 560;
 
     private static final Paint PAINT = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private static final Paint FILL = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -128,6 +130,11 @@ public final class Backdrop {
 
     /** The blurred cover for one kind. strength 0..1 scales the blur. Null when there is nothing to blur. */
     public static Bitmap make(Bitmap source, int kind, float strength) {
+        return make(source, kind, strength, true);
+    }
+
+    /** glass: the second, stronger blur the panels of FROST and COLOROS are made of is wanted too. */
+    static Bitmap make(Bitmap source, int kind, float strength, boolean glass) {
         if (source == null || source.isRecycled()) {
             return null;
         }
@@ -136,56 +143,62 @@ public final class Backdrop {
             if (software == null) {
                 return null;
             }
-            Bitmap small = Bitmap.createScaledBitmap(software, SIZE, SIZE, true);
-            int[] pixels = new int[SIZE * SIZE];
-            small.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE);
             float s = Math.max(0f, Math.min(1f, strength));
-            if (kind == GRADIENT) {
-                return gradient(pixels, s);
+            if (kind == GRADIENT || kind == MUTED) {
+                int[] pixels = read(software, SIZE);
+                return kind == GRADIENT ? gradient(pixels, s) : muted(pixels);
             }
-            if (kind == MUTED) {
-                return muted(pixels);
-            }
-            int radius;
+            float spread = (1f + 84f * (float) Math.pow(s, 1.4)) / 2400f;  // of the picture's side: 1% is hardly seen
             float saturation;
             float brightness;
             switch (kind) {
                 case LIVE:  // no shape of the cover left, only its colors
-                    radius = 6 + Math.round(6 * s);
+                    spread = spread * 1.3f + 26f / 2400f;
                     saturation = 1.5f;
                     brightness = 0.85f;
                     break;
                 case VIVID:  // Mornye: blur(60px) saturate(1.7) brightness(.8) on a page about 400 px wide
-                    radius = 3 + Math.round(7 * s);
+                    spread *= 1.1f;
                     saturation = 1.7f;
                     brightness = 0.8f;
                     break;
                 case FROST:
-                    radius = 3 + Math.round(6 * s);
                     saturation = 0.85f;
                     brightness = 1f;
                     break;
                 case LIQUID:  // the glass is clear: the picture stays readable, only softened
-                    radius = 1 + Math.round(3 * s);
+                    spread *= 0.5f;
                     saturation = 1.25f;
                     brightness = 0.95f;
                     break;
                 case COLOROS:
-                    radius = 4 + Math.round(7 * s);
+                    spread *= 1.2f;
                     saturation = 1.35f;
                     brightness = 1.05f;
                     break;
                 default:
-                    radius = 2 + Math.round(7 * s);
                     saturation = 1.1f;
                     brightness = 1f;
                     break;
             }
+            // the widest box whose picture is still small enough: its size follows the strength, so every percent counts
+            int radius = 1;
+            while (radius < 3 && sigma(radius + 1) / spread <= LARGEST) {
+                radius++;
+            }
+            int size = Math.max(SMALLEST, Math.min(LARGEST, Math.round(sigma(radius) / spread)));
+            int[] pixels = read(software, size);
             adjust(pixels, saturation, brightness);
-            blur(pixels, radius, 3);
-            Bitmap result = Bitmap.createBitmap(pixels, SIZE, SIZE, Bitmap.Config.ARGB_8888);
-            if (kind == FROST || kind == COLOROS) {
-                blur(pixels, radius * 2 + 2, 3);
+            float part = spread * size / sigma(radius);
+            int[] sharp = part < 0.97f ? pixels.clone() : null;
+            blur(pixels, radius, 3, size);
+            if (sharp != null) {  // a blur weaker than the smallest box: a part of it over the sharp picture
+                soften(pixels, sharp, part * part);
+            }
+            Bitmap result = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888);
+            if (glass && (kind == FROST || kind == COLOROS)) {
+                pixels = read(result, SIZE);
+                blur(pixels, 6 + Math.round(12 * s), 3, SIZE);
                 heavy = Bitmap.createBitmap(pixels, SIZE, SIZE, Bitmap.Config.ARGB_8888);
                 heavyOf = result;
             }
@@ -193,6 +206,30 @@ public final class Backdrop {
         } catch (Throwable t) {
             why = "make: " + t;
             return null;
+        }
+    }
+
+    private static int[] read(Bitmap picture, int size) {
+        Bitmap small = Bitmap.createScaledBitmap(picture, size, size, true);
+        int[] pixels = new int[size * size];
+        small.getPixels(pixels, 0, size, 0, 0, size, size);
+        return pixels;
+    }
+
+    /** How wide a Gaussian three boxes of this radius are. */
+    private static float sigma(int radius) {
+        int span = 2 * radius + 1;
+        return (float) Math.sqrt((span * span - 1) / 4f);
+    }
+
+    private static void soften(int[] blurred, int[] sharp, float part) {
+        int keep = Math.round(256 * Math.max(0f, Math.min(1f, part)));
+        for (int i = 0; i < blurred.length; i++) {
+            int a = blurred[i];
+            int b = sharp[i];
+            int rb = ((a & 0xFF00FF) * keep + (b & 0xFF00FF) * (256 - keep)) >>> 8 & 0xFF00FF;
+            int g = ((a & 0xFF00) * keep + (b & 0xFF00) * (256 - keep)) >>> 8 & 0xFF00;
+            blurred[i] = 0xFF000000 | rb | g;
         }
     }
 
@@ -342,34 +379,34 @@ public final class Backdrop {
     }
 
     /** passes of a box blur in both directions: three of them are close to a Gaussian blur. */
-    private static void blur(int[] pixels, int radius, int passes) {
+    private static void blur(int[] pixels, int radius, int passes, int size) {
         if (radius <= 0) {
             return;
         }
         int[] buffer = new int[pixels.length];
         for (int pass = 0; pass < passes; pass++) {
-            box(pixels, buffer, radius, 1, SIZE);
-            box(buffer, pixels, radius, SIZE, 1);
+            box(pixels, buffer, radius, 1, size, size);
+            box(buffer, pixels, radius, size, 1, size);
         }
     }
 
-    private static void box(int[] in, int[] out, int radius, int step, int next) {
+    private static void box(int[] in, int[] out, int radius, int step, int next, int size) {
         int span = radius * 2 + 1;
-        for (int line = 0; line < SIZE; line++) {
+        for (int line = 0; line < size; line++) {
             int start = line * next;
             int r = 0;
             int g = 0;
             int b = 0;
             for (int i = -radius; i <= radius; i++) {
-                int c = in[start + clamp(i) * step];
+                int c = in[start + clamp(i, size) * step];
                 r += (c >> 16) & 255;
                 g += (c >> 8) & 255;
                 b += c & 255;
             }
-            for (int i = 0; i < SIZE; i++) {
+            for (int i = 0; i < size; i++) {
                 out[start + i * step] = 0xff000000 | ((r / span) << 16) | ((g / span) << 8) | (b / span);
-                int gone = in[start + clamp(i - radius) * step];
-                int come = in[start + clamp(i + radius + 1) * step];
+                int gone = in[start + clamp(i - radius, size) * step];
+                int come = in[start + clamp(i + radius + 1, size) * step];
                 r += ((come >> 16) & 255) - ((gone >> 16) & 255);
                 g += ((come >> 8) & 255) - ((gone >> 8) & 255);
                 b += (come & 255) - (gone & 255);
@@ -377,8 +414,8 @@ public final class Backdrop {
         }
     }
 
-    private static int clamp(int value) {
-        return value < 0 ? 0 : Math.min(value, SIZE - 1);
+    private static int clamp(int value, int size) {
+        return value < 0 ? 0 : Math.min(value, size - 1);
     }
 
     /** Where the square backdrop lands: centered and large enough to cover the whole player. */
@@ -414,6 +451,32 @@ public final class Backdrop {
         } else {
             canvas.drawBitmap(backdrop, null, RECT, PAINT);
         }
+        float[] veil = veil(kind);
+        float flat = veil[0];
+        float bottom = veil[1];
+        int rgb = surface & 0x00ffffff;
+        int a = (int) (255 * flat * Math.min(1f, alpha));
+        canvas.drawColor(rgb | (a << 24));
+        // the lower half, where the text and the buttons are, a little deeper still
+        int deep = (int) (255 * (bottom - flat) * Math.min(1f, alpha));
+        if (deep > 0) {
+            int key = (rgb * 31 + deep) * 31 + height;
+            if (deepShader == null || deepKey != key) {
+                deepShader = new LinearGradient(0, height * 0.45f, 0, height, rgb, rgb | (deep << 24), Shader.TileMode.CLAMP);
+                deepKey = key;
+            }
+            FILL.setShader(deepShader);
+            FILL.setAlpha(255);
+            canvas.drawRect(0, height * 0.45f, width, height, FILL);
+            FILL.setShader(null);
+        }
+        if (kind == FROST) {
+            grain(canvas, 0, 0, width, height, 0.045f * alpha);
+        }
+    }
+
+    /** How much of the player's own color lies over the picture: everywhere, and at the bottom. */
+    static float[] veil(int kind) {
         float flat;
         float bottom;
         switch (kind) {
@@ -450,25 +513,7 @@ public final class Backdrop {
                 bottom = 0.60f;
                 break;
         }
-        int rgb = surface & 0x00ffffff;
-        int a = (int) (255 * flat * Math.min(1f, alpha));
-        canvas.drawColor(rgb | (a << 24));
-        // the lower half, where the text and the buttons are, a little deeper still
-        int deep = (int) (255 * (bottom - flat) * Math.min(1f, alpha));
-        if (deep > 0) {
-            int key = (rgb * 31 + deep) * 31 + height;
-            if (deepShader == null || deepKey != key) {
-                deepShader = new LinearGradient(0, height * 0.45f, 0, height, rgb, rgb | (deep << 24), Shader.TileMode.CLAMP);
-                deepKey = key;
-            }
-            FILL.setShader(deepShader);
-            FILL.setAlpha(255);
-            canvas.drawRect(0, height * 0.45f, width, height, FILL);
-            FILL.setShader(null);
-        }
-        if (kind == FROST) {
-            grain(canvas, 0, 0, width, height, 0.045f * alpha);
-        }
+        return new float[]{flat, bottom};
     }
 
     private static float liveTime;  // seconds the living backdrop has flowed: it moves only while the music plays

@@ -7,9 +7,9 @@ cover's file, and how the player comes under the finished picture."""
 
 import os
 
-from java import jarray, jclass, jint
+from java import jarray, jclass, jfloat, jint
 from android_utils import run_on_ui_thread
-from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger
+from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger, Long as JLong
 
 from . import storage
 from .common import Fields, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, sculpt_method
@@ -17,6 +17,7 @@ from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
 KEEP_MS = 900  # the player has stood this long: its picture is taken
+TAB_MS = 300  # plugin.reopen_tab puts the last tab up 120 ms after the sheet is made
 # what a view is for the morph, as in sculpt.MorphScene
 REST, CONTROLS, TITLE, ARTIST, OF_SONG, ACCENT, DOCK = range(7)
 KINDS = {"controlsView": CONTROLS, "titleView": TITLE, "artistView": ARTIST, "timeView": OF_SONG, "durationView": OF_SONG,
@@ -26,7 +27,8 @@ KINDS = {"controlsView": CONTROLS, "titleView": TITLE, "artistView": ARTIST, "ti
 class Morph:
     def __init__(self, plugin):
         self.plugin = plugin
-        self.opening = False  # Telegram's bar has grown to the whole screen: the sheet made now comes under it
+        self.opening = ""  # "swipe" or "tap" on Telegram's bar, which grows into the sheet made now
+        self.mini_at = None  # the cover of the player's own mini player over a tab, on the screen: left, top, side
         self.colors = (None, 0, 0)  # (song, the player's background and accent with it)
         self.token = 0
         self.kept = None  # what the kept picture is of: the same is not taken again
@@ -53,7 +55,7 @@ class Morph:
     def look(self):
         """The kept picture is good only for the same design on the same screen."""
         size = jclass("org.telegram.messenger.AndroidUtilities").displaySize
-        return "1 %d %d %d %d" % (design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
+        return "3 %d %d %d %d" % (design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
                                   int(size.x), int(size.y))
 
     def load(self):
@@ -67,7 +69,7 @@ class Morph:
         except Exception as e:
             _log("morph: kept scene: %s" % e)
 
-    def dress(self, player=None, buttons=None):
+    def dress(self, player=None, buttons=None, tab=None):
         message = self.song()
         song = self.plugin.song_identity(message) if message is not None else None
         back, accent = self.colors[1:] if self.colors[0] == song else (0, 0)
@@ -78,8 +80,31 @@ class Morph:
         title = str(message.getMusicTitle() or "") if message is not None else ""
         artist = str(message.getMusicAuthor() or "") if message is not None else ""
         View = jclass("android.view.View")
+        kind, strength = self.backdrop()
         self.call("dress", self.picture(message), JInteger(back), JInteger(accent), self.look(), self.key(song), title,
-                  artist, jarray(View)(buttons) if buttons else None)
+                  artist, jarray(View)(buttons) if buttons else None, JInteger(0 if player is not None else self.bar_color()),
+                  JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else tab),
+                  jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
+
+    def backdrop(self):
+        """What lies behind the player: Backdrop.kind, without a player to ask."""
+        from .backdrop import kind_of
+        from .styles import BACKDROP_GLOW
+        kind = kind_of(self.plugin)
+        return kind if kind > BACKDROP_GLOW else 0, max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
+
+    @staticmethod
+    def bar_color():
+        try:
+            theme = jclass("org.telegram.ui.ActionBar.Theme")
+            return int(theme.getColor(theme.key_inappPlayerBackground))
+        except Exception:
+            return 0
+
+    def last_tab(self):
+        """The tab a tap on Telegram's bar opens, when it is not the player's own (plugin.reopen_tab)."""
+        last = getattr(self.plugin, "last_tab", None)
+        return None if last is None or last == PANEL_ACTIVE else last
 
     @staticmethod
     def key(song):
@@ -136,7 +161,10 @@ class Morph:
     def remember(self, player):
         try:
             message = self.song()
-            if message is None or player.active_tab != PANEL_ACTIVE:
+            if message is None:
+                return
+            if player.active_tab != PANEL_ACTIVE:
+                self.closing(player)
                 return
             song = self.plugin.song_identity(message)
             self.colors = (song,) + self.player_colors(player)
@@ -167,6 +195,29 @@ class Morph:
             self.kept = what
         except Exception as e:
             self.plugin.report("morph", e)
+
+    def closing(self, player):
+        """The tab has stood a moment, or the sheet is about to go away: how it looks is kept for the tap that brings it back."""
+        try:
+            if player.active_tab != PANEL_ACTIVE and self.ready():
+                at = jarray(jint)([0, 0])
+                player.layout.getLocationOnScreen(at)
+                if at[1] != 0 or player.sheet.isDismissed():
+                    return  # a finger pulls it down: the picture taken while it stood is good
+                self.note_mini(player)
+                self.call("leftOn", player.sheet.getWindow(), JInteger(player.active_tab))
+        except Exception as e:
+            _log("morph: no picture of the tab: %s" % e)
+
+    def note_mini(self, player):
+        cover = getattr(player.mini, "cover", None)
+        root = getattr(player.mini, "root", None)
+        self.mini_at = None
+        if cover is None or root is None or not root.isShown() or cover.getWidth() <= 0 or player.landscape:
+            return
+        at = jarray(jint)([0, 0])
+        cover.getLocationOnScreen(at)
+        self.mini_at = [float(at[0]), float(at[1]), float(cover.getWidth())]
 
     # -- the player's own mini player
 
@@ -204,7 +255,8 @@ class Morph:
         from .library_ui import Run
         moving = bool(jclass("android.animation.ValueAnimator").areAnimatorsEnabled())
         self.load()
-        self.runs = (Run(self.dressed) if moving else None, Run(self.arrived))
+        self.runs = (Run(self.dressed) if moving else None, Run(lambda: self.arrived("swipe")),
+                     Run(self.dressed_tap) if moving else None, Run(lambda: self.arrived("tap")))
         grow.invoke(None, *self.runs)
 
     def dressed(self):
@@ -213,25 +265,32 @@ class Morph:
         except Exception as e:
             self.plugin.report("morph", e)
 
-    def arrived(self):
-        self.opening = True
+    def dressed_tap(self):
+        try:
+            self.dress(tab=self.last_tab())
+        except Exception as e:
+            self.plugin.report("morph", e)
+
+    def arrived(self, how):
+        self.opening = how
 
     def arrive(self, player):
-        """A sheet is being made (plugin.open_player). True: a swipe on Telegram's bar opens it, on the player's own
-        tab, and under the grown picture it comes in by fading instead of sliding from below."""
-        opening, self.opening = self.opening, False
-        if not opening:
-            self.hurry(player)
-            return False
-        self.plugin.last_tab = PANEL_ACTIVE
-        if self.call("active"):
+        """A sheet is being made (plugin.open_player). Grown from Telegram's bar, it comes in by fading under the
+        picture instead of sliding from below. True: it opens on the player's own tab, a swipe does that."""
+        opening, self.opening = self.opening, ""
+        if opening == "swipe":
+            self.plugin.last_tab = PANEL_ACTIVE
+        if opening and self.call("active"):
             try:
                 Fields(BOTTOM_SHEET).field("showWithoutAnimation").setBoolean(player.sheet, True)
-                self.call("rise", player.layout, player.sheet.getBackDrawable())
+                hold = TAB_MS if opening == "tap" and self.last_tab() is not None else 0
+                self.call("rise", player.layout, player.sheet.getBackDrawable(), JLong(hold))
             except Exception as e:
                 self.call("drop")
                 self.plugin.report("morph", e)
-        return True
+        elif not opening:
+            self.hurry(player)
+        return opening == "swipe"
 
     def hurry(self, player):
         """A tap: the client waits 150 ms before the sheet starts to slide in. It starts as soon as it is drawn."""

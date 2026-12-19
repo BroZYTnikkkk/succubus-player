@@ -330,12 +330,52 @@ public final class CanvasFx {
         return (float) Math.sin(Math.PI * Math.max(0f, Math.min(1f, away)));
     }
 
+    /** When a video had its first picture. The client's own note of it is moved on by slowIn, so it is kept here. */
+    private static final class Began {
+        long at, wrote;
+    }
+
+    private static final java.util.WeakHashMap<Object, Began> BEGAN = new java.util.WeakHashMap<>();
+
+    private static Began began(Object slot) throws Exception {
+        Began it = BEGAN.get(slot);
+        if (it == null) {
+            BEGAN.put(slot, it = new Began());
+        }
+        long shown = swShownAt.getLong(slot);
+        if (shown != it.wrote) {
+            it.at = it.wrote = shown;
+        }
+        return it;
+    }
+
+    /** Where the client draws the video itself: it comes in over 0.9 s instead of 0.3. */
+    private static void slowIn(Object sheet) throws Exception {
+        Object background = getCanvasBg(sheet);
+        if (background == null) {
+            return;
+        }
+        names(background, sheet);
+        Object slot = ((Object[]) swSlots.get(background))[1];
+        if (slot == null || swShownAt.getLong(slot) == 0) {
+            return;
+        }
+        Began it = began(slot);
+        long now = android.os.SystemClock.elapsedRealtime();
+        float t = (now - it.at) / 900f;
+        if (t < 1f) {
+            it.wrote = now - (long) (300f * t * t * (1.5f - 0.5f * t));
+            swShownAt.setLong(slot, it.wrote);
+        }
+    }
+
     private static float arrived(Object slot) throws Exception {
         if (slot == null || !(Boolean) swHasFrame.invoke(slot)) {
             return 0f;
         }
-        long since = android.os.SystemClock.elapsedRealtime() - swShownAt.getLong(slot);
-        return Math.max(0.01f, Math.min(1f, since / 300f));
+        long since = android.os.SystemClock.elapsedRealtime() - began(slot).at;
+        float t = Math.min(1f, since / 900f);
+        return Math.max(0.01f, t * t * (3f - 2f * t));
     }
 
     private static void page(int which, Object slot, Canvas canvas, RectF rect, float alpha, float blur) throws Exception {
@@ -486,6 +526,7 @@ public final class CanvasFx {
     static void drawBand(Canvas canvas, Object sheet, View layout, boolean cheap) throws Exception {
         bandCheap = cheap;
         if (!bandOn) {
+            slowIn(sheet);
             return;
         }
         float mode = clamp01(getFloat(sheet, "modeProgress"));

@@ -757,7 +757,6 @@ class Player:
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
         if index == PANEL_ACTIVE:
             self.flush_bind()
-            self.plugin.morph.soon(self)
         if self._is_m3e():
             if index != PANEL_ACTIVE and self._m3e_over_lyrics:
                 self._m3e_over_lyrics = False
@@ -768,6 +767,7 @@ class Player:
             elif index == PANEL_ACTIVE and self.mode() == MODE_LYRICS and self.mini is not None:
                 self._m3e_over_lyrics = True
                 self.mini.set_over_lyrics(True, on_tap=self._on_m3e_close_lyrics)
+        self.plugin.morph.soon(self)  # the player's picture, or where its mini player stands
         self.plugin.last_tab = index  # the next opening comes back here
         self.hide_panel()
         if self.fold.on and self.dock_side != "bottom" and PANEL_ACTIVE in (was, index):

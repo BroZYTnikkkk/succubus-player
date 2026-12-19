@@ -6,12 +6,25 @@ from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .common import JINTS, PANEL_H, _dp, _log, sculpt_method
-from .styles import BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
+from .styles import STYLES, design_of, BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
     BACKDROP_STYLE
 
 PLATES = (BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS)  # kinds with a glass plate under the tab bar
 PANEL_SHADE = 0.78  # how much of the player's own color lies under the tab bar over a blurred Canvas video
 TAB_GLASS = "tabbar"  # the live glass under the tab bar (sculpt.Glass); more surfaces take other keys
+
+
+def kind_of(plugin, own=None):
+    """The backdrop drawn now: picked in the settings, or the design's (own; None: asked of the design)."""
+    try:
+        value = int(plugin.get_setting("backdrop", BACKDROP_STYLE))
+    except Exception:
+        value = BACKDROP_STYLE
+    if value == BACKDROP_STYLE:
+        value = STYLES[design_of(plugin)].backdrop if own is None else own
+    if plugin.power.cut_blur and value not in (BACKDROP_GRADIENT, BACKDROP_MUTED):  # no blur in them
+        value = BACKDROP_GLOW
+    return value
 
 
 class Backdrop:
@@ -87,14 +100,7 @@ class Backdrop:
 
     def kind(self):
         if self.kind_value is None:
-            try:
-                value = int(self.plugin.get_setting("backdrop", BACKDROP_STYLE))
-            except Exception:
-                value = BACKDROP_STYLE
-            if value == BACKDROP_STYLE:
-                value = self.player.style.backdrop
-            if self.plugin.power.cut_blur and value not in (BACKDROP_GRADIENT, BACKDROP_MUTED):  # no blur in them
-                value = BACKDROP_GLOW
+            value = kind_of(self.plugin, self.player.style.backdrop)
             self.kind_value = value
             self.strength = max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
         return self.kind_value

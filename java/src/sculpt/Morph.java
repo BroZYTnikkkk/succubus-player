@@ -4,22 +4,36 @@ package sculpt;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 
 import java.lang.reflect.Field;
+import java.util.Arrays;
+import java.util.Comparator;
 
 /**
  * A bar with the song grows into the player under the finger (BroNik 2026-12-18): its card becomes the screen; its
@@ -28,21 +42,33 @@ import java.lang.reflect.Field;
  *
  * What the player looks like is a picture of its views taken when it last stood open (keep): MorphScene.
  *
- * The player itself takes its time to be built, so it comes only after the picture has arrived and stands still: the
- * cover is then where the real one will be, and the player fades in around it. One at a time; UI thread only.
+ * Building the player holds the UI thread for a while. Let go (or after a tap), the rest of the way is drawn by a thread
+ * of its own in a window over this one (MorphStage), and the player is built under it at the same time; it fades in
+ * when both are ready. Without that window the old way: the player comes after the picture has arrived. One at a time.
  */
-public final class Morph extends View {
+public final class Morph extends View implements MorphStage.Painter {
     private static final float FILL_AT = 0.03f;  // of the way: by here the card hides the bar under it
     private static final float WIDE_AT = 0.45f;  // and by here it is as wide as the screen
+    private static final float SHADE_AT = 0.5f;  // and by here it has the player's color instead of the bar's
+    private static final long MELT_MS = 220;
     private static final long LOST_MS = 2500;  // no player came: the picture does not stay over Telegram
+
+    private static final PathInterpolator TAP = new PathInterpolator(0.35f, 0f, 0.1f, 1f);
 
     private static Morph now;
 
     // what the next one grows into, told by Python (dress)
     private static String picture;
-    private static int wantedBack, wantedAccent;
+    private static int wantedBack, wantedAccent, wantedBar, wantedKind;
+    private static float wantedBlur;
+    private static int wantedPage;
+    private static boolean wantedTab;  // the player opens on another tab: no picture of that is kept
+    private static float[] wantedMini;  // the cover of that tab's mini player on the screen: left, top, side; or null
     private static String head, song, title, artist;
     private static View[] buttons;
+
+    private static Bitmap lastTab;  // the sheet as it looked when it was closed on another tab than the player's
+    private static int lastTabOf;
 
     private final ViewGroup host;
     private final boolean up;  // from the bottom: the top edge follows the finger, else the bottom one
@@ -53,11 +79,26 @@ public final class Morph extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix matrix = new Matrix();
-    private int back;
+    private final RectF square = new RectF();
+    private final Path shape = new Path();
+    private final Object lock = new Object();  // both threads draw with the same paints
+    private final int kind;
+    private final boolean tab, melts;  // melts: the cover has nowhere to fly to
+    private int back, barColor;
     private Bitmap bitmap;
     private BitmapShader shader;
+    private Bitmap behind;  // the player's blurred cover
+    private Bitmap page;  // the tab the player opens on
+    private LinearGradient deep;
     private float share;
     private ValueAnimator animator;
+    // the stage's own way, from where the finger left the picture
+    private MorphStage stage;
+    private float base, gone;
+    private long begun, melted;  // the frame's time it started at, 0: not yet
+    private boolean melting, arrived, near, closed;
+    private Runnable whenNear, whenArrived;
+    private boolean typing;  // a keyboard stood on the screen: it needs the UI thread to slide away
 
     private Morph(ViewGroup host, View bar, View small, float radius, boolean up) {
         super(host.getContext());
@@ -74,21 +115,36 @@ public final class Morph extends View {
             coverFrom.set(from.left + side * 0.2f, from.centerY() - side / 2f, from.left + side * 1.2f, from.centerY() + side / 2f);
         }
         coverRadius = Math.min(coverFrom.width() / 2f, 8f * density);
-        scene = new MorphScene(this, head, song, title, artist, wantedAccent);
+        kind = wantedKind;
+        tab = wantedTab;
+        barColor = wantedBar != 0 ? wantedBar | 0xFF000000 : 0;
+        scene = new MorphScene(this, tab ? null : head, song, title, artist, wantedAccent);
         int[] at = new int[2];
         host.getLocationOnScreen(at);
         if (scene.read(at[0], at[1])) {
             coverTo.set(scene.cover);
             coverToRadius = scene.radius;
+        } else if (tab && wantedMini != null) {
+            coverTo.set(wantedMini[0] - at[0], wantedMini[1] - at[1], wantedMini[0] - at[0] + wantedMini[2],
+                    wantedMini[1] - at[1] + wantedMini[2]);
+            coverToRadius = coverRadius;
+        } else if (tab) {
+            coverTo.set(coverFrom);
+            coverToRadius = coverRadius;
         } else {  // never opened yet: about where it is in most designs
             float side = Math.min(host.getWidth() * 0.9f, host.getHeight() * 0.45f);
             float left = (host.getWidth() - side) / 2f;
             coverTo.set(left, host.getHeight() * 0.185f, left + side, host.getHeight() * 0.185f + side);
             coverToRadius = 20f * density;
         }
+        melts = tab && wantedMini == null;
+        page = tab && lastTabOf == wantedPage ? lastTab : null;
         floor = up && scene.dock > 0f ? scene.dock : host.getHeight();  // the player's tabs stand where they are
         scene.start(bar, buttons, from, coverFrom, coverTo, up);
         back = wantedBack != 0 ? wantedBack | 0xFF000000 : shade(bitmap);
+        if (barColor == 0) {
+            barColor = up ? MorphScene.blend(back, 0xFFFFFFFF, 0.07f) : back;
+        }
     }
 
     private static void place(View host, View view, RectF into) {
@@ -125,18 +181,82 @@ public final class Morph extends View {
         if (made == null) {
             return;
         }
-        bitmap = made;
-        shader = new BitmapShader(made, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        paint.setShader(shader);
+        synchronized (lock) {
+            bitmap = made;
+            shader = new BitmapShader(made, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            paint.setShader(shader);
+        }
+    }
+
+    /** Something of the picture has been read, on any thread. */
+    void changed() {
+        postInvalidate();
+        synchronized (lock) {
+            if (stage != null && begun != 0 && !closed) {
+                stage.play();
+            }
+        }
+    }
+
+    /** The bar's own color, off the screen: glass or plain, the card begins as it looks. */
+    private void readBar(View bar) {
+        Context context = bar.getContext();
+        while (context instanceof ContextWrapper && !(context instanceof Activity)) {
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        if (up || !(context instanceof Activity) || Build.VERSION.SDK_INT < 26) {
+            return;
+        }
+        final Bitmap small = Bitmap.createBitmap(24, 5, Bitmap.Config.ARGB_8888);
+        Rect area = new Rect(Math.round(from.left), Math.round(from.top), Math.round(from.right), Math.round(from.bottom));
+        try {
+            PixelCopy.request(((Activity) context).getWindow(), area, small, new PixelCopy.OnPixelCopyFinishedListener() {
+                @Override
+                public void onPixelCopyFinished(int result) {
+                    if (result != PixelCopy.SUCCESS) {
+                        return;
+                    }
+                    int[] pixels = new int[24 * 5];
+                    small.getPixels(pixels, 0, 24, 0, 0, 24, 5);
+                    Integer[] all = new Integer[pixels.length];
+                    for (int i = 0; i < all.length; i++) {
+                        all[i] = pixels[i];
+                    }
+                    Arrays.sort(all, new Comparator<Integer>() {  // the middle one: neither the words nor the cover
+                        @Override
+                        public int compare(Integer a, Integer b) {
+                            return light(a) - light(b);
+                        }
+                    });
+                    synchronized (lock) {
+                        barColor = all[all.length / 2] | 0xFF000000;
+                    }
+                    invalidate();
+                }
+            }, new Handler(Looper.getMainLooper()));
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "morph: " + e);
+        }
+    }
+
+    private static int light(int color) {
+        return Color.red(color) * 3 + Color.green(color) * 6 + Color.blue(color);
     }
 
     // -- from Python
 
     /** file: the cover's own, or null; color and accent: the player's with this song (0: from the cover, not known);
      *  look: which design and screen the kept picture must be of; small: the previous, play and next buttons of the bar,
-     *  or null to look for them. */
+     *  or null to look for them; barColor: the bar's in the theme; backdrop, blur: a kind of Backdrop (0: none) and its
+     *  strength; tab: the other tab the player opens on (-1: its own), where mini is the cover of its mini player. */
     public static void dress(String file, int color, int accent, String look, String key, String name, String author,
-                             View[] small) {
+                             View[] small, int barColor, int backdrop, float blur, int tab, float[] mini) {
+        wantedBar = barColor;
+        wantedKind = backdrop;
+        wantedBlur = blur;
+        wantedTab = tab >= 0;
+        wantedPage = tab;
+        wantedMini = mini;
         picture = file;
         wantedBack = color;
         wantedAccent = accent;
@@ -164,6 +284,27 @@ public final class Morph extends View {
         return now != null;
     }
 
+    /** The sheet closes with this tab open: its last picture, for a tap that brings it back. */
+    public static void leftOn(Window window, final int tab) {
+        View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT < 26 || decor.getWidth() <= 0 || decor.getWidth() > decor.getHeight()) {
+            return;
+        }
+        final Bitmap made = Bitmap.createBitmap(decor.getWidth() * 2 / 3, decor.getHeight() * 2 / 3, Bitmap.Config.RGB_565);
+        try {
+            PixelCopy.request(window, made, new PixelCopy.OnPixelCopyFinishedListener() {
+                @Override
+                public void onPixelCopyFinished(int result) {
+                    lastTab = result == PixelCopy.SUCCESS ? made : null;
+                    lastTabOf = tab;
+                }
+            }, new Handler(Looper.getMainLooper()));
+        } catch (Throwable e) {
+            lastTab = null;
+            Log.w("SculptPlayer", "morph: " + e);
+        }
+    }
+
     /** bar: what grows; small: the cover on it, or null. */
     public static void begin(ViewGroup host, View bar, View small, float radius, boolean up) {
         drop();
@@ -176,26 +317,33 @@ public final class Morph extends View {
                 MeasureSpec.makeMeasureSpec(host.getHeight(), MeasureSpec.EXACTLY));
         made.layout(0, 0, host.getWidth(), host.getHeight());
         host.getOverlay().add(made);
-        made.scene.load();
-        final String file = picture;
-        if (file != null) {
-            Thread reader = new Thread("succubus-morph") {
-                @Override
-                public void run() {
-                    final Bitmap read = BitmapFactory.decodeFile(file);
-                    made.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (read != null && now == made) {
-                                made.take(read);
-                                made.invalidate();
-                            }
-                        }
-                    });
-                }
-            };
-            reader.start();
+        made.stage = MorphStage.over(host, made);
+        made.readBar(bar);
+        made.typing = Keyboard.shown(host);
+        Keyboard.hide(host);
+        if (!made.tab) {
+            made.scene.load();
         }
+        final String file = picture;
+        final int kind = made.tab ? 0 : wantedKind;
+        final float blur = wantedBlur;
+        Thread reader = new Thread("succubus-morph") {
+            @Override
+            public void run() {
+                Bitmap read = file != null ? BitmapFactory.decodeFile(file) : null;
+                made.take(read);
+                made.changed();
+                Bitmap source = read != null ? read : made.bitmap;
+                Bitmap blurred = kind > 0 && source != null ? Backdrop.make(source, kind, blur, false) : null;
+                if (blurred != null) {
+                    synchronized (made.lock) {
+                        made.behind = blurred;
+                    }
+                    made.changed();
+                }
+            }
+        };
+        reader.start();
     }
 
     /** The finger is dy px from where it began. */
@@ -214,6 +362,30 @@ public final class Morph extends View {
             if (open && done != null) {
                 done.run();
             }
+            return;
+        }
+        if (open && it.stage != null) {
+            final boolean[] started = new boolean[1];
+            it.stage.ready(new Runnable() {
+                @Override
+                public void run() {
+                    if (now == it && !started[0]) {
+                        started[0] = true;
+                        it.perform(done);
+                    }
+                }
+            });
+            it.host.postDelayed(new Runnable() {  // its window did not come
+                @Override
+                public void run() {
+                    if (now == it && !started[0]) {
+                        started[0] = true;
+                        it.stage.close();
+                        it.stage = null;
+                        settle(true, done);
+                    }
+                }
+            }, 250);
             return;
         }
         final float begin = it.share;
@@ -242,6 +414,7 @@ public final class Morph extends View {
                     drop();
                     return;
                 }
+                it.reached();
                 // the last picture is drawn first: what comes next holds the thread for a while
                 it.postOnAnimation(new Runnable() {
                     @Override
@@ -265,10 +438,112 @@ public final class Morph extends View {
         run.start();
     }
 
+    /** The rest of the way on the stage. Over the chats the player is built at once, under the picture; the player's
+     *  own mini player waits until the picture hides what changes under it. */
+    private void perform(final Runnable done) {
+        synchronized (lock) {
+            base = gone = share;
+            whenNear = up ? done : null;
+        }
+        stage.play();
+        if (!up && done != null) {
+            host.postDelayed(done, typing ? 270 : 24);  // the stage's first frame goes before: the two do not meet
+        }
+        host.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (now == Morph.this) {
+                    drop();
+                }
+            }
+        }, LOST_MS);
+    }
+
+    @Override
+    public boolean paint(Canvas canvas, long nanos) {
+        synchronized (lock) {
+            if (closed) {
+                return false;
+            }
+            if (begun == 0) {
+                begun = nanos;
+            }
+            boolean tap = base < 0.02f;
+            float lasts = tap ? 480f : 420f * (float) Math.max(0.5f, Math.sqrt(1f - base));
+            float t = Math.min(1f, (nanos - begun) / 1000000f / lasts);
+            float way = tap ? TAP.getInterpolation(t) : 1f - (float) Math.pow(1f - t, 3.2);
+            gone = way > 0.996f ? 1f : base + (1f - base) * way;
+            float seen = 1f;
+            if (melting) {
+                if (melted == 0) {
+                    melted = nanos;
+                }
+                seen = 1f - Math.min(1f, (nanos - melted) / 1000000f / MELT_MS);
+            }
+            if (seen > 0f) {
+                int layer = seen < 1f ? canvas.saveLayerAlpha(0f, 0f, getWidth(), getHeight(), (int) (255 * seen)) : -1;
+                picture(canvas, gone, base);
+                if (layer >= 0) {
+                    canvas.restoreToCount(layer);
+                }
+            }
+            if (!near && gone > 0.985f) {
+                near = true;
+                if (whenNear != null) {
+                    host.post(whenNear);
+                }
+            }
+            if (gone >= 1f && !arrived) {
+                host.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        reached();
+                    }
+                });
+            }
+            if (seen <= 0f) {
+                host.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (now == Morph.this) {
+                            drop();
+                        }
+                    }
+                });
+                return false;
+            }
+            return gone < 1f || melting;
+        }
+    }
+
+    private void reached() {
+        arrived = true;
+        Runnable then = whenArrived;
+        whenArrived = null;
+        if (then != null) {
+            then.run();
+        }
+    }
+
     /** The player stands under the picture: it melts away. */
     public static void leave() {
         final Morph it = now;
         if (it == null) {
+            return;
+        }
+        if (it.stage != null) {
+            it.host.getOverlay().remove(it);
+            frames(it.host, 2, new Runnable() {
+                @Override
+                public void run() {
+                    if (now == it) {
+                        synchronized (it.lock) {
+                            it.melting = true;
+                        }
+                        it.stage.play();
+                    }
+                }
+            });
             return;
         }
         frames(it, 2, new Runnable() {
@@ -286,8 +561,9 @@ public final class Morph extends View {
         });
     }
 
-    /** A sheet about to be shown over the picture: its content comes in by fading, its dim shadow after it. */
-    public static void rise(final View content, final Drawable dim) {
+    /** A sheet about to be shown over the picture: its content comes in by fading, its dim shadow after it. hold: ms its tab
+     *  needs to be put up first. */
+    public static void rise(final View content, final Drawable dim, final long hold) {
         content.setAlpha(0.004f);  // not 0: its first, long drawing is to happen before it is seen
         content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -298,10 +574,10 @@ public final class Morph extends View {
                 if (dim != null) {
                     dim.setAlpha(0);
                 }
-                frames(content, 2, new Runnable() {
+                final Runnable fade = new Runnable() {
                     @Override
                     public void run() {
-                        content.animate().alpha(1f).setDuration(200).withLayer().withEndAction(new Runnable() {
+                        content.animate().alpha(1f).setDuration(MELT_MS).withLayer().withEndAction(new Runnable() {
                             @Override
                             public void run() {
                                 if (dim != null) {
@@ -311,7 +587,23 @@ public final class Morph extends View {
                             }
                         });
                     }
-                });
+                };
+                content.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        frames(content, 2, new Runnable() {
+                            @Override
+                            public void run() {
+                                Morph it = now;
+                                if (it != null && !it.arrived) {
+                                    it.whenArrived = fade;
+                                } else {
+                                    fade.run();
+                                }
+                            }
+                        });
+                    }
+                }, hold);
             }
 
             @Override
@@ -375,6 +667,12 @@ public final class Morph extends View {
             if (it.animator != null) {
                 it.animator.cancel();
             }
+            synchronized (it.lock) {
+                it.closed = true;
+            }
+            if (it.stage != null) {
+                it.stage.close();
+            }
             try {
                 it.host.getOverlay().remove(it);
             } catch (Throwable e) {
@@ -397,32 +695,85 @@ public final class Morph extends View {
         return a + (b - a) * t;
     }
 
+    private static float smooth(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return t * t * (3f - 2f * t);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
-        float s = share;
+        synchronized (lock) {
+            picture(canvas, share, 0f);
+        }
+    }
+
+    /** s: of the way; under: the same picture lies below, drawn at this point of it. */
+    private void picture(Canvas canvas, float s, float under) {
         if (s <= 0f) {
             return;
         }
         float seen = Math.min(1f, s / FILL_AT);
-        fill.setColor((int) (110 * s) << 24);
+        float dark = 1f - (1f - 0.43f * s) / (1f - 0.43f * under);
+        fill.setShader(null);
+        fill.setColor((int) (255 * Math.max(0f, dark)) << 24);
         canvas.drawRect(0f, 0f, getWidth(), floor, fill);
         float w = Math.min(1f, s / WIDE_AT);
         w = 1f - (1f - w) * (1f - w);
         card.set(mid(from.left, 0f, w), mid(from.top, 0f, s), mid(from.right, getWidth(), w), mid(from.bottom, floor, s));
         float radius = mid(fromRadius, 28f * density, Math.min(1f, s * 3f)) * Math.min(1f, (1f - s) / 0.1f);
-        fill.setColor(back);
+        float shaded = smooth(s / SHADE_AT);
+        fill.setColor(MorphScene.blend(barColor, back, shaded));
         fill.setAlpha((int) (255 * seen));
         canvas.drawRoundRect(card, radius, radius, fill);
         canvas.save();
-        canvas.clipRect(card);
+        shape.rewind();
+        shape.addRoundRect(card, radius, radius, Path.Direction.CW);
+        canvas.clipPath(shape);
+        if (behind != null) {
+            drawBehind(canvas, smooth((s - 0.1f) / 0.6f));
+        }
         cover.set(mid(coverFrom.left, coverTo.left, s), mid(coverFrom.top, coverTo.top, s),
                 mid(coverFrom.right, coverTo.right, s), mid(coverFrom.bottom, coverTo.bottom, s));
-        scene.drawRest(canvas, s);
+        if (page != null) {
+            float shift = (card.bottom - floor) * 0.25f;
+            square.set(0f, shift, getWidth(), getHeight() + shift);
+            fill.setColor(0xFF000000);
+            fill.setAlpha((int) (255 * smooth((s - 0.2f) / 0.5f)));
+            canvas.drawBitmap(page, null, square, fill);
+        }
+        if (!tab) {
+            scene.drawRest(canvas, s, cover, card, floor);
+        }
         if (shader != null) {
+            paint.setAlpha(melts ? (int) (255 * (1f - smooth(s / 0.4f))) : 255);
             drawCover(canvas, s);
         }
-        scene.drawFlying(canvas, s, seen, cover);
+        scene.drawFlying(canvas, s, tab ? 1f - smooth(s / 0.35f) : seen, cover, shaded);
         canvas.restore();
+    }
+
+    /** What the player has behind it (Backdrop.paint), coming in on the way. */
+    private void drawBehind(Canvas canvas, float seen) {
+        if (seen <= 0f) {
+            return;
+        }
+        float width = getWidth(), height = getHeight(), side = Math.max(width, height);
+        float shift = (card.centerY() - floor / 2f) * 0.3f;
+        square.set((width - side) / 2f, (height - side) / 2f + shift, (width + side) / 2f, (height + side) / 2f + shift);
+        fill.setShader(null);
+        fill.setColor(0xFF000000);
+        fill.setAlpha((int) (255 * seen));
+        canvas.drawBitmap(behind, null, square, fill);
+        float[] veil = Backdrop.veil(kind);
+        int rgb = back & 0xFFFFFF;
+        canvas.drawColor(rgb | (int) (255 * veil[0] * seen) << 24);
+        if (deep == null) {
+            deep = new LinearGradient(0f, height * 0.45f, 0f, height, rgb, rgb | (int) (255 * (veil[1] - veil[0])) << 24,
+                    Shader.TileMode.CLAMP);
+        }
+        fill.setShader(deep);
+        canvas.drawRect(0f, height * 0.45f, width, height, fill);
+        fill.setShader(null);
     }
 
     private void drawCover(Canvas canvas, float s) {

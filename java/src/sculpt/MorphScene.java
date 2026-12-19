@@ -64,7 +64,7 @@ final class MorphScene {
         Part big;
     }
 
-    private final View owner;
+    private final Morph owner;
     private final String look, song;
     private final int accent;
     private final float density;
@@ -75,13 +75,14 @@ final class MorphScene {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF box = new RectF(), coverFrom = new RectF(), coverTo = new RectF();
     private ColorMatrixColorFilter recolor;
-    private Bitmap sheet;
+    private volatile Bitmap sheet;
     private boolean up;
+    private float shaded;
 
     final RectF cover = new RectF();
     float radius, dock;  // the top of the player's tabs, 0: not known
 
-    MorphScene(View owner, String look, String song, String title, String artist, int accent) {
+    MorphScene(Morph owner, String look, String song, String title, String artist, int accent) {
         this.owner = owner;
         this.look = look;
         this.song = song;
@@ -139,12 +140,13 @@ final class MorphScene {
                 continue;
             }
             boolean seek = false;
-            int layer = canvas.saveLayerAlpha(x, y, x + view.getWidth(), y + view.getHeight(), (int) (255 * Math.min(1f, view.getAlpha())));
+            int over = kinds[i] == CONTROLS ? Math.round(12 * layout.getResources().getDisplayMetrics().density) : 0;  // the glow
+            int layer = canvas.saveLayerAlpha(x, y - over, x + view.getWidth(), y + view.getHeight() + over, (int) (255 * Math.min(1f, view.getAlpha())));
             canvas.translate(x - view.getScrollX(), y - view.getScrollY());  // centered words are scrolled to their middle
             try {
                 view.draw(canvas);
-                found.add(new int[]{kinds[i], Math.max(0, x), Math.max(0, y), Math.min(width, x + view.getWidth()),
-                        Math.min(height, y + view.getHeight())});
+                found.add(new int[]{kinds[i], Math.max(0, x), Math.max(0, y - over), Math.min(width, x + view.getWidth()),
+                        Math.min(height, y + view.getHeight() + over), over});
                 seek = kinds[i] == ACCENT;
             } catch (Throwable e) {  // a hardware bitmap in it: the player shows it itself when it comes
                 Log.w("SculptPlayer", "morph keep: " + e);
@@ -179,12 +181,13 @@ final class MorphScene {
             }
             // the client's one view with three buttons: each is what is drawn in its part, play in the middle
             int width = part[3] - part[1], height = part[4] - part[2];
-            int third = Math.min(height, width / 3), middle = (part[1] + part[3]) / 2;
+            int third = Math.min(height - 2 * part[5], width / 3), middle = (part[1] + part[3]) / 2;
             int[] edges = {part[1], gap(made, middle - third * 6 / 7, middle - third * 5 / 9, part[2], part[4]),
                     gap(made, middle + third * 5 / 9, middle + third * 6 / 7, part[2], part[4]), part[3]};
             for (int i = 0; i < 3; i++) {
                 int[] tight = tight(made, edges[i], part[2], edges[i + 1], part[4], i == 1 ? 8 : 100);
                 if (tight != null) {
+                    feather(made, tight);
                     line(text, 10 + i, tight[0], tight[1], tight[2], tight[3]);
                 }
             }
@@ -250,6 +253,43 @@ final class MorphScene {
             }
         }
         return right < 0 ? null : new int[]{l + left, t + top, l + right + 1, t + bottom + 1};
+    }
+
+    /** A glow cut off by the piece's edge ends in a straight line: it fades out toward that edge instead. */
+    private static void feather(Bitmap made, int[] part) {
+        int width = part[2] - part[0], height = part[3] - part[1];
+        int reach = Math.min(width, height) / 7;
+        if (reach < 2) {
+            return;
+        }
+        int[] pixels = new int[width * height];
+        made.getPixels(pixels, 0, width, part[0], part[1], width, height);
+        int[] most = new int[4];  // left, top, right, bottom: the least see-through pixel on each edge
+        for (int y = 0; y < height; y++) {
+            most[0] = Math.max(most[0], pixels[y * width] >>> 24);
+            most[2] = Math.max(most[2], pixels[y * width + width - 1] >>> 24);
+        }
+        for (int x = 0; x < width; x++) {
+            most[1] = Math.max(most[1], pixels[x] >>> 24);
+            most[3] = Math.max(most[3], pixels[(height - 1) * width + x] >>> 24);
+        }
+        for (int edge : most) {
+            if (edge > 110) {  // the button's own side, not a glow
+                return;
+            }
+        }
+        for (int y = 0; y < height; y++) {
+            float v = Math.min(1f, Math.min(y, height - 1 - y) / (float) reach);
+            for (int x = 0; x < width; x++) {
+                float share = v * Math.min(1f, Math.min(x, width - 1 - x) / (float) reach);
+                if (share < 1f) {
+                    int color = pixels[y * width + x];
+                    share = share * share * (3f - 2f * share);
+                    pixels[y * width + x] = color & 0xFFFFFF | (int) ((color >>> 24) * share) << 24;
+                }
+            }
+        }
+        made.setPixels(pixels, 0, width, part[0], part[1], width, height);
     }
 
     private static TextView words(View view) {
@@ -400,6 +440,10 @@ final class MorphScene {
                 part.begins = 0.84f;  // the album and the rest stand where the words are still flying
                 continue;
             }
+            if (part.kind == DOCK) {
+                part.begins = 0.87f;  // on the card's edge, which has to pass the last row first
+                continue;
+            }
             part.begins = up ? Morph.mid(REST_FROM_UP, REST_TO, 1f - order) : Morph.mid(REST_FROM, REST_TO, order);
         }
     }
@@ -431,17 +475,12 @@ final class MorphScene {
         Thread reader = new Thread("succubus-morph-scene") {
             @Override
             public void run() {
-                final Bitmap read = BitmapFactory.decodeFile(file);
+                Bitmap read = BitmapFactory.decodeFile(file);
                 if (read != null) {
                     read.prepareToDraw();
                 }
-                owner.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        sheet = read;
-                        owner.invalidate();
-                    }
-                });
+                sheet = read;
+                owner.changed();
             }
         };
         reader.start();
@@ -454,10 +493,13 @@ final class MorphScene {
         return 1f - (1f - t) * (1f - t) * (1f - t);
     }
 
-    void drawRest(Canvas canvas, float s) {
+    /** Everything rides with the card: what is under the cover follows the cover, the tabs stand on the card's edge. */
+    void drawRest(Canvas canvas, float s, RectF cover, RectF card, float floor) {
+        Bitmap sheet = this.sheet;
         if (sheet == null) {
             return;
         }
+        float behind = cover.bottom - coverTo.bottom;
         for (Part part : rest) {
             if (up && part.kind == DOCK) {
                 continue;  // it stands under the card
@@ -466,8 +508,19 @@ final class MorphScene {
             if (t <= 0f) {
                 continue;
             }
-            box.set(part.place);
-            box.offset(0f, (1f - t) * 28f * density * (up ? 1f : -1f));
+            float dy, size;
+            if (part.kind == DOCK) {
+                dy = card.bottom - floor;
+                size = 1f;
+            } else {
+                boolean under = part.place.centerY() > coverTo.top;
+                dy = behind * (under ? 0.45f : 0.12f) + (1f - t) * 20f * density * (up ? 1f : -1f);
+                size = Morph.mid(0.9f, 1f, ease((s - part.begins) / (1f - part.begins)));
+            }
+            float middle = coverTo.centerX();
+            box.set(middle + (part.place.left - middle) * size, part.place.centerY() - part.place.height() * size / 2f,
+                    middle + (part.place.right - middle) * size, part.place.centerY() + part.place.height() * size / 2f);
+            box.offset(0f, dy);
             paint.setAlpha((int) (255 * t));
             paint.setColorFilter(part.kind == REST ? null : recolor);
             canvas.drawBitmap(sheet, part.source, box, paint);
@@ -475,7 +528,9 @@ final class MorphScene {
         paint.setColorFilter(null);
     }
 
-    void drawFlying(Canvas canvas, float s, float seen, RectF cover) {
+    /** shaded: how far the card has gone from the bar's color to the player's, and the words with it. */
+    void drawFlying(Canvas canvas, float s, float seen, RectF cover, float shaded) {
+        this.shaded = shaded;
         drawButtons(canvas, s, seen);
         drawWords(canvas, title, s, seen, cover, 26f);
         drawWords(canvas, artist, s, seen, cover, 48f);
@@ -492,6 +547,7 @@ final class MorphScene {
             RectF from = born ? buttons[1].from : button.from;
             float x = big != null ? Morph.mid(from.centerX(), big.place.centerX(), s) : from.centerX();
             float y = big != null ? Morph.mid(from.centerY(), big.place.centerY(), s) : from.centerY();
+            Bitmap sheet = this.sheet;
             float turn = big != null && sheet != null ? ease((s - 0.1f) / 0.5f) : 0f;
             if (!born && button.small != null && turn < 1f) {
                 // without a big one to become it only melts
@@ -536,7 +592,7 @@ final class MorphScene {
         } else {
             y = Morph.mid(words.fromLine, line, s);
         }
-        words.paint.setColor(blend(words.fromColor, known ? words.color : words.fromColor, s));
+        words.paint.setColor(blend(words.fromColor, known ? words.color : 0xFFFFFFFF, shaded));
         words.paint.setAlpha((int) (words.paint.getAlpha() * seen));
         canvas.save();
         canvas.translate(x, y);
@@ -545,7 +601,7 @@ final class MorphScene {
         canvas.restore();
     }
 
-    private static int blend(int a, int b, float t) {
+    static int blend(int a, int b, float t) {
         return Color.argb((int) Morph.mid(Color.alpha(a), Color.alpha(b), t), (int) Morph.mid(Color.red(a), Color.red(b), t),
                 (int) Morph.mid(Color.green(a), Color.green(b), t), (int) Morph.mid(Color.blue(a), Color.blue(b), t));
     }

@@ -2077,6 +2077,15 @@ class DetachHook(_Hook):
             self.fail(e)
 
 
+class DismissHook(_Hook):
+    """MusicPlayerSheet.dismiss: how the open tab looks is kept for the next opening (morph.closing)."""
+
+    def before_hooked_method(self, param):
+        player = self.plugin.player
+        if player is not None and player.sheet.hashCode() == param.thisObject.hashCode():
+            self.plugin.morph.closing(player)
+
+
 class PlaylistHook(_Hook):
     """MediaController.setPlaylist(list, message, dialog, loop, search): the queue it replaces keeps its song
     and place, and a chat's music becomes a queue of its own."""

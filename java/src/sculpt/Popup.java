@@ -34,6 +34,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -1458,14 +1459,14 @@ public final class Popup extends FrameLayout {
             return;
         }
         final float blur = opt("back_blur", 60) / 100f;
-        int side = kind == 99 ? 320 : 128;
+        int side = kind == 99 ? 320 : 400;
         // a copy at once: the client may drop its bitmap while the thread works
         final Bitmap small = Bitmap.createScaledBitmap(bitmap, side, side, true);
         final Bitmap own = small == bitmap ? bitmap.copy(Bitmap.Config.ARGB_8888, false) : small;
         new Thread("popup-back") {
             @Override
             public void run() {
-                final Bitmap made = kind == 99 ? own : Backdrop.make(own, kind, blur);
+                final Bitmap made = kind == 99 ? own : Backdrop.make(own, kind, blur, false);
                 post(new Runnable() {
                     @Override
                     public void run() {
@@ -1512,6 +1513,36 @@ public final class Popup extends FrameLayout {
 
     // -- focus
 
+    private boolean tookKeys;
+
+    /** The card is touched: the keyboard goes. Telegram's own is asked to; another app's goes only with the focus of
+     *  its window, so the card's takes that until it is left. */
+    private void typing(boolean touched) {
+        if (!touched ? !tookKeys : tookKeys || Keyboard.hide() || !Keyboard.shown(this)) {
+            return;
+        }
+        tookKeys = touched;
+        if (touched) {
+            params.flags = params.flags & ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
+        } else {
+            params.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        }
+        update();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (tookKeys && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                setFocus(false);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     private void setFocus(boolean on) {
         removeCallbacks(rest);
         if (closed || !on && menu != null) {
@@ -1525,6 +1556,9 @@ public final class Popup extends FrameLayout {
             return;
         }
         focused = on;
+        if (!on) {
+            typing(false);
+        }
         if (focusing != null) {
             focusing.cancel();
         }
@@ -2088,6 +2122,7 @@ public final class Popup extends FrameLayout {
                 if (moving != null) {
                     moving.end();
                 }
+                typing(true);
                 downX = rawX;
                 downY = rawY;
                 lastY = rawY;

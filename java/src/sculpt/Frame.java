@@ -985,12 +985,53 @@ public final class Frame {
         return layoutRef.get() != null && cover != null;
     }
 
+    private static final float MOTION_MS = 1000f, CLIENT_MOTION_MS = 400f;
+    private static Field motionShown;
+    private static boolean motionBroken;
+    private static final long[] motionBegan = new long[8], motionWrote = new long[8];
+
+    /** A live cover comes in over a second, not in the client's 0.4: its start is moved on as the second goes. */
+    private static void slowMotion(View coverView) {
+        if (motionBroken) {
+            return;
+        }
+        try {
+            if (motionShown == null) {
+                motionShown = field(coverView, "motionShownAt");
+            }
+            long[] shown = (long[]) motionShown.get(coverView);
+            long now = SystemClock.elapsedRealtime();
+            for (int i = 0; i < Math.min(shown.length, motionBegan.length); i++) {
+                if (shown[i] == 0) {
+                    motionBegan[i] = motionWrote[i] = 0;
+                    continue;
+                }
+                if (shown[i] != motionWrote[i]) {  // the client has just begun it, or the covers changed places
+                    motionBegan[i] = now - shown[i] < 80 ? shown[i] : 0;
+                }
+                if (motionBegan[i] != 0) {
+                    float t = Math.min(1f, (now - motionBegan[i]) / MOTION_MS);
+                    // slow at first: the client's own easing is steep there
+                    shown[i] = now - (long) Math.ceil(CLIENT_MOTION_MS * t * t * (1.5f - 0.5f * t));
+                    if (t >= 1f) {
+                        motionBegan[i] = 0;
+                    }
+                }
+                motionWrote[i] = shown[i];
+            }
+        } catch (Throwable e) {
+            motionBroken = true;
+            Log.w("SculptPlayer", "live cover's fade: " + e);
+        }
+    }
+
     private static void coverDrawBefore(Object owner) {
         View coverView = cover;
         View layout = layoutRef.get();
         if (owner != coverView || layout == null) {
             return;
         }
+        slowMotion(coverView);
         try {
             int f = flags;
             // the cover's springs (pause shrink, swipes) redraw only the cover view: the player draws the shadow and

@@ -901,7 +901,7 @@ class LookScreen(ExtScreen):
         if drawn == BACKDROP_STYLE:
             drawn = STYLES[design_of(self.plugin)].backdrop
         if drawn not in BACKDROPS_FIXED:
-            slider_row(self, self.body, tr("Сила размытия"), 0, 100, 10, float(get("blur_strength", 50)),
+            slider_row(self, self.body, tr("Сила размытия"), 0, 100, 1, float(get("blur_strength", 50)),
                        lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
         self.note(self.body, tr("Стекло лежит под нижней панелью, размытая обложка — за всем плеером. Жидкому "
                                 "стеклу нужен Android 13, на старых телефонах оно выглядит обычным."))
@@ -1586,7 +1586,7 @@ class PopupLookScreen(PopupScreen):
                     values=[value for _, value in BACKS])
         back = int(self.plugin.get_setting("popup_back", BACK_COLOR))
         if back not in (BACK_COLOR, BACK_COVER) + BACKDROPS_FIXED:
-            self.slide("popup_blur", tr("Сила размытия"), 0, 100, 10, 50)
+            self.slide("popup_blur", tr("Сила размытия"), 0, 100, 1, 50)
         if back != BACK_COLOR:
             self.slide("popup_dim", tr("Затемнение"), 0, 90, 10, dim_born(back))
         self.section(self.body, tr("Прогресс"))
