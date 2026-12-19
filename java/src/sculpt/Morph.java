@@ -117,7 +117,8 @@ public final class Morph extends View implements MorphStage.Painter {
             float side = from.height() * 0.75f;
             coverFrom.set(from.left + side * 0.2f, from.centerY() - side / 2f, from.left + side * 1.2f, from.centerY() + side / 2f);
         }
-        coverRadius = Math.min(coverFrom.width() / 2f, 8f * density);
+        float own = Fab.coverRadius(bar);
+        coverRadius = own >= 0f ? own : Math.min(coverFrom.width() / 2f, 8f * density);
         kind = wantedKind & ~SHADE;
         shade = (wantedKind & SHADE) != 0;
         tab = wantedTab;
@@ -208,7 +209,7 @@ public final class Morph extends View implements MorphStage.Painter {
         while (context instanceof ContextWrapper && !(context instanceof Activity)) {
             context = ((ContextWrapper) context).getBaseContext();
         }
-        if (up || !(context instanceof Activity) || Build.VERSION.SDK_INT < 26) {
+        if (up || bar instanceof Fab || !(context instanceof Activity) || Build.VERSION.SDK_INT < 26) {
             return;
         }
         final Bitmap small = Bitmap.createBitmap(24, 5, Bitmap.Config.ARGB_8888);

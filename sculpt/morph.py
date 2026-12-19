@@ -170,6 +170,9 @@ class Morph:
             if player.active_tab != PANEL_ACTIVE:
                 self.closing(player)
                 return
+            if self.call("active"):  # a slow first opening is still on its way
+                self.soon(player)
+                return
             song = self.plugin.song_identity(message)
             self.colors = (song,) + self.player_colors(player)
             place = self.place(player)

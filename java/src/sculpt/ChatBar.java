@@ -21,7 +21,8 @@ import org.telegram.messenger.MessageObject;
 /**
  * Telegram's bar with the song over the chats (FragmentContextView) while the popup player is on: its checkPlayer sees
  * no song then and hides the bar by itself, with its own animation and with a call or a location in its place. Voice
- * messages keep it: the popup does not show them. Everything runs on the UI thread, where the bar reads the song.
+ * messages keep it: the popup does not show them. The chat list's own bar goes away the same way for the floating
+ * button (Fab). Everything runs on the UI thread, where the bar reads the song.
  */
 public final class ChatBar {
     private static final Set<View> BARS = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -49,7 +50,7 @@ public final class ChatBar {
                 @Override
                 public void beforeHookedMethod(MethodHookParam param) {
                     BARS.add((View) param.thisObject);
-                    if (depth++ == 0 && hidden) {
+                    if (depth++ == 0 && (hidden || Fab.covers(param.thisObject))) {
                         take();
                     }
                 }
@@ -59,6 +60,7 @@ public final class ChatBar {
                     if (--depth <= 0) {
                         depth = 0;
                         giveBack();
+                        Fab.changed();
                     }
                 }
             });
@@ -87,6 +89,24 @@ public final class ChatBar {
             return;
         }
         hidden = !shown;
+        refresh(root);
+    }
+
+    /** The popup stands in for the bar and for the button now. */
+    static boolean away() {
+        return hidden;
+    }
+
+    /** The playing song, also while a bar is kept from seeing it. */
+    static MessageObject song() {
+        return held != null ? held : MediaController.getInstance().getPlayingMessageObject();
+    }
+
+    /** The bars on the screen look for the song again. */
+    public static void refresh(View root) {
+        if (hook == null) {
+            return;
+        }
         if (root != null) {
             find(root);
         }
@@ -99,6 +119,7 @@ public final class ChatBar {
                 }
             }
         }
+        Fab.changed();
     }
 
     private static void find(View view) {

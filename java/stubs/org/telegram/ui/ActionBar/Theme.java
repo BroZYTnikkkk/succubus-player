@@ -3,6 +3,8 @@ package org.telegram.ui.ActionBar;
 
 public class Theme {
     public static int key_windowBackgroundWhite;
+    public static int key_featuredStickers_addButton;
+    public static int key_chats_actionIcon;
     public static int key_windowBackgroundWhiteBlackText;
 
     public interface ResourcesProvider {

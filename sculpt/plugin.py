@@ -87,6 +87,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.popup = Popup(self)  # the player over other apps (P-140)
         from .morph import Morph
         self.morph = Morph(self)  # a mini player grows into the player (P-154)
+        from .fab import ChatFab
+        self.fab = ChatFab(self)  # the closed player as a button on the chat list (P-166)
         self.speed_click_hooked = False
         self.speed_long_hooked = False
         self.power = PowerSaver(self)
@@ -487,6 +489,7 @@ class SculptPlayerPlugin(BasePlugin):
         except Exception as e:
             _log("resume lifecycle hooks: %s" % type(e).__name__)
         self.popup.install_bar()
+        self.fab.install()
 
     def start_updates(self):
         """After an update through the player its notes; then, twice a day at most, a look for a newer release."""
@@ -800,6 +803,7 @@ class SculptPlayerPlugin(BasePlugin):
 
         def take_out():
             self.popup.hide()
+            self.fab.remove()
             self.popup.remove_bar()
             song_words.release()
             from .hooks import clear_full_cover
@@ -1067,6 +1071,8 @@ class SculptPlayerPlugin(BasePlugin):
         downloading, which never happens for a song that is already on the phone."""
         if self.popup.cover is not None:
             run_on_ui_thread(lambda: self.popup.cover_ready(path))
+        if self.fab.cover is not None:
+            run_on_ui_thread(lambda: self.fab.cover_ready(path))
         if self.player is not None:
             # not only the playing song: a neighbor's slot, loaded before its cover was read, would keep the empty
             # note after a swipe or the next song made it the current one
@@ -1511,6 +1517,10 @@ class SculptPlayerPlugin(BasePlugin):
             self.popup.settings_changed()
         except Exception as e:
             self.report("popup settings", e)
+        try:
+            self.fab.settings_changed()
+        except Exception as e:
+            self.report("chat fab settings", e)
         player = self.player
         if player is None:
             return

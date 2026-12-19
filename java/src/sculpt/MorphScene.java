@@ -56,6 +56,7 @@ final class MorphScene {
         float fromSize, fromLine, fromLeft;
         int fromColor;
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        boolean born;  // the bar has no words (it is the round button): they come on the way
     }
 
     private static final class Button {
@@ -395,6 +396,12 @@ final class MorphScene {
                 words.fromLeft = place[0] + dx + view.getPaddingLeft();
                 words.fromLine = place[1] + dy + view.getBaseline();
                 words.paint = new TextPaint(view.getPaint());
+            } else if (bar instanceof Fab) {
+                words.born = true;
+                words.fromSize = words.size > 0f ? words.size * 0.6f : (i == 0 ? 14f : 12f) * density;
+                words.fromColor = words.size > 0f ? words.color : 0xFFFFFFFF;
+                words.fromLeft = from.left;
+                words.fromLine = from.bottom;
             }
             TextPaint own = i == 0 ? titlePaint : artistPaint;
             if (own != null) {
@@ -411,6 +418,10 @@ final class MorphScene {
         if (given == null) {
             given = new View[]{icons.size() > 1 ? icons.get(0) : null,
                     icons.isEmpty() ? null : icons.get(icons.size() > 1 ? 1 : 0), icons.size() > 2 ? icons.get(2) : null};
+        }
+        if (bar instanceof Fab) {  // the player's buttons come out of its middle
+            buttons[1] = new Button();
+            buttons[1].from.set(from.centerX() - 1f, from.centerY() - 1f, from.centerX() + 1f, from.centerY() + 1f);
         }
         for (int i = 0; i < 3; i++) {
             View view = given[i];
@@ -593,7 +604,7 @@ final class MorphScene {
             y = Morph.mid(words.fromLine, line, s);
         }
         words.paint.setColor(blend(words.fromColor, known ? words.color : 0xFFFFFFFF, shaded));
-        words.paint.setAlpha((int) (words.paint.getAlpha() * seen));
+        words.paint.setAlpha((int) (words.paint.getAlpha() * seen * (words.born ? ease((s - 0.2f) / 0.5f) : 1f)));
         canvas.save();
         canvas.translate(x, y);
         canvas.scale(scale, scale);

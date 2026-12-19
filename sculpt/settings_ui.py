@@ -1452,6 +1452,14 @@ class MiniScreen(LookScreen):
         self.section(self.body, tr("Полоска Telegram над чатами"))
         self.toggle("bar_open", tr("Свайп вниз открывает плеер"), tr("Свайп вверх по-прежнему закрывает полоску."))
         self.toggle("bar_skip", tr("Свайп вбок переключает песню"), tr("Влево — следующая, вправо — предыдущая."))
+        if self.plugin.fab.ready:
+            from .fab import LOOKS, PLACES
+            self.section(self.body, tr("Кнопка плеера в списке чатов"))
+            self.note(self.body, tr("Встаёт вместо полоски Telegram. Нажатие открывает плеер, удержание — меню."), top=0)
+            self.choice("chat_fab", tr("Место кнопки"), [tr(label) for label in PLACES], 0)
+            if int(self.plugin.get_setting("chat_fab", 0)) != 0:
+                self.choice("chat_fab_style", tr("Вид кнопки"), [tr(label) for label in LOOKS], 0)
+                self.toggle("chat_fab_ring", tr("Прогресс песни по краю"), tr("Кольцо вокруг кнопки: сколько песни уже сыграно."))
         _segment_m3e_body(self)
 
     def mini_changed(self, on):
@@ -1470,6 +1478,9 @@ class MiniScreen(LookScreen):
 
     def save(self, key, value):
         self.plugin.set_setting(key, value)
+        if key.startswith("chat_fab"):
+            self.plugin.fab.settings_changed()
+            return
         mini = self.owner.player.mini
         if mini is not None:
             mini.viz_changed()
