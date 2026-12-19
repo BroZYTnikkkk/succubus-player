@@ -96,7 +96,10 @@ public final class Glass {
     public static String why = "";
 
     private static final HashMap<String, WeakReference<Surface>> SURFACES = new HashMap<>();
-    private static final WeakHashMap<View, Boolean> UNDERLAID = new WeakHashMap<>();
+    /** A list's room at its end: its own padding, under the tab bar, under the floating card. Kept apart, so that one
+     *  does not wipe out another. */
+    private static final WeakHashMap<View, int[]> ROOM = new WeakHashMap<>();
+    private static final int OWN = 0, BAR = 1, CARD = 2;
     private static final WeakHashMap<View, Boolean> HOLDERS = new WeakHashMap<>();
     private static Method drawChild;
     private static boolean drawChildBroken;
@@ -287,18 +290,14 @@ public final class Glass {
 
     /**
      * Lets the lists in root scroll under a glass of the given height at the bottom: each list or scroll view gets
-     * that much room at its end and draws into it. Done once per list; cheap to call on every layout.
+     * that much room at its end and draws into it; 0 takes it back. Cheap to call on every layout.
      */
     public static void underlay(View root, int bottom) {
         if (root == null) {
             return;
         }
         if (root instanceof AbsListView || root instanceof ScrollView || isScroller(root)) {
-            if (UNDERLAID.get(root) == null) {
-                ((ViewGroup) root).setClipToPadding(false);
-                root.setPadding(root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), root.getPaddingBottom() + bottom);
-                UNDERLAID.put(root, Boolean.TRUE);
-            }
+            room((ViewGroup) root, BAR, bottom);
             return;
         }
         if (root instanceof ViewGroup) {
@@ -307,6 +306,30 @@ public final class Glass {
                 underlay(group.getChildAt(i), bottom);
             }
         }
+    }
+
+    /** Room at the end of a list for the card that floats over the page (the mini player). */
+    public static void card(View list, int bottom) {
+        if (list instanceof ViewGroup) {
+            room((ViewGroup) list, CARD, bottom);
+        }
+    }
+
+    private static void room(ViewGroup list, int part, int size) {
+        int[] parts = ROOM.get(list);
+        if (parts == null) {
+            if (size == 0) {
+                return;
+            }
+            parts = new int[]{list.getPaddingBottom(), 0, 0};
+            ROOM.put(list, parts);
+        }
+        if (parts[part] == size) {
+            return;
+        }
+        parts[part] = size;
+        list.setClipToPadding(false);
+        list.setPadding(list.getPaddingLeft(), list.getPaddingTop(), list.getPaddingRight(), parts[OWN] + parts[BAR] + parts[CARD]);
     }
 
     private static boolean isScroller(View view) {

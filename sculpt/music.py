@@ -1052,6 +1052,13 @@ class MusicData:
         self.grouped = {"artists": ordered(artists), "albums": ordered(albums), "genres": ordered(genres)}
         return self.grouped
 
+    def recent_albums(self, most=14):
+        """The albums a song was added to last come first."""
+        groups = self.groups()
+        if "recent" not in groups:
+            groups["recent"] = sorted(groups["albums"], key=lambda a: -max(t.get("added", 0) or 0 for t in a["tracks"]))
+        return groups["recent"][:most]
+
     @staticmethod
     def artist_albums(tracks):
         table = {}

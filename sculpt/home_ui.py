@@ -685,15 +685,7 @@ class HomeScreen(Screen):
                 block["scroller"].setVisibility(0 if (show and has_tracks) else 8)
         if self.m3e_albums_head is None:
             return
-        albums = owner.data.groups().get("albums", []) if show else []
-        if show and albums:
-            ordered = sorted(
-                albums,
-                key=lambda a: max((t.get("added", 0) or 0) for t in a["tracks"]) if a.get("tracks") else 0,
-                reverse=True,
-            )[:14]
-        else:
-            ordered = []
+        ordered = owner.data.recent_albums() if show else []
         shown = [(a["name"], len(a["tracks"])) for a in ordered]
         if shown != self._m3e_albums_shown:
             self._m3e_albums_shown = shown

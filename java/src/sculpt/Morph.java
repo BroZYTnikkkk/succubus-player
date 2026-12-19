@@ -289,6 +289,25 @@ public final class Morph extends View implements MorphStage.Painter {
         return now != null;
     }
 
+    /** Whether the tab's page stands at its beginning, the way it opens again. */
+    public static boolean atTop(View view) {
+        if (view.getVisibility() != View.VISIBLE) {
+            return true;
+        }
+        if (view.canScrollVertically(-1)) {
+            return false;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (!atTop(group.getChildAt(i))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** The sheet closes with this tab open: its last picture, for a tap that brings it back. */
     public static void leftOn(Window window, final int tab) {
         View decor = window.getDecorView();

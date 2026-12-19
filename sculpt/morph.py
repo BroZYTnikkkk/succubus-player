@@ -17,7 +17,7 @@ from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
 KEEP_MS = 900  # the player has stood this long: its picture is taken
-TAB_MS = 180  # plugin.reopen_tab puts the last tab up 120 ms after the sheet is made
+TAB_MS = 30  # plugin.reopen_tab puts the last tab up right after the sheet is made
 # what a view is for the morph, as in sculpt.MorphScene
 REST, CONTROLS, TITLE, ARTIST, OF_SONG, ACCENT, DOCK = range(7)
 KINDS = {"controlsView": CONTROLS, "titleView": TITLE, "artistView": ARTIST, "timeView": OF_SONG, "durationView": OF_SONG,
@@ -83,8 +83,12 @@ class Morph:
         kind, strength = self.backdrop()
         self.call("dress", self.picture(message), JInteger(back), JInteger(accent), self.look(), self.key(song), title,
                   artist, jarray(View)(buttons) if buttons else None, JInteger(0 if player is not None else self.bar_color()),
-                  JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else tab),
+                  JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else self.page(tab)),
                   jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
+
+    def page(self, tab):
+        """What the kept picture of a tab is of: the design may change while the player is closed."""
+        return design_of(self.plugin) * 100 + tab
 
     def backdrop(self):
         """What lies behind the player: Backdrop.kind (and Morph.SHADE, when the design darkens it), without a player to ask."""
@@ -213,7 +217,10 @@ class Morph:
                 if at[1] != 0 or player.sheet.isDismissed():
                     return  # a finger pulls it down: the picture taken while it stood is good
                 self.note_mini(player)
-                self.call("leftOn", player.sheet.getWindow(), JInteger(player.active_tab))
+                for index, stack in player.stacks():
+                    if index == player.active_tab and (len(stack.stack) > 1 or not self.call("atTop", stack.root)):
+                        return  # it opens on its first page, from the top: the picture taken there stays
+                self.call("leftOn", player.sheet.getWindow(), JInteger(self.page(player.active_tab)))
         except Exception as e:
             _log("morph: no picture of the tab: %s" % e)
 

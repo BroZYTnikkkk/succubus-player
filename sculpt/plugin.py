@@ -975,7 +975,13 @@ class SculptPlayerPlugin(BasePlugin):
             return
         if last != PANEL_QUEUE and player.dock_pos(last) < 0:
             return
-        run_on_ui_thread(lambda: self.player is player and player.show_tab(last, fresh=True), 120)
+        def put():
+            if self.player is player:
+                player.show_tab(last, swiped=under, fresh=True)
+
+        # under the morph's picture nothing slides in: the tab is built at once and does not fade in by itself
+        under = bool(self.morph.call("active"))
+        run_on_ui_thread(put, 0 if under else 120)
 
     def open_home(self):
         from .common import PANEL_SEARCH

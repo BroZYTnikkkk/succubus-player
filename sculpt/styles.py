@@ -1016,17 +1016,17 @@ class ExpressiveStyle(_BaseStartStyle):
         from . import m3e
         return self._m3e_cfg()["m3e_title_align"] == m3e.ALIGN_CENTER
 
-    @property
-    def backdrop(self):
-        # BACKDROP_GLOW skips Backdrop bitmap blur; Frame.setM3eSurface suppresses RhythmBackground for flat
-        # surface and draws real-cover radial glow from pal["cover_glow"] when m3e_cover_glow is True.
-        return BACKDROP_GLOW
+    # BACKDROP_GLOW skips Backdrop bitmap blur; Frame.setM3eSurface suppresses RhythmBackground for flat
+    # surface and draws real-cover radial glow from pal["cover_glow"] when m3e_cover_glow is True.
+    # What is asked of the class too (STYLES[design].x: morph, popup, settings) must not be a property there.
+    backdrop = BACKDROP_GLOW
 
-    @property
-    def seek(self):
+    def _own_seek(self):
         # 0 = native animated WavySeekBar (no custom SeekLine), 2 = SeekLine.THIN, 3 = SeekLine.CAPSULE.
         line = self.m3e_seek_line()
         return 0 if line == 0 else line + 1
+
+    seek = _ClassOrInst(0, _own_seek)
 
     @property
     def tab_labels(self):

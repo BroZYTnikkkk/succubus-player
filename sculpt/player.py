@@ -1052,6 +1052,15 @@ class Player:
         """The tab bar is glass: the tabs' screens run on under it."""
         return getattr(self, "backdrop", None) is not None and self.backdrop.glass and self.backdrop.plate_shown()
 
+    def room_under_bar(self, room):
+        """The tabs' lists end over a tab bar they run on under; 0: the screens stop at the bar (another design)."""
+        underlay = sculpt_method("sculpt.Glass", "underlay")
+        if underlay is None:
+            return
+        for _, stack in self.stacks():
+            if stack is not None:
+                underlay.invoke(None, stack.root, JInteger(int(room)))
+
     def fit_tab(self, root, inset_left, top, inset_right, bottom=0):
         """Keep a tab screen's paddings on the insets: the cutout goes from the top to a side as the phone turns."""
         wanted = (inset_left, top, inset_right, bottom)
@@ -3255,19 +3264,13 @@ class Player:
         if is_m3e:
             if self.m3e_lyrics is not None:
                 self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)
-            if not self.landscape and self._m3e_dock_metrics()["floating"]:
-                underlay = sculpt_method("sculpt.Glass", "underlay")
-                if underlay is not None:
-                    room = max(self.panel_h, lay.getHeight() - self.panel_top)
-                    for _, stack in self.stacks():
-                        if stack is not None:
-                            try:
-                                underlay.invoke(None, stack.root, JInteger(int(room)))
-                            except Exception:
-                                pass
+            floating = not self.landscape and self._m3e_dock_metrics()["floating"]
+            self.room_under_bar(max(self.panel_h, lay.getHeight() - self.panel_top) if floating else 0)
             self._raise_m3e_dock_chrome()
             notices.reposition_snackbar(self)
         elif self.backdrop is not None:
+            if not self.under_bar():
+                self.room_under_bar(0)
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
                                       [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator] + list(getattr(self, "badges", {}).values()) + [
                                        getattr(self.mini, "root", None), self.selection.root()])

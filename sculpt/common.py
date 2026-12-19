@@ -444,7 +444,8 @@ def sculpt_method(class_name, name):
     if cls is None:
         return None
     for candidate in cls.getMethods():
-        if candidate.getName() == name:
+        # static only: a class that is a View also has the inherited method of that name (Fence.scrollTo)
+        if candidate.getName() == name and candidate.getModifiers() & 8:
             _dex["methods"][key] = candidate
             return candidate
     # a name the DEX does not have (a typo, a method that is not public static): only this one is missing, the rest

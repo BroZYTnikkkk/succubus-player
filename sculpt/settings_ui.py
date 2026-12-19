@@ -1923,6 +1923,9 @@ class DockScreen(LookScreen):
         self.section(self.body, tr("Списки песен"))
         self.toggle("row_more", tr("Кнопка «Ещё» (⋯) у песен"),
                     tr("Меню песни справа в строке. Без кнопки удержите песню: всё нужное — в «Опциях»."))
+        from . import m3e
+        if not m3e.is_m3e(self.plugin):  # M3E has its own switch among its settings
+            self.toggle("library_albums", tr("Недавние альбомы"), tr("Ряд обложек в Медиатеке: что добавлено последним."))
         _segment_m3e_body(self)
 
     def action_row(self, title, action):

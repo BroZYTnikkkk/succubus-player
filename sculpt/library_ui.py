@@ -1150,6 +1150,7 @@ class SongsScreen(ListScreen):
         self.tint_icon(mark, mark_role)
         shuffle.setContentDescription(tr("Перемешать: включить случайную песню из этого списка"))
         self.click(shuffle, self.shuffle)
+        self.long_click(shuffle, self.shuffle_menu)
         self.shuffle_pill = shuffle
         if mode == "circle":
             # one round button with the mark only, the way the play button sits at the end of the bar
@@ -1246,6 +1247,22 @@ class SongsScreen(ListScreen):
             return tracks
         return [t for t in tracks if query in t["title"].casefold() or query in t["artist"].casefold()
                 or query in (t.get("album") or "").casefold()]
+
+    def shuffle_menu(self, anchor):
+        """The other ways to play the list, on a long press (a split button in M3E)."""
+        owner = self.owner
+        menu = owner.make_menu(anchor, False)
+        later = owner.player.start_menu()
+        for icons, title, action in (
+                (("player_new_order", "msg_sort"), tr("Воспроизвести по порядку"),
+                 lambda: _m3e_play_ordered(owner, self.tracks, self.title_text, self.queue_source)),
+                (("player_new_shuffle", "msg_shuffle"), tr("Умный микс (AutoMix)"),
+                 lambda: _m3e_play_smart_mix(owner, self.tracks, self.title_text, self.queue_source)),
+                (("player_new_queue", "msg_list"), tr("Добавить в конец очереди"),
+                 lambda: _m3e_append_to_queue(owner, self.tracks))):
+            icon = owner.resource(icons[0]) or owner.resource(icons[1])
+            menu.add(icon, title, later(lambda run=action: owner.menu_action(menu, run)))
+        owner.player.show_menu(menu)
 
     def shuffle(self):
         """A random song of this list (of what the search left); the player's shuffle mode decides the rest."""
@@ -1941,6 +1958,7 @@ class RootScreen(Screen):
         self.m3e_albums_row = None
         self.m3e_album_tiles = []
         self._m3e_albums_shown = None
+        self.albums_row = None  # the same albums as the other designs draw their rows of covers
         self._m3e_split_drop = None
         self._m3e_loader_pill = None
         self._m3e_loader_holder = None
@@ -1972,6 +1990,9 @@ class RootScreen(Screen):
             self.chips()  # filters first, under the title, the way the services start their libraries
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
         self.switch_row = self.source_switch()  # under the search, over "All songs" (BroNik)
+        grid = self.look.previews == "grid"
+        if not grid:
+            self.albums_row = self.albums_preview()
         self.nav("all", ("su_all_songs", "su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
         self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
@@ -1983,8 +2004,32 @@ class RootScreen(Screen):
             self.tiles()
         self.nav(None, ("su_playlists", "msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
         self.nav("sources", ("msg_channel", "msg_groups", "msg_contacts"), tr("Каналы и чаты"), owner.open_sources)
+        if grid:  # covers two in a row are tall: under the places to go
+            self.albums_row = self.albums_preview()
         self.colors_changed()
         self.refresh()
+
+    def albums_preview(self):
+        """Recent albums in the design's own row of covers: a tap opens the album, the head all of them."""
+        owner = self.owner
+        block = self.preview(tr("Недавние альбомы"), lambda: owner.open_groups("albums", tr("Альбомы")))
+        if self.look.previews != "grid":
+            row = block["scroller"]
+            row.setPadding(row.getPaddingLeft(), row.getPaddingTop(), row.getPaddingRight(), _dp(12))
+        block["facts"] = lambda album: (owner.group_cover(album["tracks"]), album["name"],
+                                        album.get("artist") or songs_label(len(album["tracks"])))
+        block["open"] = lambda index: owner.open_group("albums", block["tracks"][index])
+        return block
+
+    def fill_albums(self):
+        block = self.albums_row
+        if block is None:
+            return
+        shown = bool(self.owner.plugin.get_setting("library_albums", True))
+        albums = self.owner.data.recent_albums() if shown else []
+        self.fill(block, albums, "")
+        block["head"].setVisibility(0 if albums else 8)
+        block["hint"].setVisibility(8)
 
     def _make_m3e_group(self):
         LinearLayout = jclass("android.widget.LinearLayout")
@@ -2090,15 +2135,7 @@ class RootScreen(Screen):
             return
         owner = self.owner
         show = bool(m3e.get(owner.plugin, "m3e_show_carousel"))
-        albums = owner.data.groups().get("albums", []) if show else []
-        if show and albums:
-            ordered = sorted(
-                albums,
-                key=lambda a: max((t.get("added", 0) or 0) for t in a["tracks"]) if a.get("tracks") else 0,
-                reverse=True,
-            )[:14]
-        else:
-            ordered = []
+        ordered = owner.data.recent_albums() if show else []
         shown = [(a["name"], len(a["tracks"])) for a in ordered]
         if shown != self._m3e_albums_shown:
             self._m3e_albums_shown = shown
@@ -2483,16 +2520,19 @@ class RootScreen(Screen):
         hint.setSingleLine(False)
         hint.setPadding(_dp(20), 0, _dp(20), 0)
         self.content.addView(hint, Params(-1, -2))
-        return {"scroller": scroller, "row": row, "hint": hint, "shown": None, "tracks": [], "title": title, "tiles": [],
+        return {"head": head, "scroller": scroller, "row": row, "hint": hint, "shown": None, "tracks": [], "title": title, "tiles": [],
                 "pill": pill, "pairs": []}
 
     def fill(self, block, tracks, empty):
         """The row keeps its tiles and gives them new songs: a song heard every half minute would otherwise mean
-        twenty new tiles, with their listeners, each time."""
+        twenty new tiles, with their listeners, each time. A block of something else than songs has its own "facts"
+        (an item's cover, title and second line) and "open" (a tap on an item by its index)."""
         block["tracks"] = tracks
+        facts, opens = block.get("facts") or song_facts, block.get("open")
         grid = self.look.previews == "grid"
         most = self.look.grid_max if grid else PREVIEW_MAX
-        shown = [t["path"] for t in tracks[:most]]
+        items = [facts(t) for t in tracks[:most]]
+        shown = items if opens else [path for path, _, _ in items]
         if shown != block["shown"]:
             # a new tile costs ~4 ms: a screenful now, the rest on the next frames, one batch a frame (Home opened
             # 0.3 s late building forty of them at once). A row half made goes on from where it stopped.
@@ -2506,7 +2546,7 @@ class RootScreen(Screen):
             Params = jclass("android.widget.LinearLayout$LayoutParams")
             size = self.grid_size() if grid else self.look.tile_size
             made = 0
-            for index, track in enumerate(tracks[:most]):
+            for index, (path, title, second) in enumerate(items):
                 if index < done:
                     continue
                 if index == len(tiles):
@@ -2518,9 +2558,12 @@ class RootScreen(Screen):
                             later_batch(self.owner, lambda: self.fill_rest(block, empty))
                         break
                     made += 1
-                    tiles.append(self.tile(None, "", "",
-                                           lambda i=index: owner.play(block["tracks"], i, block["title"]),
-                                           lambda view, i=index: owner.song_menu(view, block["tracks"][i]), size))
+                    if opens:
+                        tiles.append(self.tile(None, "", "", lambda i=index: opens(i), None, size))
+                    else:
+                        tiles.append(self.tile(None, "", "",
+                                               lambda i=index: owner.play(block["tracks"], i, block["title"]),
+                                               lambda view, i=index: owner.song_menu(view, block["tracks"][i]), size))
                     if grid:
                         if index % 2 == 0:
                             pair = jclass("android.widget.LinearLayout")(owner.context)
@@ -2538,9 +2581,9 @@ class RootScreen(Screen):
                         place.setMarginEnd(_dp(self.look.tile_gap))
                         block["row"].addView(tiles[index]["view"], place)
                 tile = tiles[index]
-                owner.bind_cover(tile["image"], track["path"], size)
-                tile["name"].setText(track["title"])
-                tile["second"].setText(track["artist"])
+                owner.bind_cover(tile["image"], path, size)
+                tile["name"].setText(title)
+                tile["second"].setText(second)
                 tile["view"].setVisibility(0)
             for tile in tiles[len(shown):]:
                 tile["view"].setVisibility(8)
@@ -2583,11 +2626,16 @@ class RootScreen(Screen):
         favorites = data.favorite_tracks()
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
         self.fill_week()
+        self.fill_albums()
         if _is_m3e_look(self.look):
             self.fill_m3e_albums()
             self._apply_m3e_groups()
             if self._m3e_loader_set is not None:
                 self._m3e_loader_set(bool(data.scanning), tr("Сканирую…") if data.scanning else tr("Обновить"))
+
+
+def song_facts(track):
+    return track["path"], track["title"], track["artist"]
 
 
 # the design's corners for every screen of the tabs (styles.py: shape_scale); pills stay pills

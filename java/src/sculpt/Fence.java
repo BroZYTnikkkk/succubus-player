@@ -75,8 +75,7 @@ public class Fence extends ScrollView {
         for (int i = 0; i < holder.getChildCount(); i++) {
             View child = holder.getChildAt(i);
             if (child instanceof Fence) {
-                child.setPadding(child.getPaddingLeft(), child.getPaddingTop(), child.getPaddingRight(), bottom);
-                ((Fence) child).setClipToPadding(false);
+                Glass.card(child, bottom);
             }
         }
     }

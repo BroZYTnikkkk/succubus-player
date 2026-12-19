@@ -280,7 +280,6 @@ class MiniPlayer(SongCover):
         self.track = []  # (time ms, x, y) of the last moves, for a fling's speed
         self.sliding = False
         self.room_now = 0  # px the tabs' lists keep free at their ends, so their last rows scroll out from under the card
-        self.base_pads = {}  # a list's hashCode -> its own bottom padding
         self.watched = set()  # stack roots told to report new screens (_Added)
         self.scroller_types = None
         self.palette_cover = None  # hashCode of the cover bitmap the bars' colors were read from
@@ -1217,13 +1216,9 @@ class MiniPlayer(SongCover):
                     pass
             self.scroller_types = tuple(types)
         if any(isinstance(view, kind) for kind in self.scroller_types):
-            key = view.hashCode()
-            base = self.base_pads.get(key)
-            if base is None:
-                base = self.base_pads[key] = view.getPaddingBottom()
-            if view.getPaddingBottom() != base + room:
-                view.setClipToPadding(False)
-                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), base + room)
+            card = sculpt_method("sculpt.Glass", "card")  # beside the room under the tab bar (Glass.underlay)
+            if card is not None:
+                card.invoke(None, view, jint(room))
             return  # a list's own rows are not looked into
         tag = self.tag_of(view)
         if tag == QUEUE_LIST_TAG:
@@ -1694,17 +1689,23 @@ class MiniPlayer(SongCover):
                     return
             except Exception:
                 pass
-        if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
+        if self.plugin.morph.grow(self.player, self.card, self.cover, self.flying()):
             self.plugin.morph.settle(True, self.grown)
         else:
             self.player.show_tab(PANEL_ACTIVE)
+
+    def flying(self):
+        """The card's buttons that become the player's: M3E has play alone, in its ring, and the others come out of it."""
+        if self._m3e_active:
+            return [None, self.m3e_ring_wrap, None]
+        return [self.prev, self.pause, self.next]
 
     def lift_kind(self):
         """A finger goes up over the card: it grows into the player, or with less motion is lifted a little ("held":
         the fold brings the player instead)."""
         if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
             return "lift"
-        if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
+        if self.plugin.morph.grow(self.player, self.card, self.cover, self.flying()):
             return "grow"
         return "held" if self.player.fold.on else "lift"
 
