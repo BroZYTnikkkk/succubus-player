@@ -1463,7 +1463,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.sync_canvas_fx()
         if not grown:
             self.reopen_tab(player)
-        self.morph.kept = None  # the buttons or the tabs may be others since the last time
+        self.morph.kept = {}  # the buttons or the tabs may be others since the last time
         self.morph.soon(player)
         try:
             colors = self.sheet_fields.get(sheet, "colors")

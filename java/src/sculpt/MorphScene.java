@@ -449,7 +449,8 @@ final class MorphScene {
         return living || sheet != null || keptFile == null || rest.isEmpty() && controls[1] == null;
     }
 
-    /** Where things are in the player, moved to a host that stands at x, y of the screen. False: not known. */
+    /** Where things are in the player, moved to a host that stands at x, y of the screen. False: where the cover is, is
+     *  not known (kept with the lyrics open). */
     boolean read(int x, int y) {
         String text = kept;
         if (text == null || look == null || !text.startsWith(look + "\n")) {
@@ -458,6 +459,7 @@ final class MorphScene {
         try {
             String[] lines = text.split("\n");
             boolean same = lines[1].equals(song);
+            int screen = owner.getResources().getDisplayMetrics().widthPixels;
             String[] base = lines[2].split(" ");
             int was = Integer.parseInt(base[0]);
             float side = Float.parseFloat(base[3]);
@@ -493,7 +495,7 @@ final class MorphScene {
                 } else if (kind != OF_SONG || same) {
                     rest.add(part);
                 }
-                if (kind == DOCK && part.place.width() > 0.9f * cover.width()) {  // the line above the tabs
+                if (kind == DOCK && part.place.width() > (side > 0f ? 0.9f * side : 0.77f * screen)) {  // the line above the tabs
                     dock = part.place.top;
                 }
             }

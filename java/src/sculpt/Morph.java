@@ -215,10 +215,12 @@ public final class Morph extends View implements MorphStage.Painter {
     /** Something of the picture has been read, on any thread. */
     void changed() {
         postInvalidate();
+        MorphStage on;
         synchronized (lock) {
-            if (stage != null && begun != 0 && !closed) {
-                stage.play();
-            }
+            on = begun != 0 && !closed ? stage : null;
+        }
+        if (on != null) {
+            on.play();  // not under lock: the stage draws under its own and then takes this one
         }
     }
 

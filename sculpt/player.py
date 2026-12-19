@@ -1482,7 +1482,7 @@ class Player:
                     self.mini.set_over_lyrics(False)
         if mode != MODE_LYRICS:
             self.lyrics_closed()
-            self.plugin.morph.soon(self)  # opened with the lyrics, the player has no picture yet
+        self.plugin.morph.soon(self)  # the player and the lyrics have a picture each
         if self.immersive is not None:
             self.immersive.restart()  # the buttons over the lyrics show, then fade after a while
         if self.indicator is None or mode != MODE_QUEUE:

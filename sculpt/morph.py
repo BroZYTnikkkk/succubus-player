@@ -12,11 +12,12 @@ from android_utils import run_on_ui_thread
 from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger, Long as JLong
 
 from . import storage
-from .common import Fields, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, sculpt_method
+from .common import CONFIG, Fields, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, sculpt_method
 from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
 KEEP_MS = 900  # the player has stood this long: its picture is taken
+LYRICS_PAGE = 90  # beside the tabs (PANEL_*): on_lyrics
 TAB_MS = 30  # plugin.reopen_tab puts the last tab up right after the sheet is made
 # what a view is for the morph, as in sculpt.MorphScene
 REST, CONTROLS, TITLE, ARTIST, OF_SONG, ACCENT, DOCK = range(7)
@@ -31,7 +32,8 @@ class Morph:
         self.mini_at = None  # the cover of the player's own mini player over a tab, on the screen: left, top, side
         self.colors = (None, 0, 0)  # (song, the player's background and accent with it)
         self.token = 0
-        self.kept = None  # what the kept picture is of: the same is not taken again
+        self.left = None  # the page Java has the last picture of (leftOn)
+        self.kept = {}  # mode -> what its kept picture is of: the same is not taken again
         self.runs = ()
         self.done = None
 
@@ -49,8 +51,11 @@ class Morph:
     def song(self):
         return jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
 
-    def file(self):
-        return os.path.join(storage.cache_dir(), "morph_scene.png")
+    def file(self, mode=MODE_PLAYER):
+        """One picture for each design, with and without the lyrics: a look at another one does not take this one's away."""
+        return os.path.join(storage.cache_dir(), "morph_scene_%d_%d%s.png" % (
+            design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
+            "_lyrics" if mode == MODE_LYRICS else ""))
 
     def look(self):
         """The kept picture is good only for the same design on the same screen."""
@@ -58,18 +63,42 @@ class Morph:
         return "3 %d %d %d %d" % (design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
                                   int(size.x), int(size.y))
 
-    def load(self):
-        """The description of the player kept by an earlier run of the app."""
+    def scene(self, file):
+        """What a kept picture says is in it, None when it is not there or of another design or screen."""
         try:
-            with open(self.file() + ".txt", encoding="utf-8") as f:
+            with open(file + ".txt", encoding="utf-8") as f:
                 text = f.read()
-            self.call("use", self.file(), text)
+            return text if text.startswith(self.look() + "\n") else None
         except FileNotFoundError:
-            pass
+            return None
         except Exception as e:
             _log("morph: kept scene: %s" % e)
+            return None
+
+    @staticmethod
+    def mode(player=None):
+        """The player's mode, or the one it opens in."""
+        try:
+            return player.mode() if player is not None else int(jclass(CONFIG).getPlayerMode())
+        except Exception as e:
+            _log("morph: no saved mode: %s" % e)
+            return MODE_PLAYER
+
+    def choose(self, player=None):
+        """The kept picture of what comes: of the lyrics when the player opens with them, else of the player itself."""
+        files = [self.file(), self.file(MODE_LYRICS)]
+        if self.mode(player) == MODE_LYRICS:
+            files.reverse()
+        for file in files + [os.path.join(storage.cache_dir(), "morph_scene.png")]:  # the last: kept before 0.99.1
+            text = self.scene(file)
+            if text is not None:
+                self.call("use", file, text)
+                return
 
     def dress(self, player=None, buttons=None, tab=None):
+        self.choose(player)
+        if player is None and tab is None and self.left == self.page(LYRICS_PAGE) and self.on_lyrics():
+            tab = LYRICS_PAGE
         message = self.song()
         song = self.plugin.song_identity(message) if message is not None else None
         back, accent = self.colors[1:] if self.colors[0] == song else (0, 0)
@@ -85,6 +114,11 @@ class Morph:
                   artist, jarray(View)(buttons) if buttons else None, JInteger(0 if player is not None else self.bar_color()),
                   JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else self.page(tab)),
                   jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
+
+    def on_lyrics(self, player=None):
+        """Material 3's lyrics are a screen of their own, over the player: its picture is kept the way a tab's is."""
+        from .styles import DESIGN_M3E
+        return design_of(self.plugin) == DESIGN_M3E and self.mode(player) == MODE_LYRICS
 
     def page(self, tab):
         """What the kept picture of a tab is of: the design may change while the player is closed."""
@@ -160,6 +194,17 @@ class Morph:
         return (view.getLeft() + rect.centerX() - side / 2.0, view.getTop() + rect.centerY() - side / 2.0, side,
                 self.plugin.cover_radius_px())
 
+    def place_or_kept(self, player):
+        """place(), and with the lyrics open where the cover was last seen; None where that is not known. Material 3's
+        lyrics are a screen of their own over the player: there is nothing to take from under them."""
+        if player.landscape or player.mode() != MODE_LYRICS:
+            return self.place(player)
+        if player._is_m3e():
+            return None
+        text = self.scene(self.file())
+        place = tuple(float(v) for v in text.split("\n")[2].split(" ")[1:5]) if text else None
+        return place if place and place[2] > 0 else None
+
     def soon(self, player):
         """The player opened, came back from a tab or has another song: its picture is taken once it stands still."""
         self.token += 1
@@ -177,18 +222,23 @@ class Morph:
             if self.call("active"):  # a slow first opening is still on its way
                 self.soon(player)
                 return
+            if self.on_lyrics(player):
+                self.closing(player)
             song = self.plugin.song_identity(message)
             self.colors = (song,) + self.player_colors(player)
-            place = self.place(player)
+            mode = player.mode()
+            place = self.place_or_kept(player)
+            if place is None and mode == MODE_LYRICS and not player.landscape and not player._is_m3e():
+                place = (0.0, 0.0, 0.0, 0.0)  # not known: MorphScene.read
             if player.fold.on:
                 self.warm()
             what = (self.look(), self.colors, place)
-            if place is None or what == self.kept:
+            if place is None or what == self.kept.get(mode):
                 return
             views, kinds = self.parts(player)
-            self.call("keep", player.layout, views, kinds, self.file(), self.look(), self.key(song), JInteger(self.colors[2]),
+            self.call("keep", player.layout, views, kinds, self.file(mode), self.look(), self.key(song), JInteger(self.colors[2]),
                       *[JFloat(float(v)) for v in place])
-            self.kept = what
+            self.kept[mode] = what
         except Exception as e:
             self.plugin.report("morph", e)
 
@@ -217,7 +267,8 @@ class Morph:
     def closing(self, player):
         """The tab has stood a moment, or the sheet is about to go away: how it looks is kept for the tap that brings it back."""
         try:
-            if player.active_tab != PANEL_ACTIVE and self.ready():
+            page = player.active_tab if player.active_tab != PANEL_ACTIVE else LYRICS_PAGE if self.on_lyrics(player) else None
+            if page is not None and self.ready():
                 at = jarray(jint)([0, 0])
                 player.layout.getLocationOnScreen(at)
                 if at[1] != 0 or player.sheet.isDismissed():
@@ -226,7 +277,8 @@ class Morph:
                 for index, stack in player.stacks():
                     if index == player.active_tab and (len(stack.stack) > 1 or not self.call("atTop", stack.root)):
                         return  # it opens on its first page, from the top: the picture taken there stays
-                self.call("leftOn", player.sheet.getWindow(), JInteger(self.page(player.active_tab)))
+                self.left = self.page(page)
+                self.call("leftOn", player.sheet.getWindow(), JInteger(self.left))
         except Exception as e:
             _log("morph: no picture of the tab: %s" % e)
 
@@ -277,7 +329,7 @@ class Morph:
             self.call("corner", JFloat(mini.corner))
             from .library_ui import shaped
             View = jclass("android.view.View")
-            place = self.place(player)  # None: the lyrics are open, and the kept picture takes their place
+            place = self.place_or_kept(player)  # None: the kept picture takes the place of what is not known
             parts, kinds = self.parts(player) if place is not None else (None, None)
             self.call("shrink", root, mini.card, mini.cover, JFloat(float(shaped(_dp(18)))), jarray(View)(own),
                       jarray(View)(coming), parts, kinds, jarray(jfloat)([float(v) for v in place]) if place else None)
@@ -305,7 +357,6 @@ class Morph:
             return
         from .library_ui import Run
         moving = bool(jclass("android.animation.ValueAnimator").areAnimatorsEnabled())
-        self.load()
         self.runs = (Run(self.dressed) if moving else None, Run(lambda: self.arrived("swipe")),
                      Run(self.dressed_tap) if moving else None, Run(lambda: self.arrived("tap")))
         grow.invoke(None, *self.runs)
@@ -334,7 +385,7 @@ class Morph:
         if opening and self.call("active"):
             try:
                 Fields(BOTTOM_SHEET).field("showWithoutAnimation").setBoolean(player.sheet, True)
-                hold = TAB_MS if opening == "tap" and self.last_tab() is not None else 0
+                hold = TAB_MS if opening == "tap" and (self.last_tab() is not None or self.on_lyrics()) else 0
                 self.call("rise", player.layout, player.sheet.getBackDrawable(), JLong(hold))
             except Exception as e:
                 self.call("drop")

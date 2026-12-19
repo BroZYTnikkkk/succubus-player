@@ -96,6 +96,7 @@ class ClassicStyle:
     queue_tool = False  # the player's own Queue button in the bottom row; the other designs have it with no Player button
     TIGHT = 4.0  # dp between the bottom row's buttons: with less, the speed goes to the ⋯ when the Queue button comes
     menu_tools = ()  # tools that live in the ⋯ instead of the page (PlayerSongMenu.tool_items): "add", "speed", "equalizer"
+    words_lit = False  # the lyrics are open: their word in text_tabs is brighter
     text_tabs = ()  # words in a row at the page's bottom that open a place (YouTubeMusicStyle): (key, label); keys in text_tab()
     deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
     time_left = False  # the time left instead of the length, until the person chooses (setting time_left)
@@ -347,7 +348,8 @@ class ClassicStyle:
         utils = jclass("androidx.core.graphics.ColorUtils")
         theme = jclass("org.telegram.ui.ActionBar.Theme")
         for view in views:
-            view.setTextColor(utils.setAlphaComponent(text_c, 191))  # 75 %
+            lit = self.words_lit and view.equals(self.p.text_tabs.get("lyrics"))
+            view.setTextColor(utils.setAlphaComponent(text_c, 255 if lit else 191))  # 75 %
             view.setBackground(theme.createRadSelectorDrawable(utils.setAlphaComponent(text_c, 40), _dp(12), _dp(12)))
 
     def text_tab(self, key):
@@ -2157,6 +2159,7 @@ class MornyeStyle(MornyeWebStyle):
     deep_pause = True
     time_left = True
     queue_tool = True
+    strip_shift = 0.0  # the title stays with the lyrics open: they end over it
     menu_tools = ("add", "speed", "equalizer")
     ROW_SPAN = 0.72  # of the row's width, centered
 
@@ -2170,6 +2173,18 @@ class MornyeStyle(MornyeWebStyle):
 
     def lyrics_x(self):
         return self.tools_x(0)
+
+    def lyrics_back_spot(self):
+        return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
+
+    def faded_in_lyrics(self):
+        return ()
+
+    def fades_more(self):
+        return False  # the title's row stays with the lyrics open
+
+    def lyrics_layout(self, progress):
+        _BaseStartStyle.lyrics_layout(self, progress)  # the heart stays too
 
     def cover_radius(self, chosen):
         return 12.0
@@ -2589,7 +2604,7 @@ class _StartRowStyle(_BaseStartStyle):
         return right - size - index * (size + _dp(4)), top
 
     def lyrics_back_spot(self):
-        return self.row_spot(0)  # the title's row fades with the lyrics open: the way back waits at its end
+        return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
 
     def tool_x(self, index):
         left, right, _ = self.edges()
@@ -2605,7 +2620,7 @@ class _StartRowStyle(_BaseStartStyle):
         return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
 
     def faded_in_lyrics(self):
-        return tuple(getattr(self.p, name) for name in self.title_row)
+        return ()
 
     def place_page(self, put):
         p = self.p
@@ -2721,33 +2736,21 @@ class YouTubeMusicStyle(_StartRowStyle):
             step = min(step, max(0, (right - left - self.chip_w()) // (count - 1)))
         return left + index * step
 
-    def lyrics_back_spot(self):
-        return self.header_spot(2)  # the pills fade with the lyrics open: the way back goes to the header
-
-    def faded_in_lyrics(self):
-        p = self.p
-        return (p.like, p.add, p.volume, p.equalizer) + self.text_tab_views()
-
     def place_mode_buttons(self):
-        """Standing, the words open the lyrics: the button only waits in the header as the way back, shown with
-        the lyrics (lyrics_button). Lying down it is in the row."""
-        p = self.p
-        if p.landscape:
-            _StartRowStyle.place_mode_buttons(self)
-            return
-        x, top = self.lyrics_back_spot()
-        top += _dp(self.lyrics_shift)  # lyrics_offset adds it: the button then stays where it is
-        size = _dp(BUTTON)
-        p.lyricsButton.layout(x, top, x + size, top + size)
-        p.lyrics_slot = (x, top)
-        p.queueButton.layout(0, 0, 0, 0)
+        """Standing, the words open the lyrics and close them: the button has no place. Lying down it is in the row."""
+        _StartRowStyle.place_mode_buttons(self)
+        if not self.p.landscape:
+            self.p.lyricsButton.layout(0, 0, 0, 0)
+            self.p.lyrics_slot = self.lyrics_back_spot()
 
     def lyrics_button(self, progress):
         _StartRowStyle.lyrics_button(self, progress)
-        if not self.p.landscape:
-            lyrics = self.p.lyricsButton
-            lyrics.setAlpha(min(1.0, max(0.0, progress)))
-            lyrics.setEnabled(progress > 0.5)
+        lit = progress > 0.5
+        colors = self.p.plugin.sheet_fields.get(self.p.sheet, "colors") if lit != self.words_lit else None
+        if colors is not None:
+            self.words_lit = lit
+            self._text_tabs_color = None
+            self.color_text_tabs(colors)
 
     def measure_page(self, measure):
         _StartRowStyle.measure_page(self, measure)
@@ -2861,11 +2864,8 @@ class AppleMusicStyle(_StartRowStyle):
     def more_spot(self):
         return self.row_spot(0)
 
-    def lyrics_back_spot(self):
-        return self.row_spot(1)  # where the heart was
-
-    def faded_in_lyrics(self):
-        return (self.p.like,)
+    def fades_more(self):
+        return False  # in the title's row, which stays with the lyrics open
 
     def geometry(self, height):
         p = self.p
