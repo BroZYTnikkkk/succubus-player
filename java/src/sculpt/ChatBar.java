@@ -21,8 +21,8 @@ import org.telegram.messenger.MessageObject;
 /**
  * Telegram's bar with the song over the chats (FragmentContextView) while the popup player is on: its checkPlayer sees
  * no song then and hides the bar by itself, with its own animation and with a call or a location in its place. Voice
- * messages keep it: the popup does not show them. The chat list's own bar goes away the same way for the floating
- * button (Fab). Everything runs on the UI thread, where the bar reads the song.
+ * messages keep it: the popup does not show them. Once no song is on, the
+ * floating button on the chat list (Fab) is told. Everything runs on the UI thread, where the bar reads the song.
  */
 public final class ChatBar {
     private static final Set<View> BARS = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -50,7 +50,7 @@ public final class ChatBar {
                 @Override
                 public void beforeHookedMethod(MethodHookParam param) {
                     BARS.add((View) param.thisObject);
-                    if (depth++ == 0 && (hidden || Fab.covers(param.thisObject))) {
+                    if (depth++ == 0 && hidden) {
                         take();
                     }
                 }
@@ -90,11 +90,6 @@ public final class ChatBar {
         }
         hidden = !shown;
         refresh(root);
-    }
-
-    /** The popup stands in for the bar and for the button now. */
-    static boolean away() {
-        return hidden;
     }
 
     /** The playing song, also while a bar is kept from seeing it. */

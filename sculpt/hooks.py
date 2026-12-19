@@ -1759,6 +1759,7 @@ class PlayHook(_Hook):
                 return
             self.done = True
             if self.plugin.queues is not None:
+                self.plugin.fab.put_away(False)  # its menu puts it away until the next song
                 self.plugin.queues.after_play()  # before song_started: the endless playlist asks the active queue
             self.plugin.listen.kick()
             self.plugin.song_started()
@@ -1987,6 +1988,7 @@ class CleanupHook(_Hook):
             resume = self.plugin.resume
             if resume is not None and len(param.args) >= 2 and bool(param.args[1]):
                 resume.on_cleanup()
+                self.plugin.fab.closing()
         except Exception as e:
             self.fail(e)
 
@@ -1998,6 +2000,7 @@ class CleanupHook(_Hook):
                 return
             if param.thisObject.getPlayingMessageObject() is not None:
                 return
+            self.plugin.fab.queue_changed()
             if self.plugin.queues.guest_stopped():
                 resume = self.plugin.resume
                 if resume is not None:

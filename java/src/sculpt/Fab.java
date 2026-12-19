@@ -14,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 
@@ -29,15 +30,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-import org.telegram.messenger.MediaController;
-import org.telegram.messenger.MessageObject;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BackupImageView;
 
 /**
- * The closed player as a floating button on the chat list (P-166), in place of Telegram's bar over the chats there
- * (ChatBar puts that one away). It stands by the client's own button and leaves with it: while the list scrolls down,
- * in the search, under the bottom tabs. A tap opens the player out of it, a long press opens a menu.
+ * The closed player as a floating button on the chat list (P-166). While a song is on, Telegram's bar over the chats
+ * shows it and the button is not here; once the bar is closed the song waits in the button. It stands by the client's
+ * own button or under it, level with the bottom tabs, and leaves with it: while the list scrolls down, in the search.
+ * A tap brings the song back and opens the player out of the button, a long press opens a menu.
  * Everything runs on the UI thread; the chat list's fields are read when the client itself moves its button.
  */
 public final class Fab extends FrameLayout {
@@ -53,7 +53,9 @@ public final class Fab extends FrameLayout {
     private static Method offsets;
     private static int place, style;
     private static boolean ring = true;
-    private static Runnable dress, open, picture, menu;
+    private static Runnable back, dress, open, picture, menu;
+    private static boolean waits;  // a closed song is kept
+    private static float played;
     private static WeakReference<Fab> asking = new WeakReference<>(null);
     private static long openedAt;
 
@@ -64,24 +66,41 @@ public final class Fab extends FrameLayout {
     private final PathMeasure measure = new PathMeasure();
     private final RectF box = new RectF();
     private final float density;
-    private WeakReference<MessageObject> song = new WeakReference<>(null);
+    private int seenSong = -1;
+    private static int songs;  // grows with every closed song
+    private WeakReference<View> tabs = new WeakReference<>(null);
+    private long looked = System.nanoTime() - 2000000000L;
     private ValueAnimator hereRun, upRun, pressRun;
-    private boolean here, up;  // a song is on; the list lets its buttons be seen
+    private boolean here, up;  // the player is closed, its song waits; the list lets its buttons be seen
     private float hereNow, upNow, press;
-    private float base;  // the client's button, without what this one adds to it
+    private final WeakReference<FrameLayout> home;  // the chat list's own view, where the client's button is
+    private final int[] spot = new int[2];
+    private int aside;  // how far the list's page is from its place, when the button stands over the pages
+    private boolean gone;  // the list's page is not there at all
 
-    private final Runnable tick = new Runnable() {
+    /** Level with the tabs the button stands over the pages, so it has to follow its own. */
+    private final ViewTreeObserver.OnPreDrawListener follow = new ViewTreeObserver.OnPreDrawListener() {
         @Override
-        public void run() {
-            if (isAttachedToWindow() && here && up && ring && isShown() && !MediaController.getInstance().isMessagePaused()) {
-                invalidate();
-                postDelayed(this, 500);
+        public boolean onPreDraw() {
+            FrameLayout own = home.get();
+            if (own != null && getParent() instanceof View && getParent() != own && hereNow > 0f) {
+                own.getLocationInWindow(spot);
+                int x = spot[0];
+                ((View) getParent()).getLocationInWindow(spot);
+                boolean away = !own.isShown();
+                if (x - spot[0] != aside || away != gone) {
+                    aside = x - spot[0];
+                    gone = away;
+                    put();
+                }
             }
+            return true;
         }
     };
 
-    private Fab(Context context, Object list) {
+    private Fab(Context context, Object list, FrameLayout home) {
         super(context);
+        this.home = new WeakReference<>(home);
         this.list = new WeakReference<>(list);
         density = getResources().getDisplayMetrics().density;
         setWillNotDraw(false);
@@ -187,12 +206,14 @@ public final class Fab extends FrameLayout {
         }
         HOOKS.clear();
         ALL.clear();
-        dress = open = picture = menu = null;
+        back = dress = open = picture = menu = null;
+        waits = false;
     }
 
-    /** dressing: Morph.dress before it grows (null: no motion); opening: the player; covers: the song's cover into
-     *  cover(); menus: the menu of button(). */
-    public static void listen(Runnable dressing, Runnable opening, Runnable covers, Runnable menus) {
+    /** backs: the song comes back, then grow() or nothing; dressing: Morph.dress before it grows (null: no motion);
+     *  opening: the player; covers: the song's cover into cover(); menus: the menu of button(). */
+    public static void listen(Runnable backs, Runnable dressing, Runnable opening, Runnable covers, Runnable menus) {
+        back = backs;
         dress = dressing;
         open = opening;
         picture = covers;
@@ -244,18 +265,18 @@ public final class Fab extends FrameLayout {
                 return;
             }
             View button = (View) nativeField.get(list);
-            if (button == null || !(button.getParent() instanceof ViewGroup)) {
+            if (button == null || !(button.getParent() instanceof FrameLayout)) {
                 return;
             }
-            ViewGroup parent = (ViewGroup) button.getParent();
+            FrameLayout parent = (FrameLayout) button.getParent();
             Fab fab = of(list);
-            if (fab != null && fab.getParent() == parent) {
+            if (fab != null && fab.home.get() == parent && fab.getParent() != null) {
                 return;
             }
             if (fab != null) {  // the list made its views again
-                ALL.remove(fab);
+                fab.leave();
             }
-            fab = new Fab(button.getContext(), list);
+            fab = new Fab(button.getContext(), list, parent);
             ALL.add(fab);
             parent.addView(fab, parent.indexOfChild(button) + 1, new LayoutParams((MarginLayoutParams) button.getLayoutParams()));
             ((LayoutParams) fab.getLayoutParams()).gravity = ((LayoutParams) button.getLayoutParams()).gravity;
@@ -273,7 +294,6 @@ public final class Fab extends FrameLayout {
         stop(upRun);
         stop(pressRun);
         hereNow = upNow = 0f;
-        removeCallbacks(tick);
         View button = button(list.get());
         if (button != null) {
             button.setTranslationX(0f);
@@ -296,20 +316,17 @@ public final class Fab extends FrameLayout {
 
     // -- for ChatBar and Python
 
-    /** Whether this bar over the chats gives its place to a button. */
-    static boolean covers(Object bar) {
-        if (place == OFF || ALL.isEmpty() || !barOwner.getDeclaringClass().isInstance(bar)) {
-            return false;
+    /** A closed song waits (or not any more), heard up to done. fresh: another song than the last time. */
+    public static void keep(boolean waiting, float done, boolean fresh) {
+        waits = waiting;
+        played = Math.max(0f, Math.min(1f, done));
+        if (fresh) {
+            songs++;
         }
-        try {
-            Object owner = barOwner.get(bar);
-            return owner != null && of(owner) != null;
-        } catch (Throwable e) {
-            return false;
-        }
+        changed();
     }
 
-    /** The song, its state or the popup changed. */
+    /** A song came or went. */
     static void changed() {
         for (Fab fab : new ArrayList<>(ALL)) {
             fab.sync(true);
@@ -321,10 +338,28 @@ public final class Fab extends FrameLayout {
         return fab != null ? fab.cover : null;
     }
 
-    /** The button whose menu is asked for, and its chat list. */
-    public static View button() {
-        return asking.get();
+    /** An empty ItemOptions at the button whose menu is asked for: after a hot reload Python cannot hold the button. */
+    public static Object options() {
+        Fab fab = asking.get();
+        Object owner = list();
+        if (fab == null || owner == null) {
+            return null;
+        }
+        try {
+            Class<?> options = Class.forName("org.telegram.ui.Components.ItemOptions", true, listClass.getClassLoader());
+            for (Method method : options.getMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if (method.getName().equals("makeOptions") && types.length == 2 && types[0].isInstance(owner) && types[1] == View.class) {
+                    return method.invoke(null, owner, fab);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "chat fab: " + e);
+        }
+        return null;
     }
+
+    /** The chat list whose button asks. */
 
     public static Object list() {
         Fab fab = asking.get();
@@ -378,15 +413,14 @@ public final class Fab extends FrameLayout {
         if (owner == null || place == OFF) {
             return;
         }
-        MessageObject now = ChatBar.away() ? null : ChatBar.song();
-        boolean on = now != null && now.isMusic(), seen = false;
+        boolean on = waits && ChatBar.song() == null, seen = false;
         try {
             seen = !(yes(searching, owner) || yes(scrolled, owner) || yes(preview, owner));
         } catch (Throwable e) {
             Log.w("SculptPlayer", "chat fab: " + e);
         }
-        if (on && song.get() != now) {
-            song = new WeakReference<>(now);
+        if (on && seenSong != songs) {
+            seenSong = songs;
             if (picture != null) {
                 asking = new WeakReference<>(this);
                 picture.run();
@@ -416,19 +450,89 @@ public final class Fab extends FrameLayout {
             });
         }
         invalidate();
-        removeCallbacks(tick);
-        postDelayed(tick, 500);
+    }
+
+    /** How far down from the client's button this one stands to be level with the bottom tabs. 0: no room beside them
+     *  (tabs over the whole width, a narrow screen) or no tabs, so the client's button goes up instead. */
+    private float level() {
+        View button = button(list.get()), own = home.get();
+        if (place != UNDER || button == null || own == null || button.getWidth() <= 0) {
+            return 0f;
+        }
+        View bar = tabs.get();
+        long now = System.nanoTime();
+        if ((bar == null || !bar.isAttachedToWindow()) && now - looked > 1000000000L) {  // a walk over the whole window
+            looked = now;
+            bar = tabsIn(getRootView());
+            tabs = new WeakReference<>(bar);
+        }
+        if (bar == null || !bar.isAttachedToWindow() || bar.getWidth() <= 0) {
+            return 0f;
+        }
+        int from = edge(bar, true), top = edge(bar, false);
+        int left = from + bar.getPaddingLeft(), right = from + bar.getWidth() - bar.getPaddingRight();
+        int mine = edge(button, true) - edge(own, true);  // its page may be aside
+        if (mine < right + 4f * density && mine + button.getWidth() > left - 4f * density || over(bar) == null) {
+            return 0f;
+        }
+        View at = getParent() != own && getHeight() > 0 ? this : button;
+        return top + (bar.getPaddingTop() + bar.getHeight() - bar.getPaddingBottom()) / 2f - edge(at, false) - button.getHeight() / 2f;
+    }
+
+    /** What the tabs lie in, over the pages: the shade at the bottom of the list does not reach the button there. */
+    private static FrameLayout over(View bar) {
+        View holder = bar != null && bar.getParent() instanceof View ? (View) bar.getParent() : null;
+        return holder != null && holder.getParent() instanceof FrameLayout ? (FrameLayout) holder.getParent() : null;
+    }
+
+    /** Into the list or over the pages. */
+    private void move() {
+        FrameLayout own = home.get(), now = getParent() instanceof FrameLayout ? (FrameLayout) getParent() : null;
+        View bar = tabs.get(), button = button(list.get());
+        FrameLayout to = level() != 0f ? over(bar) : own;
+        if (now == null || to == null || now == to || button == null) {
+            return;
+        }
+        aside = 0;
+        gone = false;
+        now.removeView(this);
+        to.addView(this, to == own ? to.indexOfChild(button) + 1 : to.indexOfChild((View) bar.getParent()));
+    }
+
+    /** Where a view is laid out in its window, without the motions it is in. */
+    private static int edge(View view, boolean across) {
+        int at = 0;
+        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            at += across ? v.getLeft() : v.getTop();
+        }
+        return at;
+    }
+
+    private static View tabsIn(View view) {
+        if (view.getClass().getSimpleName().startsWith("MainTabsLayout")) {
+            return view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View found = group.getChildAt(i) != null ? tabsIn(group.getChildAt(i)) : null;
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /** The client's button goes up by this one's height while this one stands under it. */
     private void lift(Object owner, float way) {
-        if (place != UNDER && way > 0f || lifted == 0f && way < 0f) {
+        if (way > 0f) {
+            lifted = place == UNDER && level() == 0f ? hereNow * (height() + GAP * density) : 0f;
+        }
+        if (lifted == 0f) {
             return;
         }
         try {
-            if (way > 0f) {
-                lifted = hereNow * (height() + GAP * density);
-            }
             additional.setFloat(owner, additional.getFloat(owner) + way * lifted);
         } catch (Throwable ignored) {
         }
@@ -444,9 +548,6 @@ public final class Fab extends FrameLayout {
         Object owner = list.get();
         if (owner != null && !HOOKS.isEmpty()) {
             try {
-                if (place != UNDER) {
-                    lifted = 0f;
-                }
                 offsets.invoke(owner);  // put() comes from its hook
             } catch (Throwable e) {
                 Log.w("SculptPlayer", "chat fab: " + e);
@@ -470,9 +571,10 @@ public final class Fab extends FrameLayout {
         } else if (place == BESIDE && button.getVisibility() == VISIBLE) {
             x = params.width + GAP * density;
         }
-        float shown = hereNow * upNow;
-        base = button.getTranslationY() + (place == UNDER ? lifted : 0f);
-        setTranslationX(left ? x : -x);
+        float shown = gone ? 0f : hereNow * upNow;
+        float low = level();
+        float base = low != 0f ? low : button.getTranslationY() + lifted;
+        setTranslationX((left ? x : -x) + aside);
         setTranslationY(base + 40f * density * (1f - shown));
         float scale = (0.4f + 0.6f * shown) * (1f - 0.07f * press);
         setScaleX(scale);
@@ -487,18 +589,31 @@ public final class Fab extends FrameLayout {
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
         put();
+        removeCallbacks(stand);
+        post(stand);  // the tabs are laid out after the list
     }
+
+    private final Runnable stand = new Runnable() {
+        @Override
+        public void run() {
+            if (isAttachedToWindow()) {
+                move();
+                offset();
+            }
+        }
+    };
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        getViewTreeObserver().addOnPreDrawListener(follow);
         sync(false);
     }
 
     @Override
     protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnPreDrawListener(follow);
         super.onDetachedFromWindow();
-        removeCallbacks(tick);
     }
 
     @Override
@@ -547,13 +662,20 @@ public final class Fab extends FrameLayout {
 
     private void tap() {
         long now = System.currentTimeMillis();
-        if (open == null || now - openedAt < 1200 && now >= openedAt) {
+        if (back == null || now - openedAt < 1200 && now >= openedAt) {
             return;
         }
         openedAt = now;
-        if (dress != null) {
+        asking = new WeakReference<>(this);
+        back.run();
+    }
+
+    /** The player opens out of the button that was tapped. */
+    public static void grow() {
+        Fab fab = asking.get();
+        if (fab != null && fab.isAttachedToWindow() && dress != null) {
             dress.run();
-            Morph.begin((ViewGroup) getRootView(), this, cover, radius(), false);
+            Morph.begin((ViewGroup) fab.getRootView(), fab, fab.cover, fab.radius(), false);
         }
         Morph.settle(true, open);
     }
@@ -569,6 +691,7 @@ public final class Fab extends FrameLayout {
         cover.setRoundRadius(Math.round(Math.max(0f, radius() - inset)));
         invalidateOutline();
         sync(false);
+        move();
         offset();
         invalidate();
     }
@@ -626,8 +749,7 @@ public final class Fab extends FrameLayout {
     }
 
     private void drawRing(Canvas canvas, float w, float h, float round, int color) {
-        MessageObject now = song.get();
-        float done = now != null ? Math.max(0f, Math.min(1f, now.audioProgress)) : 0f;
+        float done = played;
         float stroke = 2.5f * density, in = stroke / 2f + (style == NATIVE ? 2f * density : 0f);
         float r = Math.max(0f, Math.min(round, h / 2f) - in);
         path.rewind();  // from the middle of the top, the way a clock goes

@@ -173,6 +173,9 @@ class QueueStore:
 
     def changed(self):
         self.save()
+        fab = getattr(self.plugin, "fab", None)
+        if fab is not None:
+            fab.queue_changed()
         callback = self.on_change
         if callback is not None:
             callback()

@@ -346,6 +346,26 @@ class PlayerResume:
         self._attempted = True
         self._restore_active(self._can_restore_now)
 
+    def closed_song(self):
+        """What the button on the chat list stands for (fab.py): (queue, message or None, progress) of the song to
+        bring back, None when there is none. The message is there while it was closed in this run."""
+        queues = getattr(self.plugin, "queues", None)
+        entry = queues.find(queues.active) if queues is not None and not self._disposed else None
+        if entry is None:
+            return None
+        if self._held is not None and self._held[0] == entry["key"]:
+            return entry, self._held[1], self._held[2]
+        return entry, None, clean_progress(entry.get("progress"))
+
+    def bring_closed(self):
+        """The button was tapped: asked for by hand, so the settings of the other ways back do not matter."""
+        if not self._ready_to_restore():
+            return
+        self._attempted = True
+        self._crossed = False
+        if not self._resume_held():
+            self._restore_active(self._ready_to_restore)
+
     def _resume_held(self):
         """The song the cross stopped, in the queue MediaController still has: before the player's first frame."""
         held, self._held = self._held, None
