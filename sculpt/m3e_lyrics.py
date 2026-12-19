@@ -175,6 +175,18 @@ def _vector_icon(kind, size_dp=20.0):
         path.quadTo(12.0, 4.0, 21.5, 12.0)
         path.quadTo(12.0, 20.0, 2.5, 12.0)
         path.addCircle(12.0, 12.0, 2.8, Direction.CW)
+    elif kind == "fullscreen":
+        # Diagonal expand arrows representing full-screen LyricFy viewer
+        path.moveTo(14.0, 5.0)
+        path.lineTo(19.0, 5.0)
+        path.lineTo(19.0, 10.0)
+        path.moveTo(19.0, 5.0)
+        path.lineTo(13.5, 10.5)
+        path.moveTo(10.0, 19.0)
+        path.lineTo(5.0, 19.0)
+        path.lineTo(5.0, 14.0)
+        path.moveTo(5.0, 19.0)
+        path.lineTo(10.5, 13.5)
     elif kind == "info":
         path.addCircle(12.0, 12.0, 8.5, Direction.CW)
         path.moveTo(12.0, 11.2)
@@ -306,6 +318,13 @@ class M3eLyricsController:
         self._swipe_last = (0.0, 0.0)
         self._swipe_vel = 0.0
         self._swipe_pull = 0.0
+        self._last_swipe_target = None
+        self._strip_top_sent = None
+        self.strip_top_px = 0.0
+        self._styled_controls = {}
+        self._styled_control_state = {}
+        self._immersive_changed_at = 0.0
+        self._last_m3e_align = None
 
         # Reusable timer / callbacks (cleared in release())
         self.handler = None
@@ -348,6 +367,15 @@ class M3eLyricsController:
             player.immersive.set_m3e_controller(self)
             player.immersive.suppress_native(self.is_active())
 
+        # Preserve pre-existing user centering preference if m3e_lyrics_align was never explicitly saved
+        try:
+            if self.plugin.get_setting("m3e_lyrics_align", None) is None:
+                if int(self.plugin.get_setting("lyrics_align", 0)) == 1:
+                    self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER)
+            self._last_m3e_align = int(m3e.get(self.plugin, "m3e_lyrics_align"))
+        except Exception:
+            self._last_m3e_align = None
+
         self.on_config()
         try:
             colors = self.plugin.sheet_fields.get(player.sheet, "colors")
@@ -356,6 +384,11 @@ class M3eLyricsController:
         except Exception:
             pass
         self.on_song()
+        if hasattr(player, "_raise_m3e_dock_chrome"):
+            try:
+                player._raise_m3e_dock_chrome()
+            except Exception:
+                pass
 
         w = int(player.layout.getWidth() or 0)
         h = int(player.layout.getHeight() or 0)
@@ -406,12 +439,21 @@ class M3eLyricsController:
                 self.swipe_guard.setVisibility(want_guard)
 
         if is_open and not was_open:
+            if hasattr(self.player, "_raise_m3e_dock_chrome"):
+                try:
+                    self.player._raise_m3e_dock_chrome()
+                except Exception:
+                    pass
+            self._sync_align_to_pane()
+            self._sync_fullscreen_menu_row()
             self._refresh_neighbors(force=True)
             self._refresh_instrumental(pop=True)
             self._sync_progress_from_controller()
             effects = getattr(self.player, "effects", None)
             if effects is not None:
                 effects.sync_m3e(force=True)
+            self._sync_strip_top_offset()
+            self._style_m3e_lyrics_controls(force=True)
             self._schedule_immersive()
         elif not is_open and was_open:
             self._cancel_immersive()
@@ -419,6 +461,7 @@ class M3eLyricsController:
             self.toggle_menu(False)
             self._sync_instrumental_anim(playing=False)
             self._reset_swipe_transforms()
+            self._clear_strip_top_offset()
 
     def on_colors(self, colors):
         """Applies M3E tonal surface palette derived strictly from real cover pixels."""
@@ -479,14 +522,15 @@ class M3eLyricsController:
             if self._fb_fill is not None:
                 self._fb_fill.setColor(primary)
 
-        # Context menu colors (zero borders/outlines)
+        # Context menu colors (strictly opaque surface_high, zero borders/outlines)
         if self._menu_bg is not None:
-            self._menu_bg.setColor(surf_high)
+            self._menu_bg.setColor(_signed(0xFF000000 | (int(pal["surface_high"]) & 0x00FFFFFF)))
         for row, icon_v, label_v, _, _ in self._menu_rows.values():
             label_v.setTextColor(on_surf)
             icon_v.setColorFilter(jint(on_surf_var), self._src_in)
             self._set_press_morph(row, 0, surf_highest, False)
         self._sync_menu_badges()
+        self._style_m3e_lyrics_controls(force=True)
 
         # Horizontal swipe preview pills (secondary_container / on_secondary_container)
         for pill_bg, icon_v, text_v in (
@@ -582,6 +626,12 @@ class M3eLyricsController:
             self._hide_all_immediate()
             return
 
+        cur_align = int(m3e.get(self.plugin, "m3e_lyrics_align"))
+        if cur_align != self._last_m3e_align:
+            self._last_m3e_align = cur_align
+            self._sync_align_to_pane(force=True)
+
+        self._sync_fullscreen_menu_row()
         self._sync_menu_badges()
         glow = bool(m3e.get(self.plugin, "m3e_cover_glow"))
         if glow != self._cover_glow and self._palette is not None:
@@ -598,6 +648,8 @@ class M3eLyricsController:
             self._schedule_immersive()
 
         if self.open_now:
+            self._sync_strip_top_offset()
+            self._style_m3e_lyrics_controls(force=True)
             self._refresh_lyrics_focus()
 
     def wake_chrome(self):
@@ -629,8 +681,8 @@ class M3eLyricsController:
             return
 
         safe_top = self._safe_top_inset()
+        top_y = safe_top + _dp(12)
         if land:
-            top_y = safe_top + _dp(12)
             dock_side = getattr(self.player, "dock_side", "right")
             if no_player:
                 left_pad, right_pad, bottom_pad = _dp(24), _dp(24), _dp(24)
@@ -641,16 +693,15 @@ class M3eLyricsController:
             else:
                 left_pad, right_pad, bottom_pad = _dp(24), _dp(124), _dp(24)
         else:
-            top_y = safe_top + _dp(8)
             left_pad = _dp(20)
             right_pad = _dp(20)
             bottom_pad = _dp(100) if no_player else _dp(164)
 
         bar_w = max(1, w - left_pad - right_pad)
-        bar_h = _dp(40)
+        bar_h = _dp(44)
         prog_top = top_y + bar_h + _dp(4)
         prog_h = _dp(18)
-        body_top = prog_top + prog_h + _dp(4)
+        body_top = prog_top + prog_h + _dp(6)
         body_h = max(1, h - body_top - bottom_pad)
         pill_top = max(body_top, body_top + (body_h - _dp(40)) // 2)
 
@@ -688,6 +739,9 @@ class M3eLyricsController:
             MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
         )
         self.root.layout(0, 0, w, h)
+        if self.open_now and self.is_active():
+            self._sync_strip_top_offset()
+            self._style_m3e_lyrics_controls()
 
     def release(self):
         """Detaches overlay, releases Java DEX spring views/animators, and clears all proxies."""
@@ -706,6 +760,8 @@ class M3eLyricsController:
                     pass
 
         self._reset_swipe_transforms()
+        self._clear_strip_top_offset()
+        self._restore_lyrics_controls()
 
         if self._imm_timer is not None:
             self._imm_timer.fn = None
@@ -734,6 +790,9 @@ class M3eLyricsController:
         self._invoke_release("sculpt.LyricsFx", "releaseM3eMenu", self.menu_card)
         self._invoke_release("sculpt.LyricsFx", "releaseM3eChrome", self.top_bar)
         self._invoke_release("sculpt.LyricsFx", "releaseM3eSwipe", self.inst_box)
+        if self._last_swipe_target is not None:
+            self._invoke_release("sculpt.LyricsFx", "releaseM3eSwipe", self._last_swipe_target)
+            self._last_swipe_target = None
         if self.player is not None and getattr(self.player, "lyricsView", None) is not None:
             self._invoke_release("sculpt.LyricsFx", "releaseM3eSwipe", self.player.lyricsView)
         for v in [self.close_btn, self.menu_btn, self.inst_btn] + [r[0] for r in self._menu_rows.values()]:
@@ -802,6 +861,9 @@ class M3eLyricsController:
         if not self.attached or self.disposed or not self.is_active():
             return
         self._refresh_instrumental(pop=self.open_now, view=view)
+        self._sync_fullscreen_menu_row()
+        if self.open_now:
+            self._style_m3e_lyrics_controls(force=False)
 
     def handle_touch(self, event):
         """Intercepts sheet-level touches for Auto-Immersive wake and Horizontal Swipe Track Switching
@@ -838,8 +900,12 @@ class M3eLyricsController:
                 if not self._in_view(self.top_bar, x, y) and not self._in_view(self.progress_wrap, x, y):
                     self._schedule_immersive()
 
-            # Start horizontal swipe detection only inside the lyrics body (not top bar, seek bar, or button)
-            if self._in_lyrics_body(x, y) and not self._in_view(self.inst_btn, x, y):
+            # Start horizontal swipe detection only inside the lyrics body (not top bar, seek bar, or controls)
+            if (
+                self._in_lyrics_body(x, y)
+                and not self._in_view(self.inst_btn, x, y)
+                and not self._in_any_lyrics_control(x, y)
+            ):
                 self._swipe_start = (x, y, t_ms)
                 self._swipe_last = (x, time.monotonic())
             return
@@ -1044,6 +1110,7 @@ class M3eLyricsController:
         title_v.setText(tr("Текст песни"))
         title_v.setTextSize(2, 13.0)
         title_v.setTypeface(bold)
+        title_v.setIncludeFontPadding(False)
         title_v.setSingleLine(True)
         title_v.setEllipsize(TruncateAt.END)
         title_v.setGravity(17)
@@ -1053,11 +1120,12 @@ class M3eLyricsController:
         time_v = TextView(ctx)
         time_v.setText("0:00 / 0:00")
         time_v.setTextSize(2, 11.0)
+        time_v.setIncludeFontPadding(False)
         time_v.setSingleLine(True)
         time_v.setGravity(17)
         self._set_tabular_nums(time_v)
         time_lp = LLParams(-1, -2)
-        time_lp.topMargin = _dp(2)
+        time_lp.topMargin = _dp(3)
         center_col.addView(time_v, time_lp)
         self.time_view = time_v
 
@@ -1099,7 +1167,7 @@ class M3eLyricsController:
         self._menu_bg = _solid_drawable(0xFF282828, 22.0)
         menu_card.setBackground(self._menu_bg)
         try:
-            menu_card.setElevation(float(_dp(6)))
+            menu_card.setElevation(float(_dp(12)))
         except Exception:
             pass
         menu_card.setAlpha(0.0)
@@ -1111,7 +1179,9 @@ class M3eLyricsController:
         self._add_menu_row("delay", "timer", tr("Автоскрытие через"), True, self._on_menu_delay)
         self._add_menu_row("align", "align_center", tr("Текст по центру"), True, self._on_menu_align)
         self._add_menu_row("blur", "blur", tr("Размытие строк"), True, self._on_menu_blur)
+        self._add_menu_row("fullscreen", "fullscreen", tr("На весь экран"), False, self._on_menu_fullscreen)
         self._add_menu_row("info", "info", tr("О треке"), False, self._on_menu_info)
+        self._sync_fullscreen_menu_row()
 
         # Add our single root FrameLayout into PlayerLayout
         self.player.add_own(root)
@@ -1418,6 +1488,7 @@ class M3eLyricsController:
         if want == self.menu_open:
             return
         self.menu_open = want
+        self._sync_fullscreen_menu_row()
         self._sync_menu_badges()
         self._paint_menu_button()
 
@@ -1427,6 +1498,11 @@ class M3eLyricsController:
         if want:
             self._cancel_immersive()
             self._set_immersive_hidden(False)
+            if hasattr(self.player, "_raise_m3e_dock_chrome"):
+                try:
+                    self.player._raise_m3e_dock_chrome()
+                except Exception:
+                    pass
         elif self.open_now:
             self._schedule_immersive()
 
@@ -1451,10 +1527,17 @@ class M3eLyricsController:
         else:
             self.menu_card.setAlpha(0.0)
             self.menu_card.setVisibility(4)
+            self._on_menu_closed_done()
 
     def _on_menu_closed_done(self):
-        if not self.menu_open and self.menu_scrim is not None:
-            self.menu_scrim.setVisibility(4)
+        if not self.menu_open:
+            if self.menu_scrim is not None:
+                self.menu_scrim.setVisibility(4)
+            if self.player is not None and hasattr(self.player, "_raise_m3e_dock_chrome"):
+                try:
+                    self.player._raise_m3e_dock_chrome()
+                except Exception:
+                    pass
 
     def _paint_menu_button(self):
         if self.menu_btn is None or self._palette is None:
@@ -1522,12 +1605,15 @@ class M3eLyricsController:
     def _on_menu_align(self):
         cur = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         nxt = m3e.ALIGN_LEFT if cur == m3e.ALIGN_CENTER else m3e.ALIGN_CENTER
+        self._last_m3e_align = int(nxt)
         self.plugin.set_setting("m3e_lyrics_align", int(nxt))
+        self.plugin.set_setting("lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0)
         self._sync_menu_badges()
         effects = getattr(self.player, "effects", None)
         if effects is not None:
             effects.sync_m3e(force=True)
             effects.align()
+        self._notify_lyrics_pane_align()
         self._refresh_lyrics_focus()
 
     def _on_menu_blur(self):
@@ -1538,6 +1624,57 @@ class M3eLyricsController:
         if effects is not None:
             effects.sync_m3e(force=True)
         self._refresh_lyrics_focus()
+
+    def _has_fullscreen_viewer(self):
+        try:
+            from .lyrics_more import MODE_PLAYER as LM_PLAYER, mode as lm_mode
+            modules = getattr(self.plugin, "modules", None)
+            return modules is not None and modules.get("lyrics_viewer") is not None and lm_mode(self.plugin) == LM_PLAYER
+        except Exception:
+            return False
+
+    def _sync_fullscreen_menu_row(self):
+        entry = self._menu_rows.get("fullscreen")
+        if entry is None:
+            return
+        row = entry[0]
+        want = 0 if (self._has_fullscreen_viewer() and not self._inst_visible) else 8
+        if row.getVisibility() != want:
+            row.setVisibility(want)
+
+    def _on_menu_fullscreen(self):
+        self.toggle_menu(False)
+        effects = getattr(self.player, "effects", None)
+        if effects is not None:
+            effects.open_full()
+            return
+        modules = getattr(self.plugin, "modules", None)
+        viewer = modules.get("lyrics_viewer") if modules is not None else None
+        if viewer is not None:
+            viewer()
+
+    def _sync_align_to_pane(self, force=False):
+        try:
+            want = 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
+            cur = int(self.plugin.get_setting("lyrics_align", 0))
+            if force or cur != want:
+                self.plugin.set_setting("lyrics_align", want)
+                self._notify_lyrics_pane_align()
+        except Exception as e:
+            _log("m3e align sync: %s" % e)
+
+    def _notify_lyrics_pane_align(self):
+        try:
+            modules = getattr(self.plugin, "modules", None)
+            link = modules.get("lyrics_pane") if modules is not None else None
+            changed = getattr(link, "settings_changed", None)
+            if changed is not None:
+                changed()
+            lv = getattr(self.player, "lyricsView", None)
+            if lv is not None:
+                lv.invalidate()
+        except Exception as e:
+            _log("m3e pane align: %s" % e)
 
     def _on_menu_info(self):
         self.toggle_menu(False)
@@ -1614,6 +1751,7 @@ class M3eLyricsController:
         if want == self._immersive_hidden:
             return
         self._immersive_hidden = want
+        self._immersive_changed_at = time.monotonic()
 
         for v in (self.close_btn, self.menu_btn, self.progress_wrap):
             if v is not None:
@@ -1633,6 +1771,7 @@ class M3eLyricsController:
                 self.on_immersive_chrome(want)
             except Exception as e:
                 _log("m3e on_immersive_chrome: %s" % e)
+        self._sync_strip_top_offset()
 
     def _fallback_chrome_anim(self, hidden):
         alpha = 0.0 if hidden else 1.0
@@ -1648,9 +1787,42 @@ class M3eLyricsController:
     # =========================================================================
 
     def _swipe_target_view(self):
+        """Returns ONLY the inner lyrics content view (LyricFy Pane or LyricsView.scrollView),
+        never lyricsView itself, so floating module controls (ChoiceBar/save) stay pinned."""
         if self._inst_visible and self.inst_box is not None:
+            self._last_swipe_target = self.inst_box
             return self.inst_box
-        return getattr(self.player, "lyricsView", None)
+        lv = getattr(self.player, "lyricsView", None)
+        if lv is None:
+            return None
+        effects = getattr(self.player, "effects", None)
+        excluded = {v.hashCode() for v in self._module_lyrics_controls()}
+        if effects is not None and getattr(effects, "full", None) is not None:
+            excluded.add(effects.full.hashCode())
+        scroll_v = effects._field_get(lv, "scrollView", None) if effects is not None else None
+        scroll_id = scroll_v.hashCode() if scroll_v is not None else 0
+        target = None
+        try:
+            count = int(lv.getChildCount())
+            for i in range(count):
+                ch = lv.getChildAt(i)
+                if ch is None or ch.getVisibility() != 0:
+                    continue
+                cid = ch.hashCode()
+                if cid in excluded or cid == scroll_id:
+                    continue
+                cls_name = str(ch.getClass().getName())
+                if "Pane" in cls_name or int(ch.getWidth() or 0) >= int(lv.getWidth() or 0) - _dp(4):
+                    target = ch
+                    break
+        except Exception:
+            target = None
+        if target is None and scroll_v is not None and scroll_v.getVisibility() == 0:
+            target = scroll_v
+        if target is None:
+            target = lv
+        self._last_swipe_target = target
+        return target
 
     def _update_swipe_drag(self, dx):
         prev_title, next_title = self._neighbors
@@ -1732,9 +1904,19 @@ class M3eLyricsController:
                 pill.setVisibility(4)
 
     def _reset_swipe_transforms(self):
-        for view in (self.inst_box, getattr(self.player, "lyricsView", None)):
+        targets = []
+        seen = set()
+        lv = getattr(self.player, "lyricsView", None)
+        effects = getattr(self.player, "effects", None)
+        scroll_v = effects._field_get(lv, "scrollView", None) if (effects is not None and lv is not None) else None
+        for view in (self.inst_box, self._last_swipe_target, scroll_v, lv):
             if view is None:
                 continue
+            vid = view.hashCode()
+            if vid not in seen:
+                seen.add(vid)
+                targets.append(view)
+        for view in targets:
             fn = sculpt_method("sculpt.LyricsFx", "releaseM3eSwipe")
             if fn is not None:
                 try:
@@ -2043,6 +2225,7 @@ class M3eLyricsController:
         self.toggle_menu(False)
         self._sync_instrumental_anim(playing=False)
         self._reset_swipe_transforms()
+        self._clear_strip_top_offset()
         if self.swipe_guard is not None:
             self.swipe_guard.setVisibility(4)
         if self.inst_box is not None:
@@ -2072,10 +2255,293 @@ class M3eLyricsController:
             pass
 
     def _safe_top_inset(self):
+        top = 0
         try:
-            return max(0, int(self.plugin.layout_fields.int(self.player.layout, "contentTop")))
+            top = max(0, int(self.plugin.layout_fields.int(self.player.layout, "contentTop")))
         except Exception:
-            return 0
+            top = 0
+        if top <= 0:
+            try:
+                top = max(0, int(jclass("org.telegram.messenger.AndroidUtilities").statusBarHeight))
+            except Exception:
+                top = 0
+        return top
+
+    # -- Top-edge visualizer strip offset & M3E styling of module lyrics controls (LyricFy ChoiceBar / save)
+
+    def _sync_strip_top_offset(self):
+        """Anchors the top-edge lyrics visualizer strip below the thin progress bar when chrome is shown,
+        or cleanly below the status bar when auto-immersive hides chrome."""
+        if not self.open_now or not self.is_active():
+            self._clear_strip_top_offset()
+            return
+        safe_top = self._safe_top_inset()
+        if self._immersive_hidden:
+            offset = float(safe_top + _dp(8))
+        else:
+            offset = float(safe_top + _dp(12 + 44 + 4 + 18 + 4))
+        self.strip_top_px = offset
+        if self._strip_top_sent == offset:
+            return
+        self._strip_top_sent = offset
+        setter = sculpt_method("sculpt.Bars", "setStripTopOffset")
+        if setter is not None:
+            try:
+                setter.invoke(None, JFloat(offset))
+            except Exception:
+                pass
+        lay = getattr(self.player, "layout", None)
+        if lay is not None:
+            try:
+                lay.invalidate()
+            except Exception:
+                pass
+
+    def _clear_strip_top_offset(self):
+        self.strip_top_px = 0.0
+        if self._strip_top_sent == 0.0 or self._strip_top_sent is None:
+            self._strip_top_sent = 0.0
+            return
+        self._strip_top_sent = 0.0
+        setter = sculpt_method("sculpt.Bars", "setStripTopOffset")
+        if setter is not None:
+            try:
+                setter.invoke(None, JFloat(0.0))
+            except Exception:
+                pass
+        lay = getattr(self.player, "layout", None)
+        if lay is not None:
+            try:
+                lay.invalidate()
+            except Exception:
+                pass
+
+    def _module_lyrics_controls(self):
+        """Returns floating module controls (e.g. LyricFy ChoiceBar + save) attached directly to lyricsView."""
+        lv = getattr(self.player, "lyricsView", None)
+        modules = getattr(self.plugin, "modules", None)
+        more = modules.get("lyrics_controls") if modules is not None else None
+        if lv is None or more is None:
+            return []
+        lv_id = lv.hashCode()
+        result = []
+        try:
+            for v in list(more()):
+                if v is None or not v.isAttachedToWindow():
+                    continue
+                parent = v.getParent()
+                if parent is not None and parent.hashCode() == lv_id:
+                    result.append(v)
+        except Exception:
+            pass
+        return result
+
+    def _in_any_lyrics_control(self, x, y):
+        for v in self._module_lyrics_controls():
+            if self._in_view(v, x, y):
+                return True
+        return False
+
+    def _controls_bottom_margin_px(self):
+        lay = getattr(self.player, "layout", None)
+        h = int(lay.getHeight() or lay.getMeasuredHeight() or 0) if lay is not None else 0
+        lv = getattr(self.player, "lyricsView", None)
+        lv_bottom = int(lv.getBottom()) if (lv is not None and int(lv.getBottom() or 0) > 0) else max(0, h - _dp(24))
+        mini = getattr(self.player, "mini", None)
+        if mini is not None and mini.enabled():
+            base_top = int(getattr(mini, "base_top", 0) or 0)
+            if base_top > 0:
+                ceiling = base_top - _dp(12)
+                return max(_dp(12), lv_bottom - ceiling)
+            nav_b = int(self.player.nav_bottom()) if hasattr(self.player, "nav_bottom") else 0
+            bottom_dp = float(mini._m3e_bottom_dp()) + float(mini.card_height_dp()) + 12.0
+            return max(_dp(12), nav_b + _dp(bottom_dp) - _dp(24))
+        if not self._is_p138() and getattr(self.player, "dock_side", "bottom") == "bottom":
+            panel_top = int(getattr(self.player, "panel_top", 0) or 0)
+            if panel_top > 0:
+                return max(_dp(12), lv_bottom - (panel_top - _dp(12)))
+        return _dp(16)
+
+    def _style_m3e_lyrics_controls(self, force=False):
+        """Repositions LyricFy ChoiceBar + save cleanly above the M3E mini-player/dock, applies M3E tonal
+        Floating Toolbar + FAB styling (opaque surface_high & secondary_container), and syncs auto-immersive state."""
+        if not self.attached or self.disposed or not self.is_active():
+            return
+        controls = self._module_lyrics_controls()
+        if not controls:
+            return
+        pal = self._palette
+        if pal is None:
+            try:
+                colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
+                if colors is not None:
+                    pal = m3e.tonal_palette(colors)
+                    self._palette = pal
+            except Exception:
+                pal = None
+        if pal is None:
+            return
+
+        surf_high = _signed(0xFF000000 | (int(pal["surface_high"]) & 0x00FFFFFF))
+        on_surf = _signed(pal["on_surface"])
+        sec_c = _signed(0xFF000000 | (int(pal["secondary_container"]) & 0x00FFFFFF))
+        on_sec_c = _signed(pal["on_secondary_container"])
+        bar_bottom = self._controls_bottom_margin_px()
+        hidden = bool(self._immersive_hidden)
+        fade_settled = (time.monotonic() - self._immersive_changed_at) > 0.35
+        ImageView = jclass("android.widget.ImageView")
+        TextView = jclass("android.widget.TextView")
+
+        for view in controls:
+            try:
+                vid = view.hashCode()
+                is_bar = hasattr(view, "getChildCount") and int(view.getChildCount()) > 0
+                is_new = vid not in self._styled_controls
+                lp = view.getLayoutParams()
+                if is_new:
+                    self._styled_controls[vid] = (
+                        view,
+                        int(lp.width) if lp is not None else -2,
+                        int(lp.height) if lp is not None else -2,
+                        int(getattr(lp, "bottomMargin", 0)) if lp is not None else 0,
+                        int(lp.getMarginEnd()) if lp is not None else 0,
+                        (
+                            int(view.getPaddingLeft()),
+                            int(view.getPaddingTop()),
+                            int(view.getPaddingRight()),
+                            int(view.getPaddingBottom()),
+                        ),
+                        view.getBackground(),
+                        float(view.getElevation()) if hasattr(view, "getElevation") else 0.0,
+                    )
+
+                prev = self._styled_control_state.get(vid)
+                cached_bg = prev[0] if prev is not None else None
+                style_key = (surf_high, on_surf, sec_c, on_sec_c, bar_bottom, is_bar)
+                need_style = force or is_new or prev is None or prev[1] != style_key
+                if not need_style and cached_bg is not None:
+                    try:
+                        cur_bg = view.getBackground()
+                        if cur_bg is None or cur_bg.hashCode() != cached_bg.hashCode():
+                            need_style = True
+                    except Exception:
+                        need_style = True
+
+                if need_style:
+                    if is_bar:
+                        pad_h = _dp(4)
+                        if int(view.getPaddingLeft()) != pad_h or int(view.getPaddingTop()) != pad_h:
+                            view.setPadding(pad_h, pad_h, pad_h, pad_h)
+                        if cached_bg is None:
+                            cached_bg = _solid_drawable(surf_high, 22.0)
+                        else:
+                            cached_bg.setColor(surf_high)
+                        view.setBackground(cached_bg)
+                        try:
+                            view.setElevation(float(_dp(4)))
+                        except Exception:
+                            pass
+                        if lp is not None:
+                            changed_lp = False
+                            if int(lp.bottomMargin) != bar_bottom:
+                                lp.bottomMargin = bar_bottom
+                                changed_lp = True
+                            if int(lp.getMarginEnd()) != 0:
+                                lp.setMarginEnd(0)
+                                changed_lp = True
+                            if changed_lp:
+                                view.setLayoutParams(lp)
+                        for ci in range(int(view.getChildCount())):
+                            ch = view.getChildAt(ci)
+                            if ch is None:
+                                continue
+                            if isinstance(ch, ImageView):
+                                ch.setColorFilter(jint(on_surf), self._src_in)
+                            elif isinstance(ch, TextView):
+                                ch.setTextColor(on_surf)
+                            ch.setEnabled(not hidden)
+                            ch.setClickable(not hidden)
+                    else:
+                        # Standalone contextual action (LyricFy save button) as M3E Tonal FAB above ChoiceBar
+                        btn_sz = _dp(44)
+                        save_bottom = bar_bottom + _dp(44 + 8)
+                        if cached_bg is None:
+                            cached_bg = _solid_drawable(sec_c, 22.0)
+                        else:
+                            cached_bg.setColor(sec_c)
+                        view.setBackground(cached_bg)
+                        try:
+                            view.setElevation(float(_dp(4)))
+                        except Exception:
+                            pass
+                        if isinstance(view, ImageView):
+                            view.setColorFilter(jint(on_sec_c), self._src_in)
+                        elif isinstance(view, TextView):
+                            view.setTextColor(on_sec_c)
+                        if lp is not None:
+                            changed_lp = False
+                            if int(lp.width) != btn_sz or int(lp.height) != btn_sz:
+                                lp.width = btn_sz
+                                lp.height = btn_sz
+                                changed_lp = True
+                            if int(lp.bottomMargin) != save_bottom:
+                                lp.bottomMargin = save_bottom
+                                changed_lp = True
+                            if int(lp.getMarginEnd()) != 0:
+                                lp.setMarginEnd(0)
+                                changed_lp = True
+                            if changed_lp:
+                                view.setLayoutParams(lp)
+                    self._styled_control_state[vid] = (cached_bg, style_key)
+
+                # Enforce current auto-immersive hidden state once any fade transition has settled
+                if is_new or fade_settled:
+                    view.setEnabled(not hidden)
+                    view.setClickable(not hidden)
+                    if is_bar:
+                        for ci in range(int(view.getChildCount())):
+                            ch = view.getChildAt(ci)
+                            if ch is not None:
+                                ch.setEnabled(not hidden)
+                                ch.setClickable(not hidden)
+                    if hidden and float(view.getAlpha()) > 0.01:
+                        view.animate().cancel()
+                        view.setAlpha(0.0)
+                    elif not hidden and float(view.getAlpha()) < 0.99:
+                        view.animate().cancel()
+                        view.setAlpha(1.0)
+            except Exception as e:
+                _log("m3e lyrics control style: %s" % e)
+
+    def _restore_lyrics_controls(self):
+        """Restores original layout/background of LyricFy ChoiceBar/save when switching off M3E."""
+        for view, w, h, bm, me, pad, bg, elev in list(self._styled_controls.values()):
+            try:
+                view.animate().cancel()
+                view.setAlpha(1.0)
+                view.setEnabled(True)
+                view.setClickable(True)
+                view.setPadding(*pad)
+                view.setBackground(bg)
+                if hasattr(view, "setElevation"):
+                    view.setElevation(elev)
+                lp = view.getLayoutParams()
+                if lp is not None:
+                    lp.width = w
+                    lp.height = h
+                    lp.bottomMargin = bm
+                    lp.setMarginEnd(me)
+                    view.setLayoutParams(lp)
+                if hasattr(view, "getChildCount"):
+                    for ci in range(int(view.getChildCount())):
+                        ch = view.getChildAt(ci)
+                        if ch is not None:
+                            ch.setEnabled(True)
+                            ch.setClickable(True)
+            except Exception:
+                pass
+        self._styled_controls.clear()
+        self._styled_control_state.clear()
 
     def _is_p138(self):
         try:

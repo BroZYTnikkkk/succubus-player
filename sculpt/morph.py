@@ -17,7 +17,7 @@ from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
 KEEP_MS = 900  # the player has stood this long: its picture is taken
-TAB_MS = 300  # plugin.reopen_tab puts the last tab up 120 ms after the sheet is made
+TAB_MS = 180  # plugin.reopen_tab puts the last tab up 120 ms after the sheet is made
 # what a view is for the morph, as in sculpt.MorphScene
 REST, CONTROLS, TITLE, ARTIST, OF_SONG, ACCENT, DOCK = range(7)
 KINDS = {"controlsView": CONTROLS, "titleView": TITLE, "artistView": ARTIST, "timeView": OF_SONG, "durationView": OF_SONG,
@@ -185,7 +185,8 @@ class Morph:
                 kinds[player.quality.view.hashCode()] = OF_SONG
             skip = {player.coverView.hashCode()}
             for root in (getattr(getattr(player, "backdrop", None), "holder", None), getattr(player.mini, "root", None),
-                         getattr(player, "light_holder", None),
+                         getattr(player, "light_holder", None), getattr(player, "m3e_dock_glass_holder", None),
+                         getattr(getattr(player, "mini", None), "_m3e_glass_holder", None),
                          player.selection.root()):
                 if root is not None:
                     skip.add(root.hashCode())

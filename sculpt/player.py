@@ -2131,7 +2131,7 @@ class Player:
             self.plugin.set_setting("seek_style", SEEK_ONE_UI)
             chosen = SEEK_ONE_UI
         if chosen == SEEK_BY_DESIGN:
-            chosen = (self.style.m3e_seek_line() + 1) if self._is_m3e() else self.style.seek
+            chosen = self.style.seek
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
@@ -2249,6 +2249,12 @@ class Player:
             self.sheet.updateOrderButtons(True)
         except Exception as e:
             self.plugin.report("orderButtons", e)
+        if self._is_m3e():
+            try:
+                self.style.m3e_apply_tray()
+                self.style.m3e_update_top_right()
+            except Exception:
+                pass
         if self.queue_screen is not None and self.queue_visible():
             self.queue_screen.refresh_soon()
 
@@ -2654,8 +2660,9 @@ class Player:
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
             self._tint("remote", self.remote_button, icon_c)
         if self.like is not None:
-            path = local_path(self.playing())
-            self.tint_like(colors, path, path is not None and self.plugin.music.is_favorite(path))
+            if not self._is_m3e():
+                path = local_path(self.playing())
+                self.tint_like(colors, path, path is not None and self.plugin.music.is_favorite(path))
             if not self.style.containers:
                 self._tint("add", self.add, icon_c)
             if self._add_ring_color != icon_c:
@@ -3751,14 +3758,17 @@ class Player:
         self._sync_m3e_dock_pill(colors, jump=False)
 
     def _raise_m3e_dock_chrome(self):
-        """Keeps M3E tab screens, scrim, dock glass, dock pill, tabs, mini-player, selection, and snackbar
-        in strict Z-order without calling bringToFront() when already ordered (avoids layout loops)."""
+        """Keeps M3E lyrics overlay strictly above lyricsView, and tab screens, scrim, dock glass,
+        dock pill, tabs, mini-player, selection, and snackbar in strict Z-order without redundant
+        bringToFront() calls (avoids layout loops)."""
         lay = self.layout
         if lay is None:
             return
+        lyrics_root = self.m3e_lyrics.root if (self.m3e_lyrics is not None and self.m3e_lyrics.root is not None) else None
+        menu_open = bool(lyrics_root is not None and getattr(self.m3e_lyrics, "menu_open", False))
         ordered = []
-        if self.m3e_lyrics is not None and self.m3e_lyrics.root is not None:
-            ordered.append(self.m3e_lyrics.root)
+        if lyrics_root is not None and not menu_open:
+            ordered.append(lyrics_root)
         for _, stack in self.stacks():
             if stack is not None and stack.visible and stack.root is not None:
                 ordered.append(stack.root)
@@ -3781,6 +3791,8 @@ class Player:
                 ordered.append(mini.root)
         if getattr(self, "selection", None) is not None and self.selection.root() is not None:
             ordered.append(self.selection.root())
+        if lyrics_root is not None and menu_open:
+            ordered.append(lyrics_root)
         sview = notices.snackbar_view(self)
         if sview is not None and sview.getVisibility() == 0:
             ordered.append(sview)
@@ -3791,7 +3803,10 @@ class Player:
             if idx >= 0:
                 indices.append(idx)
                 present.append(view)
-        if len(indices) <= 1 or all(indices[i] < indices[i + 1] for i in range(len(indices) - 1)):
+        lyrics_idx = lay.indexOfChild(self.lyricsView) if self.lyricsView is not None else -1
+        lyrics_root_idx = lay.indexOfChild(lyrics_root) if lyrics_root is not None else -1
+        above_lyrics = (lyrics_idx < 0 or lyrics_root_idx < 0 or lyrics_root_idx > lyrics_idx)
+        if above_lyrics and (len(indices) <= 1 or all(indices[i] < indices[i + 1] for i in range(len(indices) - 1))):
             return
         for view in present:
             view.bringToFront()
@@ -4133,6 +4148,7 @@ class Player:
                 on_open_info=self._on_m3e_open_info,
             )
             self.m3e_lyrics = ctrl
+            self._raise_m3e_dock_chrome()
         except Exception as e:
             self.plugin.report("m3e lyrics attach", e)
 
@@ -4177,6 +4193,29 @@ class Player:
             m = self._m3e_dock_metrics()
             self._sync_m3e_dock_glass(self._m3e_dock_rect, float(_dp(m["radius_dp"])), pal, colors)
             self._sync_m3e_dock_pill(colors, jump=False)
+        # Also hide/wake module lyrics buttons (e.g. LyricFy ChoiceBar + save) in M3E auto-immersive mode.
+        imm = getattr(self, "immersive", None)
+        if imm is not None:
+            for extra in imm.views():
+                if extra is None:
+                    continue
+                try:
+                    extra.animate().cancel()
+                    target = 0.0 if hidden else 1.0
+                    if cut:
+                        extra.setAlpha(target)
+                    else:
+                        extra.animate().alpha(target).setDuration(220 if hidden else 160).start()
+                    extra.setEnabled(not hidden)
+                    extra.setClickable(not hidden)
+                    if hasattr(extra, "getChildCount"):
+                        for ci in range(extra.getChildCount()):
+                            ch = extra.getChildAt(ci)
+                            if ch is not None:
+                                ch.setEnabled(not hidden)
+                                ch.setClickable(not hidden)
+                except Exception:
+                    pass
         notices.reposition_snackbar(self)
 
     def _start_m3e_lyrics_tick(self):
@@ -4229,8 +4268,13 @@ class Player:
         if w <= 0 or h <= 0:
             return None
         safe_top = int(self.plugin.layout_fields.int(lay, "contentTop"))
+        if safe_top <= 0:
+            try:
+                safe_top = max(0, int(jclass("org.telegram.messenger.AndroidUtilities").statusBarHeight))
+            except Exception:
+                safe_top = 0
+        top_y = safe_top + _dp(12)
         if self.landscape:
-            top_y = safe_top + _dp(12)
             if self.fold.on:
                 left_pad, right_pad = _dp(24), _dp(24)
             elif self.dock_side == "left":
@@ -4239,12 +4283,11 @@ class Player:
                 left_pad, right_pad = _dp(24), _dp(24)
             else:
                 left_pad, right_pad = _dp(24), _dp(124)
-            body_top = top_y + _dp(40 + 4 + 18 + 4)
+            body_top = top_y + _dp(44 + 4 + 18 + 6)
             bottom_pad = _dp(24)
         else:
-            top_y = safe_top + _dp(8)
             left_pad, right_pad = _dp(20), _dp(20)
-            body_top = top_y + _dp(40 + 4 + 18 + 4)
+            body_top = top_y + _dp(44 + 4 + 18 + 6)
             bottom_pad = _dp(24)
         return left_pad, body_top, max(left_pad + 1, w - right_pad), max(body_top + 1, h - bottom_pad)
 
@@ -4395,6 +4438,12 @@ class Player:
         if reset_tr is not None:
             try:
                 reset_tr.invoke(None)
+            except Exception:
+                pass
+        set_strip = sculpt_method("sculpt.Bars", "setStripTopOffset")
+        if set_strip is not None:
+            try:
+                set_strip.invoke(None, JFloat(0.0))
             except Exception:
                 pass
         if not disposing:

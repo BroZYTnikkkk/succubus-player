@@ -876,11 +876,20 @@ public class QueueList extends RecyclerView {
             return lastTintFilter;
         }
 
-        private void setButtonHeight(View view, int height) {
-            ViewGroup.LayoutParams lp = view.getLayoutParams();
-            if (lp != null && lp.height != height) {
-                lp.height = height;
-                view.setLayoutParams(lp);
+        private void setButtonSize(View view, int width, int height, int rightMargin) {
+            ViewGroup.LayoutParams raw = view.getLayoutParams();
+            if (raw instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) raw;
+                if (lp.width != width || lp.height != height || lp.rightMargin != rightMargin) {
+                    lp.width = width;
+                    lp.height = height;
+                    lp.rightMargin = rightMargin;
+                    view.setLayoutParams(lp);
+                }
+            } else if (raw != null && (raw.width != width || raw.height != height)) {
+                raw.width = width;
+                raw.height = height;
+                view.setLayoutParams(raw);
             }
         }
 
@@ -892,9 +901,9 @@ public class QueueList extends RecyclerView {
             if (itemView.getMinimumHeight() != minH) {
                 itemView.setMinimumHeight(minH);
             }
-            int pL = dp(4f);
+            int pL = dp(8f);
             int pV = dp(segCompact ? 6f : 8f);
-            int pR = dp(6f);
+            int pR = dp(8f);
             if (itemView.getPaddingLeft() != pL || itemView.getPaddingTop() != pV
                     || itemView.getPaddingRight() != pR || itemView.getPaddingBottom() != pV) {
                 itemView.setPadding(pL, pV, pR, pV);
@@ -911,9 +920,9 @@ public class QueueList extends RecyclerView {
             coverBack.setCornerRadius(cRad);
 
             int btnH = dp(segCompact ? 44f : 48f);
-            setButtonHeight(handle, btnH);
-            setButtonHeight(bars, btnH);
-            setButtonHeight(menu, btnH);
+            setButtonSize(handle, dp(36f), btnH, 0);
+            setButtonSize(bars, dp(18f), btnH, dp(6f));
+            setButtonSize(menu, dp(40f), btnH, 0);
 
             boolean flat = segSurfaceMid == 0;
             int sideM = dp(16f);
@@ -992,9 +1001,9 @@ public class QueueList extends RecyclerView {
             cover.invalidateOutline();
             coverBack.setCornerRadius(styled ? coverRadius : dp(8));
             int btnH = dp(48);
-            setButtonHeight(handle, btnH);
-            setButtonHeight(bars, btnH);
-            setButtonHeight(menu, btnH);
+            setButtonSize(handle, dp(40), btnH, 0);
+            setButtonSize(bars, dp(18), btnH, 0);
+            setButtonSize(menu, dp(44), btnH, 0);
             RecyclerView.LayoutParams rowParams = (RecyclerView.LayoutParams) itemView.getLayoutParams();
             int inset = styled ? plateInset : 0;
             if (rowParams != null && (rowParams.leftMargin != inset || rowParams.rightMargin != inset

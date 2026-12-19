@@ -208,12 +208,17 @@ public final class Frame {
             return;
         }
         controlsTouchTried = true;
-        try {
-            Method onTouch = controlsCls.getDeclaredMethod("onTouchEvent", MotionEvent.class);
-            onTouch.setAccessible(true);
-            hook(CONTROLS_TOUCH, onTouch);
-        } catch (Throwable e) {
-            Log.w(TAG, "frame: controls touch hook: " + e);
+        for (Class<?> c = controlsCls; c != null && c != View.class; c = c.getSuperclass()) {
+            try {
+                Method onTouch = c.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+                onTouch.setAccessible(true);
+                hook(CONTROLS_TOUCH, onTouch);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable e) {
+                Log.w(TAG, "frame: controls touch hook: " + e);
+                return;
+            }
         }
     }
 
@@ -327,6 +332,9 @@ public final class Frame {
                     ((Canvas) param.args[0]).restoreToCount(playSaved);
                     playSaved = 0;
                 }
+                break;
+            case CONTROLS_TOUCH:
+                controlsTouchAfter(param);
                 break;
             default:
                 break;
@@ -1179,6 +1187,22 @@ public final class Frame {
             transportTouchBtn = M3eControls.BTN_NONE;
             M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
             view.invalidate();
+        }
+    }
+
+    /** Clears M3E press immediately if PlayerControlsView.onTouchEvent rejected ACTION_DOWN (no UP/CANCEL will arrive). */
+    private static void controlsTouchAfter(XC_MethodHook.MethodHookParam param) {
+        if (transportTouchBtn == M3eControls.BTN_NONE || param == null || param.args == null
+                || param.args.length < 1 || !(param.args[0] instanceof MotionEvent)) {
+            return;
+        }
+        MotionEvent ev = (MotionEvent) param.args[0];
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && !Boolean.TRUE.equals(param.getResult())) {
+            transportTouchBtn = M3eControls.BTN_NONE;
+            M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+            if (param.thisObject instanceof View) {
+                ((View) param.thisObject).invalidate();
+            }
         }
     }
 

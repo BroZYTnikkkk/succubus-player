@@ -8,8 +8,9 @@ the dialog and switch helpers they share."""
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
 
+from . import m3e
 from .i18n import tr
-from .common import _dp, _log, advanced, fence_scroll_to, fenced_scroll
+from .common import _dp, _log, advanced, fence_scroll_to, fenced_scroll, sculpt_method
 from .library_ui import Screen, TextChanged, card_plate, chip_plate, mark_words
 
 SAVE_DELAY_MS = 800  # a typed setting is saved this long after the last letter
@@ -80,6 +81,150 @@ class ExtScreen(Screen):
         self.content = None
         self.body = None
         self.marks = (0, 0, 0, 0)
+        self._m3e_auto_groups = []
+        self._m3e_seg_posted = False
+
+    def _m3e_release_auto_groups(self):
+        groups = getattr(self, "_m3e_auto_groups", None)
+        if not groups:
+            return
+        rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+        for group in groups:
+            if rel is None or group is None:
+                continue
+            try:
+                for i in range(int(group.getChildCount())):
+                    child = group.getChildAt(i)
+                    if child is not None:
+                        rel.invoke(None, child)
+            except Exception:
+                pass
+        self._m3e_auto_groups = []
+
+    def _m3e_paint_auto_groups(self):
+        if getattr(self.look, "key", None) != "m3e":
+            return
+        groups = getattr(self, "_m3e_auto_groups", None)
+        if not groups:
+            return
+        from .kit import apply_segmented_group
+        plugin = getattr(self, "plugin", None) or getattr(self.owner, "plugin", None)
+        flat = m3e.get(plugin, "m3e_list_style") == m3e.LIST_FLAT
+        for group in groups:
+            apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+
+    def _m3e_auto_segment_soon(self):
+        if getattr(self.look, "key", None) != "m3e" or self._m3e_seg_posted:
+            return
+        self._m3e_seg_posted = True
+
+        def run():
+            self._m3e_seg_posted = False
+            if self.alive:
+                self._m3e_auto_segment_now()
+
+        run_on_ui_thread(run, 0)
+
+    def _m3e_auto_segment_now(self):
+        """Automatically wraps contiguous rows of any ExtScreen into M3E segmented cards unless manually grouped."""
+        if getattr(self.look, "key", None) != "m3e":
+            return
+        if getattr(self, "_m3e_groups", None):
+            return
+        target = self.body if self.body is not None else self.content
+        if target is None or int(target.getChildCount()) <= 0:
+            return
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        TextView = jclass("android.widget.TextView")
+        total = int(target.getChildCount())
+        items = [target.getChildAt(i) for i in range(total)]
+        # Skip if already segmented and no new loose rows were added.
+        if all(it is None or isinstance(it, TextView) or str(it.getTag() or "") == "m3e_auto_group" for it in items):
+            self._m3e_paint_auto_groups()
+            return
+        # Unwrap any prior auto-groups before rebuilding contiguous runs so repeated calls are idempotent.
+        self._m3e_release_auto_groups()
+        flat_items = []
+        for it in items:
+            if it is None:
+                continue
+            if str(it.getTag() or "") == "m3e_auto_group" and isinstance(it, LinearLayout):
+                for j in range(int(it.getChildCount())):
+                    ch = it.getChildAt(j)
+                    if ch is not None:
+                        flat_items.append(ch)
+                it.removeAllViews()
+            else:
+                flat_items.append(it)
+        target.removeAllViews()
+        groups = []
+        run = []
+
+        def flush():
+            if not run:
+                return
+            group = LinearLayout(self.owner.context)
+            group.setOrientation(1)
+            group.setTag("m3e_auto_group")
+            for child in run:
+                try:
+                    child.setPadding(_dp(16), child.getPaddingTop(), _dp(16), child.getPaddingBottom())
+                except Exception:
+                    pass
+                lp = child.getLayoutParams()
+                if lp is not None:
+                    try:
+                        lp.leftMargin = 0
+                        lp.rightMargin = 0
+                    except Exception:
+                        pass
+                    group.addView(child, lp)
+                else:
+                    group.addView(child, Params(-1, -2))
+            glp = Params(-1, -2)
+            glp.setMargins(_dp(16), _dp(4), _dp(16), _dp(4))
+            target.addView(group, glp)
+            groups.append(group)
+            run.clear()
+
+        for child in flat_items:
+            if isinstance(child, TextView) or str(child.getTag() or "") == "m3e_keep":
+                flush()
+                lp = child.getLayoutParams()
+                target.addView(child, lp if lp is not None else Params(-1, -2))
+            else:
+                run.append(child)
+        flush()
+        self._m3e_auto_groups = groups
+        self._m3e_paint_auto_groups()
+
+    def retint(self):
+        super().retint()
+        self._m3e_paint_auto_groups()
+        for view, listener in list(self.switches):
+            paint = getattr(listener, "paint", None)
+            if paint is not None:
+                try:
+                    paint()
+                except Exception:
+                    pass
+            else:
+                try:
+                    if isinstance(view, jclass("android.widget.Switch")):
+                        tint_switch(view, self.owner)
+                except Exception:
+                    pass
+
+    def refresh_m3e(self):
+        self._m3e_paint_auto_groups()
+        for _, listener in list(self.switches):
+            paint = getattr(listener, "paint", None)
+            if paint is not None:
+                try:
+                    paint()
+                except Exception:
+                    pass
 
     def page(self, trailing=None, large=False):
         owner = self.owner
@@ -103,6 +248,7 @@ class ExtScreen(Screen):
         self.marks = (len(self.keep), len(self.tints), len(self.switches), len(self.watchers))
 
     def clear_body(self):
+        self._m3e_release_auto_groups()
         keep, tints, switches, watchers = self.marks
         self.release(self.keep[keep:], self.switches[switches:], self.watchers[watchers:])
         del self.keep[keep:]
@@ -127,6 +273,10 @@ class ExtScreen(Screen):
             if hasattr(listener, "view"):
                 listener.view = None  # the tap of an app switch (_Flip)
             try:
+                switch.setOnClickListener(None)
+            except Exception:
+                pass
+            try:
                 switch.setOnCheckedChangeListener(None)
             except Exception:
                 pass
@@ -139,6 +289,7 @@ class ExtScreen(Screen):
 
     def dispose(self):
         self.alive = False
+        self._m3e_release_auto_groups()
         self.release([], self.switches, self.watchers)
         self.switches = []
         self.watchers = []
@@ -265,10 +416,14 @@ class ExtScreen(Screen):
     def section(self, container, title, link=None):
         """A heading. On a screen with links it is linked too: as ~<link>, or as ~<key> of the first setting under it."""
         look = self.look
-        label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
+        is_m3e = getattr(look, "key", None) == "m3e"
+        label = self.heavy_label(look.section_sp, "accent" if is_m3e else look.section_role, look.section_heavy)
         label.setText(title)
         place = jclass("android.widget.LinearLayout$LayoutParams")(-1, -2)
-        place.setMargins(_dp(20), _dp(24), _dp(20), _dp(4))
+        if is_m3e:
+            place.setMargins(_dp(20), _dp(20), _dp(20), _dp(10))
+        else:
+            place.setMargins(_dp(20), _dp(24), _dp(20), _dp(4))
         container.addView(label, place)
         self.link_section = None
         if link:
@@ -330,6 +485,8 @@ class ExtScreen(Screen):
         if action is not None:
             self.click(row, action)
         container.addView(row, Params(-1, -2))
+        if getattr(look, "key", None) == "m3e" and container in (self.body, self.content):
+            self._m3e_auto_segment_soon()
         if link:
             self.linked(row, link)
         return row, name, second
@@ -463,10 +620,111 @@ def setting_link(alias):
     return "https://t.me/exteraSettings?p=%s&s=%s" % (PLUGIN_ID, alias)
 
 
+def _is_m3e_owner(owner):
+    if owner is None:
+        return False
+    look = getattr(owner, "look", None)
+    if getattr(look, "key", None) == "m3e":
+        return True
+    plugin = getattr(owner, "plugin", None)
+    return plugin is not None and m3e.is_m3e(plugin)
+
+
+def _m3e_signed(color):
+    value = int(color) & 0xFFFFFFFF
+    return value - 0x100000000 if value >= 0x80000000 else value
+
+
+class _M3eFlip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
+    """Interactive M3E pill switch controller with live track-palette repainting and programmatic set_checked."""
+
+    def __init__(self, state, paint_fn, place_fn, action):
+        super().__init__()
+        self.state = state
+        self.paint = paint_fn
+        self._place = place_fn
+        self.action = action
+
+    def set_checked(self, on, animate=True):
+        self.state["on"] = bool(on)
+        self.paint()
+        self._place(animate=animate)
+
+    def onClick(self, _):
+        on = not self.state["on"]
+        self.set_checked(on, animate=True)
+        if self.action is not None:
+            self.action(on)
+
+
+def make_m3e_switch(owner, checked, changed, description):
+    """Outline-free Material 3 Expressive pill switch (52x32dp track, 24/16dp thumb) that live-recolors on track change."""
+    context = owner.context
+    FrameLayout = jclass("android.widget.FrameLayout")
+    FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+    GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+    View = jclass("android.view.View")
+
+    track = FrameLayout(context)
+    track.setContentDescription(description)
+    track_bg = GradientDrawable()
+    track_bg.setShape(0)
+    track_bg.setStroke(0, 0)
+    track_bg.setCornerRadius(float(_dp(16)))
+    track.setBackground(track_bg)
+
+    thumb = View(context)
+    thumb.setClickable(False)
+    thumb_bg = GradientDrawable()
+    thumb_bg.setShape(1)  # OVAL
+    thumb_bg.setStroke(0, 0)
+    thumb.setBackground(thumb_bg)
+    thumb_size = _dp(24)
+    track.addView(thumb, FrameParams(thumb_size, thumb_size, 16))  # CENTER_VERTICAL
+
+    state = {"on": bool(checked)}
+    tx_on = float(_dp(24))
+    tx_off = float(_dp(4))
+    sc_off = 16.0 / 24.0
+
+    def paint(pal=None):
+        if pal is None:
+            pal = m3e.tonal_palette(getattr(owner, "colors", None))
+        on = state["on"]
+        track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
+        thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
+
+    def place(animate=False):
+        on = state["on"]
+        tx = tx_on if on else tx_off
+        sc = 1.0 if on else sc_off
+        track.setSelected(on)
+        thumb.animate().cancel()
+        plugin = getattr(owner, "plugin", None)
+        cut = bool(getattr(getattr(plugin, "power", None), "cut_motion", False))
+        if animate and not cut:
+            springs_on = m3e.get(plugin, "m3e_springs") if plugin is not None else True
+            interp = (jclass("android.view.animation.OvershootInterpolator")(1.35) if springs_on
+                      else jclass("android.view.animation.DecelerateInterpolator")(1.5))
+            thumb.animate().translationX(tx).scaleX(sc).scaleY(sc).setDuration(200).setInterpolator(interp).start()
+        else:
+            thumb.setTranslationX(tx)
+            thumb.setScaleX(sc)
+            thumb.setScaleY(sc)
+
+    paint()
+    place(animate=False)
+    flip = _M3eFlip(state, paint, place, changed)
+    track.setOnClickListener(flip)
+    track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
+    return track, flip
+
+
 def make_switch(owner, checked, changed, description):
-    """A switch of the app's own kind: exteraGram's Switch draws itself in the style the user picked for the app
-    (Material 3 or Telegram's), here in the player's colors (sculpt.Md3). android.widget.Switch where that is
-    missing. Returns (view, listener); changed(on) runs on every change."""
+    """A switch of the app's own kind: M3E live-recoloring pill switch in Material 3 Expressive, else exteraGram's
+    Switch (sculpt.Md3) or android.widget.Switch. Returns (view, listener); changed(on) runs on every change."""
+    if _is_m3e_owner(owner):
+        return make_m3e_switch(owner, checked, changed, description)
     from .common import sculpt_method
     make = sculpt_method("sculpt.Md3", "toggle")
     if make is not None:

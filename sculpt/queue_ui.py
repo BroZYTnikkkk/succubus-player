@@ -154,6 +154,24 @@ class QueueScreen:
         self.head = head
         column.addView(head, LinearLayout.LayoutParams(-1, -2))
 
+        # M3E Headline Large title + live meta row (hidden in non-M3E themes).
+        m3e_title_box = LinearLayout(context)
+        m3e_title_box.setOrientation(1)
+        m3e_title_box.setPadding(_dp(20), _dp(2), _dp(20), _dp(8))
+        m3e_title_box.setTag("succubus_field")
+        self.m3e_title = self.text(30, bold=True)
+        self.m3e_title.setText(tr("Очередь"))
+        self.m3e_meta = self.text(13, bold=False)
+        m3e_title_box.addView(self.m3e_title, LinearLayout.LayoutParams(-1, -2))
+        meta_lp = LinearLayout.LayoutParams(-1, -2)
+        meta_lp.topMargin = _dp(2)
+        m3e_title_box.addView(self.m3e_meta, meta_lp)
+        m3e_title_box.setVisibility(8)
+        self.m3e_title_box = m3e_title_box
+        self.m3e_spacer = jclass("android.view.View")(context)
+        self._m3e_header_mode = None
+        column.addView(m3e_title_box, LinearLayout.LayoutParams(-1, -2))
+
         # ≡   position / count, length   ⋯ (to a playlist is in it)
         bar = LinearLayout(context)
         bar.setOrientation(0)
@@ -174,6 +192,7 @@ class QueueScreen:
         self.length_text.setGravity(17)
         counts.addView(self.position_text, LinearLayout.LayoutParams(-1, -2))
         counts.addView(self.length_text, LinearLayout.LayoutParams(-1, -2))
+        self.counts_box = counts
         bar.addView(counts, LinearLayout.LayoutParams(0, -2, 1.0))
         self.more_button = self.icon(("ic_ab_other", "msg_more"), tr("Меню очереди"), self.queue_menu)
         bar.addView(self.more_button, LinearLayout.LayoutParams(_dp(48), _dp(48)))
@@ -185,6 +204,7 @@ class QueueScreen:
 
         # the songs: this plugin's own RecyclerView, or a note when its Java code is not there
         holder = FrameLayout(context)
+        self.holder = holder
         self.empty = self.text(15)
         self.empty.setGravity(17)
         self.empty.setSingleLine(False)
@@ -405,6 +425,60 @@ class QueueScreen:
         for view in (self.head, self.bar):
             if view.getVisibility() != shown:
                 view.setVisibility(shown)
+        if self._is_m3e():
+            if self.m3e_title_box.getVisibility() != shown:
+                self.m3e_title_box.setVisibility(shown)
+
+    def _sync_m3e_header(self, is_m3e):
+        """Switches Queue top bar cleanly between M3E Headline Large + compact picker pill and classic 2-row header."""
+        if self._m3e_header_mode == bool(is_m3e):
+            return
+        self._m3e_header_mode = bool(is_m3e)
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        self.head.removeAllViews()
+        self.bar.removeAllViews()
+        if is_m3e:
+            # Top action row: bare collapse left, compact 40dp actions right.
+            self.head.setPadding(_dp(8), _dp(6), _dp(8), 0)
+            self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
+            self.head.addView(self.m3e_spacer, Params(0, _dp(40), 1.0))
+            for btn in (self.play_button, self.sort_button, self.more_button, self.close):
+                lp = Params(_dp(40), _dp(40))
+                lp.setMarginStart(_dp(2))
+                self.head.addView(btn, lp)
+            self.m3e_title_box.setVisibility(0)
+            # Compact left-aligned secondary_container queue picker pill under the large title.
+            self.bar.setPadding(_dp(16), 0, _dp(16), _dp(10))
+            bar_lp = self.bar.getLayoutParams()
+            if bar_lp is not None:
+                bar_lp.height = -2  # WRAP_CONTENT
+                self.bar.setLayoutParams(bar_lp)
+            self.picker_text.setLayoutParams(Params(-2, -2))
+            chev_lp = Params(_dp(20), _dp(20))
+            chev_lp.setMarginStart(_dp(6))
+            self.chevron.setLayoutParams(chev_lp)
+            self.bar.addView(self.picker, Params(-2, _dp(40)))
+            self.holder.setPadding(0, _dp(2), 0, _dp(6))
+        else:
+            self.m3e_title_box.setVisibility(8)
+            self.head.setPadding(_dp(8), _dp(8), _dp(4), _dp(4))
+            self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
+            self.picker_text.setLayoutParams(Params(0, -2, 1.0))
+            self.chevron.setLayoutParams(Params(_dp(28), _dp(28)))
+            p_lp = Params(0, _dp(56), 1.0)
+            p_lp.setMarginStart(_dp(4))
+            self.head.addView(self.picker, p_lp)
+            self.head.addView(self.close, Params(_dp(48), _dp(48)))
+            self.bar.setPadding(_dp(8), 0, _dp(8), 0)
+            bar_lp = self.bar.getLayoutParams()
+            if bar_lp is not None:
+                bar_lp.height = _dp(60)
+                self.bar.setLayoutParams(bar_lp)
+            self.bar.addView(self.sort_button, Params(_dp(48), _dp(48)))
+            self.bar.addView(self.play_button, Params(_dp(48), _dp(48)))
+            self.bar.addView(self.counts_box, Params(0, -2, 1.0))
+            self.bar.addView(self.more_button, Params(_dp(48), _dp(48)))
+            self.holder.setPadding(0, 0, 0, 0)
 
     def hide_keyboard(self):
         try:
@@ -422,6 +496,8 @@ class QueueScreen:
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
         if self._is_m3e():
+            from .looks import face
+            self._sync_m3e_header(True)
             pal = m3e.tonal_palette(colors)
             on_surf = int(pal["on_surface"])
             on_surf_var = int(pal["on_surface_var"])
@@ -429,6 +505,9 @@ class QueueScreen:
             on_primary = int(pal["on_primary"])
             surface = int(pal["surface"])
             self.root.setBackgroundColor(surface)
+            self.m3e_title.setTypeface(face(True))
+            self.m3e_title.setTextColor(on_surf)
+            self.m3e_meta.setTextColor(on_surf_var)
             for view in (self.collapse, self.close, self.sort_button, self.play_button, self.more_button):
                 view.setColorFilter(PorterDuffColorFilter(on_surf, mode))
             self.search_icon.setColorFilter(PorterDuffColorFilter(on_surf_var, mode))
@@ -437,7 +516,7 @@ class QueueScreen:
             self.length_text.setTextColor(on_surf_var)
             self.empty.setTextColor(on_surf_var)
             self.divider.setBackgroundColor(0)
-            self.divider.setVisibility(4)
+            self.divider.setVisibility(8)
             self.search_line.setBackgroundColor(0)
             self.search.setTextColor(on_surf)
             self.search.setHintTextColor(on_surf_var)
@@ -447,6 +526,7 @@ class QueueScreen:
             self.paint_look(colors)
             self._sync_segmented(colors)
             return
+        self._sync_m3e_header(False)
         self.root.setBackgroundColor(tab_scrim(colors))
         for view in (self.collapse, self.chevron, self.close, self.sort_button, self.play_button, self.more_button, self.search_icon):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
@@ -474,20 +554,21 @@ class QueueScreen:
             frame = jclass("android.graphics.drawable.GradientDrawable")()
             frame.setShape(0)
             frame.setStroke(0, 0)
-            frame.setCornerRadius(float(_dp(22)))
+            frame.setCornerRadius(float(_dp(20)))
             frame.setColor(int(pal["secondary_container"]))
             self.picker.setBackground(frame)
             self.picker.setPadding(_dp(16), 0, _dp(12), 0)
             fg = int(pal["on_secondary_container"])
             self.picker_text.setTextColor(fg)
-            self.picker_text.setTextSize(2, 16.0)
-            self.picker_text.setTypeface(face(True))
+            self.picker_text.setTextSize(2, 14.0)
+            self.picker_text.setTypeface(face(False))
             self.chevron.setColorFilter(
                 jclass("android.graphics.PorterDuffColorFilter")(fg, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
             )
             params = self.picker.getLayoutParams()
-            height = _dp(44)
-            if params is not None and int(params.height) != height:
+            height = _dp(40)
+            if params is not None and (int(params.height) != height or int(params.width) != -2):
+                params.width = -2
                 params.height = height
                 self.picker.setLayoutParams(params)
             return
@@ -527,17 +608,24 @@ class QueueScreen:
         if self._is_m3e():
             pal = m3e.tonal_palette(colors)
             params = self.search_row.getLayoutParams()
-            height = _dp(52)
+            height = _dp(48)
             if params is not None and (int(params.height) != height or int(params.leftMargin) != _dp(16)
-                                       or int(params.topMargin) != _dp(6) or int(params.rightMargin) != _dp(16)
-                                       or int(params.bottomMargin) != _dp(8)):
-                params.setMargins(_dp(16), _dp(6), _dp(16), _dp(8))
+                                       or int(params.topMargin) != _dp(8) or int(params.rightMargin) != _dp(16)
+                                       or int(params.bottomMargin) != _dp(10)):
+                params.setMargins(_dp(16), _dp(8), _dp(16), _dp(10))
                 params.height = height
                 self.search_row.setLayoutParams(params)
+            self.search_row.setPadding(_dp(16), 0, _dp(16), 0)
+            ic_lp = self.search_icon.getLayoutParams()
+            if ic_lp is not None and (int(ic_lp.width) != _dp(22) or int(ic_lp.height) != _dp(22)):
+                ic_lp.width = _dp(22)
+                ic_lp.height = _dp(22)
+                self.search_icon.setLayoutParams(ic_lp)
+            self.search.setTextSize(2, 15.0)
             bg = jclass("android.graphics.drawable.GradientDrawable")()
             bg.setShape(0)
             bg.setStroke(0, 0)
-            bg.setCornerRadius(float(_dp(26)))
+            bg.setCornerRadius(float(_dp(24)))
             bg.setColor(int(pal["surface_high"]))
             self.search_row.setBackground(bg)
             self.call("setLook", JInteger(_dp(52)), JInteger(_dp(12)), JInteger(_dp(20)), JInteger(0),
@@ -702,8 +790,11 @@ class QueueScreen:
 
     def counts(self, current):
         self.play_button.setVisibility(0 if self.rows else 8)
-        self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
-        self.length_text.setText(clock(sum(r.seconds for r in self.rows)))
+        pos_str = "%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows))
+        len_str = clock(sum(r.seconds for r in self.rows))
+        self.position_text.setText(pos_str)
+        self.length_text.setText(len_str)
+        self.m3e_meta.setText("%s · %s" % (pos_str, len_str) if self.rows else tr("Нет треков"))
 
     def refresh_soon(self):
         """The queue grew or was replaced: one refresh shortly after, however many parts arrive meanwhile."""

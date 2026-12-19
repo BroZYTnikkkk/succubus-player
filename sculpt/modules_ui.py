@@ -306,11 +306,54 @@ class ModulesTab(ExtScreen):
         if self.host is not None:
             self.host.listeners.append(self.listener)
         self.installing = set()  # module ids being updated now
+        self._m3e_groups = []
         self.page(large=large)
         self.start_body()
         self.show()
         if self.host is not None and self.host.catalog is None:
             self.read_catalog()
+
+    def _m3e_release_cards(self):
+        groups = getattr(self, "_m3e_groups", None)
+        if not groups:
+            return
+        from .common import sculpt_method
+        rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+        for group in groups:
+            if rel is None or group is None:
+                continue
+            try:
+                for i in range(int(group.getChildCount())):
+                    ch = group.getChildAt(i)
+                    if ch is not None:
+                        rel.invoke(None, ch)
+            except Exception:
+                pass
+        self._m3e_groups = []
+
+    def _m3e_paint_cards(self):
+        if getattr(self.look, "key", None) != "m3e":
+            return
+        groups = getattr(self, "_m3e_groups", None)
+        if not groups:
+            return
+        from . import m3e
+        from .kit import apply_segmented_group
+        flat = m3e.get(self.plugin, "m3e_list_style") == m3e.LIST_FLAT
+        for group in groups:
+            apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+
+    def clear_body(self):
+        self._m3e_release_cards()
+        self._m3e_icon_plates = []
+        super().clear_body()
+
+    def colors_changed(self):
+        self._m3e_paint_cards()
+
+    def refresh_m3e(self):
+        super().refresh_m3e()
+        self._m3e_paint_cards()
 
     def read_catalog(self):
         """The catalog once per run of the player, for the updates over the cards (the host keeps it)."""
@@ -374,6 +417,7 @@ class ModulesTab(ExtScreen):
             self.item_row(plate, tr("Обновить все"), None, lambda: self.update(entries), icons=("msg_retry", "msg_reset"))
 
     def dispose(self):
+        self._m3e_release_cards()
         if self.host is not None and self.listener in self.host.listeners:
             self.host.listeners.remove(self.listener)
         super().dispose()
@@ -432,6 +476,7 @@ class ModulesTab(ExtScreen):
             line += " · " + tr("обновлений: %d") % updates
         self.item_row(plate, tr("Установленные и каталог"), line, self.open_list, icons=("msg_plugins", "msg_bots"),
                       trailing=self.chevron())
+        self._m3e_paint_cards()
 
     def icons(self, manifest):
         own = manifest.get("icons")
@@ -458,7 +503,11 @@ class ModulesTab(ExtScreen):
         plate = jclass("android.widget.LinearLayout")(self.owner.context)
         plate.setOrientation(1)
         place = Params(-1, -2)
-        if self.look.divider:
+        if getattr(self.look, "key", None) == "m3e":
+            # Segmented card container: each direct child gets 20/4dp corners, 2dp gap, and surface_mid via apply_segmented_group.
+            place.setMargins(_dp(16), _dp(2 if title else 12), _dp(16), _dp(4))
+            self._m3e_groups.append(plate)
+        elif self.look.divider:
             place.setMargins(0, _dp(0 if title else 12), 0, 0)
         else:
             self.back(plate, "card", _dp(self.look.card_radius))
@@ -472,21 +521,39 @@ class ModulesTab(ExtScreen):
         menu) opens its page. Returns the plate its menu rows go on."""
         owner = self.owner
         module_id = manifest["id"]
+        is_m3e = getattr(self.look, "key", None) == "m3e"
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         plate = self.plate()
         head = jclass("android.widget.LinearLayout")(owner.context)
         head.setOrientation(0)
         head.setGravity(16)
-        head.setPadding(_dp(16), _dp(12), _dp(8), _dp(12) if has_menu else _dp(14))
+        head.setPadding(_dp(16), _dp(12), _dp(12 if is_m3e else 8), _dp(12) if has_menu else _dp(14))
         mark = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(mark, self.icons(manifest))
-        self.tint_icon(mark, "onTonal")
-        self.back(mark, "tonal", _dp(14))
-        mark.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
-        head.addView(mark, owner.params(44, 44))
+        if is_m3e:
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
+            plate_bg.setShape(0)
+            plate_bg.setStroke(0, 0)
+            plate_bg.setCornerRadius(float(_dp(12)))
+            plate_bg.setColor(int(pal["secondary_container"]))
+            mark.setBackground(plate_bg)
+            owner.tint(mark, int(pal["on_secondary_container"]))
+            mark.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
+            plates = getattr(self, "_m3e_icon_plates", None)
+            if plates is None:
+                plates = self._m3e_icon_plates = []
+            plates.append((plate_bg, mark))
+            head.addView(mark, owner.params(40, 40))
+        else:
+            self.tint_icon(mark, "onTonal")
+            self.back(mark, "tonal", _dp(14))
+            mark.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
+            head.addView(mark, owner.params(44, 44))
         column = jclass("android.widget.LinearLayout")(owner.context)
         column.setOrientation(1)
-        name = self.heavy_label(17, "text", True)
+        name = self.heavy_label(16 if is_m3e else 17, "text", True)
         name.setText(manifest.get("name") or module_id)
         column.addView(name)
         what = self.summary(manifest)
@@ -497,7 +564,7 @@ class ModulesTab(ExtScreen):
         second.setText(" · ".join(part for part in (version and "v" + str(version), what) if part))
         column.addView(second)
         place = Params(0, -2, 1.0)
-        place.setMarginStart(_dp(14))
+        place.setMarginStart(_dp(12 if is_m3e else 14))
         head.addView(column, place)
         title = manifest.get("name") or module_id
         if has_menu:
@@ -506,11 +573,12 @@ class ModulesTab(ExtScreen):
             head.addView(gear, owner.params(40, 40))
         else:
             head.addView(self.chevron(), owner.params(20, 20))
-            head.setBackground(owner.selector(_dp(self.look.card_radius)))
+            if not is_m3e:
+                head.setBackground(owner.selector(_dp(self.look.card_radius)))
             head.setContentDescription(tr("Настройки модуля «%s»") % title)
             self.click(head, self.open_module, module_id)
         plate.addView(head, Params(-1, -2))
-        if has_menu and not self.look.divider:
+        if has_menu and not self.look.divider and not is_m3e:
             line = jclass("android.view.View")(owner.context)
             line.setBackgroundColor(owner.hairline())
             at = Params(-1, max(1, _dp(1) // 2))

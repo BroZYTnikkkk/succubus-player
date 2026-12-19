@@ -598,7 +598,10 @@ class Visualizer:
             if getattr(self, "strip_on_top", False):
                 # hanging from the header and growing down, the way the bottom row grows from a cover's lower edge
                 show_top, show_bottom = False, True
-                top = float(f.int(lay, "headerBottom") + _dp(4)) - size
+                m3e_l = getattr(player, "m3e_lyrics", None)
+                m3e_top = float(getattr(m3e_l, "strip_top_px", 0.0)) if (m3e_l is not None and m3e_l.is_active()) else 0.0
+                anchor_top = m3e_top if m3e_top > 0.0 else float(f.int(lay, "headerBottom") + _dp(4))
+                top = anchor_top - size
 
         # The numbers change 40 times a second at most: other frames paint what is built, at almost no cost.
         key = (left, size, top, mode, color_mode, style, density, height_index, show_top, show_bottom, self.shader_key)

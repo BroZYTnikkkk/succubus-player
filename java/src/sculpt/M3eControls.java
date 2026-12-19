@@ -329,16 +329,12 @@ public final class M3eControls {
         RectF rect = (RectF) param.args[1];
         boolean isNext = Boolean.TRUE.equals(param.args[4]);
 
-        if (param.args[2] instanceof Float) {
-            float rawR = (Float) param.args[2];
-            float rest = Math.min(rect.width(), rect.height()) * 0.5f;
-            boolean pressedNow = rest > 14f * dp && rawR < rest - 2f * dp;
-            if (isNext) {
-                clientNextPressed = pressedNow;
-            } else {
-                clientPrevPressed = pressedNow;
-            }
+        if (!view.isShown() || !view.isAttachedToWindow()) {
+            prevPressed = playPressed = nextPressed = false;
+            clientPrevPressed = clientPlayPressed = clientNextPressed = false;
         }
+        clientPrevPressed = false;
+        clientNextPressed = false;
 
         boolean moving = stepTransport(readPlaying(view));
         layoutTransportRect(null, isNext ? null : rect, isNext ? rect : null, view.getWidth(), view.getHeight(), dp);
@@ -367,8 +363,10 @@ public final class M3eControls {
         try {
             View view = (View) param.thisObject;
             Canvas canvas = (Canvas) param.args[0];
-            float rawR = param.args[2] instanceof Float ? (Float) param.args[2] : 24f * dp;
-            clientPlayPressed = rawR < 22f * dp;
+            if (!view.isShown() || !view.isAttachedToWindow()) {
+                prevPressed = playPressed = nextPressed = false;
+            }
+            clientPlayPressed = false;
 
             ensureTransportFields(view.getClass());
             boolean playing = readPlaying(view);
@@ -582,12 +580,13 @@ public final class M3eControls {
             activeFgColor = actFg;
             ViewGroup row = rowRef.get();
             boolean offscreen = row == null || !row.isAttachedToWindow() || !row.isShown();
-            syncChildren(false);
+            syncChildren(offscreen);
             applyColors();
             updateTargets(offscreen);
             if (offscreen) {
                 applyVisuals(true);
             } else {
+                applyVisuals(true);
                 wake();
             }
         }
@@ -596,10 +595,13 @@ public final class M3eControls {
             ViewGroup row = rowRef.get();
             if (row != null) {
                 row.removeCallbacks(tick);
+                row.removeOnAttachStateChangeListener(attachListener);
                 for (int i = 0; i < row.getChildCount(); i++) {
                     View child = row.getChildAt(i);
                     if (child != null) {
                         child.setOnTouchListener(null);
+                        child.setScaleX(1f);
+                        child.setScaleY(1f);
                     }
                 }
             }
@@ -607,10 +609,42 @@ public final class M3eControls {
             lastMs = 0;
         }
 
+        private final View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                clearAllPressed(true);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                clearAllPressed(true);
+            }
+        };
+
+        private boolean attachBound;
+
+        private void clearAllPressed(boolean snap) {
+            boolean any = false;
+            for (int i = 0; i < pressed.length; i++) {
+                if (pressed[i]) {
+                    pressed[i] = false;
+                    any = true;
+                }
+            }
+            if (any || snap) {
+                updateTargets(snap);
+                applyVisuals(false);
+            }
+        }
+
         private void syncChildren(boolean snap) {
             ViewGroup row = rowRef.get();
             if (row == null) {
                 return;
+            }
+            if (!attachBound) {
+                attachBound = true;
+                row.addOnAttachStateChangeListener(attachListener);
             }
             int count = row.getChildCount();
             if (count != innerRadii.length) {
@@ -638,6 +672,7 @@ public final class M3eControls {
                 drawables = nextD;
                 radiiBuf = nextBuf;
             }
+            final float slop = 12f * dp;
             for (int i = 0; i < count; i++) {
                 View child = row.getChildAt(i);
                 if (child == null) {
@@ -651,6 +686,12 @@ public final class M3eControls {
                     int action = ev.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         setChildPressed(idx, true);
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        float x = ev.getX();
+                        float y = ev.getY();
+                        if (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop) {
+                            setChildPressed(idx, false);
+                        }
                     } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                         setChildPressed(idx, false);
                     }
@@ -722,20 +763,13 @@ public final class M3eControls {
                 } else {
                     targetR = innerRestPx;
                 }
-                float targetW = 1f;
-                if (reactiveWidth && morph && visibleCount > 1) {
-                    if (pressedIdx >= 0) {
-                        targetW = i == pressedIdx ? ACTIVE_WEIGHT : SIBLING_WEIGHT;
-                    } else if (activeVisible > 0 && activeVisible < visibleCount) {
-                        targetW = active ? ACTIVE_WEIGHT : SIBLING_WEIGHT;
-                    }
-                }
+                float targetScale = (morph && pressed[i]) ? 0.94f : 1f;
                 if (snap) {
                     innerRadii[i].snap(targetR);
-                    weights[i].snap(targetW);
+                    weights[i].snap(targetScale);
                 } else {
                     innerRadii[i].setTarget(targetR);
-                    weights[i].setTarget(targetW);
+                    weights[i].setTarget(targetScale);
                 }
             }
         }
@@ -753,6 +787,12 @@ public final class M3eControls {
         private void stepFrame() {
             ViewGroup row = rowRef.get();
             if (row == null || !row.isAttachedToWindow()) {
+                clearAllPressed(true);
+                lastMs = 0;
+                return;
+            }
+            if (!row.isShown()) {
+                clearAllPressed(true);
                 lastMs = 0;
                 return;
             }
@@ -766,7 +806,7 @@ public final class M3eControls {
                 if (innerRadii[i].step(dt)) {
                     moving = true;
                 }
-                if (reactiveWidth && weights[i].step(dt)) {
+                if (weights[i].step(dt)) {
                     moving = true;
                 }
             }
@@ -776,8 +816,7 @@ public final class M3eControls {
                 row.postOnAnimation(tick);
             } else {
                 if (moving) {
-                    updateTargets(true);
-                    applyVisuals(false);
+                    clearAllPressed(true);
                 }
                 lastMs = 0;
             }
@@ -822,12 +861,18 @@ public final class M3eControls {
                 buf[7] = rL;
                 drawables[i].setCornerRadii(buf);
 
-                if (reactiveWidth && isHorizLinear && c.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                float sc = clamp(weights[i].value, 0.85f, 1.05f);
+                c.setScaleX(sc);
+                c.setScaleY(sc);
+
+                // Never mutate layout weights or call requestLayout() during animation frames:
+                // keep equal static weights on configure only so PlayerLayout never stalls.
+                if (forceLayout && reactiveWidth && isHorizLinear
+                        && c.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                     LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) c.getLayoutParams();
-                    float nextW = Math.max(0.2f, weights[i].value);
-                    if (forceLayout || lp.width != 0 || Math.abs(lp.weight - nextW) > 0.002f) {
+                    if (lp.width != 0 || Math.abs(lp.weight - 1f) > 0.002f) {
                         lp.width = 0;
-                        lp.weight = nextW;
+                        lp.weight = 1f;
                         needLayout = true;
                     }
                 }
@@ -922,17 +967,40 @@ public final class M3eControls {
             }
         };
 
+        private final View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                clearPressed(true);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                clearPressed(true);
+            }
+        };
+
+        private void clearPressed(boolean snap) {
+            if (mainPressed || dropPressed || snap) {
+                mainPressed = false;
+                dropPressed = false;
+                updateTargets(snap);
+                applyVisuals();
+            }
+        }
+
         SplitState(View mainBtn, View dropBtn, View chevronView) {
             this.dropRef = new WeakReference<>(dropBtn);
             this.dp = dropBtn.getResources().getDisplayMetrics().density;
             this.innerSpring = Spring1D.create(INNER_REST_DP * dp, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
             rebind(mainBtn, chevronView);
             bindDrop(dropBtn);
+            dropBtn.addOnAttachStateChangeListener(attachListener);
         }
 
         void rebind(View mainBtn, View chevronView) {
             mainRef = new WeakReference<>(mainBtn);
             chevronRef = new WeakReference<>(chevronView);
+            final float slop = 12f * dp;
             if (mainBtn != null) {
                 if (mainBtn.getBackground() != mainBg) {
                     mainBtn.setBackground(mainBg);
@@ -943,6 +1011,14 @@ public final class M3eControls {
                         mainPressed = true;
                         updateTargets(false);
                         wake();
+                    } else if (a == MotionEvent.ACTION_MOVE) {
+                        float x = ev.getX();
+                        float y = ev.getY();
+                        if (mainPressed && (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop)) {
+                            mainPressed = false;
+                            updateTargets(false);
+                            wake();
+                        }
                     } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                         mainPressed = false;
                         updateTargets(false);
@@ -954,6 +1030,7 @@ public final class M3eControls {
         }
 
         private void bindDrop(View dropBtn) {
+            final float slop = 12f * dp;
             if (dropBtn.getBackground() != dropBg) {
                 dropBtn.setBackground(dropBg);
             }
@@ -963,6 +1040,14 @@ public final class M3eControls {
                     dropPressed = true;
                     updateTargets(false);
                     wake();
+                } else if (a == MotionEvent.ACTION_MOVE) {
+                    float x = ev.getX();
+                    float y = ev.getY();
+                    if (dropPressed && (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop)) {
+                        dropPressed = false;
+                        updateTargets(false);
+                        wake();
+                    }
                 } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                     dropPressed = false;
                     updateTargets(false);
@@ -1010,6 +1095,7 @@ public final class M3eControls {
             View d = dropRef.get();
             if (d != null) {
                 d.removeCallbacks(tick);
+                d.removeOnAttachStateChangeListener(attachListener);
                 d.setOnTouchListener(null);
             }
             View m = mainRef.get();
@@ -1053,7 +1139,8 @@ public final class M3eControls {
 
         private void stepFrame() {
             View d = dropRef.get();
-            if (d == null || !d.isAttachedToWindow()) {
+            if (d == null || !d.isAttachedToWindow() || !d.isShown()) {
+                clearPressed(true);
                 lastMs = 0;
                 return;
             }
@@ -1073,8 +1160,7 @@ public final class M3eControls {
                 d.postOnAnimation(tick);
             } else {
                 if (moving) {
-                    updateTargets(true);
-                    applyVisuals();
+                    clearPressed(true);
                 }
                 lastMs = 0;
             }
@@ -1538,6 +1624,24 @@ public final class M3eControls {
             }
         };
 
+        private final View.OnAttachStateChangeListener attachListener = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                resetPressSnap();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                resetPressSnap();
+            }
+        };
+
+        private void resetPressSnap() {
+            pressed = false;
+            updateTargets(true);
+            applyVisuals();
+        }
+
         PressMorph(View view) {
             this.viewRef = new WeakReference<>(view);
             this.dp = view.getResources().getDisplayMetrics().density;
@@ -1548,11 +1652,21 @@ public final class M3eControls {
             if (view.getBackground() != bg) {
                 view.setBackground(bg);
             }
+            view.addOnAttachStateChangeListener(attachListener);
+            final float slop = 12f * dp;
             view.setOnTouchListener((v, ev) -> {
                 int a = ev.getActionMasked();
                 if (a == MotionEvent.ACTION_DOWN) {
                     if (!pressed) {
                         pressed = true;
+                        updateTargets(false);
+                        wake();
+                    }
+                } else if (a == MotionEvent.ACTION_MOVE) {
+                    float x = ev.getX();
+                    float y = ev.getY();
+                    if (pressed && (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop)) {
+                        pressed = false;
                         updateTargets(false);
                         wake();
                     }
@@ -1575,6 +1689,7 @@ public final class M3eControls {
             bgColor = bgCol;
             activeBgColor = actBgCol;
             active = isActive;
+            pressed = false;
             View v = viewRef.get();
             if (v != null && v.getBackground() != bg) {
                 v.setBackground(bg);
@@ -1591,6 +1706,9 @@ public final class M3eControls {
             bg.setColor(active ? activeBgColor : bgColor);
             View v = viewRef.get();
             boolean offscreen = v == null || !v.isAttachedToWindow() || !v.isShown();
+            if (offscreen) {
+                pressed = false;
+            }
             updateTargets(offscreen);
             if (offscreen) {
                 applyVisuals();
@@ -1603,10 +1721,12 @@ public final class M3eControls {
             View v = viewRef.get();
             if (v != null) {
                 v.removeCallbacks(tick);
+                v.removeOnAttachStateChangeListener(attachListener);
                 v.setOnTouchListener(null);
                 v.setScaleX(1f);
                 v.setScaleY(1f);
             }
+            pressed = false;
             scheduled = false;
             lastMs = 0;
         }
@@ -1654,7 +1774,8 @@ public final class M3eControls {
 
         private void stepFrame() {
             View v = viewRef.get();
-            if (v == null || !v.isAttachedToWindow()) {
+            if (v == null || !v.isAttachedToWindow() || !v.isShown()) {
+                resetPressSnap();
                 lastMs = 0;
                 return;
             }
@@ -1677,8 +1798,7 @@ public final class M3eControls {
                 v.postOnAnimation(tick);
             } else {
                 if (moving) {
-                    updateTargets(true);
-                    applyVisuals();
+                    resetPressSnap();
                 }
                 lastMs = 0;
             }

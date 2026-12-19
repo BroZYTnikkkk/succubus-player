@@ -174,16 +174,22 @@ class SourcesScreen(ListScreen):
             switch, listener = make_switch(self.owner, on, lambda value, h=holder: self.flip(h, value),
                                            tr("Источник включён"))
             self.switches.append((switch, listener))
-            place = jclass("android.widget.LinearLayout$LayoutParams")(_dp(46), _dp(32))
+            sw_w = _dp(52) if hasattr(listener, "set_checked") else _dp(46)
+            place = jclass("android.widget.LinearLayout$LayoutParams")(sw_w, _dp(32))
             place.setMarginStart(_dp(4))
             row.addView(switch, row.indexOfChild(holder["more"]), place)
             holder["switch"] = switch
+            holder["switch_listener"] = listener
         if holder.get("switch_on") != on:
             holder["binding"] = True
-            try:
-                switch.setChecked(bool(on), False)
-            except Exception:
-                switch.setChecked(bool(on))
+            listener = holder.get("switch_listener")
+            if listener is not None and hasattr(listener, "set_checked"):
+                listener.set_checked(bool(on), False)
+            else:
+                try:
+                    switch.setChecked(bool(on), False)
+                except Exception:
+                    switch.setChecked(bool(on))
             holder["binding"] = False
         holder["switch_on"] = on
 

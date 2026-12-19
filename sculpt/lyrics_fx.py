@@ -183,6 +183,8 @@ class LyricsEffects:
                         _log("lyrics m3e view: %s" % e)
                 if was_active and not active:
                     self.align(target_view)
+            if active != was_active:
+                self.full_button(target_view)
             self.last = None
         return active
 
@@ -325,6 +327,9 @@ class LyricsEffects:
         wanted = modules is not None and modules.get("lyrics_viewer") is not None and mode(self.plugin) == MODE_PLAYER
         # only over a text (BroNik 2026-12-11): not while it loads, not over "not found"
         wanted = wanted and self._field_int(view, "state") == STATE_READY and self._field_get(view, "lyrics") is not None
+        # In M3E the full-screen LyricFy action lives in the M3E lyrics top-bar overflow menu instead of a corner circle
+        if m3e.is_m3e(self.plugin):
+            wanted = False
         if self.full is not None and self.full.getParent() is None:
             self.full = None
         if not wanted:

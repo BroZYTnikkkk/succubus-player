@@ -134,6 +134,16 @@ public final class Bars {
     private static float cfgBarsTop = -1f;
     private static float cfgBarsBottom = -1f;
     private static float cfgStripShiftDp = LYRICS_SHIFT_DP;  // the design's: how far under the title's top the strip stands
+    private static volatile float cfgStripTopPx;  // optional explicit Y anchor for top-edge lyrics visualizer strip
+
+    /** Sets explicit top Y anchor (px) for the top-edge lyrics visualizer strip (0 = client headerBottom + 4dp). */
+    public static void setStripTopOffset(float px) {
+        float next = Math.max(0f, px);
+        if (Math.abs(cfgStripTopPx - next) > 0.5f) {
+            cfgStripTopPx = next;
+            needBuild = true;
+        }
+    }
 
     // player colors pushed from Python on change
     private static boolean hasColors;
@@ -689,7 +699,10 @@ public final class Bars {
             if (cfgStripOnTop) {
                 showTop = false;
                 showBottom = true;
-                top = (getInt(layout, "headerBottom") + 4f * cfgDensity) - size;
+                float topBase = cfgStripTopPx > 0f
+                        ? cfgStripTopPx
+                        : (getInt(layout, "headerBottom") + 4f * cfgDensity);
+                top = topBase - size;
             }
         }
 

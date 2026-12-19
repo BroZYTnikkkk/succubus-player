@@ -365,7 +365,7 @@ class SettingsRoot(Screen):
             group = LinearLayout(owner.context)
             group.setOrientation(1)
             glp = Params(-1, -2)
-            glp.setMargins(_dp(16), _dp(4), _dp(16), _dp(2))
+            glp.setMargins(_dp(16), _dp(2), _dp(16), _dp(4))
             column.addView(group, glp)
             self._m3e_groups.append(group)
             return group
@@ -461,8 +461,16 @@ class SettingsRoot(Screen):
     def release_rows(self):
         _m3e_release_groups(getattr(self, "_m3e_groups", ()))
         self._m3e_groups = []
+        self._m3e_icon_plates = []
         for view, listener in getattr(self, "switch_listeners", []):
-            view.setOnCheckedChangeListener(None)
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
+            try:
+                view.setOnCheckedChangeListener(None)
+            except Exception:
+                pass
             listener.action = None
         self.switch_listeners = []
         tints, backs, lines = self.marks
@@ -565,9 +573,14 @@ class SettingsRoot(Screen):
 
     def section_title(self, container, text, link=None):
         look = self.look
-        label = self.heavy_label(look.section_sp, look.section_role, look.section_heavy)
+        is_m3e = getattr(look, "key", None) == "m3e"
+        label = self.heavy_label(look.section_sp, "accent" if is_m3e else look.section_role, look.section_heavy)
         label.setText(text)
-        label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
+        if is_m3e:
+            top_pad = 10 if link == "looks" else 20
+            label.setPadding(_dp(20), _dp(top_pad), _dp(20), _dp(10))
+        else:
+            label.setPadding(_dp(20), _dp(20), _dp(20), _dp(4))
         container.addView(label)
         if link:
             self.linked(label, SECTION_MARK + link)
@@ -992,6 +1005,8 @@ class LookScreen(ExtScreen):
             set_mix_mode(self.plugin, value)
         else:
             self.plugin.set_setting(key, value)
+            if key == "lyrics_align":
+                self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER if int(value) == 1 else m3e.ALIGN_LEFT)
         self.plugin.settings_changed()
 
     def canvas_alpha(self, value):
@@ -2514,6 +2529,15 @@ class M3eSettingsScreen(ExtScreen):
     def save_m3e(self, key, value):
         from .common import NO_PLAYER_TAB
         self.plugin.set_setting(key, value)
+        if key == "m3e_lyrics_align":
+            self.plugin.set_setting("lyrics_align", 1 if int(value) == m3e.ALIGN_CENTER else 0)
+            link = self.plugin.modules.get("lyrics_pane") if self.plugin.modules is not None else None
+            changed = getattr(link, "settings_changed", None)
+            if changed is not None:
+                try:
+                    changed()
+                except Exception as e:
+                    self.plugin.report("lyrics_pane settings", e)
         m3e.apply_java(self.plugin, force=True)
         player = getattr(self.owner, "player", None) or getattr(self.plugin, "player", None)
         if key == NO_PLAYER_TAB:

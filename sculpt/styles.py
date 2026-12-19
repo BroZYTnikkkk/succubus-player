@@ -895,6 +895,18 @@ class _BaseStartStyle(ClassicStyle):
                 switcher.setTranslationX(0.0)
 
 
+class _ClassOrInst:
+    """Descriptor returning a safe class-level default when accessed on the Style class
+    (e.g. STYLES[design].seek in popup.py/backdrop.py) and a live value on an instance."""
+
+    def __init__(self, default, getter):
+        self._default = default
+        self._getter = getter
+
+    def __get__(self, obj, owner=None):
+        return self._default if obj is None else self._getter(obj)
+
+
 class ExpressiveStyle(_BaseStartStyle):
     """Material 3 Expressive (m3.material.io, May 2025): tonal surface hierarchy (zero borders/outlines),
     bare top bar with configurable action and landscape P-138 collapse flip, 28 dp cover (12..36 dp) with optional
@@ -918,6 +930,7 @@ class ExpressiveStyle(_BaseStartStyle):
     artist_bleed = 3.0  # the author's label has 6 dp of padding on its left: the box starts that much earlier
     shape_scale = 1.25  # M3E rounds harder
     tab_marker = "pill"  # the active indicator is a pill behind the icon
+    wave = True
     land_tools_above_seek = False
     land_inline_times = False
     menu_tools = ("add", "volume", "equalizer", "speed")
@@ -950,15 +963,10 @@ class ExpressiveStyle(_BaseStartStyle):
         return mode
 
     def _tint_view(self, key, view, color):
+        """Applies SRC_IN tint without skipping on cache so client applyColors/updateOrderButtons never leave stale tints."""
         if view is None:
             return
-        cache = getattr(self, "_m3e_tints", None)
-        if cache is None:
-            cache = self._m3e_tints = {}
-        c = int(color)
-        if cache.get(key) != c:
-            cache[key] = c
-            view.setColorFilter(jint(c), self._src_in_mode())
+        view.setColorFilter(jint(int(color)), self._src_in_mode())
 
     def _is_p138(self):
         p = self.p
@@ -1016,8 +1024,9 @@ class ExpressiveStyle(_BaseStartStyle):
 
     @property
     def seek(self):
-        # Player.apply_wave() maps chosen >= 2 to sculpt.SeekLine style (chosen - 1).
-        return self.m3e_seek_line() + 1
+        # 0 = native animated WavySeekBar (no custom SeekLine), 2 = SeekLine.THIN, 3 = SeekLine.CAPSULE.
+        line = self.m3e_seek_line()
+        return 0 if line == 0 else line + 1
 
     @property
     def tab_labels(self):
@@ -1041,14 +1050,14 @@ class ExpressiveStyle(_BaseStartStyle):
         return bool(self._m3e_cfg()["m3e_cover_glow"])
 
     def m3e_seek_line(self):
-        """Returns sculpt.SeekLine style constant: 12 (M3E_WAVE), 1 (THIN), or 2 (CAPSULE)."""
+        """Returns 0 for native animated WavySeekBar, 1 for SeekLine.THIN, or 2 for SeekLine.CAPSULE."""
         from . import m3e
         chosen = self._m3e_cfg()["m3e_seek_style"]
         if chosen == m3e.SEEK_THIN:
             return 1
         if chosen == m3e.SEEK_CAPSULE:
             return 2
-        return 12
+        return 0
 
     def m3e_top_right_action(self):
         """Returns configured top-right action enum (0=Queue, 1=Lyrics, 2=Like, 3=Equalizer, 4=Track info)."""
@@ -1089,6 +1098,40 @@ class ExpressiveStyle(_BaseStartStyle):
             saved = self.p._m3e_saved_bgs = {}
         if key not in saved:
             saved[key] = view.getBackground()
+
+    def _strip_collapse_disc(self):
+        """Removes background, foreground, and CombinedDrawable circular disc from collapseButton for bare M3E top bar."""
+        p = self.p
+        btn = p.collapseButton
+        if btn is None:
+            return
+        if btn.getBackground() is not None:
+            self._save_client_bg("collapseButton", btn)
+            btn.setBackground(None)
+        try:
+            fg = btn.getForeground()
+            if fg is not None:
+                saved_fg = getattr(p, "_m3e_saved_fgs", None)
+                if saved_fg is None:
+                    saved_fg = p._m3e_saved_fgs = {}
+                if "collapseButton" not in saved_fg:
+                    saved_fg["collapseButton"] = fg
+                btn.setForeground(None)
+        except Exception:
+            pass
+        try:
+            drawable = btn.getDrawable()
+            if drawable is not None and hasattr(drawable, "getIcon"):
+                icon = drawable.getIcon()
+                if icon is not None:
+                    saved_dr = getattr(p, "_m3e_saved_drawables", None)
+                    if saved_dr is None:
+                        saved_dr = p._m3e_saved_drawables = {}
+                    if "collapseButton" not in saved_dr:
+                        saved_dr["collapseButton"] = drawable
+                    btn.setImageDrawable(icon)
+        except Exception:
+            pass
 
     def _apply_title_align(self):
         p = self.p
@@ -1257,7 +1300,7 @@ class ExpressiveStyle(_BaseStartStyle):
                         if getattr(style, "key", None) != DESIGN_M3E:
                             return False
                         action = event.getActionMasked()
-                        if action in (0, 1, 3):  # ACTION_DOWN, ACTION_UP, ACTION_CANCEL
+                        if action in (0, 1, 2, 3):  # ACTION_DOWN, ACTION_UP, ACTION_MOVE, ACTION_CANCEL
                             tray = getattr(p, "m3e_tray", None)
                             if tray is not None and self.index < tray.getChildCount():
                                 seg = tray.getChildAt(self.index)
@@ -1583,6 +1626,18 @@ class ExpressiveStyle(_BaseStartStyle):
                     view.setBackground(saved[name])
                 except Exception:
                     pass
+        saved_fg = getattr(p, "_m3e_saved_fgs", None) or {}
+        if p.collapseButton is not None and "collapseButton" in saved_fg:
+            try:
+                p.collapseButton.setForeground(saved_fg["collapseButton"])
+            except Exception:
+                pass
+        saved_dr = getattr(p, "_m3e_saved_drawables", None) or {}
+        if p.collapseButton is not None and "collapseButton" in saved_dr:
+            try:
+                p.collapseButton.setImageDrawable(saved_dr["collapseButton"])
+            except Exception:
+                pass
         if p.headerTitle is not None and p.headerTitle.getVisibility() == 4:
             p.headerTitle.setVisibility(0)
         if p.headerSubtitle is not None and p.headerSubtitle.getVisibility() == 4 and str(p.headerSubtitle.getText() or ""):
@@ -1628,9 +1683,7 @@ class ExpressiveStyle(_BaseStartStyle):
         self._m3e_tray_touch_bound = False
         _BaseStartStyle.apply(self)
         p = self.p
-        if p.collapseButton is not None:
-            self._save_client_bg("collapseButton", p.collapseButton)
-            p.collapseButton.setBackground(None)
+        self._strip_collapse_disc()
         if p.context is not None:
             top_btn = self._ensure_top_right_btn()
             top_btn.setVisibility(0)
@@ -1661,11 +1714,11 @@ class ExpressiveStyle(_BaseStartStyle):
 
     def geometry(self, height):
         p = self.p
-        toolbar_top = p.page_floor - _dp(12) - _dp(self.TRAY_H)
+        toolbar_top = p.page_floor - _dp(16) - _dp(self.TRAY_H)
         transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(12) - _dp(18)
-        line_center = times_top - _dp(16)  # clears the 24..28 dp vertical pill thumb and inline quality pill
-        title_top = line_center - _dp(24) - _dp(TITLE_H + ARTIST_OFFSET)
+        line_center = times_top - _dp(14)
+        title_top = line_center - _dp(20) - _dp(TITLE_H + ARTIST_OFFSET)
         self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
 
     def landscape_geometry(self, height):
@@ -1804,9 +1857,7 @@ class ExpressiveStyle(_BaseStartStyle):
         if p.headerSubtitle is not None:
             p.headerSubtitle.setTextColor(on_surface_var)
         if p.collapseButton is not None:
-            if p.collapseButton.getBackground() is not None:
-                self._save_client_bg("collapseButton", p.collapseButton)
-                p.collapseButton.setBackground(None)
+            self._strip_collapse_disc()
             self._tint_view("m3e_collapse", p.collapseButton, on_surface)
         if getattr(p, "remote_button", None) is not None:
             self._tint_view("m3e_remote", p.remote_button, on_surface)

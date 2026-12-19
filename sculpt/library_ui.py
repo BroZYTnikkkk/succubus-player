@@ -348,6 +348,7 @@ class Screen:
         self.tints = []
         self.backs = []
         self.lines = []
+        self._m3e_icon_plates = []
         p138_back = getattr(self, "_m3e_p138_back", None)
         if p138_back is not None:
             _m3e_release_control("releasePressMorph", p138_back[0])
@@ -381,6 +382,25 @@ class Screen:
             view.setBackground(plate_for(owner, role, radius))
         for view, start in self.lines:
             view.setBackground(owner.lined(start))
+        icon_plates = getattr(self, "_m3e_icon_plates", None)
+        if icon_plates and _is_m3e_look(self.look):
+            pal = m3e.tonal_palette(owner.colors)
+            bg_c = int(pal["secondary_container"])
+            fg_c = int(pal["on_secondary_container"])
+            for plate_bg, icon_v in icon_plates:
+                try:
+                    plate_bg.setColor(bg_c)
+                    owner.tint(icon_v, fg_c)
+                except Exception:
+                    pass
+        for sw_list in (getattr(self, "switch_listeners", ()),):
+            for _, listener in sw_list:
+                paint = getattr(listener, "paint", None)
+                if paint is not None:
+                    try:
+                        paint()
+                    except Exception:
+                        pass
         p138_back = getattr(self, "_m3e_p138_back", None)
         if p138_back is not None and _is_m3e_look(self.look):
             btn, icon, lbl = p138_back
@@ -590,15 +610,32 @@ class Screen:
         row.setOrientation(0)
         row.setGravity(16)
         look = self.look
-        row.setPadding(_dp(20), 0, _dp(16), 0)
-        row.setBackground(owner.selector(0))
+        is_m3e = _is_m3e_look(look)
+        row.setPadding(_dp(16 if is_m3e else 20), 0, _dp(16), 0)
+        row.setBackground(None if is_m3e else owner.selector(0))
         icon = ImageView(owner.context)
         owner.set_icon(icon, icons)
         icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
         kind = look.nav_icon
         plate_role = look.nav_plate
         on_plate = "onTonal" if plate_role == "tonal" else "icon"
-        if kind == "plate":
+        if is_m3e:
+            # Official M3E .g-icon-plate: exact 40x40dp, 12dp rounded square, secondary_container / on_secondary_container.
+            pal = m3e.tonal_palette(owner.colors)
+            plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
+            plate_bg.setShape(0)
+            plate_bg.setStroke(0, 0)
+            plate_bg.setCornerRadius(float(_dp(12)))
+            plate_bg.setColor(int(pal["secondary_container"]))
+            icon.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
+            icon.setBackground(plate_bg)
+            owner.tint(icon, int(pal["on_secondary_container"]))
+            plates = getattr(self, "_m3e_icon_plates", None)
+            if plates is None:
+                plates = self._m3e_icon_plates = []
+            plates.append((plate_bg, icon))
+            side = 40
+        elif kind == "plate":
             # the icon on a round plate in the cover's tonal color, the way Mornye marks its places to go
             icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
             self.back(icon, plate_role, _dp(18))
@@ -619,10 +656,10 @@ class Screen:
             self.tint_icon(icon, "accent" if kind == "accent" else "icon")
             side = 28 if kind == "accent" else 24
         row.addView(icon, owner.params(side, side))
-        name = self.label(look.nav_sp, "text", kind == "tile")
+        name = self.label(15.0 if is_m3e else look.nav_sp, "text", True if is_m3e else kind == "tile")
         name.setText(title)
         name_at = Params(0, -2, 1.0)
-        gap = 16 if kind in ("bare", "accent") else 14
+        gap = 12 if is_m3e else (16 if kind in ("bare", "accent") else 14)
         name_at.setMarginStart(_dp(gap))
         row.addView(name, name_at)
         count = self.label(14, "textSecondary")

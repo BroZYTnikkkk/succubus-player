@@ -50,7 +50,7 @@ public final class Morph extends View implements MorphStage.Painter {
     private static final float FILL_AT = 0.03f;  // of the way: by here the card hides the bar under it
     private static final float WIDE_AT = 0.45f;  // and by here it is as wide as the screen
     private static final float SHADE_AT = 0.5f;  // and by here it has the player's color instead of the bar's
-    private static final long LEAVE_MS = 480;  // picture to player: only the Canvas and the live cover differ, they come in softly
+    private static final long LEAVE_MS = 180;  // picture to player: fast smooth handoff into Canvas and live cover
     private static final long LOST_MS = 2500;  // no player came: the picture does not stay over Telegram
 
     private static final PathInterpolator TAP = new PathInterpolator(0.35f, 0f, 0.1f, 1f);
@@ -389,13 +389,13 @@ public final class Morph extends View implements MorphStage.Painter {
                         settle(true, done);
                     }
                 }
-            }, 250);
+            }, 150);
             return;
         }
         final float begin = it.share;
         final float end = open ? 1f : 0f;
         ValueAnimator run = ValueAnimator.ofFloat(0f, 1f);
-        run.setDuration((long) ((open ? 400f : 280f) * Math.max(0.35f, Math.sqrt(Math.abs(end - begin)))));
+        run.setDuration((long) ((open ? 240f : 180f) * Math.max(0.35f, Math.sqrt(Math.abs(end - begin)))));
         run.setInterpolator(new DecelerateInterpolator(1.6f));
         run.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
@@ -451,7 +451,7 @@ public final class Morph extends View implements MorphStage.Painter {
         }
         stage.play();
         if (!up && done != null) {
-            host.postDelayed(done, typing ? 270 : 24);  // the stage's first frame goes before: the two do not meet
+            host.postDelayed(done, typing ? 180 : 24);  // the stage's first frame goes before: the two do not meet
         }
         host.postDelayed(new Runnable() {
             @Override
@@ -473,7 +473,7 @@ public final class Morph extends View implements MorphStage.Painter {
                 begun = nanos;
             }
             boolean tap = base < 0.02f;
-            float lasts = tap ? 480f : 420f * (float) Math.max(0.5f, Math.sqrt(1f - base));
+            float lasts = tap ? 260f : 240f * (float) Math.max(0.45f, Math.sqrt(1f - base));
             float t = Math.min(1f, (nanos - begun) / 1000000f / lasts);
             float way = tap ? TAP.getInterpolation(t) : 1f - (float) Math.pow(1f - t, 3.2);
             gone = way > 0.996f ? 1f : base + (1f - base) * way;
@@ -553,7 +553,7 @@ public final class Morph extends View implements MorphStage.Painter {
         frames(it, 2, new Runnable() {
             @Override
             public void run() {
-                it.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                it.animate().alpha(0f).setDuration(130).withEndAction(new Runnable() {
                     @Override
                     public void run() {
                         if (now == it) {

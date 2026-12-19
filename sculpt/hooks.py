@@ -1778,6 +1778,10 @@ class OrderButtonsHook(_Hook):
             smart = getattr(self.plugin, "smart", None)
             if smart is not None:
                 smart.order_buttons(param.thisObject)
+            player = self.plugin.player
+            if player is not None and player.sheet == param.thisObject and player._is_m3e():
+                player.style.m3e_apply_tray()
+                player.style.m3e_update_top_right()
         except Exception as e:
             self.fail(e)
 
