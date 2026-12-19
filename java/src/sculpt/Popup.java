@@ -132,6 +132,7 @@ public final class Popup extends FrameLayout {
     private static final int OUTSIDE = -2;  // on the rim around the card
     private static final int COVER_PART = 3;
     private static final int PANE_PART = 4;
+    private static final int DOOR_PART = 5;
     private static final int EXTRA_PART = 10;  // and on: the small buttons
 
     // a view: where everything is, in dp
@@ -167,7 +168,11 @@ public final class Popup extends FrameLayout {
     private static final int BAR_ENDS = 22;
     private static final int BAR_S = 23;
     private static final int SKIP_A = 24;  // the previous and the next button
-    private static final int SPOTS = 25;
+    private static final int DOOR_X = 25;  // the way into the player: a button at the top right
+    private static final int DOOR_Y = 26;
+    private static final int DOOR_A = 27;
+    private static final int SPOTS = 28;
+    private static final float DOOR = 27f;  // dp it takes off a row
 
     private static final HashMap<String, Integer> OPTIONS = new HashMap<>();
     private static final HashMap<String, String> WORDS = new HashMap<>();
@@ -976,8 +981,41 @@ public final class Popup extends FrameLayout {
      * 1 the name with the buttons under it beside the cover, 2 a large cover over them, 3 wide: one row, 4 wide: a large
      * cover with the rest beside it, 5 the cover with the name, the buttons under both.
      */
-    private int stand(float[] o, float w, float foot, boolean more, boolean bare) {
+    private int stand(float[] o, float w, float foot, boolean more, boolean bare, boolean door) {
         int found = stand(o, w, foot, more);
+        boolean beside = found == 0 || bare && found == 1;  // a place of its own at the end of the row
+        if (door && beside) {
+            found = stand(o, w - DOOR, foot, more);
+            spread(o, 6f, w - 12f, 44f);
+        }
+        int made = dress(o, beside && door ? w - DOOR : w, foot, bare, found);
+        o[DOOR_A] = door ? 1f : 0f;
+        o[DOOR_X] = w - 17f;
+        o[DOOR_Y] = 17f;
+        if (!door) {
+            return made;
+        }
+        if (beside) {
+            o[DOOR_Y] = foot - (more ? EXTRAS : 0f) < 84f ? o[BUTTON_Y] : 17f;
+        } else if (found == 3) {
+            o[DOOR_Y] = o[BUTTON_Y];
+            if (!bare) {
+                o[BUTTON_STEP] = 37f;
+                o[BUTTON_X] = w - DOOR - 8f - 55f;
+                o[TITLE_W] = o[BUTTON_X] - 55f - 4f - o[TITLE_X];
+            } else {
+                o[BUTTON_X] -= DOOR;
+                o[TITLE_W] -= DOOR;
+            }
+        } else if (found != 2) {  // beside the name; over a large cover it stands on the cover itself
+            o[TITLE_W] -= DOOR - PAD;
+            o[DOOR_Y] = Math.max(17f, Math.min(o[TITLE_Y], 24f));
+        }
+        return made;
+    }
+
+    /** bare: the play button alone, without the previous and the next one. */
+    private int dress(float[] o, float w, float foot, boolean bare, int found) {
         o[SKIP_A] = bare ? 0f : 1f;
         if (!bare) {
             return found;
@@ -993,6 +1031,12 @@ public final class Popup extends FrameLayout {
             o[BUTTON_X] = w - Math.max(6f, Math.min(PAD, middle - half)) - half;
             o[BUTTON_Y] = middle;
             o[TITLE_W] = o[BUTTON_X] - half - 6f - o[TITLE_X];
+            float lacks = Math.min(60f - o[TITLE_W], o[COVER_S] - 44f);
+            if (lacks > 0f) {  // a name cut after three letters is worse than a smaller cover
+                o[COVER_S] -= lacks;
+                o[TITLE_X] -= lacks;
+                o[TITLE_W] += lacks;
+            }
             o[TITLE_Y] = middle;
             o[TITLE_A] = o[TITLE_W] > 30f && foot >= 36f ? 1f : 0f;
             o[TITLE_S] = found == 0 ? between(foot / 44f, 0.85f, 1f) : 1f;
@@ -1142,7 +1186,7 @@ public final class Popup extends FrameLayout {
         }
         float body = foot + SEEK_PART * b;
         // in focus the skips go only where the name has to share a narrow card with them
-        int found = stand(o, w, foot, more, opt("skips", 0) == 2 && w < 200f && foot - (more ? EXTRAS : 0f) < 124f);
+        int found = stand(o, w, foot, more, opt("skips", 0) == 2 && w < 200f && foot - (more ? EXTRAS : 0f) < 124f, true);
         o[HIGH] = h;
         o[BAR_S] = b;
         o[BAR_Y] = body - SEEK_UP * b;
@@ -1173,7 +1217,9 @@ public final class Popup extends FrameLayout {
             high = Math.min(h, high + REST_LINE);
         }
         float strip = open ? between(high - 54f, 46f, head) : line ? high - 2f - REST_LINE : high - 2f;
-        int found = stand(o, w, strip, false, opt("skips", 0) != 0);
+        // at rest the way into the player is there only when it takes nothing from the name and the buttons
+        boolean door = strip >= 62f && w >= (strip >= 180f ? 150f : 190f) || w >= 330f;
+        int found = stand(o, w, strip, false, opt("skips", 0) != 0, door);
         o[HIGH] = high;
         o[EXTRA_X] = full[EXTRA_X];
         o[EXTRA_STEP] = full[EXTRA_STEP];
@@ -1738,6 +1784,35 @@ public final class Popup extends FrameLayout {
         return moving;
     }
 
+    /** The way into the player, over the cover when that is under it. */
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        float alpha = at[DOOR_A];
+        if (alpha < 0.02f) {
+            return;
+        }
+        int saved = canvas.save();
+        canvas.translate(left() - params.x + at[DOOR_X] * dp, top() - params.y + at[DOOR_Y] * dp);
+        boolean touched = gesture == PRESS && part == DOOR_PART;
+        float far = at[COVER_X] + at[COVER_S] - at[DOOR_X];
+        boolean over = far > 0f && at[COVER_Y] - at[COVER_S] / 2f < at[DOOR_Y];
+        fill.setColor(over ? 0xFF000000 : 0xFFFFFFFF);
+        fill.setAlpha(Math.round(alpha * (over ? touched ? 170 : 110 : touched ? 70 : 26)));
+        canvas.drawCircle(0f, 0f, 11.5f * dp, fill);
+        stroke.setColor(white(0.9f * alpha));
+        stroke.setStrokeWidth(1.6f * dp);
+        float a = 4.4f * dp;
+        float b = 1.1f * dp;
+        float c = 3.3f * dp;
+        for (int i = -1; i <= 1; i += 2) {  // two arrows apart: to the whole screen
+            canvas.drawLine(i * b, -i * b, i * a, -i * a, stroke);
+            canvas.drawLine(i * a, -i * a, i * (a - c), -i * a, stroke);
+            canvas.drawLine(i * a, -i * a, i * a, -i * (a - c), stroke);
+        }
+        canvas.restoreToCount(saved);
+    }
+
     private void drawTitle(Canvas canvas) {
         if (slideX == 0f) {
             titleRows(canvas, 1f);
@@ -2260,6 +2335,9 @@ public final class Popup extends FrameLayout {
         }
         float x = px / dp;
         float y = py / dp;
+        if (at[DOOR_A] > 0.6f && Math.abs(x - at[DOOR_X]) < 18f && Math.abs(y - at[DOOR_Y]) < 19f) {
+            return DOOR_PART;
+        }
         float cover = at[COVER_S] / 2f + 2f;
         if (Math.abs(x - at[COVER_X] - at[COVER_S] / 2f) < cover && Math.abs(y - at[COVER_Y]) < cover) {
             return COVER_PART;
@@ -2305,6 +2383,10 @@ public final class Popup extends FrameLayout {
             setFocus(true);  // the menu stands beside the card as it will be
             act("menu");
             return true;
+        }
+        if (part == DOOR_PART) {
+            send(OPEN, 0, 0);
+            return focused;
         }
         if (part == -1 || part == OUTSIDE) {
             // the same touch has just closed the menu: that is enough for it

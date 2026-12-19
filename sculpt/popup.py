@@ -54,7 +54,7 @@ OWN_LOOK = ("popup_back", "popup_seek", "popup_time_left", "popup_play", "popup_
 # "popup_vis": when the visualizer is seen; "popup_vis_...": its look (sculpt.PopupViz)
 VIS_OFF, VIS_ALWAYS, VIS_FOCUS, VIS_REST = range(4)
 VIS_SHAPES = ("Столбики", "Волна", "Линия")
-VIS_BORN = {"vis_shape": 0, "vis_tall": 50, "vis_light": 25, "vis_step": 7, "vis_even": False}
+VIS_BORN = {"vis_shape": 0, "vis_high": 48, "vis_light": 25, "vis_step": 7, "vis_even": False}
 # "popup_skips": the previous and the next button
 SKIPS_ALWAYS, SKIPS_NOT_AT_REST, SKIPS_ROOM = range(3)
 
@@ -82,6 +82,15 @@ def places(get):
     if "open" in known:
         found[1].insert(0, "open")  # the only way back to the player: never away
     return found
+
+
+def vis_high(get):
+    """The visualizer's height, dp. Before 2026-12-19 it was "popup_vis_tall", a percent of the card."""
+    high = get("popup_vis_high", None)
+    if high is None:
+        old = get("popup_vis_tall", None)
+        high = VIS_BORN["vis_high"] if old is None else max(8, int(old) // 4 * 4)
+    return int(high)
 
 
 def follows(get):
@@ -336,6 +345,7 @@ class Popup(SongCover):
         _option("vis", 0 if power.cut_vis else int(get("popup_vis", VIS_OFF)))  # a bool in 0.99.0's first builds
         for key, born in VIS_BORN.items():
             _option(key, get("popup_" + key, born))
+        _option("vis_high", vis_high(get))
         _option("skips", get("popup_skips", SKIPS_ALWAYS))
         _option("lyric_motion", bool(get("popup_lyric_motion", True)) and not power.cut_motion)
         _option("lyric_rows", get("popup_rows", 0))

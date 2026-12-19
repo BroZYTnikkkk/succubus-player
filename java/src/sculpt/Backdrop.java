@@ -111,8 +111,7 @@ public final class Backdrop {
     private static int lastFrameBg;
     private static int lastFrameText;
     private static boolean lastFrameDark;
-    private static Paint shadeRadialPaint;
-    private static Paint shadeLinearPaint;
+    private static Paint[] shadePaints;
     private static int shadeW;
     private static int shadeH;
     private static Object lastSpeedBg;
@@ -818,29 +817,38 @@ public final class Backdrop {
     }
 
     private static void drawShade(Canvas canvas, int width, int height, float amount) {
-        if (shadeRadialPaint == null || shadeW != width || shadeH != height) {
+        if (shadePaints == null || shadeW != width || shadeH != height) {
             shadeW = width;
             shadeH = height;
-            float rx = Math.max(1f, 1.2f * width);
-            float ry = Math.max(1f, 0.8f * height);
-            RadialGradient radial = new RadialGradient(width / 2f, 0f, rx,
-                    new int[]{Color.argb(13, 0, 0, 0), Color.argb(140, 0, 0, 0)},
-                    new float[]{0f, 0.7f}, Shader.TileMode.CLAMP);
-            Matrix stretch = new Matrix();
-            stretch.setScale(1f, ry / rx, width / 2f, 0f);
-            radial.setLocalMatrix(stretch);
-            LinearGradient linear = new LinearGradient(0f, 0f, 0f, Math.max(1f, (float) height),
-                    Color.argb(38, 0, 0, 0), Color.argb(166, 0, 0, 0), Shader.TileMode.CLAMP);
-            shadeRadialPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            shadeRadialPaint.setShader(radial);
-            shadeLinearPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            shadeLinearPaint.setShader(linear);
+            shadePaints = shadePaints(width, height);
         }
+        shade(canvas, shadePaints, width, height, amount);
+    }
+
+    /** The morph draws the same shade on its own thread, with paints of its own. */
+    static void shade(Canvas canvas, Paint[] paints, float width, float height, float amount) {
         int alpha = (int) (255 * Math.max(0f, Math.min(1f, amount)));
-        shadeRadialPaint.setAlpha(alpha);
-        canvas.drawRect(0f, 0f, width, height, shadeRadialPaint);
-        shadeLinearPaint.setAlpha(alpha);
-        canvas.drawRect(0f, 0f, width, height, shadeLinearPaint);
+        for (Paint paint : paints) {
+            paint.setAlpha(alpha);
+            canvas.drawRect(0f, 0f, width, height, paint);
+        }
+    }
+
+    static Paint[] shadePaints(float width, float height) {
+        float rx = Math.max(1f, 1.2f * width);
+        float ry = Math.max(1f, 0.8f * height);
+        RadialGradient radial = new RadialGradient(width / 2f, 0f, rx,
+                new int[]{Color.argb(13, 0, 0, 0), Color.argb(140, 0, 0, 0)},
+                new float[]{0f, 0.7f}, Shader.TileMode.CLAMP);
+        Matrix stretch = new Matrix();
+        stretch.setScale(1f, ry / rx, width / 2f, 0f);
+        radial.setLocalMatrix(stretch);
+        LinearGradient linear = new LinearGradient(0f, 0f, 0f, Math.max(1f, height),
+                Color.argb(38, 0, 0, 0), Color.argb(166, 0, 0, 0), Shader.TileMode.CLAMP);
+        Paint[] paints = {new Paint(Paint.ANTI_ALIAS_FLAG), new Paint(Paint.ANTI_ALIAS_FLAG)};
+        paints[0].setShader(radial);
+        paints[1].setShader(linear);
+        return paints;
     }
 
     /**
@@ -1344,8 +1352,7 @@ public final class Backdrop {
         hasBaseColor = false;
         hasDarkVal = false;
         lastShadowScale = 1f;
-        shadeRadialPaint = null;
-        shadeLinearPaint = null;
+        shadePaints = null;
         shadeW = 0;
         shadeH = 0;
         lastSpeedBg = null;

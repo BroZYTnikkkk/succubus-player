@@ -180,6 +180,8 @@ abstract class PopupPane {
         private static final int LOOKING = 1;
         private static final int READY = 2;
         private static final int MISSING = 3;
+        private StaticLayout[] measured;
+        private float tallest;  // px, the highest of the lines
         private static final float LINE_AT = 0.44f;  // of the pane's height: where the sung line's middle stands
 
         private int state = NONE;
@@ -476,8 +478,23 @@ abstract class PopupPane {
                 return tops[line] + tall / 2f;
             }
             // a line taller than the card goes by as it is sung: from its first row at the top to its last at the bottom
-            float from = tops[line] + at.height() * LINE_AT - margin();
+            float from = tops[line] + lineAt() - margin();
             return Popup.between(tops[line] + sung(line) * tall, from, from + tall - most);
+        }
+
+        /** Where the sung line's middle stands, px from the pane's top: in a low pane right under the edge, else a hole is left there. */
+        private float lineAt() {
+            if (laid != measured) {
+                measured = laid;
+                tallest = 0f;
+                for (StaticLayout line : laid) {
+                    tallest = Math.max(tallest, line == null ? 0f : line.getHeight());
+                }
+            }
+            float usual = at.height() * LINE_AT;
+            float high = margin() + tallest / 2f;
+            float room = Popup.between((at.height() / dp - 100f) / 80f, 0f, 1f);
+            return Math.min(usual, high + (usual - high) * room);
         }
 
         /** px at the ends of the pane a line that is taller than it keeps clear: the fade is there. */
@@ -515,7 +532,7 @@ abstract class PopupPane {
         }
 
         private float top(int line) {
-            return at.top + at.height() * LINE_AT + tops[line] - own[line];
+            return at.top + lineAt() + tops[line] - own[line];
         }
 
         /** Where each word of the line stands; null when its letters do not simply go from left to right. */

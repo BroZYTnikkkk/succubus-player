@@ -87,11 +87,15 @@ class Morph:
                   jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
 
     def backdrop(self):
-        """What lies behind the player: Backdrop.kind, without a player to ask."""
+        """What lies behind the player: Backdrop.kind (and Morph.SHADE, when the design darkens it), without a player to ask."""
         from .backdrop import kind_of
-        from .styles import BACKDROP_GLOW
+        from .styles import BACKDROP_GLOW, STYLES, design_of
         kind = kind_of(self.plugin)
-        return kind if kind > BACKDROP_GLOW else 0, max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
+        if kind <= BACKDROP_GLOW:
+            kind = 0
+        elif STYLES[design_of(self.plugin)].shade:
+            kind |= 64
+        return kind, max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
 
     @staticmethod
     def bar_color():

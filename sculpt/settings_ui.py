@@ -1547,7 +1547,7 @@ class PopupVisScreen(PopupScreen):
 
     def show(self):
         from .kit import release_sliders
-        from .popup import VIS_BORN, VIS_OFF, VIS_SHAPES
+        from .popup import VIS_BORN, VIS_OFF, VIS_SHAPES, vis_high
         release_sliders(self)
         self.clear_body()
         if int(self.plugin.get_setting("popup_vis", VIS_OFF)) == VIS_OFF:
@@ -1555,7 +1555,8 @@ class PopupVisScreen(PopupScreen):
         else:
             self.note(self.body, tr("Рисуется у нижнего края карточки, за кнопками и текстом. Тратит больше заряда."), top=4)
         self.choice("popup_vis_shape", tr("Вид"), [tr(label) for label in VIS_SHAPES], VIS_BORN["vis_shape"])
-        self.slide("popup_vis_tall", tr("Высота"), 10, 100, 10, VIS_BORN["vis_tall"])
+        self.slide("popup_vis_high", tr("Высота"), 8, 160, 4, vis_high(self.plugin.get_setting), lambda v: "%d dp" % v)
+        self.note(self.body, tr("Одинаковая на карточке любого размера, но не больше 60% её высоты."), top=2)
         self.slide("popup_vis_light", tr("Яркость"), 5, 100, 5, VIS_BORN["vis_light"])
         self.slide("popup_vis_step", tr("Ширина столбика"), 3, 24, 1, VIS_BORN["vis_step"], lambda v: "%d dp" % v)
         self.toggle("popup_vis_even", tr("Басы в середине"), tr("Обе половины одинаковые, самое громкое — в центре."),

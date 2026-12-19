@@ -77,12 +77,15 @@ public final class Morph extends View implements MorphStage.Painter {
     private final MorphScene scene;
     private final float fromRadius, coverRadius, coverToRadius, density, floor;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final int SHADE = 64;  // a bit beside the backdrop's kind
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix matrix = new Matrix();
     private final RectF square = new RectF();
     private final Path shape = new Path();
     private final Object lock = new Object();  // both threads draw with the same paints
     private final int kind;
+    private final boolean shade;  // the design lays its dark shade over the backdrop
+    private Paint[] shades;
     private final boolean tab, melts;  // melts: the cover has nowhere to fly to
     private int back, barColor;
     private Bitmap bitmap;
@@ -115,7 +118,8 @@ public final class Morph extends View implements MorphStage.Painter {
             coverFrom.set(from.left + side * 0.2f, from.centerY() - side / 2f, from.left + side * 1.2f, from.centerY() + side / 2f);
         }
         coverRadius = Math.min(coverFrom.width() / 2f, 8f * density);
-        kind = wantedKind;
+        kind = wantedKind & ~SHADE;
+        shade = (wantedKind & SHADE) != 0;
         tab = wantedTab;
         barColor = wantedBar != 0 ? wantedBar | 0xFF000000 : 0;
         scene = new MorphScene(this, tab ? null : head, song, title, artist, wantedAccent);
@@ -247,7 +251,7 @@ public final class Morph extends View implements MorphStage.Painter {
 
     /** file: the cover's own, or null; color and accent: the player's with this song (0: from the cover, not known);
      *  look: which design and screen the kept picture must be of; small: the previous, play and next buttons of the bar,
-     *  or null to look for them; barColor: the bar's in the theme; backdrop, blur: a kind of Backdrop (0: none) and its
+     *  or null to look for them; barColor: the bar's in the theme; backdrop, blur: a kind of Backdrop (0: none), SHADE with it, and its
      *  strength; tab: the other tab the player opens on (-1: its own), where mini is the cover of its mini player. */
     public static void dress(String file, int color, int accent, String look, String key, String name, String author,
                              View[] small, int barColor, int backdrop, float blur, int tab, float[] mini) {
@@ -325,7 +329,7 @@ public final class Morph extends View implements MorphStage.Painter {
             made.scene.load();
         }
         final String file = picture;
-        final int kind = made.tab ? 0 : wantedKind;
+        final int kind = made.tab ? 0 : made.kind;
         final float blur = wantedBlur;
         Thread reader = new Thread("succubus-morph") {
             @Override
@@ -774,6 +778,12 @@ public final class Morph extends View implements MorphStage.Painter {
         fill.setShader(deep);
         canvas.drawRect(0f, height * 0.45f, width, height, fill);
         fill.setShader(null);
+        if (shade && Color.luminance(back) < 0.5f) {
+            if (shades == null) {
+                shades = Backdrop.shadePaints(width, height);
+            }
+            Backdrop.shade(canvas, shades, width, height, seen);
+        }
     }
 
     private void drawCover(Canvas canvas, float s) {

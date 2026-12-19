@@ -12,6 +12,7 @@ import android.graphics.Path;
  * options "vis_..." (popup.py).
  */
 final class PopupViz {
+    private static final float MOST = 0.6f;
     private static final int BARS = 0;
     private static final int WAVE = 1;
     private static final int LINE = 2;
@@ -61,7 +62,8 @@ final class PopupViz {
             }
         }
         if (moving) {
-            float tallest = height * Popup.between(Popup.opt("vis_tall", 50), 10, 100) / 100f;
+            // the same height whatever the card's, but never more than this part of a low one
+            float tallest = Math.min(Popup.opt("vis_high", 48) * dp, height * MOST);
             paint.setColor(color);
             if (shape == BARS) {
                 bars(canvas, width / count, height, tallest);
