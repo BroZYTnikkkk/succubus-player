@@ -193,7 +193,7 @@ def page(api, lyricfy, ui):
     get = lyricfy.setting
     ui.section("LyricFy: эффекты")
     ui.toggle("Эффекты LyricFy", "Строки рисует LyricFy (на Java, каждый кадр); выключено — родной экран клиента "
-              "и ни один эффект ниже.", get("pane"), lambda on: (api.set("pane", bool(on)), ui.refresh()))
+              "и ни один эффект ниже.", get("pane"), lambda on: (lyricfy.set_pane(on), ui.refresh()))
     if get("pane"):
         _effects(api, lyricfy, ui)
     _search(api, lyricfy, ui)
@@ -232,8 +232,12 @@ def _effects(api, lyricfy, ui):
 
     def choices(items):
         for title, index, options in items:
-            ui.choice(title, [label for label, _ in options], _nearest(options, values[index]),
-                      lambda i, index=index, options=options: _set_fx(api, lyricfy, index, options[i][1]))
+            def pick(i, index=index, options=options):
+                _set_fx(api, lyricfy, index, options[i][1])
+                if index in (P_BRIGHTNESS, P_SCROLL, P_WHEEL):  # other rows depend on it
+                    ui.refresh()
+
+            ui.choice(title, [label for label, _ in options], _nearest(options, values[index]), pick)
 
     def toggles(items, refresh=False):
         for title, note, index in items:
@@ -316,7 +320,7 @@ def _search(api, lyricfy, ui):
     get = lyricfy.setting
 
     def setter(key):
-        return lambda value: api.set(key, value)
+        return lambda value: lyricfy.set_search(key, value)
 
     ui.section("LyricFy: поиск")
     ui.note("Порядок сервисов: нажатие поднимает сервис на одну строку (первый уходит в конец). "
@@ -330,7 +334,7 @@ def _search(api, lyricfy, ui):
                 current.append(current.pop(0))
             else:
                 current[i - 1], current[i] = current[i], current[i - 1]
-            api.set("order", ",".join(current))
+            lyricfy.set_search("order", ",".join(current))
             ui.refresh()
 
         ui.action("%d. %s" % (position + 1, tr(search.LABELS.get(name, name))), "", move)
@@ -339,7 +343,8 @@ def _search(api, lyricfy, ui):
     ui.toggle("Тексты из «Избранного»", ".lrc, .ttml, .krc и другие файлы в Избранном, по имени файла "
               "(«Исполнитель Название» или «Название»).", get("saved"), setter("saved"))
     ui.toggle("Файл .lrc рядом с песней", "«Песня.lrc» в одной папке с «Песня.mp3»: этот текст идёт первым, "
-              "раньше поиска. Две строки с одним временем — строка и её перевод.", get("beside"), setter("beside"))
+              "раньше поиска. Две строки с одним временем — строка и её перевод.", get("beside"),
+              lambda on: lyricfy.set_for_texts("beside", bool(on)))
     ui.toggle("Повторять поиск в фоне", "Если текста нет нигде: ещё 6 попыток за 6 минут, с другими формами названия.",
               get("retry"), setter("retry"))
     ui.toggle("Улучшать тексты в кэше", "Раз в сутки проверять в фоне, появился ли текст по словам вместо построчного "
@@ -349,7 +354,7 @@ def _search(api, lyricfy, ui):
 
     def clear():
         def work():
-            count = lyricfy.cache.clear()
+            count = lyricfy.clear()
             from android_utils import run_on_ui_thread
             run_on_ui_thread(lambda: (ui.toast(tr("Удалено текстов из кэша: %d") % count), ui.refresh()))
 
@@ -370,7 +375,8 @@ def _developer(api, lyricfy, ui):
     current = str(get("server_url") or search.SERVER_URL)
     if hasattr(ui, "ask_text"):
         def changed(text):
-            api.set("server_url", text.strip() or search.SERVER_URL)
+            lyricfy.set_search("server_url", text.strip() or search.SERVER_URL)
+            ui.refresh()
 
         ui.action("Адрес сервера LyricFy", current + ("" if current != search.SERVER_URL else tr(" (по умолчанию)")),
                   lambda: ui.ask_text(tr("Адрес сервера LyricFy"), current, changed, tr("http://адрес:порт")))
@@ -384,12 +390,12 @@ def experimental(api, lyricfy):
     api.provide("experimental:lyricfy_autosync", (
         tr("LyricFy: текст без таймингов — по длине песни"), tr(AUTOSYNC_HINT),
         lambda: bool(lyricfy.setting("autosync")),
-        lambda on: api.set("autosync", bool(on))))
+        lambda on: lyricfy.set_for_texts("autosync", bool(on))))
 
 
 def _text(api, lyricfy, ui, get):
     def setter(key):
-        return lambda value: api.set(key, value)
+        return lambda value: lyricfy.set_for_texts(key, bool(value))
 
     ui.section("LyricFy: текст")
     ui.toggle("Скобки — в бэк-вокал", "«(yeah, yeah)» и «[oh]» внутри строки уходят под неё отдельной строкой "

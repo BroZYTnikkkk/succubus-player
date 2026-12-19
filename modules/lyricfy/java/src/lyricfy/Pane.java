@@ -2282,7 +2282,7 @@ public final class Pane extends View {
                     delay = Math.max(16L, (long) Math.floor(untilScroll));
                 }
             }
-            postDelayed(watch, delay);
+            postDelayed(paced, delay);  // watch draws only after a jump: the next line would light up late
         } else {
             postDelayed(watch, WATCH_MS);  // still: only a look at the player now and then
         }
@@ -3540,7 +3540,7 @@ public final class Pane extends View {
         pill.set(Math.max(0, l), Math.max(0, top - vPad), Math.min(getWidth(), r), b);
         final float radius = Math.min(pill.height() / 2f, (row.layout.getLineBottom(0) * row.scale + 2f * vPad) / 2f) * radPct;
         final float fillAlpha = clamp(s(P_PILL_ALPHA), 0, 1);
-        if (fillAlpha > 0f) {
+        if (fillAlpha > 0f && !on(P_PILL_OUTLINE)) {
             pillPaint.setStyle(Paint.Style.FILL);
             pillPaint.setColor(withAlpha(color, fillAlpha));
             canvas.drawRoundRect(pill, radius, radius, pillPaint);

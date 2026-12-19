@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.cookiejar import DefaultCookiePolicy
 
 from . import model
 from .text import from_filename, artist_match, confidence, similarity, title_core, title_match
@@ -88,6 +89,8 @@ def _http():
             import requests
             from requests.adapters import HTTPAdapter
             _session = requests.Session()
+            # with its own cookie back NetEase answers every search with the same random songs (2026-12-19)
+            _session.cookies.set_policy(DefaultCookiePolicy(blocked_domains=[".163.com"]))
             adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
             _session.mount("http://", adapter)
             _session.mount("https://", adapter)

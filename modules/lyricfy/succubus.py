@@ -45,6 +45,7 @@ DEFAULTS = {
     "retry": True,
     "cache_upgrade": True,  # background check for word/synced upgrade of line/plain cached lyrics (24 h cooldown)
     "public_copy": False,
+    "cleared": 0,  # times the cache was emptied: the client's copies of the texts go with it (stamp)
     "pane": True,
     "advanced_fx": False,  # reveal fine-grained effect tuning in settings
     "brackets": True,  # MoreVoices: (bracketed) words become the line's backing vocals
@@ -333,6 +334,7 @@ class LyricFy:
         self.choices = Choices(own)
         # BroNik 2026-12-11: a liked text is pinned; another one asked for over it shows only until the lyrics close
         self.temporary = {}  # cache key -> model.Song shown instead of the liked one for now
+        self.temporary_of = {}  # the same keys -> Track
         self.found = {}  # cache key -> (time, [(name, song)]): every text the services gave, for the next asks
         self.running = {}  # cache key -> Event of a look-up in progress
         self.upgrading = set()  # cache keys with a background cache-upgrade in flight
@@ -427,11 +429,13 @@ class LyricFy:
         track = Track(title, artist or "", duration)
         key = track.cache_key
         if self.temporary and key not in self.temporary:
-            self.temporary.clear()  # another song: the next time this one plays, its pinned text is back
+            playing = _playing_query()  # the next song's text is asked for while this one still plays
+            if playing is None or Track(*playing).cache_key not in self.temporary:
+                self.drop_temporary()  # another song: the next time this one plays, its pinned text is back
         song = self.temporary.get(key) or self.liked.get(key)
         from_cache = False
-        if song is None and self.setting("beside"):
-            song = self.beside(track)
+        if song is None:
+            song = self.file_text(track, key)
         if song is None:
             song = self.cache.get(key)
             from_cache = song is not None
@@ -446,6 +450,14 @@ class LyricFy:
             if tier < 2:
                 self.maybe_upgrade_cache(track, tier)
         return self._prepare_song(song, track, key)
+
+    def file_text(self, track, key):
+        """The .lrc beside the playing song, unless the listener turned it down or took another text over it."""
+        song = self.beside(track) if self.setting("beside") else None
+        if song is None:
+            return None
+        mark, picked = fingerprint(song), self.choices.entry(key).get("picked")
+        return None if mark in self.choices.blocked(key) or picked and picked != mark else song
 
     def beside(self, track):
         """The lyrics in a .lrc file named as the playing song's file, beside it (a bilingual one: the second line of
@@ -478,13 +490,59 @@ class LyricFy:
             return 0.0
 
     def stamp(self):
-        """The shift of every text as the player remembers it beside the texts it keeps, "" for none."""
+        """What _prepare_song makes of every text, as the player remembers it beside the texts it keeps: the shift and
+        the switches that are not at their default; "" for all at default."""
         seconds = round(float(self.setting("offset") or 0), 2)
-        return "%g" % seconds if seconds else ""
+        parts = ["%g" % seconds] if seconds else []
+        parts += ["%s=%d" % (key, bool(self.setting(key))) for key in ("brackets", "same_time", "autosync", "beside")
+                  if bool(self.setting(key)) != DEFAULTS[key]]
+        if int(self.setting("cleared") or 0):
+            parts.append("cleared=%d" % int(self.setting("cleared")))
+        return " ".join(parts)
 
     def set_offset(self, seconds):
         """Another shift for every text; the playing song's moves at once."""
-        self.api.set("offset", round(float(seconds), 2))
+        self.set_for_texts("offset", round(float(seconds), 2))
+
+    def set_search(self, key, value):
+        """A setting of the search: what the services gave with the old one is not offered by "another text" again."""
+        self.api.set(key, value)
+        self.found.clear()
+
+    def set_pane(self, on):
+        """The effects on or off, in the open player and popup too."""
+        self.api.set("pane", bool(on))
+        from android_utils import run_on_ui_thread
+
+        def run():
+            try:
+                link = _state.get("link")
+                view = link.view() if link is not None else None
+                if view is not None:
+                    link.show(view)  # hides the pane when it is off
+                popup = getattr(self.api.plugin, "popup", None)
+                from java import jclass
+                playing = jclass("org.telegram.messenger.MediaController").getInstance().getPlayingMessageObject()
+                if popup is not None and playing is not None:
+                    popup.lyrics_changed(jclass("com.exteragram.messenger.player.TrackQuery").forMessage(playing))
+            except Exception as e:
+                self.api.log("pane: %s" % e)
+
+        run_on_ui_thread(run)
+
+    def clear(self):
+        """The kept texts go, the client's copies of them too; how many there were. Off the UI thread."""
+        count = self.cache.clear()
+        self.found.clear()
+        with self.lock:
+            self.upgrade_tried = {}
+        self._save_upgrade_tried({})
+        self.set_for_texts("cleared", int(self.setting("cleared") or 0) + 1)
+        return count
+
+    def set_for_texts(self, key, value):
+        """A setting every text is made with (stamp): the playing song's is shown again with it."""
+        self.api.set(key, value)
         upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
         if hasattr(upgrade, "restamp"):
             upgrade.restamp()
@@ -779,12 +837,14 @@ class LyricFy:
         again next time."""
         if not self.temporary:
             return
-        keys = list(self.temporary)
+        self.drop_temporary()
+
+    def drop_temporary(self):
+        """The texts shown over pinned ones go from the client's memory too: the pinned ones are shown again."""
         self.temporary.clear()
-        upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
-        query = _playing_query()
-        if upgrade is not None and query is not None and Track(*query).cache_key in keys:
-            upgrade.refresh(query[0], query[1])  # the loaded lyrics are the liked ones again
+        tracks, self.temporary_of = self.temporary_of, {}
+        for track in tracks.values():
+            self.show_again(track)
 
     def texts(self, track):
         """Every text found for the song, (name, song): searched once, kept 15 minutes for the next asks."""
@@ -793,6 +853,9 @@ class LyricFy:
         if kept is not None and time.time() - kept[0] < 900:
             return kept[1]
         candidates = []
+        mine = self.beside(track) if self.setting("beside") else None
+        if mine is not None:
+            candidates.append(("file", mine))
         if self.setting("saved"):
             try:
                 song = saved.find(track, self.api.log)
@@ -819,7 +882,7 @@ class LyricFy:
         track = Track(title, artist or "", duration)
         key = track.cache_key
         liked = self.liked.get(key)
-        current = self.temporary.get(key) or liked or self.cache.get(key)
+        current = self.temporary.get(key) or liked or self.file_text(track, key) or self.cache.get(key)
         mark = fingerprint(current)
         if action == "like":
             if current is None:
@@ -866,6 +929,10 @@ class LyricFy:
             others = [c for c in allowed if c[0] != mark]
             choice = min(others, key=lambda c: seen.index(c[0]) if c[0] in seen else -1) if others else None
         if choice is None:
+            if again and current is not None:  # the only text there is: the bans start over, it stays
+                self.temporary.pop(key, None)
+                self.keep(track, current)
+                return tr("Другого текста не нашлось, остаётся этот")
             if action == "block" and mark:
                 self.temporary.pop(key, None)
                 self.cache.delete(key)
@@ -881,6 +948,7 @@ class LyricFy:
                 self.temporary.pop(key, None)
                 return prefix + tr("Снова закреплённый текст: %s") % label
             self.temporary[key] = song
+            self.temporary_of[key] = track
             return prefix + tr("Текст: %s. Закреплённый вернётся, когда закроешь текст") % label
         self.temporary.pop(key, None)
         self.choices.update(key, lambda entry: entry.__setitem__("picked", found))
@@ -889,7 +957,7 @@ class LyricFy:
 
     def has_choice(self, title, artist, duration=0):
         entry = self.choices.entry(Track(title, artist or "", duration).cache_key)
-        return any(entry.get(name) for name in ("picked", "liked", "blocked"))
+        return any(entry.get(name) for name in ("picked", "liked", "blocked", "offset"))
 
     def is_liked(self, title, artist, duration):
         """Whether the text shown now is the pinned one (a text asked for over it is not)."""

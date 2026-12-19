@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.9.3",
+   "version": "1.9.4",
    "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
@@ -23,18 +23,18 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "efb443416a838806b7e128d95c3bcf7594ff0f4d55eb920d761f9c6be928c64c",
-     "size": 78040
+     "sha256": "2b52a295277aaeb42766b3f6e788a444db8f272e8244e695190a570a50ff17c0",
+     "size": 78056
     },
     {
      "name": "module.json",
-     "sha256": "f76b98490056c1b0ca9467dea002e850e3f25177c04e9391a4d6eaebcd7bcc08",
+     "sha256": "bcd3d8eb763f7332d9689fbe8ba6c42d82f73f8b6c3f7daf717a4e155012ed87",
      "size": 1173
     },
     {
      "name": "succubus.py",
-     "sha256": "7477c194c71a15e4b6957f35eae4a72aa2870a09ac91db96322080c10c828692",
-     "size": 94991
+     "sha256": "f976cd9d49c9d1053cca4411fc744f0398d86b3bc1300e888f151fc6f4cbada1",
+     "size": 98496
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -63,13 +63,13 @@
     },
     {
      "name": "lyricfy_py/search.py",
-     "sha256": "703b9d908b1363f1847006973748e52e9a1f484c02c4e5fb2fcf2c4f16133cb7",
-     "size": 32210
+     "sha256": "e88adc3265fb2706404417b2b25d16fa46c354ebdbc85639a79ccb09933850e0",
+     "size": 32459
     },
     {
      "name": "lyricfy_py/settings.py",
-     "sha256": "5717bd2a0c2c8fc407d365484f34c706740b8f585b33743a410fab5da3789bfd",
-     "size": 26293
+     "sha256": "ec7e1677bb4c682e1d8591626b51eebc3646fa80c5717d8518f4e822f483bd0b",
+     "size": 26568
     },
     {
      "name": "lyricfy_py/syllables.py",
@@ -93,11 +93,11 @@
     },
     {
      "name": "lyricfy_py/words.py",
-     "sha256": "d78bca21fee92193443653ed0d17d96d78cdf97cae5fd8dce2f709596cd825dc",
-     "size": 35457
+     "sha256": "3f45564dd1c9f1c90c3a5d44b0d44304812d97387609ee7486799f1cd12bfb42",
+     "size": 35707
     }
    ],
-   "signature": "MEQCIBPQEzkgomGcGKfQoE7M1y1xLAa8rX9PhMHonWvixT8IAiB/m9tBjK2JhvKdXwHnSiA5a7DWuzCtEMJhN3morkxxvQ=="
+   "signature": "MEQCIGOSEkrALaCWSA1QZdpAfM2uKjAHxtV957tzf27Y1CNHAiAbl2Tv3/rtBas3BkEl3pyfZoc8Ysxy5/W6M1ew4rct+A=="
   },
   {
    "id": "mornye_link",

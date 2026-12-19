@@ -37,6 +37,8 @@ TRACK_QUERY = "com.exteragram.messenger.player.TrackQuery"
 MEDIA_CONTROLLER = "org.telegram.messenger.MediaController"
 TRIED_FILE = "lyricfy_tried.json"
 STAMPS_FILE = "lyricfy_stamps.json"
+RENEW_FILE = "lyricfy_renew.json"
+RENEW_MAX = 200
 TRIED_MAX = 800
 LOOKUP_BUDGET = 7.0  # seconds the client's own search waits for LyricFy's; what LyricFy finds later is in its cache
 FROM_NETWORK = 1
@@ -134,6 +136,9 @@ class Upgrade:
         # none and is not written). After another shift is set the copy is passed over once (recheck)
         self.stamps = None
         self.stale = set()
+        # songs LyricFy got another text for while they were not playing, "title\nartist": renewed when they come
+        self.renew = None
+        self.late = set()  # keys whose text came after LOOKUP_BUDGET and was shown again: once each
         self.broken = False
         self.pending = None  # (thread, Lyrics): LyricFy's plain text, waiting for the client's search
 
@@ -193,7 +198,7 @@ class Upgrade:
         return self.tried_set
 
     def stamp(self):
-        """The shift LyricFy gives its texts with now ("lyrics_stamp", LyricFy 1.9.3 on), "" without one."""
+        """The shift and switches LyricFy makes its texts with now ("lyrics_stamp", LyricFy 1.9.3 on), "" at default."""
         give = self.plugin.modules.get("lyrics_stamp") if self.plugin.modules is not None else None
         return str(give() or "") if give is not None else ""
 
@@ -223,10 +228,34 @@ class Upgrade:
         except Exception as e:
             _log("lyricfy stamps: %s" % e)
 
+    def renewed(self):
+        if self.renew is None:
+            try:
+                with open(os.path.join(data_dir(), RENEW_FILE), "r", encoding="utf-8") as f:
+                    self.renew = [str(name) for name in json.load(f)]
+            except Exception:
+                self.renew = []
+        return self.renew
+
+    def set_renew(self, name, on):
+        names = [n for n in self.renewed() if n != name] + ([name] if on else [])
+        self.renew = names[-RENEW_MAX:]
+        try:
+            path = os.path.join(data_dir(), RENEW_FILE)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(self.renew, f, ensure_ascii=False)
+            os.replace(path + ".tmp", path)
+        except Exception as e:
+            _log("lyricfy renew: %s" % e)
+
     def recheck(self, query):
-        """The client's copy of a LyricFy text with another shift than now is forgotten: LyricFy is asked again."""
+        """The client's copy of a LyricFy text made with another shift than now, or of a song LyricFy has another text
+        for since (refresh), is forgotten: LyricFy is asked again. UI thread."""
         key = self.key_of(query)
-        if key not in self.tried_keys() or self.kept_stamps().get(key, "") == self.stamp():
+        name = "%s\n%s" % (query.title() or "", query.artist() or "")
+        if name in self.renewed():
+            self.set_renew(name, False)
+        elif key not in self.tried_keys() or self.kept_stamps().get(key, "") == self.stamp():
             return
         self.stale.add(key)  # its disk copy (after_read_disk)
         self.missing.remove(key)
@@ -299,8 +328,8 @@ class Upgrade:
             param.setResult(None)
 
     def refresh(self, title, artist):
-        """LyricFy found a better text after the client showed one (its late upgrade): if that song is still the
-        one playing, the client forgets what it has for it and loads again, LyricFy first. Any thread."""
+        """LyricFy found a better text after the client showed one (its late upgrade): the client forgets what it has
+        for the song and loads again, LyricFy first; a song not playing now does so when it comes. Any thread."""
         from android_utils import run_on_ui_thread
 
         def run():
@@ -310,6 +339,7 @@ class Upgrade:
                 playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
                 query = jclass(TRACK_QUERY).forMessage(playing) if playing is not None else None
                 if query is None or str(query.title() or "") != title or str(query.artist() or "") != artist:
+                    self.set_renew("%s\n%s" % (title, artist), True)
                     return
                 key = self.key_of(query)
                 self.unsure.add(key)  # the client's disk copy is passed over once (after_read_disk)
@@ -350,7 +380,7 @@ class Upgrade:
                 if query is not None:
                     self.recheck(query)
                     self.reload(query)
-                    _log("lyricfy: every text is shifted by %s s" % (self.stamp() or "0"))
+                    _log("lyricfy: every text is made anew (%s)" % (self.stamp() or "defaults"))
             except Exception as e:
                 _log("lyricfy shift: %s" % e)
 
@@ -388,10 +418,10 @@ class Upgrade:
     def before_request(self, param):
         """Before LyricsRepository.request(query, providers, early): LyricFy first. A timed text is the answer and
         the client does not search; plain text waits for the client's search (after_request) to be beaten."""
-        self.pending = None
         query = param.args[0] if param.args else None
         if query is None or not str(query.getClass().getName()).endswith("TrackQuery"):
-            return  # another request(...) of LyricsRepository: the providers' own HTTP calls
+            return  # another request(...) of LyricsRepository: the providers' own HTTP calls, inside the search
+        self.pending = None
         first = self.look_first(query)
         if first is None:
             return
@@ -428,6 +458,7 @@ class Upgrade:
         started = time.monotonic()
         box = {}
         done = threading.Event()
+        gone = threading.Event()  # nobody waits for this look any more
 
         def look():
             try:
@@ -436,10 +467,16 @@ class Upgrade:
                 box["error"] = e
             finally:
                 done.set()
+            found = box.get("found")
+            if gone.is_set() and found and key not in self.late:
+                self.late.add(key)
+                if (3 if found.get("words") else 2 if found.get("synced") else 1) > rank(self.memory.get(key)):
+                    self.refresh(title, artist)
 
         threading.Thread(target=look, name="succubus-lyricfy", daemon=True).start()
         if not done.wait(LOOKUP_BUDGET):
-            # Not marked as looked: the next time, LyricFy's cache answers (or it looks again)
+            # Not marked as looked: LyricFy's cache answers the next time, at the latest when this look ends (look)
+            gone.set()
             _log("lyricfy first: %s - %s: still looking after %.0f s, the client searches meanwhile" % (
                 artist, title, LOOKUP_BUDGET))
             return None
@@ -455,6 +492,9 @@ class Upgrade:
 
     def after_request(self, param):
         """After the client's own search: LyricFy's plain text stays unless the client found better."""
+        query = param.args[0] if param.args else None
+        if query is None or not str(query.getClass().getName()).endswith("TrackQuery"):
+            return
         pending, self.pending = self.pending, None
         if pending is None or pending[0] != threading.get_ident() or self.make is None:
             return
