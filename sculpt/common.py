@@ -522,6 +522,25 @@ def sculpt_class(class_name):
         return None
 
 
+def add_own_view(layout, view):
+    """PlayerLayout.addOwnView, which a client build may come without: exteraGram 13.4.3 had it inlined away, and the
+    player did not open at all. The same by hand then: the layout leaves the views of its ownViews set to their owner."""
+    try:
+        add = layout.addOwnView
+    except AttributeError:
+        add = None
+    if add is not None:
+        add(view)
+        return
+    try:
+        field = layout.getClass().getDeclaredField("ownViews")
+        field.setAccessible(True)
+        field.get(layout).add(view)
+    except Exception as e:
+        _log("own views: %s" % e)
+    layout.addView(view)
+
+
 def swallow_touches(screen):
     """A tab's screen takes the touches its rows leave, so the player under it gets none (sculpt.Fence.swallow).
     Not by being clickable: a pressed screen lit up all its rows that take no tap themselves, the switch rows."""

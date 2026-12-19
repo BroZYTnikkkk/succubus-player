@@ -22,7 +22,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 
 from . import m3e
 from .i18n import tr
-from .common import FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_method
+from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_method
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -715,7 +715,7 @@ class MiniPlayer(SongCover):
         self.line.setScaleX(0.0)
         self.card.addView(self.line, Params(-1, max(1, _dp(2)), 80))
 
-        self.player.layout.addOwnView(self.root)
+        add_own_view(self.player.layout, self.root)
         self.sync_m3e()
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
 

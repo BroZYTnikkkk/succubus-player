@@ -10,7 +10,7 @@ from java import dynamic_proxy, jclass
 from java.lang import Float as JFloat, Integer as JInteger
 
 from .i18n import tr
-from .common import _dp, sculpt_method
+from .common import add_own_view, _dp, sculpt_method
 
 TRACK_QUALITY = "com.exteragram.messenger.player.TrackQuality"
 OFF, UNDER, CORNER = 0, 1, 2
@@ -179,7 +179,7 @@ class QualityPill:
         from android_utils import OnClickListener
         self.listener = OnClickListener(lambda _: self.tapped())
         view.setOnClickListener(self.listener)
-        layout.addOwnView(view)
+        add_own_view(layout, view)
         # A fixed size: new words, made invisible, made visible again lay out the pill alone (Words.resize), not the
         # whole player around it, whose layout is Python's (10+ ms right in a song change). quality.measure sizes it.
         view.setLayoutParams(jclass("android.widget.FrameLayout$LayoutParams")(_dp(220), _dp(HEIGHT)))  # PlayerLayout is a FrameLayout

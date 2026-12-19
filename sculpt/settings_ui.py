@@ -1128,7 +1128,7 @@ class CanvasScreen(LookScreen):
         self.toggle("canvas_grain", tr("Зерно на видео"),
                     tr("Лёгкий шум, чтобы растянутое видео не мылило. Чем хуже качество, тем его больше."),
                     True)
-        slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 5, float(get("canvas_cover_alpha", 75)),
+        slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 1, float(get("canvas_cover_alpha", 75)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)), link="canvas_cover_alpha")
         self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))
         self.spotify()

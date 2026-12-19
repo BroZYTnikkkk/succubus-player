@@ -147,42 +147,45 @@ public final class Backdrop {
                 int[] pixels = read(software, SIZE);
                 return kind == GRADIENT ? gradient(pixels, s) : muted(pixels);
             }
-            float spread = (1f + 84f * (float) Math.pow(s, 1.4)) / 2400f;  // of the picture's side: 1% is hardly seen
+            float wide;  // the radius of the three boxes on a picture of SIZE, not a whole number: every percent counts
             float saturation;
             float brightness;
             switch (kind) {
                 case LIVE:  // no shape of the cover left, only its colors
-                    spread = spread * 1.3f + 26f / 2400f;
+                    wide = 6f + 6f * s;
                     saturation = 1.5f;
                     brightness = 0.85f;
                     break;
                 case VIVID:  // Mornye: blur(60px) saturate(1.7) brightness(.8) on a page about 400 px wide
-                    spread *= 1.1f;
+                    wide = 3f + 7f * s;
                     saturation = 1.7f;
                     brightness = 0.8f;
                     break;
                 case FROST:
+                    wide = 3f + 6f * s;
                     saturation = 0.85f;
                     brightness = 1f;
                     break;
                 case LIQUID:  // the glass is clear: the picture stays readable, only softened
-                    spread *= 0.5f;
+                    wide = 1f + 3f * s;
                     saturation = 1.25f;
                     brightness = 0.95f;
                     break;
                 case COLOROS:
-                    spread *= 1.2f;
+                    wide = 4f + 7f * s;
                     saturation = 1.35f;
                     brightness = 1.05f;
                     break;
                 default:
+                    wide = 2f + 7f * s;
                     saturation = 1.1f;
                     brightness = 1f;
                     break;
             }
-            // the widest box whose picture is still small enough: its size follows the strength, so every percent counts
+            float spread = sigma(wide) / SIZE;  // of the picture's side
+            // the box grows until it is smooth (3) and its picture is not under SMALLEST; the picture's size follows the strength
             int radius = 1;
-            while (radius < 3 && sigma(radius + 1) / spread <= LARGEST) {
+            while ((radius < 3 || sigma(radius) / spread < SMALLEST) && sigma(radius + 1) / spread <= LARGEST) {
                 radius++;
             }
             int size = Math.max(SMALLEST, Math.min(LARGEST, Math.round(sigma(radius) / spread)));
@@ -197,7 +200,7 @@ public final class Backdrop {
             Bitmap result = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888);
             if (glass && (kind == FROST || kind == COLOROS)) {
                 pixels = read(result, SIZE);
-                blur(pixels, 6 + Math.round(12 * s), 3, SIZE);
+                blur(pixels, Math.round(wide * 2f) + 2, 3, SIZE);
                 heavy = Bitmap.createBitmap(pixels, SIZE, SIZE, Bitmap.Config.ARGB_8888);
                 heavyOf = result;
             }
@@ -216,8 +219,8 @@ public final class Backdrop {
     }
 
     /** How wide a Gaussian three boxes of this radius are. */
-    private static float sigma(int radius) {
-        int span = 2 * radius + 1;
+    private static float sigma(float radius) {
+        float span = 2f * radius + 1f;
         return (float) Math.sqrt((span * span - 1) / 4f);
     }
 

@@ -11,7 +11,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
 from . import m3e, notices, profiler
-from .common import fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
+from .common import add_own_view, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -2855,7 +2855,7 @@ class LibraryView:
         self.root = jclass("android.widget.FrameLayout")(context)
         swallow_touches(self.root)
         self.root.setVisibility(8)
-        player.layout.addOwnView(self.root)
+        add_own_view(player.layout, self.root)
         self.data.covers.listeners.append(self.cover_ready)
 
     # -- small helpers --------------------------------------------------------

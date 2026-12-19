@@ -11,7 +11,7 @@ import time
 
 from android_utils import run_on_ui_thread
 
-from .common import VERSION, _log
+from .common import add_own_view, VERSION, _log
 
 MODULES_FOUND = "modules_updates_found"  # {"module id": "version"} newer than installed, from the catalog
 MODULES_SEEN = "modules_updates_seen"  # {"module id": "version"} the count was shown for and the tab opened
@@ -237,7 +237,7 @@ class _M3eSnackbar:
         act_lp.setMarginStart(_dp(4))
         box.addView(action_btn, act_lp)
 
-        layout.addOwnView(box)
+        add_own_view(layout, box)
         box.setLayoutParams(FrameParams(-1, -2, 80))  # Gravity.BOTTOM
 
         self._handler = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())

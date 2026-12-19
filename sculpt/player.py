@@ -11,7 +11,7 @@ from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
 from .styles import DESIGN_M3E
-from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
+from .common import add_own_view, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -403,7 +403,7 @@ class Player:
         self.album.setSingleLine(True)
         self.album.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         self.album.setGravity(Gravity.CENTER)
-        self.layout.addOwnView(self.album)
+        add_own_view(self.layout, self.album)
         from .backdrop import Backdrop
         self.backdrop = Backdrop(self.plugin, self)
 
@@ -471,11 +471,11 @@ class Player:
             self.plugin.report("player tab icon", e)
         View = jclass("android.view.View")
         self.divider = View(context)
-        self.layout.addOwnView(self.divider)
+        add_own_view(self.layout, self.divider)
         # the floor light under the open tab (sculpt.TabLight) lives here, under the tabs' icons
         self.light_holder = jclass("android.widget.FrameLayout")(context)
         self.light_holder.setVisibility(8)
-        self.layout.addOwnView(self.light_holder)
+        add_own_view(self.layout, self.light_holder)
         for index, (title, icons) in enumerate(PANEL_TABS):
             tab = self._button(context, icons, title, lambda i=index: self.tab_pressed(i))
             tab.setTooltipText(title)
@@ -490,7 +490,7 @@ class Player:
             label.setTextSize(1, 10.0)  # squeeze() makes a long name smaller
             label.setImportantForAccessibility(2)  # the tab's own description says it
             label.setVisibility(8)
-            self.layout.addOwnView(label)
+            add_own_view(self.layout, label)
             self.labels.append(label)
         # the search tab stands out: its icon sits on a pill of the accent color
         Drawable = jclass("android.graphics.drawable.Drawable")
@@ -508,7 +508,7 @@ class Player:
         except Exception as e:
             self.plugin.report("even_icons", e)
         self.indicator = View(context)
-        self.layout.addOwnView(self.indicator)
+        add_own_view(self.layout, self.indicator)
         self.dock = dock_order(self.plugin)
         # counts on tab icons: songs downloading now (Downloads, else Modules), module updates (Modules), a newer
         # player (Settings) (BroNik 2026-12-11)
@@ -521,7 +521,7 @@ class Player:
             badge.setPadding(_dp(4), 0, _dp(4), 0)
             badge.setVisibility(8)
             badge.setImportantForAccessibility(2)  # the tab's own description says it (update_badge)
-            self.layout.addOwnView(badge)
+            add_own_view(self.layout, badge)
             self.badges[index] = badge
         self.badge_listener = lambda: self.update_badge()
         self.notice_listener = lambda: self.count_notices()
@@ -1123,7 +1123,7 @@ class Player:
     def add_own(self, view):
         """A view a design makes the first time it is picked: with a tab open (the design is picked in the settings) it
         goes under the tab like the player's other views, not over it, where it was seen and took the touches."""
-        self.layout.addOwnView(view)
+        add_own_view(self.layout, view)
         tab = getattr(self, "active_tab", PANEL_ACTIVE)
         if tab not in PANEL_STACKS and tab != PANEL_QUEUE:
             return
@@ -2550,7 +2550,7 @@ class Player:
         listener = OnClickListener(lambda view: action())
         self.listeners.append(button)
         button.setOnClickListener(listener)
-        self.layout.addOwnView(button)
+        add_own_view(self.layout, button)
         return button
 
     # the client's buttons the Succubus design draws its own icon on: field -> the design's icon name
@@ -3360,7 +3360,7 @@ class Player:
             scrim.setClickable(False)
             scrim.setFocusable(False)
             scrim.setVisibility(4)
-            self.layout.addOwnView(scrim)
+            add_own_view(self.layout, scrim)
             scrim.setLayoutParams(FrameParams(-1, _dp(96)))
             self.m3e_scrim = scrim
         if self.m3e_dock_bg is None:
@@ -3377,7 +3377,7 @@ class Player:
             bg.setClickable(False)
             bg.setFocusable(False)
             bg.setVisibility(4)
-            self.layout.addOwnView(bg)
+            add_own_view(self.layout, bg)
             bg.setLayoutParams(FrameParams(-1, _dp(64)))
             self.m3e_dock_shape = shape
             self.m3e_dock_bg = bg

@@ -16,7 +16,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import chat_songs, m3e, notices
 from .i18n import tr
-from .common import profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
+from .common import add_own_view, profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
 
@@ -248,7 +248,7 @@ class QueueScreen:
         self.search_row = search
         column.addView(search, LinearLayout.LayoutParams(-1, _dp(48)))  # at the bottom, under the songs, above the tabs
 
-        player.layout.addOwnView(self.root)
+        add_own_view(player.layout, self.root)
 
     # -- small helpers ------------------------------------------------------------------
 

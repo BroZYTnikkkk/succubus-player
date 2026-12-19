@@ -9,7 +9,7 @@ closes by a drag that starts on the cover (SwipeAreaHook); it closes from anywhe
 from java import jarray, jclass
 
 from .i18n import tr
-from .common import _dp
+from .common import add_own_view, _dp
 
 VOLUME, BRIGHTNESS, ALPHA = range(3)
 STREAM_MUSIC = 3
@@ -214,7 +214,7 @@ class CoverSwipes:
         hint.setAlpha(0.0)
         hint.setVisibility(4)
         hint.setImportantForAccessibility(2)  # the system speaks its own volume and brightness
-        layout.addOwnView(hint)
+        add_own_view(layout, hint)
         self.hint, self.fill, self.plates = hint, clip, (back, fill)
 
     def measure(self, measure):

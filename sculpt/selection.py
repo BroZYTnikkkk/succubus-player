@@ -17,7 +17,7 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
 
 from .i18n import tr
-from .common import PANEL_ACTIVE, _dp
+from .common import add_own_view, PANEL_ACTIVE, _dp
 from .music import format_time, songs_label
 
 SIDE = 20.0  # dp from the screen's sides, as the mini player
@@ -325,7 +325,7 @@ class Panel:
             self.click(item, action, item)
             self.pills.append((item, pill, word, kind))
 
-        self.player.layout.addOwnView(self.root)
+        add_own_view(self.player.layout, self.root)
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
 
     def click(self, view, action, *args):

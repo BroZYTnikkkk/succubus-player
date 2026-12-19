@@ -67,20 +67,20 @@ public final class CanvasFx {
     }
 
     /** The blur in the big cover's square (its own node, drawn in the same frame as blur) by how solid the cover is over the video: the radius follows a curve instead of
-     *  the blurred copy fading over the sharp one. Full from the usual 75%, never under BEHIND_LEAST while the cover
-     *  shows at all, so it is there at 10% too; a cover taken away leaves none. shown: 0..1, how far the video is in. */
-    private static final float BEHIND_FULL = 0.75f, BEHIND_LEAST = 0.35f, BEHIND_IN = 0.05f;
+     *  the blurred copy fading over the sharp one. Much weaker than under a tab (BroNik): BEHIND_FULL of that radius under
+     *  a solid cover, hardly seen (BEHIND_LEAST) under a faint one; a cover taken away leaves none. shown: 0..1, how far the video is in. */
+    private static final float BEHIND_FULL = 1f / 3f, BEHIND_LEAST = 0.07f;
 
     public static boolean blurBehind(Object background, Canvas canvas, RectF rect, float shown, float radius,
                                      int scrimColor, float dim, float coverAlpha) {
-        float solid = Math.min(1f, Math.max(0f, coverAlpha / BEHIND_FULL));
-        float strength = BEHIND_LEAST + (1f - BEHIND_LEAST) * (float) Math.pow(solid, 1.3);
-        float in = Math.min(1f, Math.max(0f, coverAlpha / BEHIND_IN));
+        float solid = Math.min(1f, Math.max(0f, coverAlpha));
+        float strength = BEHIND_LEAST + (1f - BEHIND_LEAST) * (float) Math.pow(solid, 1.2);
+        float in = solid > 0f ? 1f : 0f;
         if (Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated()) {
             in *= strength;  // a fixed small picture there: only its alpha can change
         }
         // whole pixels: each new radius makes a new effect
-        return draw(1, background, canvas, rect, shown * in, Math.max(1f, Math.round(radius * strength)), scrimColor, dim * strength);
+        return draw(1, background, canvas, rect, shown * in, Math.max(1f, Math.round(radius * BEHIND_FULL * strength)), scrimColor, dim * strength);
     }
 
     private static boolean draw(int which, Object background, Canvas canvas, RectF rect, float amount, float radius,
@@ -870,7 +870,20 @@ public final class CanvasFx {
                         if (!haveScrim) {
                             scrimColor = getColorsBg(sheet);
                         }
-                        blurBehind(background, canvas, rect, swipeFocus * canvasProgress * (1f - mode), cfgBlurRadiusPx, scrimColor, 0.35f, cfgCoverAlpha);
+                        float there = swipeFocus * canvasProgress * (1f - mode);
+                        names(background, sheet);
+                        Paint shade = (Paint) swScrim.get(background);
+                        boolean shaded = shade.getShader() != null;
+                        // the copy lies over the player's shade and the grain: both again, or the square is brighter than the video around it
+                        if (blurBehind(background, canvas, rect, there, cfgBlurRadiusPx, scrimColor, shaded ? 0f : 0.35f, cfgCoverAlpha)) {
+                            if (shaded) {
+                                shade.setAlpha(Math.round(255 * Math.min(1f, there)));
+                                canvas.drawRect(rect, shade);
+                            }
+                            if (wantGrain) {
+                                grain(background, canvas, rect, canvasAmount * swipeFocus * (1f - mode), cfgDensity);
+                            }
+                        }
                         canvas.restore();
                     }
                 }
