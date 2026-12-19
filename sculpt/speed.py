@@ -742,16 +742,19 @@ def _slider_proxy(kind):
 
 
 class _SwitchOwner:
-    """Adapter giving ext_ui.make_switch the .context and .color(role) interface from a Sheet's Palette."""
+    """Adapter giving ext_ui.make_switch the .context, .plugin, .colors and .color(role) interface from a Sheet's Palette."""
 
     def __init__(self, context, palette, player=None):
         self.context = context
         self.palette = palette
+        self.plugin = getattr(player, "plugin", None)
+        self.colors = getattr(player, "colors", None)
         self.icon_color = palette.gray
         if player is not None and getattr(player, "sheet", None) is not None:
             try:
                 c = player.plugin.sheet_fields.get(player.sheet, "colors")
                 if c is not None:
+                    self.colors = c
                     self.icon_color = int(c.icon)
             except Exception:
                 pass
@@ -765,19 +768,20 @@ class _SwitchOwner:
 
 
 def _set_switch(view, checked):
-    try:
-        view.setChecked(bool(checked), True)
-    except TypeError:
-        view.setChecked(bool(checked))
+    from .ext_ui import set_switch_checked
+    set_switch_checked(view, checked, animate=True)
 
 
 def _make_slider(context, colors, low, high, step, value, on_live, on_done, cleanup_list):
     """Material continuous slider (stepSize 0, rounded to 0.01 in Python) with SeekBar fallback."""
+    track_off = colors.surface_highest if getattr(colors, "m3e", False) else (
+        jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 50)
+    )
     try:
         Helper = jclass(first_class(SLIDER_HELPERS).getName())
         slider = Helper.create(context)
         Helper.applyContinuousStyle(slider)
-        Helper.applyColors(slider, colors.accent, jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 50))
+        Helper.applyColors(slider, colors.accent, track_off)
         slider.setValueFrom(float(low))
         slider.setValueTo(float(high))
         slider.setStepSize(0.0)
@@ -798,9 +802,11 @@ def _make_slider(context, colors, low, high, step, value, on_live, on_done, clea
         count = int(round((high - low) / step))
         bar.setMax(count)
         bar.setProgress(int(round((max(low, min(high, value)) - low) / step)))
-        tint = jclass("android.content.res.ColorStateList").valueOf(colors.accent)
+        States = jclass("android.content.res.ColorStateList")
+        tint = States.valueOf(colors.accent)
         bar.setProgressTintList(tint)
         bar.setThumbTintList(tint)
+        bar.setProgressBackgroundTintList(States.valueOf(track_off))
         listener = _slider_proxy("seek")(
             lambda n: on_live(low + n * step),
             lambda n: on_done(low + n * step),
@@ -876,7 +882,7 @@ def ask_custom_pitch(player, controller, state):
 
 def open_sheet(player):
     """Opens the playback speed and tone bottom sheet built from sheets.py pieces."""
-    from .ext_ui import make_switch
+    from .ext_ui import is_switch_checked, make_switch, release_m3e_switch
     from .sheets import Sheet, pressable, rounded, with_alpha
 
     plugin = player.plugin
@@ -925,6 +931,7 @@ def open_sheet(player):
                 listener.action = None
             if hasattr(listener, "view"):
                 listener.view = None
+            release_m3e_switch(view)
             try:
                 view.setOnClickListener(None)
             except Exception:
@@ -949,11 +956,18 @@ def open_sheet(player):
     readout_row.setGravity(17)
 
     def make_step_button(label, action):
-        btn = sheet.label(14, colors.accent, bold=True, center=True)
-        btn.setText(label)
-        btn.setSingleLine(True)
-        btn.setPadding(_dp(10), 0, _dp(10), 0)
-        pressable(btn, with_alpha(colors.accent, 28), _dp(12), with_alpha(colors.accent, 60))
+        if sheet.m3e:
+            btn = sheet.label(14, colors.on_secondary_container, bold=True, center=True)
+            btn.setText(label)
+            btn.setSingleLine(True)
+            btn.setPadding(_dp(12), 0, _dp(12), 0)
+            pressable(btn, colors.secondary_container, _dp(18), with_alpha(colors.on_secondary_container, 45))
+        else:
+            btn = sheet.label(14, colors.accent, bold=True, center=True)
+            btn.setText(label)
+            btn.setSingleLine(True)
+            btn.setPadding(_dp(10), 0, _dp(10), 0)
+            pressable(btn, with_alpha(colors.accent, 28), _dp(12), with_alpha(colors.accent, 60))
         sheet.click(btn, action)
         return btn
 
@@ -1067,7 +1081,7 @@ def open_sheet(player):
         def row_tapped():
             if state["syncing_ui"]:
                 return
-            next_val = not bool(sw.isChecked())
+            next_val = not is_switch_checked(sw)
             state["syncing_ui"] = True
             try:
                 _set_switch(sw, next_val)
@@ -1075,13 +1089,16 @@ def open_sheet(player):
                 state["syncing_ui"] = False
             changed(next_val)
 
-        pressable(row, 0, _dp(16), with_alpha(colors.text, 30))
+        pressable(row, 0, _dp(20 if sheet.m3e else 16), with_alpha(colors.text, 30))
         sheet.click(row, row_tapped)
         return row, sw, sub_view
 
     tone_plate = LinearLayout(context)
     tone_plate.setOrientation(1)
-    tone_plate.setBackground(rounded(colors.plate, _dp(18), _dp(1), colors.edge))
+    if sheet.m3e:
+        tone_plate.setBackground(rounded(colors.plate, _dp(20)))
+    else:
+        tone_plate.setBackground(rounded(colors.plate, _dp(18), _dp(1), colors.edge))
 
     record_row, record_switch, _ = make_switch_row(
         tr("Менять тон со скоростью"),
@@ -1167,7 +1184,10 @@ def open_sheet(player):
         song_label = "%s — %s" % (artist, title) if artist and title else (title or tr("Текущий трек"))
         song_plate = LinearLayout(context)
         song_plate.setOrientation(1)
-        song_plate.setBackground(rounded(colors.plate, _dp(18), _dp(1), colors.edge))
+        if sheet.m3e:
+            song_plate.setBackground(rounded(colors.plate, _dp(20)))
+        else:
+            song_plate.setBackground(rounded(colors.plate, _dp(18), _dp(1), colors.edge))
         song_row, song_switch, _ = make_switch_row(
             tr("Для этой песни"),
             song_label,
@@ -1214,26 +1234,44 @@ def open_sheet(player):
             for idx, p_val in enumerate(PRESETS):
                 chip = preset_views[idx]
                 active = idx == matched
-                chip.setTextColor(colors.accent if active else colors.text)
-                pressable(
-                    chip,
-                    with_alpha(colors.accent, 32) if active else colors.plate,
-                    _dp(13),
-                    with_alpha(colors.accent if active else colors.text, 50),
-                    outline=with_alpha(colors.accent, 150) if active else colors.edge,
-                )
+                if sheet.m3e:
+                    chip.setTextColor(colors.on_primary_container if active else colors.text)
+                    pressable(
+                        chip,
+                        colors.primary_container if active else colors.plate,
+                        _dp(19),
+                        with_alpha(colors.on_primary_container if active else colors.text, 45),
+                    )
+                else:
+                    chip.setTextColor(colors.accent if active else colors.text)
+                    pressable(
+                        chip,
+                        with_alpha(colors.accent, 32) if active else colors.plate,
+                        _dp(13),
+                        with_alpha(colors.accent if active else colors.text, 50),
+                        outline=with_alpha(colors.accent, 150) if active else colors.edge,
+                    )
             custom_active = matched < 0
             custom_chip.setText((tr("Своя (%s)") % speed_label(spd)) if custom_active else tr("Своя…"))
-            custom_chip.setTextColor(colors.accent if custom_active else colors.text)
-            pressable(
-                custom_chip,
-                with_alpha(colors.accent, 32) if custom_active else colors.plate,
-                _dp(13),
-                with_alpha(colors.accent if custom_active else colors.text, 50),
-                outline=with_alpha(colors.accent, 150) if custom_active else colors.edge,
-            )
+            if sheet.m3e:
+                custom_chip.setTextColor(colors.on_primary_container if custom_active else colors.text)
+                pressable(
+                    custom_chip,
+                    colors.primary_container if custom_active else colors.plate,
+                    _dp(19),
+                    with_alpha(colors.on_primary_container if custom_active else colors.text, 45),
+                )
+            else:
+                custom_chip.setTextColor(colors.accent if custom_active else colors.text)
+                pressable(
+                    custom_chip,
+                    with_alpha(colors.accent, 32) if custom_active else colors.plate,
+                    _dp(13),
+                    with_alpha(colors.accent if custom_active else colors.text, 50),
+                    outline=with_alpha(colors.accent, 150) if custom_active else colors.edge,
+                )
 
-            if bool(record_switch.isChecked()) != lnk:
+            if is_switch_checked(record_switch) != lnk:
                 _set_switch(record_switch, lnk)
             pitch_box.setVisibility(8 if lnk else 0)
 
@@ -1248,7 +1286,7 @@ def open_sheet(player):
             if update_pitch_bar:
                 set_pitch_slider(ptc)
 
-            if song_switch is not None and bool(song_switch.isChecked()) != own:
+            if song_switch is not None and is_switch_checked(song_switch) != own:
                 _set_switch(song_switch, own)
 
             is_default = abs(spd - 1.0) <= EPS and not lnk and abs(ptc - 1.0) <= EPS and not own

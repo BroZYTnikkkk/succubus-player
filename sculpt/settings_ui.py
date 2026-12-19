@@ -167,15 +167,14 @@ def _paint_m3e_groups(screen, force_segmented=False):
     look = getattr(screen, "look", None)
     if getattr(look, "key", None) != "m3e":
         return
-    groups = getattr(screen, "_m3e_groups", None)
-    if not groups:
-        return
-    from .kit import apply_segmented_group
     plugin = getattr(screen, "plugin", None) or getattr(screen.owner, "plugin", None)
     flat = False if force_segmented else (m3e.get(plugin, "m3e_list_style") == m3e.LIST_FLAT)
     colors = screen.owner.colors
-    for group in groups:
-        apply_segmented_group(group, look, colors, compact=True, flat=flat)
+    groups = getattr(screen, "_m3e_groups", None)
+    if groups:
+        from .kit import apply_segmented_group
+        for group in groups:
+            apply_segmented_group(group, look, colors, compact=True, flat=flat)
     _m3e_recolor_sliders(screen, m3e.tonal_palette(colors), flat)
 
 
@@ -277,6 +276,8 @@ def _make_m3e_switch(screen, checked, description):
         on = state["on"]
         track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
         thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
+        track.invalidate()
+        thumb.invalidate()
 
     def place(animate=False):
         on = state["on"]
@@ -622,13 +623,30 @@ class SettingsRoot(Screen):
         if listener is not None and listener in notices.listeners(self.plugin):
             notices.listeners(self.plugin).remove(listener)
         self.jump = None
+        from .ext_ui import release_m3e_switch
         switch = getattr(self, "switch_listener", None)
         if switch is not None:
-            switch[0].setOnCheckedChangeListener(None)
+            release_m3e_switch(switch[0])
+            try:
+                switch[0].setOnClickListener(None)
+            except Exception:
+                pass
+            try:
+                switch[0].setOnCheckedChangeListener(None)
+            except Exception:
+                pass
             switch[1].action = None
             self.switch_listener = None
         for view, listener in getattr(self, "switch_listeners", []):
-            view.setOnCheckedChangeListener(None)
+            release_m3e_switch(view)
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
+            try:
+                view.setOnCheckedChangeListener(None)
+            except Exception:
+                pass
             listener.action = None
         self.switch_listeners = []
         super().dispose()
@@ -807,7 +825,8 @@ class LookScreen(ExtScreen):
         value = int(config.getLyricsProgress())
         current = LYRICS_PROGRESS[value] if 0 <= value < len(LYRICS_PROGRESS) else LYRICS_PROGRESS[0]
         row, _, _ = self.item_row(self.body, tr("Прогресс строки"), current, None, link="lyrics_progress")
-        row.setBackground(self.owner.selector(0))
+        if getattr(self.look, "key", None) != "m3e":
+            row.setBackground(self.owner.selector(0))
         self.click(row, self.progress_menu, row, value)
 
     def progress_menu(self, row, value):
@@ -982,7 +1001,8 @@ class LookScreen(ExtScreen):
             trailing = self.icon_button(("msg_settings",), gear[0], gear[1])
             trailing.setLayoutParams(self.owner.params(40, 40))
         row, _, _ = self.item_row(self.body, title, labels[index], None, icons=icons, trailing=trailing)
-        row.setBackground(self.owner.selector(0))
+        if getattr(self.look, "key", None) != "m3e":
+            row.setBackground(self.owner.selector(0))
         self.click(row, self.menu, row, key, labels, index, values)
         self.linked(row, key)
 
@@ -1237,7 +1257,8 @@ class ModulePage:
         index = int(index)
         current = labels[index] if 0 <= index < len(labels) else ""
         row, _, _ = self.screen.item_row(self.screen.body, title, current, None)
-        row.setBackground(self.screen.owner.selector(0))
+        if getattr(self.screen.look, "key", None) != "m3e":
+            row.setBackground(self.screen.owner.selector(0))
         self.screen.click(row, self._menu, row, labels, index, changed)
 
     def _menu(self, row, labels, index, changed):
@@ -1252,7 +1273,8 @@ class ModulePage:
     def action(self, title, hint, run, icons=None):
         """A row that does something when tapped: run(). icons: drawable names, the first the client has is shown."""
         row, _, _ = self.screen.item_row(self.screen.body, title, hint, None, icons=icons)
-        row.setBackground(self.screen.owner.selector(0))
+        if getattr(self.screen.look, "key", None) != "m3e":
+            row.setBackground(self.screen.owner.selector(0))
         self.screen.click(row, run)
 
     def ask_text(self, title, value, done, hint="", text=None, steps=None):
@@ -1594,6 +1616,7 @@ class PopupVisScreen(PopupScreen):
         self.slide("popup_vis_step", tr("Ширина столбика"), 3, 24, 1, VIS_BORN["vis_step"], lambda v: "%d dp" % v)
         self.toggle("popup_vis_even", tr("Басы в середине"), tr("Обе половины одинаковые, самое громкое — в центре."),
                     default=VIS_BORN["vis_even"])
+        _segment_m3e_body(self)
 
 
 class PopupLookScreen(PopupScreen):

@@ -56,6 +56,7 @@ class HiddenSongsScreen(ExtScreen):
                 subtitle = "%s · %s" % (subtitle, tr("файл не найден")) if subtitle else tr("файл не найден")
             button = self.pill(tr("Вернуть"), False, lambda p=path: self.restore_one(p))
             self.item_row(self.body, entry["title"], subtitle, image=image, icons=icons, trailing=button)
+        self.m3e_segment_body()
 
     def restore_one(self, path):
         if self.plugin.music.unhide([path]):

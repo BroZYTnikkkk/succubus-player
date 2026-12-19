@@ -706,10 +706,11 @@ class CoverMenu:
         self.marks = []
         self.choices = []
 
-    def row(self, column, icon_names, title, action, tint=None):
-        from .sheets import drawable, pressable, with_alpha
+    def row(self, column, icon_names, title, action, tint=None, choice=False):
+        from .sheets import drawable, pressable, rounded as _rounded, with_alpha
         colors = self.sheet.colors
         context = self.context
+        m3e_on = bool(self.sheet.m3e)
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         row = jclass("android.widget.LinearLayout")(context)
         row.setOrientation(0)
@@ -717,19 +718,28 @@ class CoverMenu:
         row.setPadding(_dp(16), 0, _dp(16), 0)
         icon = jclass("android.widget.ImageView")(context)
         image = drawable(context, icon_names)
-        if image is not None:
-            image.setTint(tint if tint is not None else colors.accent)
-            icon.setImageDrawable(image)
-        row.addView(icon, Params(_dp(24), _dp(24)))
+        if m3e_on and not choice:
+            if image is not None:
+                image.setTint(tint if tint is not None else colors.on_secondary_container)
+                icon.setImageDrawable(image)
+            icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+            icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+            icon.setBackground(_rounded(colors.secondary_container, _dp(18)))
+            row.addView(icon, Params(_dp(36), _dp(36)))
+        else:
+            if image is not None:
+                image.setTint(tint if tint is not None else (colors.on_primary_container if m3e_on else colors.accent))
+                icon.setImageDrawable(image)
+            row.addView(icon, Params(_dp(24), _dp(24)))
         name = self.sheet.label(16, colors.text)
         name.setText(title)
         at = Params(0, -2, 1.0)
-        at.setMarginStart(_dp(16))
+        at.setMarginStart(_dp(14 if m3e_on else 16))
         row.addView(name, at)
         row.setContentDescription(title)
-        pressable(row, colors.plate, _dp(14), with_alpha(colors.text, 40))
+        pressable(row, colors.plate, _dp(20 if m3e_on else 14), with_alpha(colors.text, 40))
         self.sheet.click(row, lambda: self.guarded(action))
-        at = Params(-1, _dp(52))
+        at = Params(-1, _dp(56 if (m3e_on and not choice) else 52))
         at.topMargin = _dp(8) if column.getChildCount() else 0
         column.addView(row, at)
         return row
@@ -753,7 +763,7 @@ class CoverMenu:
         head.setPadding(_dp(4), _dp(18), _dp(4), _dp(2))
         column.addView(head, Params(-1, -2))
         for index, title in enumerate(COVER_ACTIONS):
-            row = self.row(column, ("msg_text_check", "msg_check"), title, lambda i=index: self.choose(i))
+            row = self.row(column, ("msg_text_check", "msg_check"), title, lambda i=index: self.choose(i), choice=True)
             self.marks.append(row.getChildAt(0))
             self.choices.append(row)
         self.paint()
@@ -769,11 +779,19 @@ class CoverMenu:
     def paint(self):
         from .sheets import pressable, with_alpha
         colors = self.sheet.colors
+        m3e_on = bool(self.sheet.m3e)
         for index, mark in enumerate(self.marks):
             on = index == self.chosen
             mark.setVisibility(0 if on else 4)  # invisible keeps the room
-            pressable(self.choices[index], with_alpha(colors.accent, 34) if on else colors.plate, _dp(14),
-                      with_alpha(colors.text, 40))
+            row = self.choices[index]
+            if m3e_on:
+                fg = colors.on_primary_container if on else colors.text
+                if row.getChildCount() > 1:
+                    row.getChildAt(1).setTextColor(fg)
+                pressable(row, colors.primary_container if on else colors.plate, _dp(20), with_alpha(fg, 40))
+            else:
+                pressable(row, with_alpha(colors.accent, 34) if on else colors.plate, _dp(14),
+                          with_alpha(colors.text, 40))
 
     def save(self):
         plugin = self.taps.plugin

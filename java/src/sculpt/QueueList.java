@@ -760,6 +760,7 @@ public class QueueList extends RecyclerView {
         final ImageView handle;
         final PlayingBars bars;
         final CoverView cover;
+        final LinearLayout texts;
         final TextView title;
         final TextView artist;
         final TextView album;
@@ -812,7 +813,7 @@ public class QueueList extends RecyclerView {
             row.addView(cover, coverParams);
 
             FrameLayout middle = new FrameLayout(context);
-            LinearLayout texts = new LinearLayout(context);
+            texts = new LinearLayout(context);
             texts.setOrientation(LinearLayout.VERTICAL);
             title = line(context, 16);
             artist = line(context, 13);
@@ -901,12 +902,16 @@ public class QueueList extends RecyclerView {
             if (itemView.getMinimumHeight() != minH) {
                 itemView.setMinimumHeight(minH);
             }
-            int pL = dp(8f);
+            int pL = dp(12f);
             int pV = dp(segCompact ? 6f : 8f);
             int pR = dp(8f);
             if (itemView.getPaddingLeft() != pL || itemView.getPaddingTop() != pV
                     || itemView.getPaddingRight() != pR || itemView.getPaddingBottom() != pV) {
                 itemView.setPadding(pL, pV, pR, pV);
+            }
+            int textEndPad = dp(48f);
+            if (texts.getPaddingRight() != textEndPad) {
+                texts.setPadding(0, 0, textEndPad, 0);
             }
             int cSize = dp(segCompact ? 44f : 52f);
             float cRad = dpF(segCompact ? 10f : 12f);
@@ -920,8 +925,16 @@ public class QueueList extends RecyclerView {
             coverBack.setCornerRadius(cRad);
 
             int btnH = dp(segCompact ? 44f : 48f);
-            setButtonSize(handle, dp(36f), btnH, 0);
-            setButtonSize(bars, dp(18f), btnH, dp(6f));
+            setButtonSize(handle, dp(32f), btnH, dp(4f));
+            LinearLayout.LayoutParams barsLp = (LinearLayout.LayoutParams) bars.getLayoutParams();
+            if (barsLp != null && (barsLp.leftMargin != dp(8f) || barsLp.rightMargin != dp(4f)
+                    || barsLp.width != dp(20f) || barsLp.height != btnH)) {
+                barsLp.width = dp(20f);
+                barsLp.height = btnH;
+                barsLp.leftMargin = dp(8f);
+                barsLp.rightMargin = dp(4f);
+                bars.setLayoutParams(barsLp);
+            }
             setButtonSize(menu, dp(40f), btnH, 0);
 
             boolean flat = segSurfaceMid == 0;
@@ -991,6 +1004,9 @@ public class QueueList extends RecyclerView {
                 itemView.setMinimumHeight(0);
             }
             itemView.setPadding(dp(4), dp(8), dp(8), dp(8));
+            if (texts.getPaddingRight() != 0) {
+                texts.setPadding(0, 0, 0, 0);
+            }
             int cSize = styled ? coverSize : dp(56);
             LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
             if (coverParams.width != cSize || coverParams.height != cSize) {
@@ -1002,7 +1018,15 @@ public class QueueList extends RecyclerView {
             coverBack.setCornerRadius(styled ? coverRadius : dp(8));
             int btnH = dp(48);
             setButtonSize(handle, dp(40), btnH, 0);
-            setButtonSize(bars, dp(18), btnH, 0);
+            LinearLayout.LayoutParams barsLp = (LinearLayout.LayoutParams) bars.getLayoutParams();
+            if (barsLp != null && (barsLp.leftMargin != dp(6) || barsLp.rightMargin != 0
+                    || barsLp.width != dp(18) || barsLp.height != btnH)) {
+                barsLp.width = dp(18);
+                barsLp.height = btnH;
+                barsLp.leftMargin = dp(6);
+                barsLp.rightMargin = 0;
+                bars.setLayoutParams(barsLp);
+            }
             setButtonSize(menu, dp(44), btnH, 0);
             RecyclerView.LayoutParams rowParams = (RecyclerView.LayoutParams) itemView.getLayoutParams();
             int inset = styled ? plateInset : 0;
@@ -1044,7 +1068,8 @@ public class QueueList extends RecyclerView {
 
         private TextView line(Context context, int size) {
             TextView view = new TextView(context);
-            view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
+            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
+            view.setIncludeFontPadding(false);
             view.setSingleLine(true);
             view.setEllipsize(TextUtils.TruncateAt.END);
             return view;

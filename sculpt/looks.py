@@ -140,8 +140,8 @@ class ExpressiveLook(Look):
     row_gap = 12
     row_sub_sp = 14.0
     nav_icon = "square"
-    nav_arrow = False
-    nav_h = 60
+    nav_arrow = True
+    nav_h = 64
     tile_size = 124
     tile_radius = 24
     field_h = 52

@@ -132,6 +132,7 @@ class AboutScreen(ExtScreen):
                      tr("Распространяется по той же лицензии и с указанием авторства."), None)
         footer = self.note(self.content, MORNYE_COPYRIGHT, size=12, top=20)
         footer.setGravity(17)
+        self.m3e_segment_body()
 
     # -- the head: Mornye's mark on its red, the name, the license badge, what it is
 
@@ -186,6 +187,7 @@ class AboutScreen(ExtScreen):
         at = Params(-1, -2)
         at.topMargin = _dp(12)
         column.addView(text, at)
+        column.setTag("m3e_keep")
         self.content.addView(column, Params(-1, -2))
 
     # -- rows
@@ -194,11 +196,13 @@ class AboutScreen(ExtScreen):
         """A row of the player's list whose icon is Mornye's red, in Mornye's 40 dp box."""
         owner = self.owner
         box = jclass("android.widget.FrameLayout")(owner.context)
+        if getattr(self.look, "key", None) == "m3e":
+            box.setBackground(owner.rounded(with_alpha(self.red, 36), _dp(20)))
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, icons)
         icon.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_CENTER)
         owner.tint(icon, self.red)
-        box.addView(icon, jclass("android.widget.FrameLayout$LayoutParams")(_dp(24), _dp(24), 17))
+        box.addView(icon, jclass("android.widget.FrameLayout$LayoutParams")(_dp(22 if getattr(self.look, "key", None) == "m3e" else 24), _dp(22 if getattr(self.look, "key", None) == "m3e" else 24), 17))
         return self.link_row(box, title, subtitle, url)
 
     def person_row(self, name, github, what):
@@ -236,11 +240,26 @@ class AboutScreen(ExtScreen):
 
     def translators(self):
         owner = self.owner
+        is_m3e = getattr(self.look, "key", None) == "m3e"
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         card = jclass("android.widget.LinearLayout")(owner.context)
         card.setOrientation(1)
         card.setPadding(_dp(12), _dp(12), _dp(12), _dp(4))
-        card.setBackground(card_plate(owner, _dp(self.look.card_radius), self.look))
+        card.setTag("m3e_keep")
+        if is_m3e:
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            card_bg = jclass("android.graphics.drawable.GradientDrawable")()
+            card_bg.setShape(0)
+            card_bg.setStroke(0, 0)
+            card_bg.setCornerRadius(float(_dp(20)))
+            card_bg.setColor(int(pal["surface_mid"]))
+            card.setBackground(card_bg)
+            self._m3e_translators_bg = card_bg
+            self._m3e_translators_card = card
+            self._m3e_chip_bgs = []
+        else:
+            card.setBackground(card_plate(owner, _dp(self.look.card_radius), self.look))
         room = owner.screen_width() - _dp(16 + 12) * 2
         line, used = None, 0
         for name, crowdin, language in MORNYE_TRANSLATORS:
@@ -262,6 +281,18 @@ class AboutScreen(ExtScreen):
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(4))
         self.content.addView(card, place)
 
+    def retint(self):
+        ExtScreen.retint(self)
+        if getattr(self.look, "key", None) == "m3e" and getattr(self, "_m3e_translators_bg", None) is not None:
+            from . import m3e
+            pal = m3e.tonal_palette(self.owner.colors)
+            self._m3e_translators_bg.setColor(int(pal["surface_mid"]))
+            self._m3e_translators_card.invalidate()
+            hi = int(pal["surface_highest"])
+            for cbg, cview in getattr(self, "_m3e_chip_bgs", ()):
+                cbg.setColor(hi)
+                cview.invalidate()
+
     def translator_chip(self, name, language, url):
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
@@ -269,7 +300,18 @@ class AboutScreen(ExtScreen):
         chip.setOrientation(0)
         chip.setGravity(16)
         chip.setPadding(_dp(8), _dp(6), _dp(12), _dp(6))
-        chip.setBackground(chip_plate(owner, self.look, False, _dp(18))[0])
+        if getattr(self.look, "key", None) == "m3e":
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            cbg = jclass("android.graphics.drawable.GradientDrawable")()
+            cbg.setShape(0)
+            cbg.setStroke(0, 0)
+            cbg.setCornerRadius(float(_dp(18)))
+            cbg.setColor(int(pal["surface_highest"]))
+            chip.setBackground(cbg)
+            self._m3e_chip_bgs.append((cbg, chip))
+        else:
+            chip.setBackground(chip_plate(owner, self.look, False, _dp(18))[0])
         letter = owner.text_view(11, True)
         letter.setTextColor(self.red)
         letter.setText(name[:1].upper() or "?")

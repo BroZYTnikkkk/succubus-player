@@ -233,7 +233,12 @@ class SongInfo:
         self.screen = SongInfoScreen(owner, self.path, self.library_path, self.fallback, self.close)
         FrameLayout = jclass("android.widget.FrameLayout")
         panel = FrameLayout(context)
-        solid = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("background"), 255)
+        from . import m3e
+        m3e_on = m3e.is_m3e(player.plugin)
+        if m3e_on:
+            solid = int(m3e.tonal_palette(owner.colors)["surface_high"])
+        else:
+            solid = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("background"), 255)
         panel.setBackground(owner.rounded(solid, _dp(28)))
         panel.setClipToOutline(True)
         panel.addView(self.screen.view, FrameLayout.LayoutParams(-1, -1))
@@ -253,7 +258,7 @@ class SongInfo:
                              int(int(metrics.heightPixels) * 0.86))
         else:
             window.setLayout(int(metrics.widthPixels) - 2 * _dp(24), int(int(metrics.heightPixels) * 0.76))
-        window.setDimAmount(0.6)
+        window.setDimAmount(0.5 if m3e_on else 0.6)
 
     def close(self):
         if self.dialog is not None:
@@ -422,7 +427,14 @@ class SongInfoScreen(_info_base()):
             self.last_view = self.value_row(main, tr("Последний раз"), date_label(music.last_played(self.library_path)), empty=tr("ещё не играла"))
 
         # the rest, folded
-        self.details_row, _, _ = self.item_row(self.body, tr("Подробнее"), tr("Файл, номера, ISRC, лейбл, звук, история"),
+        details_host = self.body
+        if self._is_m3e():
+            details_host = self.plate()
+            dlp = details_host.getLayoutParams()
+            if dlp is not None:
+                dlp.topMargin = _dp(12)
+                details_host.setLayoutParams(dlp)
+        self.details_row, _, _ = self.item_row(details_host, tr("Подробнее"), tr("Файл, номера, ISRC, лейбл, звук, история"),
                                                self.toggle_details, icons=("arrow_more", "msg_arrow_more"))
         self.details = jclass("android.widget.LinearLayout")(owner.context)
         self.details.setOrientation(1)
@@ -520,7 +532,7 @@ class SongInfoScreen(_info_base()):
         if jpg is None:
             return None
         image = jclass("org.telegram.ui.Components.BackupImageView")(self.owner.context)
-        image.setRoundRadius(_dp(16))
+        image.setRoundRadius(_dp(24 if self._is_m3e() else 16))
         image.setImage(jpg, "200_200", None)
         return image
 

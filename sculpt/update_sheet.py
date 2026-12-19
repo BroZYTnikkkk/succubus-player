@@ -38,8 +38,9 @@ class UpdateSheet:
              "rollback": (tr("Старая версия: откат"), tr("Откатиться"))}
 
     def __init__(self, context, version, notes, current=None, kind="", size=0,
-                 on_update=None, on_skip=None, mode="update"):
+                 on_update=None, on_skip=None, mode="update", plugin=None):
         self.context = context
+        self.plugin = plugin
         self.mode = mode if mode in self.MODES else "update"
         self.version = version
         self.notes = notes or tr("Описания изменений нет.")
@@ -55,11 +56,42 @@ class UpdateSheet:
         self.fold_head = None
         self.folded = on_update is not None and self.mode == "update"  # picked in the archive: read first
         self.listeners = []
+        self._m3e_morphed = []
+        self.m3e = False
+        self.surface = _theme("key_dialogBackground", -1)
         self.text = _theme("key_dialogTextBlack", -1)
         self.gray = _theme("key_dialogTextGray3", -7829368)
         self.accent = _theme("key_featuredStickers_addButton", -11097861)
         self.on_accent = _theme("key_featuredStickers_buttonText", -1)
         self.plate = _with_alpha(self.text, 14)
+        self.pc = _with_alpha(self.accent, 36)
+        self.on_pc = self.accent
+        self.sc = _with_alpha(self.accent, 26)
+        self.on_sc = self.accent
+        if plugin is not None:
+            from . import m3e
+            if m3e.is_m3e(plugin):
+                self.m3e = True
+                src = None
+                try:
+                    player = getattr(plugin, "player", None)
+                    if player is not None and getattr(player, "sheet", None) is not None:
+                        src = plugin.sheet_fields.get(player.sheet, "colors")
+                except Exception:
+                    src = None
+                if src is None:
+                    src = {"background": self.surface, "accent": self.accent, "text": self.text}
+                pal = m3e.tonal_palette(src)
+                self.surface = int(pal["surface_high"])
+                self.text = int(pal["on_surface"])
+                self.gray = int(pal["on_surface_var"])
+                self.accent = int(pal["primary"])
+                self.on_accent = int(pal["on_primary"])
+                self.plate = int(pal["surface_mid"])
+                self.pc = int(pal["primary_container"])
+                self.on_pc = int(pal["on_primary_container"])
+                self.sc = int(pal["secondary_container"])
+                self.on_sc = int(pal["on_secondary_container"])
         self.bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
 
     # -- pieces
@@ -91,8 +123,8 @@ class UpdateSheet:
     def chip(self, text, color, fill):
         view = self.label(13, color, bold=True, center=True)
         view.setText(text)
-        view.setPadding(_dp(10), _dp(5), _dp(10), _dp(5))
-        view.setBackground(_rounded(fill, _dp(13)))
+        view.setPadding(_dp(12 if self.m3e else 10), _dp(5), _dp(12 if self.m3e else 10), _dp(5))
+        view.setBackground(_rounded(fill, _dp(16 if self.m3e else 13)))
         return view
 
     def chips(self):
@@ -105,7 +137,7 @@ class UpdateSheet:
         else:
             pieces.append(self.chip(self.version, self.text, self.plate))
         if self.kind:
-            pieces.append(self.chip(self.kind, self.accent, _with_alpha(self.accent, 36)))
+            pieces.append(self.chip(self.kind, self.on_pc, self.pc))
         size = _size_text(self.size)
         if size:
             pieces.append(self.chip(size, self.gray, self.plate))
@@ -128,17 +160,18 @@ class UpdateSheet:
         head.addView(title, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
         self.fold_arrow = self.label(15, self.accent, bold=True)
         head.addView(self.fold_arrow)
-        self.notes_view = self.label(14, _with_alpha(self.text, 200))  # the theme's gray is too faint to read
+        self.notes_view = self.label(14, self.gray if self.m3e else _with_alpha(self.text, 200))
         self.notes_view.setText(self.notes)
         self.notes_view.setLineSpacing(float(_dp(3)), 1.0)
         self.notes_view.setPadding(_dp(14), 0, _dp(14), _dp(14))
         self.notes_view.setTextIsSelectable(False)
         column.addView(head)
         column.addView(self.notes_view)
-        column.setBackground(_rounded(self.plate, _dp(14)))
+        card_r = _dp(20 if self.m3e else 14)
+        column.setBackground(_rounded(self.plate, card_r))
         self.fold_head = head
         if self.on_update is not None:
-            _pressable(head, 0, _dp(14), _with_alpha(self.text, 30))
+            _pressable(head, 0, card_r, _with_alpha(self.text, 30))
             self.click(head, self.toggle)
             from .library_ui import Run
             self.notes_view.post(Run(self.fits))
@@ -175,13 +208,30 @@ class UpdateSheet:
         self.show_fold()
 
     def button(self, text, filled, action):
-        view = self.label(15, self.on_accent if filled else self.accent, bold=True, center=True)
+        fg = self.on_accent if filled else (self.on_sc if self.m3e else self.accent)
+        bg = self.accent if filled else (self.sc if self.m3e else _with_alpha(self.accent, 26))
+        view = self.label(15, fg, bold=True, center=True)
         view.setText(text)
         view.setSingleLine(True)
         view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
-        view.setPadding(_dp(12), 0, _dp(12), 0)
-        _pressable(view, self.accent if filled else _with_alpha(self.accent, 26), _dp(12),
-                   _with_alpha(self.on_accent if filled else self.accent, 60))
+        view.setPadding(_dp(14 if self.m3e else 12), 0, _dp(14 if self.m3e else 12), 0)
+        if self.m3e:
+            from .common import sculpt_method
+            from java.lang import Boolean as JBoolean, Integer as JInteger
+            attach = sculpt_method("sculpt.M3eControls", "attachPressMorph")
+            morphed = False
+            if attach is not None:
+                try:
+                    attach.invoke(None, view, JInteger(24), JInteger(12), JInteger(24),
+                                  JInteger(int(bg)), JInteger(int(bg)), JBoolean(False))
+                    self._m3e_morphed.append(view)
+                    morphed = True
+                except Exception:
+                    morphed = False
+            if not morphed:
+                _pressable(view, bg, _dp(24), _with_alpha(fg, 50))
+        else:
+            _pressable(view, bg, _dp(12), _with_alpha(fg, 60))
         self.click(view, action)
         return view
 
@@ -229,16 +279,40 @@ class UpdateSheet:
 
     def show(self):
         self.sheet = jclass("org.telegram.ui.ActionBar.BottomSheet")(self.context, False)
-        self.sheet.setCustomView(self.build())
+        content = self.build()
+        if self.m3e:
+            from java import jarray, jfloat
+            bg = jclass("android.graphics.drawable.GradientDrawable")()
+            bg.setShape(0)
+            bg.setStroke(0, 0)
+            bg.setColor(self.surface)
+            r = float(_dp(32))
+            bg.setCornerRadii(jarray(jfloat)([r, r, r, r, 0.0, 0.0, 0.0, 0.0]))
+            content.setBackground(bg)
+            try:
+                self.sheet.setBackgroundColor(0)
+            except Exception:
+                pass
+        self.sheet.setCustomView(content)
         from .rows import SheetClosed
         self.sheet.setOnDismissListener(SheetClosed(self.close))  # swiped away: the listeners go too
         from .sheets import Backdrop
-        self.backdrop = Backdrop(self.context, _theme("key_dialogBackground", -1))  # before the sheet: not in it
+        self.backdrop = Backdrop(self.context, self.surface)  # before the sheet: not in it
         self.sheet.show()
         self.backdrop.under_sheet(self.sheet)
 
     def close(self):
         sheet, self.sheet = self.sheet, None
+        if self._m3e_morphed:
+            from .common import sculpt_method
+            rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+            if rel is not None:
+                for view in self._m3e_morphed:
+                    try:
+                        rel.invoke(None, view)
+                    except Exception:
+                        pass
+            self._m3e_morphed = []
         for view in self.listeners:
             view.setOnClickListener(None)  # the listeners hold this sheet: let both go
         self.listeners = []

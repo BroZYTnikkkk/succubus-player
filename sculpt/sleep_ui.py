@@ -104,10 +104,12 @@ def open_sheet(player, say=None):
             except Exception:
                 pass
         del cleanup[:]
+        from .ext_ui import release_m3e_switch
         for view, listener in switches:
             for attr in ("action", "view", "changed"):
                 if hasattr(listener, attr):
                     setattr(listener, attr, None)
+            release_m3e_switch(view)
             try:
                 view.setOnClickListener(None)
             except Exception:
@@ -163,10 +165,16 @@ def open_sheet(player, say=None):
     readout.setGravity(17)
 
     def glyph(text, action):
-        view = sheet.label(26, colors.accent, center=True)
-        view.setText(text)
-        view.setGravity(17)
-        pressable(view, 0, _dp(22), with_alpha(colors.accent, 50))
+        if sheet.m3e:
+            view = sheet.label(24, colors.on_secondary_container, center=True)
+            view.setText(text)
+            view.setGravity(17)
+            pressable(view, colors.secondary_container, _dp(22), with_alpha(colors.on_secondary_container, 45))
+        else:
+            view = sheet.label(26, colors.accent, center=True)
+            view.setText(text)
+            view.setGravity(17)
+            pressable(view, 0, _dp(22), with_alpha(colors.accent, 50))
         sheet.click(view, action)
         return view
 
@@ -225,7 +233,10 @@ def open_sheet(player, say=None):
         row = LinearLayout(context)
         row.setOrientation(0)
         row.setGravity(16)
-        row.setPadding(_dp(4), _dp(6), _dp(2), _dp(6))
+        if sheet.m3e:
+            row.setPadding(_dp(14), _dp(10), _dp(12), _dp(10))
+        else:
+            row.setPadding(_dp(4), _dp(6), _dp(2), _dp(6))
         words = sheet.label(15, colors.text)
         words.setText(text)
         row.addView(words, Params(0, -2, 1.0))
@@ -246,9 +257,14 @@ def open_sheet(player, say=None):
             _set_switch(view, state[key])
             refresh()
 
-        pressable(row, 0, _dp(12), with_alpha(colors.text, 30))
-        sheet.click(row, flip)
-        sheet.view(row, top=2)
+        if sheet.m3e:
+            pressable(row, colors.plate, _dp(18), with_alpha(colors.text, 30))
+            sheet.click(row, flip)
+            sheet.view(row, top=6)
+        else:
+            pressable(row, 0, _dp(12), with_alpha(colors.text, 30))
+            sheet.click(row, flip)
+            sheet.view(row, top=2)
         return row
 
     finish_row = switch_row(tr("Доиграть песню до конца"), "finish")
@@ -265,10 +281,17 @@ def open_sheet(player, say=None):
     def paint_modes():
         for key, (item, icon, word) in mode_views.items():
             on = key == state["mode"]
-            tint = colors.accent if on else colors.gray
-            word.setTextColor(tint)
-            icon.setColorFilter(Filter(tint, SrcIn))
-            pressable(item, with_alpha(colors.accent, 30) if on else 0, _dp(16), with_alpha(colors.accent, 50))
+            if sheet.m3e:
+                tint = colors.on_primary_container if on else colors.gray
+                word.setTextColor(tint)
+                icon.setColorFilter(Filter(tint, SrcIn))
+                pressable(item, colors.primary_container if on else colors.plate, _dp(20),
+                          with_alpha(colors.on_primary_container if on else colors.text, 45))
+            else:
+                tint = colors.accent if on else colors.gray
+                word.setTextColor(tint)
+                icon.setColorFilter(Filter(tint, SrcIn))
+                pressable(item, with_alpha(colors.accent, 30) if on else 0, _dp(16), with_alpha(colors.accent, 50))
 
     def refresh(update_slider=False):
         state["syncing"] = True
@@ -302,7 +325,13 @@ def open_sheet(player, say=None):
                 title = playing.getMusicTitle() if playing is not None else None
                 status.setText(tr("до конца «%s»") % title if title else tr("до конца этой песни"))
             for mark, number in marks:
-                mark.setTextColor(colors.accent if number == current else colors.gray)
+                if sheet.m3e:
+                    on = number == current
+                    mark.setTextColor(colors.on_primary_container if on else colors.gray)
+                    pressable(mark, colors.primary_container if on else 0, _dp(16),
+                              with_alpha(colors.on_primary_container if on else colors.text, 40))
+                else:
+                    mark.setTextColor(colors.accent if number == current else colors.gray)
         finally:
             state["syncing"] = False
 

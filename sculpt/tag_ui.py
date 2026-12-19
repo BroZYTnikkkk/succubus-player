@@ -221,7 +221,11 @@ class TagWindow:
         owner = player.ensure_stack(PANEL_LIBRARY, player.plugin.sheet_fields.get(player.sheet, "colors"))
         self.screen = TagScreen(owner, self.path, close=self.close)
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        solid = ColorUtils.setAlphaComponent(owner.color("background"), 255)
+        from . import m3e
+        if m3e.is_m3e(player.plugin):
+            solid = int(m3e.tonal_palette(owner.colors)["surface"])
+        else:
+            solid = ColorUtils.setAlphaComponent(owner.color("background"), 255)
         FrameLayout = jclass("android.widget.FrameLayout")
         frame = FrameLayout(context)
         frame.setBackgroundColor(solid)

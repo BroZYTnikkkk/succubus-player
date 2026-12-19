@@ -527,7 +527,11 @@ class Sheet:
             self.badge = player_icon(self.context, 80)
             self.column.addView(self.badge, self.params(_dp(80), _dp(80)))
             return self
-        tint = self.colors.danger if danger else self.colors.accent
+        if self.m3e:
+            tint = self.colors.danger if danger else self.colors.on_primary_container
+            bg_color = with_alpha(self.colors.danger, 36) if danger else self.colors.primary_container
+        else:
+            tint = self.colors.danger if danger else self.colors.accent
         image = jclass("android.widget.ImageView")(self.context)
         icon = drawable(self.context, names)
         if icon is not None:
@@ -537,7 +541,10 @@ class Sheet:
         image.setScaleX(1.6)
         image.setScaleY(1.6)
         circle = jclass("android.widget.FrameLayout")(self.context)
-        circle.setBackground(shaded((with_alpha(tint, 84), with_alpha(tint, 22)), oval=True))
+        if self.m3e:
+            circle.setBackground(rounded(bg_color, _dp(36)))
+        else:
+            circle.setBackground(shaded((with_alpha(tint, 84), with_alpha(tint, 22)), oval=True))
         circle.addView(image, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
         self.badge = circle
         self.column.addView(circle, self.params(_dp(72), _dp(72)))

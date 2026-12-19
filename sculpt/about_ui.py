@@ -85,7 +85,7 @@ def authors_view(context, colors, open_url):
         card.setOrientation(1)
         card.setGravity(1)
         card.setPadding(_dp(10), _dp(16), _dp(10), _dp(14))
-        pressable(card, colors.plate, _dp(20), with_alpha(colors.text, 40))
+        pressable(card, colors.plate, _dp(24 if getattr(colors, "m3e", False) else 20), with_alpha(colors.text, 40))
         avatar = jclass("org.telegram.ui.Components.BackupImageView")(context)
         avatar.setRoundRadius(_dp(32))
         load_avatar(avatar, username, name)
@@ -134,6 +134,7 @@ class AboutScreen(ExtScreen):
                       action=lambda *_: self.guarded(self.show_notes), icons=("msg_info", "msg_help"))
         self.item_row(self.content, tr("Все версии"), tr("Архив выпусков и откат на прошлую версию"),
                       action=lambda *_: self.guarded(owner.open_versions), icons=("msg_download",))
+        self.m3e_segment_body()
 
     # -- the head: icon, name, version, what it is
 
@@ -168,6 +169,7 @@ class AboutScreen(ExtScreen):
         at = Params(-1, -2)
         at.topMargin = _dp(12)
         column.addView(text, at)
+        column.setTag("m3e_keep")
         self.content.addView(column, Params(-1, -2))
 
     # -- who made it
@@ -176,7 +178,16 @@ class AboutScreen(ExtScreen):
         from .sheets import Palette
         view, self.author_cards = authors_view(self.owner.context, Palette(self.owner),
                                                lambda url: self.guarded(self.owner.open_url, url))
+        view.setTag("m3e_keep")
         self.content.addView(view, jclass("android.widget.LinearLayout$LayoutParams")(-1, -2))
+
+    def retint(self):
+        ExtScreen.retint(self)
+        if getattr(self.look, "key", None) == "m3e" and getattr(self, "author_cards", None):
+            from .sheets import Palette, pressable, with_alpha
+            pal = Palette(self.owner)
+            for card in self.author_cards:
+                pressable(card, pal.plate, _dp(24), with_alpha(pal.text, 40))
 
     def dispose(self):
         for card in getattr(self, "author_cards", ()):
@@ -210,7 +221,7 @@ class AboutScreen(ExtScreen):
             for item in versions or ():
                 if item["version"] == VERSION:
                     from .update_sheet import UpdateSheet
-                    UpdateSheet(self.owner.context, VERSION, item["notes"]).show()
+                    UpdateSheet(self.owner.context, VERSION, item["notes"], plugin=self.plugin).show()
                     return
             self.say(tr("На GitHub нет описания версии %s.") % VERSION)
 

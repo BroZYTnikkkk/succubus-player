@@ -419,7 +419,14 @@ class ProfilerScreen(RemoteRows):
                                 "плеер видно по плашке поверх него.") % "16,7")
         switch = self.switch(bool(self.plugin.get_setting("prof_hud", False)), self.hud_switched,
                              tr("Показывать поверх плеера"))
-        self.item_row(self.body, tr("Показывать поверх плеера"),
+        hud_host = self.body
+        if self._is_m3e():
+            hud_host = self.card(self.body)
+            hlp = hud_host.getLayoutParams()
+            if hlp is not None:
+                hlp.topMargin = _dp(8)
+                hud_host.setLayoutParams(hlp)
+        self.item_row(hud_host, tr("Показывать поверх плеера"),
                       tr("Плашка с числами сверху, пока открыт плеер. Нажатия проходят сквозь неё."), trailing=switch)
 
         self.section(self.body, tr("Что нагружает"))

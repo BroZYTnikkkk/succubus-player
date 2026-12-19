@@ -23,6 +23,7 @@ class SourcesScreen(ListScreen):
         self.sources = owner.plugin.sources
         self.items = []
         self.switches = []
+        self._m3e_toolbar = None
         self.add_button = self.icon_button(ADD_ICONS, tr("Добавить канал или чат"), self.add_menu)
         self.build(self.add_button, tr("Добавь канал или чат с музыкой: его песни можно сделать частью медиатеки "
                                        "или подмешивать в бесконечный плейлист и миксы. Плеер ничего не скачивает, "
@@ -59,8 +60,26 @@ class SourcesScreen(ListScreen):
         row.addView(view)
         column = jclass("android.widget.LinearLayout")(owner.context)
         column.setOrientation(1)
+        is_m3e = getattr(self.look, "key", None) == "m3e"
+        if is_m3e:
+            row.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
         column.addView(row)
-        column.addView(self.queues_row())
+        qrow = self.queues_row()
+        if is_m3e:
+            qrow.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+        column.addView(qrow)
+        if is_m3e:
+            from . import m3e
+            from .kit import apply_segmented_group
+            self._m3e_toolbar = column
+            flat = m3e.get(owner.plugin, "m3e_list_style") == m3e.LIST_FLAT
+            apply_segmented_group(column, self.look, owner.colors, compact=True, flat=flat)
+            wrap = jclass("android.widget.LinearLayout")(owner.context)
+            wrap.setOrientation(1)
+            lp = Params(-1, -2)
+            lp.setMargins(_dp(16), _dp(6), _dp(16), _dp(10))
+            wrap.addView(column, lp)
+            return wrap
         return column
 
     # how often a song of these chats comes in an ordinary queue (endless.mix_into_queue)
@@ -106,7 +125,43 @@ class SourcesScreen(ListScreen):
         self.click(row, ask)
         return row
 
+    def retint(self):
+        super().retint()
+        if getattr(self.look, "key", None) == "m3e" and self._m3e_toolbar is not None:
+            from . import m3e
+            from .kit import apply_segmented_group
+            flat = m3e.get(self.owner.plugin, "m3e_list_style") == m3e.LIST_FLAT
+            apply_segmented_group(self._m3e_toolbar, self.look, self.owner.colors, compact=True, flat=flat)
+        for view, listener in list(self.switches):
+            paint = getattr(listener, "paint", None)
+            if paint is not None:
+                try:
+                    paint()
+                except Exception:
+                    pass
+
     def dispose(self):
+        from .ext_ui import release_m3e_switch
+        if self._m3e_toolbar is not None:
+            from .common import sculpt_method
+            rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+            if rel is not None:
+                for i in range(int(self._m3e_toolbar.getChildCount())):
+                    try:
+                        rel.invoke(None, self._m3e_toolbar.getChildAt(i))
+                    except Exception:
+                        pass
+            self._m3e_toolbar = None
+        for view, listener in self.switches:
+            if hasattr(listener, "action"):
+                listener.action = None
+            if hasattr(listener, "view"):
+                listener.view = None
+            release_m3e_switch(view)
+            try:
+                view.setOnClickListener(None)
+            except Exception:
+                pass
         self.switches = []
         if self.sources is not None and self.changed in self.sources.listeners:
             self.sources.listeners.remove(self.changed)

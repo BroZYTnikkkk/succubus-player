@@ -1141,6 +1141,12 @@ public final class Frame {
         }
     }
 
+    /** Clears reactive transport touch tracking and press springs (call on track switch / detach). */
+    public static void resetTransportTouch() {
+        transportTouchBtn = M3eControls.BTN_NONE;
+        M3eControls.resetTransportPress();
+    }
+
     /** Observes PlayerControlsView.onTouchEvent so M3E reactive transport width/corner springs start on ACTION_DOWN. */
     private static void controlsTouch(XC_MethodHook.MethodHookParam param) {
         if (PlayLook.look != PlayLook.DESIGN || !M3eControls.isTransportActive() || !attached()) {
@@ -1155,9 +1161,19 @@ public final class Frame {
             return;
         }
         View view = (View) param.thisObject;
+        if (!view.isShown() || !view.isAttachedToWindow()) {
+            if (transportTouchBtn != M3eControls.BTN_NONE) {
+                transportTouchBtn = M3eControls.BTN_NONE;
+                M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+            }
+            return;
+        }
         MotionEvent ev = (MotionEvent) param.args[0];
         int action = ev.getActionMasked();
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        if (action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_OUTSIDE
+                || (action == MotionEvent.ACTION_POINTER_UP && ev.getActionIndex() == 0)) {
             if (transportTouchBtn != M3eControls.BTN_NONE) {
                 transportTouchBtn = M3eControls.BTN_NONE;
                 M3eControls.setTransportPress(M3eControls.BTN_NONE, false);

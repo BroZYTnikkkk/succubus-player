@@ -391,6 +391,7 @@ class Screen:
                 try:
                     plate_bg.setColor(bg_c)
                     owner.tint(icon_v, fg_c)
+                    icon_v.invalidate()
                 except Exception:
                     pass
         for sw_list in (getattr(self, "switch_listeners", ()),):
@@ -611,7 +612,9 @@ class Screen:
         row.setGravity(16)
         look = self.look
         is_m3e = _is_m3e_look(look)
-        row.setPadding(_dp(16 if is_m3e else 20), 0, _dp(16), 0)
+        row.setPadding(_dp(16 if is_m3e else 20), _dp(12) if is_m3e else 0, _dp(16), _dp(12) if is_m3e else 0)
+        if is_m3e:
+            row.setMinimumHeight(_dp(look.nav_h))
         row.setBackground(None if is_m3e else owner.selector(0))
         icon = ImageView(owner.context)
         owner.set_icon(icon, icons)
@@ -620,12 +623,12 @@ class Screen:
         plate_role = look.nav_plate
         on_plate = "onTonal" if plate_role == "tonal" else "icon"
         if is_m3e:
-            # Official M3E .g-icon-plate: exact 40x40dp, 12dp rounded square, secondary_container / on_secondary_container.
+            # Material 3 Expressive circular 40x40dp tonal icon badge (secondary_container / on_secondary_container).
             pal = m3e.tonal_palette(owner.colors)
             plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
             plate_bg.setShape(0)
             plate_bg.setStroke(0, 0)
-            plate_bg.setCornerRadius(float(_dp(12)))
+            plate_bg.setCornerRadius(float(_dp(20)))
             plate_bg.setColor(int(pal["secondary_container"]))
             icon.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
             icon.setBackground(plate_bg)
@@ -659,7 +662,7 @@ class Screen:
         name = self.label(15.0 if is_m3e else look.nav_sp, "text", True if is_m3e else kind == "tile")
         name.setText(title)
         name_at = Params(0, -2, 1.0)
-        gap = 12 if is_m3e else (16 if kind in ("bare", "accent") else 14)
+        gap = 16 if is_m3e else (16 if kind in ("bare", "accent") else 14)
         name_at.setMarginStart(_dp(gap))
         row.addView(name, name_at)
         count = self.label(14, "textSecondary")
@@ -668,15 +671,16 @@ class Screen:
             arrow = ImageView(owner.context)
             owner.set_icon(arrow, ("msg_arrowright",))
             self.tint_icon(arrow, "textSecondary")
-            arrow_at = owner.params(24, 24)
-            arrow_at.setMarginStart(_dp(4))
+            arrow_sz = 18 if is_m3e else 24
+            arrow_at = owner.params(arrow_sz, arrow_sz)
+            arrow_at.setMarginStart(_dp(6 if is_m3e else 4))
             row.addView(arrow, arrow_at)
         if look.nav_divider:
             self.line_under(row, _dp(20 + side + gap))
         self.click(row, action)
         if link:
             self.link_on_hold(row, link)
-        container.addView(row, Params(-1, _dp(look.nav_h)))
+        container.addView(row, Params(-1, -2 if is_m3e else _dp(look.nav_h)))
         return count
 
     def nav_tiles(self, container, entries, columns=2):
@@ -3308,6 +3312,17 @@ class LibraryView:
             return
         self.open_module_screen("remote", kind, ext, item_id, preview, loaded)
 
+    @staticmethod
+    def _reset_m3e_press(view):
+        if view is None:
+            return
+        fn = sculpt_method("sculpt.M3eControls", "resetTreePressMorph")
+        if fn is not None:
+            try:
+                fn.invoke(None, view)
+            except Exception:
+                pass
+
     def place(self, view):
         """view becomes the only screen on the tab: whatever else is still there goes (B34: after a design change a
         screen stayed under the new first screen, both drawn at once)."""
@@ -3316,8 +3331,10 @@ class LibraryView:
         for i in range(root.getChildCount() - 1, -1, -1):
             child = root.getChildAt(i)
             if child.hashCode() != keep:
+                self._reset_m3e_press(child)
                 child.animate().cancel()
                 root.removeViewAt(i)
+        self._reset_m3e_press(view)
         if view.getParent() is None:
             root.addView(view, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
 
@@ -3418,6 +3435,7 @@ class LibraryView:
     def hide(self):
         self.visible = False
         self.root.animate().cancel()
+        self._reset_m3e_press(self.root)
         self.root.setVisibility(8)
         for screen in self.stack:
             close = getattr(screen, "close_keyboard", None)

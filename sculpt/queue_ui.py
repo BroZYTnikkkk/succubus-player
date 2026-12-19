@@ -160,16 +160,19 @@ class QueueScreen:
         m3e_title_box.setPadding(_dp(20), _dp(2), _dp(20), _dp(8))
         m3e_title_box.setTag("succubus_field")
         self.m3e_title = self.text(30, bold=True)
+        self.m3e_title.setIncludeFontPadding(False)
         self.m3e_title.setText(tr("Очередь"))
         self.m3e_meta = self.text(13, bold=False)
+        self.m3e_meta.setIncludeFontPadding(False)
         m3e_title_box.addView(self.m3e_title, LinearLayout.LayoutParams(-1, -2))
         meta_lp = LinearLayout.LayoutParams(-1, -2)
-        meta_lp.topMargin = _dp(2)
+        meta_lp.topMargin = _dp(3)
         m3e_title_box.addView(self.m3e_meta, meta_lp)
         m3e_title_box.setVisibility(8)
         self.m3e_title_box = m3e_title_box
         self.m3e_spacer = jclass("android.view.View")(context)
         self._m3e_header_mode = None
+        self._m3e_morph_attached = False
         column.addView(m3e_title_box, LinearLayout.LayoutParams(-1, -2))
 
         # ≡   position / count, length   ⋯ (to a playlist is in it)
@@ -187,8 +190,10 @@ class QueueScreen:
         counts.setOrientation(1)
         counts.setGravity(17)
         self.position_text = self.text(15)
+        self.position_text.setIncludeFontPadding(False)
         self.position_text.setGravity(17)
         self.length_text = self.text(14)
+        self.length_text.setIncludeFontPadding(False)
         self.length_text.setGravity(17)
         counts.addView(self.position_text, LinearLayout.LayoutParams(-1, -2))
         counts.addView(self.length_text, LinearLayout.LayoutParams(-1, -2))
@@ -416,6 +421,12 @@ class QueueScreen:
     def hide(self):
         self.visible = False
         self.root.animate().cancel()
+        reset = sculpt_method("sculpt.M3eControls", "resetTreePressMorph")
+        if reset is not None:
+            try:
+                reset.invoke(None, self.root)
+            except Exception:
+                pass
         self.root.setVisibility(8)
         self.hide_keyboard()
 
@@ -457,9 +468,10 @@ class QueueScreen:
             chev_lp = Params(_dp(20), _dp(20))
             chev_lp.setMarginStart(_dp(6))
             self.chevron.setLayoutParams(chev_lp)
-            self.bar.addView(self.picker, Params(-2, _dp(40)))
-            self.holder.setPadding(0, _dp(2), 0, _dp(6))
+            self.bar.addView(self.picker, Params(-2, _dp(44)))
+            self.holder.setPadding(0, _dp(2), 0, _dp(10))
         else:
+            self._release_m3e_morphs()
             self.m3e_title_box.setVisibility(8)
             self.head.setPadding(_dp(8), _dp(8), _dp(4), _dp(4))
             self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
@@ -479,6 +491,24 @@ class QueueScreen:
             self.bar.addView(self.counts_box, Params(0, -2, 1.0))
             self.bar.addView(self.more_button, Params(_dp(48), _dp(48)))
             self.holder.setPadding(0, 0, 0, 0)
+
+    def _release_m3e_morphs(self):
+        if not self._m3e_morph_attached:
+            return
+        self._m3e_morph_attached = False
+        rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+        for view in (self.picker, self.play_button, self.sort_button, self.more_button, self.close):
+            if view is None:
+                continue
+            if rel is not None:
+                try:
+                    rel.invoke(None, view)
+                except Exception:
+                    pass
+            try:
+                view.setBackground(None)
+            except Exception:
+                pass
 
     def hide_keyboard(self):
         try:
@@ -510,6 +540,29 @@ class QueueScreen:
             self.m3e_meta.setTextColor(on_surf_var)
             for view in (self.collapse, self.close, self.sort_button, self.play_button, self.more_button):
                 view.setColorFilter(PorterDuffColorFilter(on_surf, mode))
+            surf_high = int(pal["surface_high"])
+            attach_m = sculpt_method("sculpt.M3eControls", "attachPressMorph")
+            set_m = sculpt_method("sculpt.M3eControls", "setPressMorphState")
+            if not self._m3e_morph_attached and attach_m is not None:
+                for btn in (self.play_button, self.sort_button, self.more_button, self.close):
+                    try:
+                        attach_m.invoke(None, btn, JInteger(20), JInteger(12), JInteger(20),
+                                        JInteger(0), JInteger(surf_high), JBoolean(False))
+                    except Exception:
+                        pass
+                try:
+                    sec_c = int(pal["secondary_container"])
+                    attach_m.invoke(None, self.picker, JInteger(22), JInteger(14), JInteger(22),
+                                    JInteger(sec_c), JInteger(sec_c), JBoolean(False))
+                except Exception:
+                    pass
+                self._m3e_morph_attached = True
+            elif self._m3e_morph_attached and set_m is not None:
+                for btn in (self.play_button, self.sort_button, self.more_button, self.close):
+                    try:
+                        set_m.invoke(None, btn, JInteger(0), JInteger(surf_high), JBoolean(False))
+                    except Exception:
+                        pass
             self.search_icon.setColorFilter(PorterDuffColorFilter(on_surf_var, mode))
             self.paint_picker(colors)
             self.position_text.setTextColor(on_surf)
@@ -551,12 +604,25 @@ class QueueScreen:
         from .looks import face
         if self._is_m3e():
             pal = m3e.tonal_palette(colors)
-            frame = jclass("android.graphics.drawable.GradientDrawable")()
-            frame.setShape(0)
-            frame.setStroke(0, 0)
-            frame.setCornerRadius(float(_dp(20)))
-            frame.setColor(int(pal["secondary_container"]))
-            self.picker.setBackground(frame)
+            sec_c = int(pal["secondary_container"])
+            set_m = sculpt_method("sculpt.M3eControls", "setPressMorphState")
+            if self._m3e_morph_attached and set_m is not None:
+                try:
+                    set_m.invoke(None, self.picker, JInteger(sec_c), JInteger(sec_c), JBoolean(False))
+                except Exception:
+                    frame = jclass("android.graphics.drawable.GradientDrawable")()
+                    frame.setShape(0)
+                    frame.setStroke(0, 0)
+                    frame.setCornerRadius(float(_dp(22)))
+                    frame.setColor(sec_c)
+                    self.picker.setBackground(frame)
+            else:
+                frame = jclass("android.graphics.drawable.GradientDrawable")()
+                frame.setShape(0)
+                frame.setStroke(0, 0)
+                frame.setCornerRadius(float(_dp(22)))
+                frame.setColor(sec_c)
+                self.picker.setBackground(frame)
             self.picker.setPadding(_dp(16), 0, _dp(12), 0)
             fg = int(pal["on_secondary_container"])
             self.picker_text.setTextColor(fg)
@@ -566,7 +632,7 @@ class QueueScreen:
                 jclass("android.graphics.PorterDuffColorFilter")(fg, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
             )
             params = self.picker.getLayoutParams()
-            height = _dp(40)
+            height = _dp(44)
             if params is not None and (int(params.height) != height or int(params.width) != -2):
                 params.width = -2
                 params.height = height
@@ -879,7 +945,7 @@ class QueueScreen:
             return
         self.mark_here()
         self.call("setCurrent", JInteger(self.order.index(current) if current in self.order else -1))
-        self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
+        self.counts(current)
 
     def searched(self, text):
         """Each letter narrows the rows already built; an emptied search goes back to the playing song."""
@@ -1000,7 +1066,7 @@ class QueueScreen:
         self.rows.insert(second, self.rows.pop(first))
         self.order = list(range(len(self.rows)))
         current = self.current_index()
-        self.position_text.setText("%d / %d" % (current + 1 if current >= 0 else 0, len(self.rows)))
+        self.counts(current)
 
     def jump_to(self, message):
         """A song further on (or back) in the queue that plays. playMessage alone leaves MediaController's place in
@@ -1203,6 +1269,7 @@ class QueueScreen:
 
     def dispose(self):
         self.visible = False
+        self._release_m3e_morphs()
         self.player.selection.unwatch(self)
         self.events.screen = None
         if self.watcher is not None:

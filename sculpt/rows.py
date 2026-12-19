@@ -242,8 +242,15 @@ class RemoteRows(ExtScreen):
         self._release_m3e_rows()
         super().dispose()
 
+    def retint(self):
+        super().retint()
+        self._recolor_m3e_rows()
+
     def colors_changed(self):
         super().colors_changed()
+        self._recolor_m3e_rows()
+
+    def _recolor_m3e_rows(self):
         if not self._is_m3e():
             return
         tracked = getattr(self, "_m3e_rows", None)
@@ -407,6 +414,17 @@ class RemoteRows(ExtScreen):
         container.addView(plate, place)
         return plate
 
+    def item_row(self, container, title, subtitle, action=None, image=None, icons=None, trailing=None,
+                 title_role="text", link=None, _m3e_skip=False):
+        row, name, second = super().item_row(container, title, subtitle, action=action, image=image, icons=icons,
+                                             trailing=trailing, title_role=title_role, link=link)
+        if not _m3e_skip and self._is_m3e() and str(container.getTag() or "") == "m3e_seg_group":
+            _, flat, _, _, _ = self._m3e_metrics()
+            pal = m3e.tonal_palette(self.owner.colors)
+            row.setPadding(_dp(16), row.getPaddingTop(), _dp(16), row.getPaddingBottom())
+            self._m3e_prepare_row(container, row, None, pal, flat, already_added=True)
+        return row, name, second
+
     def item_rows(self, container, items):
         is_m3e = self._is_m3e()
         if is_m3e:
@@ -425,7 +443,7 @@ class RemoteRows(ExtScreen):
                 row, name_v, second = self.item_row(
                     container, item.get("name") or "", details,
                     lambda i=item, k=kind: self.owner.open_remote(k, i.get("provider_id"), i.get("id"), i),
-                    image=img,
+                    image=img, _m3e_skip=True,
                 )
                 row.setMinimumHeight(_dp(row_h))
                 row.setPadding(_dp(10 if compact else 12), _dp(6 if compact else 8), _dp(14 if compact else 16),

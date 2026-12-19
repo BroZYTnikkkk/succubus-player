@@ -32,6 +32,7 @@ class DevScreen(LookScreen):
                             "и инструменты для отладки."), on, self.dev_changed, "dev_mode")
         if not on:
             self.note(self.body, tr("Значения настроек ниже сохраняются, пока режим выключен."))
+            self.m3e_segment_body()
             return
 
         self.section(self.body, tr("Настройки для опытных"))
@@ -65,6 +66,7 @@ class DevScreen(LookScreen):
                          self.plugin.get_setting(profiler.SETTING, False), self.profiler_changed, profiler.SETTING)
         self.note(self.body, tr("Замеры скорости сейчас включены.") if profiler.enabled()
                   else tr("Замеры скорости сейчас выключены."))
+        self.m3e_segment_body()
 
     def switch_item(self, title, hint, value, changed, link=None):
         switch = self.switch(bool(value), changed, title)

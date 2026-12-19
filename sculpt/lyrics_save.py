@@ -243,13 +243,23 @@ class SaveSheet:
             if f != field:
                 continue
             mine = value == chosen
-            label.setTextColor(colors.accent if mine else colors.text)
-            check = drawable(self.player.context, ("msg_check_s", "msg_check", "checkbig")) if mine else None
-            if check is not None:
-                check.setTint(colors.accent)
-            mark.setImageDrawable(check)
-            pressable(row, with_alpha(colors.accent, 26) if mine else colors.plate, _dp(16), with_alpha(colors.text, 40),
-                      outline=with_alpha(colors.accent, 140) if mine else 0)
+            if self.sheet.m3e:
+                fg = colors.on_primary_container if mine else colors.text
+                label.setTextColor(fg)
+                check = drawable(self.player.context, ("msg_check_s", "msg_check", "checkbig")) if mine else None
+                if check is not None:
+                    check.setTint(fg)
+                mark.setImageDrawable(check)
+                pressable(row, colors.primary_container if mine else colors.plate, _dp(20),
+                          with_alpha(fg, 40))
+            else:
+                label.setTextColor(colors.accent if mine else colors.text)
+                check = drawable(self.player.context, ("msg_check_s", "msg_check", "checkbig")) if mine else None
+                if check is not None:
+                    check.setTint(colors.accent)
+                mark.setImageDrawable(check)
+                pressable(row, with_alpha(colors.accent, 26) if mine else colors.plate, _dp(16), with_alpha(colors.text, 40),
+                          outline=with_alpha(colors.accent, 140) if mine else 0)
 
     # -- writing
 

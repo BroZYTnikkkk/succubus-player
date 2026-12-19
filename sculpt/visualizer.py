@@ -668,6 +668,10 @@ class Visualizer:
         else:
             self.moving = self._advance(count, bands, layered)
         wanted = _dp(48) if strip else _dp(height_index)  # dp, since the slider
+        if strip and show_bottom and getattr(self, "strip_on_top", False):
+            m3e_l = getattr(self.player, "m3e_lyrics", None)
+            if m3e_l is not None and m3e_l.is_active():
+                wanted = _dp(34)
         if strip and show_top and getattr(self.player, "landscape", False) and self.player.land is not None:
             wanted = self.player.land["strip_h"] - _dp(4)  # up to the lyrics' end and LyricFy's buttons, not over them
         full_top = top - inset

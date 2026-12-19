@@ -108,6 +108,7 @@ class ModulesScreen(ExtScreen):
                     self.wanted = None
                     run_on_ui_thread(lambda r=row: self.flash(r), 300)
         self.item_row(self.body, tr("Обновить каталог"), None, self.refresh, icons=("msg_retry", "msg_reset"))
+        self.m3e_segment_body()
 
     # -- a module sent on: its .sbm, the way a chat installs it (BroNik: a link is no use here)
 
@@ -235,6 +236,7 @@ class ModuleScreen(ExtScreen):
             self.item_row(self.body, tr("Скопировать ошибку"), None, lambda: self.copy(record.error),
                           icons=("msg_copy",))
         self.item_row(self.body, tr("Удалить"), None, lambda: self.remove(name), icons=("msg_delete",))
+        self.m3e_segment_body()
 
     def update_entry(self):
         """The catalog's newer version of this module, when the catalog was read this run; else None."""
@@ -334,14 +336,25 @@ class ModulesTab(ExtScreen):
     def _m3e_paint_cards(self):
         if getattr(self.look, "key", None) != "m3e":
             return
-        groups = getattr(self, "_m3e_groups", None)
-        if not groups:
-            return
         from . import m3e
         from .kit import apply_segmented_group
-        flat = m3e.get(self.plugin, "m3e_list_style") == m3e.LIST_FLAT
-        for group in groups:
-            apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+        pal = m3e.tonal_palette(self.owner.colors)
+        groups = getattr(self, "_m3e_groups", None)
+        if groups:
+            flat = m3e.get(self.plugin, "m3e_list_style") == m3e.LIST_FLAT
+            for group in groups:
+                apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+        plates = getattr(self, "_m3e_icon_plates", None)
+        if plates:
+            bg_c = int(pal["secondary_container"])
+            fg_c = int(pal["on_secondary_container"])
+            for plate_bg, icon_v in plates:
+                try:
+                    plate_bg.setColor(bg_c)
+                    self.owner.tint(icon_v, fg_c)
+                    icon_v.invalidate()
+                except Exception:
+                    pass
 
     def clear_body(self):
         self._m3e_release_cards()
@@ -536,7 +549,7 @@ class ModulesTab(ExtScreen):
             plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
             plate_bg.setShape(0)
             plate_bg.setStroke(0, 0)
-            plate_bg.setCornerRadius(float(_dp(12)))
+            plate_bg.setCornerRadius(float(_dp(20)))
             plate_bg.setColor(int(pal["secondary_container"]))
             mark.setBackground(plate_bg)
             owner.tint(mark, int(pal["on_secondary_container"]))

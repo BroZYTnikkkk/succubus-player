@@ -168,6 +168,17 @@ public final class M3eControls {
         updateTransportTargets(transportPlaying);
     }
 
+    /** Releases transient press state (e.g. on track change or cancelled touch) without disabling transport config. */
+    public static void resetTransportPress() {
+        prevPressed = false;
+        playPressed = false;
+        nextPressed = false;
+        clientPrevPressed = false;
+        clientPlayPressed = false;
+        clientNextPressed = false;
+        updateTransportTargets(transportPlaying);
+    }
+
     /** Clears transient press/frame state and cached reflection fields (call on player detach). */
     public static void resetTransport() {
         prevPressed = playPressed = nextPressed = false;
@@ -622,6 +633,7 @@ public final class M3eControls {
         };
 
         private boolean attachBound;
+        private int touchBoundCount = -1;
 
         private void clearAllPressed(boolean snap) {
             boolean any = false;
@@ -630,6 +642,14 @@ public final class M3eControls {
                     pressed[i] = false;
                     any = true;
                 }
+            }
+            if (snap) {
+                ViewGroup row = rowRef.get();
+                if (row != null) {
+                    row.removeCallbacks(tick);
+                }
+                scheduled = false;
+                lastMs = 0;
             }
             if (any || snap) {
                 updateTargets(snap);
@@ -647,7 +667,8 @@ public final class M3eControls {
                 row.addOnAttachStateChangeListener(attachListener);
             }
             int count = row.getChildCount();
-            if (count != innerRadii.length) {
+            boolean resized = count != innerRadii.length;
+            if (resized) {
                 Spring1D[] nextR = new Spring1D[count];
                 Spring1D[] nextW = new Spring1D[count];
                 boolean[] nextP = new boolean[count];
@@ -672,6 +693,7 @@ public final class M3eControls {
                 drawables = nextD;
                 radiiBuf = nextBuf;
             }
+            boolean bindTouch = resized || touchBoundCount != count;
             final float slop = 12f * dp;
             for (int i = 0; i < count; i++) {
                 View child = row.getChildAt(i);
@@ -681,26 +703,32 @@ public final class M3eControls {
                 if (child.getBackground() != drawables[i]) {
                     child.setBackground(drawables[i]);
                 }
-                final int idx = i;
-                child.setOnTouchListener((v, ev) -> {
-                    int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        setChildPressed(idx, true);
-                    } else if (action == MotionEvent.ACTION_MOVE) {
-                        float x = ev.getX();
-                        float y = ev.getY();
-                        if (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop) {
+                if (bindTouch) {
+                    final int idx = i;
+                    child.setOnTouchListener((v, ev) -> {
+                        int action = ev.getActionMasked();
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            setChildPressed(idx, true);
+                        } else if (action == MotionEvent.ACTION_MOVE) {
+                            float x = ev.getX();
+                            float y = ev.getY();
+                            if (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop) {
+                                setChildPressed(idx, false);
+                            }
+                        } else if (action == MotionEvent.ACTION_UP
+                                || action == MotionEvent.ACTION_CANCEL
+                                || action == MotionEvent.ACTION_POINTER_UP
+                                || action == MotionEvent.ACTION_OUTSIDE) {
                             setChildPressed(idx, false);
                         }
-                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                        setChildPressed(idx, false);
-                    }
-                    return false;
-                });
+                        return false;
+                    });
+                }
                 if (snap) {
                     pressed[i] = false;
                 }
             }
+            touchBoundCount = count;
         }
 
         private void setChildPressed(int idx, boolean isDown) {
@@ -1585,6 +1613,42 @@ public final class M3eControls {
         }
     }
 
+    /** Snaps any active press state on a single view back to its resting corner/scale immediately. */
+    public static void resetPressMorph(View view) {
+        if (view == null) {
+            return;
+        }
+        PressMorph morph = PRESS_MORPHS.get(view);
+        if (morph != null) {
+            morph.resetPressSnap();
+        }
+    }
+
+    /** Recursively snaps any active PressMorph and ConnectedGroup press states inside a view tree. */
+    public static void resetTreePressMorph(View view) {
+        resetTreePressMorph(view, 0);
+    }
+
+    private static void resetTreePressMorph(View view, int depth) {
+        if (view == null || depth > 24) {
+            return;
+        }
+        PressMorph morph = PRESS_MORPHS.get(view);
+        if (morph != null) {
+            morph.resetPressSnap();
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            ConnectedGroup group = CONNECTED_GROUPS.get(vg);
+            if (group != null) {
+                group.clearAllPressed(true);
+            }
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                resetTreePressMorph(vg.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
     public static void releasePressMorph(View view) {
         if (view == null) {
             return;
@@ -1613,6 +1677,7 @@ public final class M3eControls {
         private int activeBgColor;
         private boolean active;
         private boolean pressed;
+        private boolean sawViewPressed;
         private boolean scheduled;
         private long lastMs;
 
@@ -1636,8 +1701,15 @@ public final class M3eControls {
             }
         };
 
-        private void resetPressSnap() {
+        void resetPressSnap() {
+            View v = viewRef.get();
+            if (v != null) {
+                v.removeCallbacks(tick);
+            }
             pressed = false;
+            sawViewPressed = false;
+            scheduled = false;
+            lastMs = 0;
             updateTargets(true);
             applyVisuals();
         }
@@ -1659,6 +1731,7 @@ public final class M3eControls {
                 if (a == MotionEvent.ACTION_DOWN) {
                     if (!pressed) {
                         pressed = true;
+                        sawViewPressed = v.isPressed();
                         updateTargets(false);
                         wake();
                     }
@@ -1667,12 +1740,17 @@ public final class M3eControls {
                     float y = ev.getY();
                     if (pressed && (x < -slop || x > v.getWidth() + slop || y < -slop || y > v.getHeight() + slop)) {
                         pressed = false;
+                        sawViewPressed = false;
                         updateTargets(false);
                         wake();
                     }
-                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                } else if (a == MotionEvent.ACTION_UP
+                        || a == MotionEvent.ACTION_CANCEL
+                        || a == MotionEvent.ACTION_POINTER_UP
+                        || a == MotionEvent.ACTION_OUTSIDE) {
                     if (pressed) {
                         pressed = false;
+                        sawViewPressed = false;
                         updateTargets(false);
                         wake();
                     }
@@ -1776,8 +1854,16 @@ public final class M3eControls {
             View v = viewRef.get();
             if (v == null || !v.isAttachedToWindow() || !v.isShown()) {
                 resetPressSnap();
-                lastMs = 0;
                 return;
+            }
+            if (pressed) {
+                if (v.isPressed()) {
+                    sawViewPressed = true;
+                } else if (sawViewPressed && v.isClickable()) {
+                    pressed = false;
+                    sawViewPressed = false;
+                    updateTargets(false);
+                }
             }
             long now = SystemClock.uptimeMillis();
             float dt = lastMs == 0 ? 0.016f : Math.min(0.05f, Math.max(0f, (now - lastMs) / 1000f));

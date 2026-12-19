@@ -996,8 +996,16 @@ class StatsScreen(Screen):
         panel.setTag(DRAG_TAG)  # its sideways touches are its own: the player does not page the tabs with them
         panel.setClickable(True)  # a tap on its empty places stays in it
         plate = jclass("android.graphics.drawable.GradientDrawable")()
-        plate.setColor(owner.color("background"))
-        r = float(shaped(_dp(24)))
+        is_m3e = getattr(self.look, "key", None) == "m3e"
+        if is_m3e:
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            plate.setStroke(0, 0)
+            plate.setColor(int(pal["surface_high"]))
+            r = float(_dp(28))
+        else:
+            plate.setColor(owner.color("background"))
+            r = float(shaped(_dp(24)))
         plate.setCornerRadii(jarray(jfloat)([r, r, 0.0, 0.0, 0.0, 0.0, r, r]))
         panel.setBackground(plate)
         panel.setElevation(float(_dp(12)))
@@ -1119,13 +1127,28 @@ class StatsScreen(Screen):
 
     def source_row(self, name, line, value):
         owner = self.owner
+        is_m3e = getattr(self.look, "key", None) == "m3e"
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         row = LinearLayout(owner.context)
         row.setOrientation(0)
         row.setGravity(16)
-        row.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
-        row.setBackground(owner.selector(_dp(12)))
+        if is_m3e:
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            row.setPadding(_dp(14), _dp(10), _dp(14), _dp(10))
+            bg = jclass("android.graphics.drawable.GradientDrawable")()
+            bg.setShape(0)
+            bg.setStroke(0, 0)
+            bg.setCornerRadius(float(_dp(16)))
+            bg.setColor(int(pal["surface_mid"]))
+            row.setBackground(bg)
+            rlp = Params(-1, -2)
+            rlp.bottomMargin = _dp(6)
+            row.setLayoutParams(rlp)
+        else:
+            row.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+            row.setBackground(owner.selector(_dp(12)))
         texts = LinearLayout(owner.context)
         texts.setOrientation(1)
         top = self.label(15, "text")
@@ -1814,9 +1837,12 @@ class StatsScreen(Screen):
         actions.setOrientation(0)
         actions.setGravity(17)
         tint = sheet.colors.text
+        m3e_on = bool(sheet.m3e)
 
-        def pill(icon_names, text, action, hold=None):
+        def pill(icon_names, text, action, hold=None, primary=False):
             from .sheets import drawable
+            fg = (sheet.colors.on_primary_container if primary else sheet.colors.on_secondary_container) if m3e_on else tint
+            bg = (sheet.colors.primary_container if primary else sheet.colors.secondary_container) if m3e_on else with_alpha(tint, 34)
             view = LinearLayout(context)
             view.setOrientation(0)
             view.setGravity(16)
@@ -1824,14 +1850,14 @@ class StatsScreen(Screen):
             icon = ImageView(context)
             picture = drawable(context, icon_names)
             if picture is not None:
-                picture.setTint(tint)
+                picture.setTint(fg)
                 icon.setImageDrawable(picture)
             view.addView(icon, Params(_dp(22), _dp(22)))
             if text:
-                label = words(14, tint, text, bold=True)
+                label = words(14, fg, text, bold=True)
                 label.setPadding(_dp(8), 0, 0, 0)
                 view.addView(label)
-            pressable(view, with_alpha(tint, 34), _dp(22), with_alpha(tint, 60))
+            pressable(view, bg, _dp(22), with_alpha(fg, 50 if m3e_on else 60))
             sheet.click(view, action)
             if hold is not None:
                 from .library_ui import LongClick
@@ -1849,7 +1875,7 @@ class StatsScreen(Screen):
             sheet.close()
 
         pill(("msg_share", "share_arrow", "msg_forward"), tr("Поделиться"), to_telegram,
-             hold=lambda: self.share_card(card, title, backdrop))
+             hold=lambda: self.share_card(card, title, backdrop), primary=True)
         track = owner.plugin.music.by_path.get(path) if path else None
         if track is not None:
             def play():

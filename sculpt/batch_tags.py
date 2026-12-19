@@ -234,7 +234,23 @@ class BatchTagScreen(RemoteRows):
         owner = self.owner
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         # DESIGN: progress card layout and stop button styling during batch search/save
-        plate = self.card(self.body)
+        if self._is_m3e():
+            from . import m3e
+            pal = m3e.tonal_palette(owner.colors)
+            plate = jclass("android.widget.LinearLayout")(owner.context)
+            plate.setOrientation(1)
+            plate.setPadding(0, _dp(4), 0, _dp(4))
+            bg = jclass("android.graphics.drawable.GradientDrawable")()
+            bg.setShape(0)
+            bg.setStroke(0, 0)
+            bg.setCornerRadius(float(_dp(20)))
+            bg.setColor(int(pal["surface_mid"]))
+            plate.setBackground(bg)
+            plp = Params(-1, -2)
+            plp.setMargins(_dp(16), _dp(12), _dp(16), 0)
+            self.body.addView(plate, plp)
+        else:
+            plate = self.card(self.body)
         self.progress_title = self.note(plate, heading, role="text", size=16, top=12)
         self.progress_detail = self.note(plate, detail, role="textSecondary", size=13, top=4)
         bar = jclass("android.widget.ProgressBar")(owner.context, None, 16842872)  # android.R.attr.progressBarStyleHorizontal

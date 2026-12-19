@@ -218,13 +218,13 @@ class _M3eSnackbar:
         box.setOnClickListener(OnClickListener(lambda _v: self.dismiss(False)))
 
         label = TextView(context)
-        label.setTextSize(1, 14.0)
+        label.setTextSize(2, 14.0)
         label.setMaxLines(2)
         label.setEllipsize(TruncateAt.END)
         box.addView(label, Params(0, -2, 1.0))
 
         action_btn = TextView(context)
-        action_btn.setTextSize(1, 14.0)
+        action_btn.setTextSize(2, 14.0)
         action_btn.setSingleLine(True)
         try:
             action_btn.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())

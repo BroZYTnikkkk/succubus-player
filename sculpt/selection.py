@@ -280,10 +280,10 @@ class Panel:
         top.addView(texts, Linear(0, -2, 1.0))
         TruncateAt = jclass("android.text.TextUtils$TruncateAt")
         self.title = jclass("android.widget.TextView")(context)
-        self.title.setTextSize(1, 15.0)
+        self.title.setTextSize(2, 15.0)
         self.title.setTypeface(bold)
         self.time = jclass("android.widget.TextView")(context)
-        self.time.setTextSize(1, 12.0)
+        self.time.setTextSize(2, 12.0)
         for view in (self.title, self.time):
             view.setSingleLine(True)
             view.setEllipsize(TruncateAt.END)
@@ -310,7 +310,7 @@ class Panel:
             pill.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
             item.addView(pill, Linear(-1, 0, 1.0))
             word = jclass("android.widget.TextView")(context)
-            word.setTextSize(1, 11.0)
+            word.setTextSize(2, 11.0)
             word.setTypeface(bold)
             word.setGravity(17)
             word.setSingleLine(True)
@@ -344,42 +344,69 @@ class Panel:
         self.colors_dirty = not self.shown
         if self.colors_dirty:
             return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
+        from . import m3e
         from .library_ui import shaped
         from .sheets import pressable, with_alpha
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
-        try:
-            surface = colors.surfaceContainer
-        except Exception:
-            surface = ColorUtils.blendARGB(colors.background, colors.tonal, 0.5)
-        for card in (self.card, self.list_card):
-            plate = jclass("android.graphics.drawable.GradientDrawable")()
-            plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
-            plate.setCornerRadius(float(shaped(_dp(18))))
-            card.setBackground(plate)
-        self.title.setTextColor(colors.text)
-        self.time.setTextColor(colors.textSecondary)
         Filter = jclass("android.graphics.PorterDuffColorFilter")
-        self.arrow.setColorFilter(Filter(colors.icon, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
-        self.arrow.setBackground(self.player.library.selector(_dp(20)) if getattr(self.player, "library", None) is not None else None)
-        accent = int(colors.accent)
-        light = float(ColorUtils.calculateLuminance(accent)) > 0.5
-        on_accent = -16777216 if light else -1
-        plain = self.plain_actions()
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        for item, pill, word, kind in self.pills:
-            word.setVisibility(0 if plain else 8)
-            if plain:
-                # DESIGN: an icon with its word, no plate; "Options" in the accent, the rest as the player's icons
-                tint = accent if kind == "primary" else int(colors.icon)
-                pill.setColorFilter(Filter(tint, mode))
-                word.setTextColor(accent if kind == "primary" else int(colors.textSecondary))
-                pressable(item, 0, _dp(14), with_alpha(accent, 50))
-            elif kind == "primary":
-                pill.setColorFilter(Filter(on_accent, mode))
-                pressable(item, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
-            else:
-                pill.setColorFilter(Filter(accent, mode))
-                pressable(item, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
+        if m3e.is_m3e(self.plugin):
+            pal = m3e.tonal_palette(colors)
+            for card in (self.card, self.list_card):
+                plate = jclass("android.graphics.drawable.GradientDrawable")()
+                plate.setStroke(0, 0)
+                plate.setColor(int(pal["surface_high"]))
+                plate.setCornerRadius(float(_dp(24)))
+                card.setBackground(plate)
+                card.setElevation(float(_dp(6)))
+            self.title.setTextColor(int(pal["on_surface"]))
+            self.time.setTextColor(int(pal["on_surface_var"]))
+            sc = int(pal["secondary_container"])
+            on_sc = int(pal["on_secondary_container"])
+            pc = int(pal["primary_container"])
+            on_pc = int(pal["on_primary_container"])
+            self.arrow.setColorFilter(Filter(on_sc, mode))
+            pressable(self.arrow, sc, _dp(20), with_alpha(on_sc, 45))
+            for item, pill, word, kind in self.pills:
+                word.setVisibility(8)
+                if kind == "primary":
+                    pill.setColorFilter(Filter(on_pc, mode))
+                    pressable(item, pc, _dp(20), with_alpha(on_pc, 45), shine=False)
+                else:
+                    pill.setColorFilter(Filter(on_sc, mode))
+                    pressable(item, sc, _dp(20), with_alpha(on_sc, 45), shine=False)
+        else:
+            try:
+                surface = colors.surfaceContainer
+            except Exception:
+                surface = ColorUtils.blendARGB(colors.background, colors.tonal, 0.5)
+            for card in (self.card, self.list_card):
+                plate = jclass("android.graphics.drawable.GradientDrawable")()
+                plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
+                plate.setCornerRadius(float(shaped(_dp(18))))
+                card.setBackground(plate)
+            self.title.setTextColor(colors.text)
+            self.time.setTextColor(colors.textSecondary)
+            self.arrow.setColorFilter(Filter(colors.icon, mode))
+            self.arrow.setBackground(self.player.library.selector(_dp(20)) if getattr(self.player, "library", None) is not None else None)
+            accent = int(colors.accent)
+            light = float(ColorUtils.calculateLuminance(accent)) > 0.5
+            on_accent = -16777216 if light else -1
+            plain = self.plain_actions()
+            for item, pill, word, kind in self.pills:
+                word.setVisibility(0 if plain else 8)
+                if plain:
+                    # DESIGN: an icon with its word, no plate; "Options" in the accent, the rest as the player's icons
+                    tint = accent if kind == "primary" else int(colors.icon)
+                    pill.setColorFilter(Filter(tint, mode))
+                    word.setTextColor(accent if kind == "primary" else int(colors.textSecondary))
+                    pressable(item, 0, _dp(14), with_alpha(accent, 50))
+                elif kind == "primary":
+                    pill.setColorFilter(Filter(on_accent, mode))
+                    pressable(item, accent, _dp(14), with_alpha(on_accent, 60), shine=True)
+                else:
+                    pill.setColorFilter(Filter(accent, mode))
+                    pressable(item, with_alpha(accent, 30), _dp(14), with_alpha(accent, 60))
         self.holders_look = None
         if self.adapter is not None:
             self.adapter.changed()
@@ -506,7 +533,7 @@ class Panel:
             TruncateAt = jclass("android.text.TextUtils$TruncateAt")
             for name, size in (("title", 14.0), ("artist", 12.0)):
                 view = jclass("android.widget.TextView")(context)
-                view.setTextSize(1, size)
+                view.setTextSize(2, size)
                 view.setSingleLine(True)
                 view.setEllipsize(TruncateAt.END)
                 texts.addView(view, Linear(-1, -2))
@@ -514,7 +541,7 @@ class Panel:
             holder["title"].setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
             minus = jclass("android.widget.TextView")(context)
             minus.setText("−")
-            minus.setTextSize(1, 24.0)
+            minus.setTextSize(2, 24.0)
             minus.setGravity(17)
             minus.setContentDescription(tr("Убрать из выбранных"))
             convert.addView(minus, Linear(_dp(44), _dp(44)))
@@ -707,27 +734,39 @@ class Options:
     def row(self, icons, text, action, danger=False, arrow=False):
         """A plate with an icon and its words; a tap closes the sheet and does it. arrow: something to choose or
         confirm comes next, so the choice is not ended yet."""
-        from .sheets import drawable, pressable, with_alpha
+        from .sheets import drawable, pressable, rounded, with_alpha
         sheet = self.sheet
         colors = sheet.colors
         context = self.player.context
+        m3e_on = bool(sheet.m3e)
         row = jclass("android.widget.LinearLayout")(context)
         row.setOrientation(0)
         row.setGravity(16)
         row.setPadding(_dp(14), 0, _dp(14), 0)
-        tint = colors.danger if danger else colors.accent
         image = jclass("android.widget.ImageView")(context)
         icon = drawable(context, icons)
-        if icon is not None:
-            icon.setTint(tint)
-            image.setImageDrawable(icon)
-        image.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-        row.addView(image, jclass("android.widget.LinearLayout$LayoutParams")(_dp(28), _dp(28)))
-        label = sheet.label(15, colors.danger if danger else colors.text)
+        if m3e_on:
+            tint = colors.danger if danger else colors.on_secondary_container
+            badge_bg = with_alpha(colors.danger, 36) if danger else colors.secondary_container
+            if icon is not None:
+                icon.setTint(tint)
+                image.setImageDrawable(icon)
+            image.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+            image.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+            image.setBackground(rounded(badge_bg, _dp(18)))
+            row.addView(image, jclass("android.widget.LinearLayout$LayoutParams")(_dp(36), _dp(36)))
+        else:
+            tint = colors.danger if danger else colors.accent
+            if icon is not None:
+                icon.setTint(tint)
+                image.setImageDrawable(icon)
+            image.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+            row.addView(image, jclass("android.widget.LinearLayout$LayoutParams")(_dp(28), _dp(28)))
+        label = sheet.label(15, colors.danger if danger else colors.text, bold=m3e_on)
         label.setText(text)
         label.setPadding(_dp(14), 0, 0, 0)
         row.addView(label, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
-        pressable(row, colors.plate, _dp(14), with_alpha(colors.text, 40))
+        pressable(row, colors.plate, _dp(20 if m3e_on else 14), with_alpha(colors.text, 40))
 
         def pressed():
             sheet.close()
@@ -740,14 +779,15 @@ class Options:
 
         sheet.click(row, pressed)
         top = 6 if self.column.getChildCount() else 0
-        self.column.addView(row, sheet.params(-1, _dp(48), top=top))
+        self.column.addView(row, sheet.params(-1, _dp(54 if m3e_on else 48), top=top))
 
     def check(self, text, key, default):
         """A box ticked or not, kept as a setting; a tap turns it."""
-        from .sheets import drawable, rounded, with_alpha
+        from .sheets import drawable, pressable, rounded, with_alpha
         sheet = self.sheet
         colors = sheet.colors
         context = self.player.context
+        m3e_on = bool(sheet.m3e)
         row = jclass("android.widget.LinearLayout")(context)
         row.setOrientation(0)
         row.setGravity(16)
@@ -756,7 +796,7 @@ class Options:
         box.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
         box.setPadding(_dp(2), _dp(2), _dp(2), _dp(2))
         row.addView(box, jclass("android.widget.LinearLayout$LayoutParams")(_dp(22), _dp(22)))
-        label = sheet.label(15, colors.soft)
+        label = sheet.label(15, colors.text if m3e_on else colors.soft)
         label.setText(text)
         label.setPadding(_dp(14), 0, 0, 0)
         row.addView(label, jclass("android.widget.LinearLayout$LayoutParams")(0, -2, 1.0))
@@ -764,10 +804,13 @@ class Options:
 
         def paint(on):
             if on:
-                box.setBackground(rounded(colors.accent, _dp(6)))
+                box.setBackground(rounded(colors.accent, _dp(7 if m3e_on else 6)))
                 if tick is not None:
                     tick.setTint(colors.on_accent)
                     box.setImageDrawable(tick)
+            elif m3e_on:
+                box.setBackground(rounded(colors.surface_highest, _dp(7)))
+                box.setImageDrawable(None)
             else:
                 box.setBackground(rounded(0, _dp(6), _dp(2), with_alpha(colors.text, 110)))
                 box.setImageDrawable(None)
@@ -780,10 +823,13 @@ class Options:
             self.plugin.set_setting(key, state[0])
             paint(state[0])
 
-        row.setBackground(self.player.library.selector(_dp(14)) if getattr(self.player, "library", None) is not None else None)
+        if m3e_on:
+            pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 34))
+        else:
+            row.setBackground(self.player.library.selector(_dp(14)) if getattr(self.player, "library", None) is not None else None)
         sheet.click(row, turned)
         top = 6 if self.column.getChildCount() else 0
-        self.column.addView(row, sheet.params(-1, _dp(44), top=top))
+        self.column.addView(row, sheet.params(-1, _dp(48 if m3e_on else 44), top=top))
 
     def finish(self):
         """After an option: the choice ends, unless the box under the options says otherwise."""
@@ -966,6 +1012,8 @@ class Options:
         def new_list():
             ask_name(self.player, tr("Новый плейлист"), "", created, tr("Создать"))
 
+        m3e_on = bool(sheet.m3e)
+
         def add_row(text, icon_names, action, top):
             row = LinearLayout(context)
             row.setOrientation(0)
@@ -980,27 +1028,35 @@ class Options:
                 icon.setTint(colors.accent)
                 mark.setImageDrawable(icon)
             row.addView(mark, jclass("android.widget.LinearLayout$LayoutParams")(_dp(24), _dp(24)))
-            pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 40))
-            sheet.click(row, lambda: action(row, mark))
-            column.addView(row, sheet.params(-1, _dp(50), top=top))
+            pressable(row, colors.plate, _dp(20 if m3e_on else 16), with_alpha(colors.text, 40))
+            sheet.click(row, lambda: action(row, label, mark))
+            column.addView(row, sheet.params(-1, _dp(52 if m3e_on else 50), top=top))
             return row, mark
 
-        add_row(tr("Создать плейлист"), ("msg_add",), lambda row, mark: (sheet.close(), new_list()), 0)
+        add_row(tr("Создать плейлист"), ("msg_add",), lambda row, label, mark: (sheet.close(), new_list()), 0)
         tick = ("msg_check_s", "msg_check", "checkbig")
         for item in store.items:
-            def toggle(row, mark, playlist_id=item["id"]):
+            def toggle(row, label, mark, playlist_id=item["id"]):
                 if playlist_id in picked:
                     picked.discard(playlist_id)
                     mark.setImageDrawable(None)
-                    pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 40))
+                    label.setTextColor(colors.text)
+                    pressable(row, colors.plate, _dp(20 if m3e_on else 16), with_alpha(colors.text, 40))
                 else:
                     picked.add(playlist_id)
                     icon = drawable(context, tick)
-                    if icon is not None:
-                        icon.setTint(colors.accent)
-                        mark.setImageDrawable(icon)
-                    pressable(row, with_alpha(colors.accent, 26), _dp(16), with_alpha(colors.text, 40),
-                              outline=with_alpha(colors.accent, 140))
+                    if m3e_on:
+                        if icon is not None:
+                            icon.setTint(colors.on_primary_container)
+                            mark.setImageDrawable(icon)
+                        label.setTextColor(colors.on_primary_container)
+                        pressable(row, colors.primary_container, _dp(20), with_alpha(colors.on_primary_container, 40))
+                    else:
+                        if icon is not None:
+                            icon.setTint(colors.accent)
+                            mark.setImageDrawable(icon)
+                        pressable(row, with_alpha(colors.accent, 26), _dp(16), with_alpha(colors.text, 40),
+                                  outline=with_alpha(colors.accent, 140))
             row, mark = add_row(item["name"], None, toggle, 8)
 
         def add():

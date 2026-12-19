@@ -1388,12 +1388,13 @@ class ExpressiveStyle(_BaseStartStyle):
         p = self.p
         if p.context is None:
             return
+        from . import m3e
         tray = self._ensure_m3e_tray()
         pal = self._m3e_palette(colors)
         bg = int(pal["surface_high"])
         act_bg = int(pal["primary_container"])
-        fg = int(pal["on_surface_var"])
-        act_fg = int(pal["on_primary_container"])
+        fg = int(m3e._ensure_contrast(pal["on_surface_var"], bg, min_ratio=4.5))
+        act_fg = int(m3e._ensure_contrast(pal["on_primary_container"], act_bg, min_ratio=4.5))
         mask = self._tray_active_mask()
 
         if not getattr(p, "_m3e_tray_attached", False):
@@ -1489,7 +1490,12 @@ class ExpressiveStyle(_BaseStartStyle):
                     self._m3e_lyrics_morph_state = state
                 except Exception as e:
                     p.plugin.report("m3e.lyrics.state", e)
-        fg = int(pal["on_primary_container"] if lyrics_on else pal["on_surface"])
+        from . import m3e
+        fg = int(
+            m3e._ensure_contrast(pal["on_primary_container"], act_bg, min_ratio=4.5)
+            if lyrics_on
+            else m3e._ensure_contrast(pal["on_surface"], bg, min_ratio=4.5)
+        )
         self._tint_view("m3e_lyrics_btn", btn, fg)
 
     def m3e_style_quality_pill(self, colors=None):
@@ -1714,13 +1720,13 @@ class ExpressiveStyle(_BaseStartStyle):
         title, subtitle = p.headerTitle, p.headerSubtitle
         utilities = jclass("org.telegram.messenger.AndroidUtilities")
         if title is not None:
-            title.setTextSize(1, 13.0)
+            title.setTextSize(2, 13.0)
             title.setLetterSpacing(0.0)
             title.setAllCaps(False)
             title.setTypeface(utilities.bold())
             title.setAlpha(1.0)
         if subtitle is not None:
-            subtitle.setTextSize(1, 11.0)
+            subtitle.setTextSize(2, 11.0)
             subtitle.setTypeface(utilities.regular())
             subtitle.setAlpha(1.0)
         p.plugin.sheet_method("updateHeader").invoke(p.sheet)

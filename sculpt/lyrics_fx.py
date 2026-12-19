@@ -222,6 +222,12 @@ class LyricsEffects:
             if key and key != self.pane_tried and self._field_int(view, "state") == STATE_READY:
                 self.pane_tried = key
                 pane.show(view)
+                m3e_lyrics = getattr(self.player, "m3e_lyrics", None)
+                if m3e_lyrics is not None:
+                    try:
+                        m3e_lyrics.on_lyrics_state(view)
+                    except Exception as e:
+                        _log("m3e lyrics pane show: %s" % e)
                 if pane.showing(view):
                     return
         is_m3e_now = self.sync_m3e(view)
@@ -391,14 +397,33 @@ class LyricsEffects:
         button = jclass("android.widget.TextView")(self.player.context)
         button.setText(tr("Сохранить текст в файл"))
         button.setContentDescription(tr("Сохранить этот текст в файл песни"))
-        button.setTextSize(1, 14.0)
-        button.setTextColor(color)
+        button.setTextSize(2, 14.0)
         button.setGravity(17)
         button.setPadding(_dp(16), _dp(8), _dp(16), _dp(8))
         button.setMinHeight(_dp(36))
         frame = jclass("android.graphics.drawable.GradientDrawable")()
         frame.setCornerRadius(float(_dp(18)))
-        frame.setStroke(_dp(1), color)
+        if m3e.is_m3e(self.plugin):
+            try:
+                colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
+            except Exception:
+                colors = None
+            pal = m3e.tonal_palette(colors) if colors is not None else None
+            if pal is not None:
+                from .common import jint
+                bg_c = int(pal["secondary_container"])
+                fg_c = int(pal["on_secondary_container"])
+                bg_s = bg_c - 0x100000000 if bg_c >= 0x80000000 else bg_c
+                fg_s = fg_c - 0x100000000 if fg_c >= 0x80000000 else fg_c
+                frame.setColor(bg_s)
+                frame.setStroke(0, 0)
+                button.setTextColor(fg_s)
+            else:
+                frame.setColor((color & 0x00ffffff) | 0x24000000)
+                button.setTextColor(color)
+        else:
+            frame.setStroke(_dp(1), color)
+            button.setTextColor(color)
         button.setBackground(frame)
         button.setOnClickListener(OnClickListener(lambda _: self.save_text(button, path, lyrics)))
         place = Params(-2, -2)

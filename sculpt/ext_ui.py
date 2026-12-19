@@ -83,6 +83,10 @@ class ExtScreen(Screen):
         self.marks = (0, 0, 0, 0)
         self._m3e_auto_groups = []
         self._m3e_seg_posted = False
+        self._m3e_icon_plates = []
+        self._m3e_fold_heads = []
+        self._m3e_icon_mark = 0
+        self._m3e_fold_mark = 0
 
     def _m3e_release_auto_groups(self):
         groups = getattr(self, "_m3e_auto_groups", None)
@@ -105,13 +109,43 @@ class ExtScreen(Screen):
         if getattr(self.look, "key", None) != "m3e":
             return
         groups = getattr(self, "_m3e_auto_groups", None)
-        if not groups:
-            return
-        from .kit import apply_segmented_group
         plugin = getattr(self, "plugin", None) or getattr(self.owner, "plugin", None)
         flat = m3e.get(plugin, "m3e_list_style") == m3e.LIST_FLAT
-        for group in groups:
-            apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+        if groups:
+            from .kit import apply_segmented_group
+            for group in groups:
+                apply_segmented_group(group, self.look, self.owner.colors, compact=True, flat=flat)
+        pal = m3e.tonal_palette(self.owner.colors)
+        icon_plates = getattr(self, "_m3e_icon_plates", None)
+        if icon_plates:
+            bg_c = _m3e_signed(pal["secondary_container"])
+            fg_c = _m3e_signed(pal["on_secondary_container"])
+            for plate_bg, icon_v in icon_plates:
+                try:
+                    plate_bg.setColor(bg_c)
+                    self.owner.tint(icon_v, fg_c)
+                    icon_v.invalidate()
+                except Exception:
+                    pass
+        fold_heads = getattr(self, "_m3e_fold_heads", None)
+        if fold_heads:
+            surf_c = _m3e_signed(pal["surface_mid"])
+            for head_bg, head_v in fold_heads:
+                try:
+                    head_bg.setColor(surf_c)
+                    head_v.invalidate()
+                except Exception:
+                    pass
+        if getattr(self, "sliders", None):
+            try:
+                from .settings_ui import _m3e_recolor_sliders
+                _m3e_recolor_sliders(self, pal, flat)
+            except Exception:
+                pass
+
+    def m3e_segment_body(self):
+        """Synchronously wraps contiguous rows into M3E segmented tonal cards."""
+        self._m3e_auto_segment_now()
 
     def _m3e_auto_segment_soon(self):
         if getattr(self.look, "key", None) != "m3e" or self._m3e_seg_posted:
@@ -246,6 +280,8 @@ class ExtScreen(Screen):
         self.body.setOrientation(1)
         self.content.addView(self.body, jclass("android.widget.LinearLayout$LayoutParams")(-1, -2))
         self.marks = (len(self.keep), len(self.tints), len(self.switches), len(self.watchers))
+        self._m3e_icon_mark = len(getattr(self, "_m3e_icon_plates", ()))
+        self._m3e_fold_mark = len(getattr(self, "_m3e_fold_heads", ()))
 
     def clear_body(self):
         self._m3e_release_auto_groups()
@@ -255,6 +291,10 @@ class ExtScreen(Screen):
         del self.tints[tints:]
         del self.switches[switches:]
         del self.watchers[watchers:]
+        if getattr(self, "_m3e_icon_plates", None) is not None:
+            del self._m3e_icon_plates[getattr(self, "_m3e_icon_mark", 0):]
+        if getattr(self, "_m3e_fold_heads", None) is not None:
+            del self._m3e_fold_heads[getattr(self, "_m3e_fold_mark", 0):]
         self.body.removeAllViews()
         self.link_section = None
 
@@ -272,6 +312,10 @@ class ExtScreen(Screen):
             listener.action = None
             if hasattr(listener, "view"):
                 listener.view = None  # the tap of an app switch (_Flip)
+            try:
+                _M3E_SWITCHES.pop(switch.hashCode(), None)
+            except Exception:
+                pass
             try:
                 switch.setOnClickListener(None)
             except Exception:
@@ -293,6 +337,10 @@ class ExtScreen(Screen):
         self.release([], self.switches, self.watchers)
         self.switches = []
         self.watchers = []
+        if getattr(self, "_m3e_icon_plates", None) is not None:
+            self._m3e_icon_plates.clear()
+        if getattr(self, "_m3e_fold_heads", None) is not None:
+            self._m3e_fold_heads.clear()
         super().dispose()
 
     # -- work off the UI thread
@@ -442,31 +490,49 @@ class ExtScreen(Screen):
         row.setOrientation(0)
         row.setGravity(16)
         look = self.look
-        row.setPadding(_dp(20), _dp(10), _dp(16), _dp(10))
-        row.setMinimumHeight(_dp(max(56, look.row_h - 8) if image is not None else 56))
+        is_m3e = getattr(look, "key", None) == "m3e"
+        row.setPadding(_dp(16 if is_m3e else 20), _dp(10), _dp(16), _dp(10))
+        row.setMinimumHeight(_dp(max(60 if is_m3e else 56, look.row_h - 8) if image is not None else (60 if is_m3e else 56)))
         if image is not None:
             side = max(40, look.row_cover - 8)
             row.addView(image, owner.params(side, side))
         elif icons is not None:
             icon = jclass("android.widget.ImageView")(owner.context)
             owner.set_icon(icon, icons)
-            self.tint_icon(icon, "icon")
-            row.addView(icon, owner.params(24, 24))
+            if is_m3e:
+                pal = m3e.tonal_palette(owner.colors)
+                plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
+                plate_bg.setShape(0)
+                plate_bg.setStroke(0, 0)
+                plate_bg.setCornerRadius(float(_dp(18)))
+                plate_bg.setColor(_m3e_signed(pal["secondary_container"]))
+                icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+                icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+                icon.setBackground(plate_bg)
+                owner.tint(icon, _m3e_signed(pal["on_secondary_container"]))
+                plates = getattr(self, "_m3e_icon_plates", None)
+                if plates is None:
+                    plates = self._m3e_icon_plates = []
+                plates.append((plate_bg, icon))
+                row.addView(icon, owner.params(36, 36))
+            else:
+                self.tint_icon(icon, "icon")
+                row.addView(icon, owner.params(24, 24))
         column = jclass("android.widget.LinearLayout")(owner.context)
         column.setOrientation(1)
-        name = self.label(16, title_role)
+        name = self.label(15 if is_m3e else 16, title_role, bold=is_m3e)
         name.setText(title)
         column.addView(name)
         second = None
         if subtitle:
-            second = self.label(13 if image is not None else 12, "textSecondary")  # a description is quieter than a song
+            second = self.label(13 if (image is not None or is_m3e) else 12, "textSecondary")  # a description is quieter than a song
             second.setSingleLine(False)
             second.setMaxLines(3)
             second.setText(subtitle)
             column.addView(second)
         place = Params(0, -2, 1.0)
         if image is not None or icons is not None:
-            place.setMarginStart(_dp(16))
+            place.setMarginStart(_dp(14 if is_m3e else 16))
         row.addView(column, place)
         if trailing is not None:
             own = trailing.getLayoutParams()  # a switch of the app's kind brings its size: it has no size of its own
@@ -480,7 +546,7 @@ class ExtScreen(Screen):
             elif icons is not None:
                 start += 24 + 16
             self.line_under(row, _dp(start))
-        elif action is not None:
+        elif action is not None and not is_m3e:
             row.setBackground(owner.selector(0))
         if action is not None:
             self.click(row, action)
@@ -495,19 +561,51 @@ class ExtScreen(Screen):
         """The head of a folding block, the way "Search the internet" looks: an icon, the name with a line under it,
         an arrow that turns when it opens. Returns (head, arrow)."""
         owner = self.owner
+        is_m3e = getattr(self.look, "key", None) == "m3e"
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         head = jclass("android.widget.LinearLayout")(owner.context)
         head.setOrientation(0)
         head.setGravity(16)
-        head.setPadding(_dp(20), _dp(12), _dp(16), _dp(12))
-        head.setBackground(card_plate(owner, _dp(self.look.card_radius), self.look))
+        if is_m3e:
+            pal = m3e.tonal_palette(owner.colors)
+            head.setPadding(_dp(16), _dp(12), _dp(14), _dp(12))
+            head_bg = jclass("android.graphics.drawable.GradientDrawable")()
+            head_bg.setShape(0)
+            head_bg.setStroke(0, 0)
+            head_bg.setCornerRadius(float(_dp(20)))
+            head_bg.setColor(_m3e_signed(pal["surface_mid"]))
+            head.setBackground(head_bg)
+            head.setTag("m3e_keep")
+            folds = getattr(self, "_m3e_fold_heads", None)
+            if folds is None:
+                folds = self._m3e_fold_heads = []
+            folds.append((head_bg, head))
+        else:
+            head.setPadding(_dp(20), _dp(12), _dp(16), _dp(12))
+            head.setBackground(card_plate(owner, _dp(self.look.card_radius), self.look))
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, icons)
-        self.tint_icon(icon, "accent")
-        head.addView(icon, owner.params(22, 22))
+        if is_m3e:
+            plate_bg = jclass("android.graphics.drawable.GradientDrawable")()
+            plate_bg.setShape(0)
+            plate_bg.setStroke(0, 0)
+            plate_bg.setCornerRadius(float(_dp(18)))
+            plate_bg.setColor(_m3e_signed(pal["secondary_container"]))
+            icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+            icon.setPadding(_dp(8), _dp(8), _dp(8), _dp(8))
+            icon.setBackground(plate_bg)
+            owner.tint(icon, _m3e_signed(pal["on_secondary_container"]))
+            plates = getattr(self, "_m3e_icon_plates", None)
+            if plates is None:
+                plates = self._m3e_icon_plates = []
+            plates.append((plate_bg, icon))
+            head.addView(icon, owner.params(36, 36))
+        else:
+            self.tint_icon(icon, "accent")
+            head.addView(icon, owner.params(22, 22))
         column = jclass("android.widget.LinearLayout")(owner.context)
         column.setOrientation(1)
-        name = self.label(16, "text", True)
+        name = self.label(15 if is_m3e else 16, "text", True)
         name.setText(title)
         column.addView(name)
         if subtitle:
@@ -515,7 +613,7 @@ class ExtScreen(Screen):
             second.setText(subtitle)
             column.addView(second)
         at = Params(0, -2, 1.0)
-        at.setMarginStart(_dp(12))
+        at.setMarginStart(_dp(14 if is_m3e else 12))
         head.addView(column, at)
         arrow = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(arrow, ("arrow_more", "msg_arrow_more"))
@@ -524,7 +622,10 @@ class ExtScreen(Screen):
         head.setContentDescription(tr("%s, развернуть") % title)
         self.click(head, action)
         place = Params(-1, -2)
-        place.setMargins(_dp(12), _dp(12), _dp(12), _dp(4))
+        if is_m3e:
+            place.setMargins(_dp(16), _dp(12), _dp(16), _dp(6))
+        else:
+            place.setMargins(_dp(12), _dp(12), _dp(12), _dp(4))
         container.addView(head, place)
         return head, arrow
 
@@ -635,6 +736,54 @@ def _m3e_signed(color):
     return value - 0x100000000 if value >= 0x80000000 else value
 
 
+_M3E_SWITCHES = {}
+
+
+def is_switch_checked(view):
+    """Returns switch checked state uniformly for M3E FrameLayout switches, exteraGram Switches, and Android Switches."""
+    if view is None:
+        return False
+    try:
+        flip = _M3E_SWITCHES.get(view.hashCode())
+        if flip is not None:
+            return bool(flip.state["on"])
+    except Exception:
+        pass
+    try:
+        return bool(view.isChecked())
+    except Exception:
+        return bool(view.isSelected())
+
+
+def set_switch_checked(view, checked, animate=True):
+    """Sets switch checked state uniformly for M3E FrameLayout switches, exteraGram Switches, and Android Switches."""
+    if view is None:
+        return
+    try:
+        flip = _M3E_SWITCHES.get(view.hashCode())
+        if flip is not None:
+            flip.set_checked(bool(checked), animate=bool(animate))
+            return
+    except Exception:
+        pass
+    try:
+        view.setChecked(bool(checked), bool(animate))
+    except Exception:
+        try:
+            view.setChecked(bool(checked))
+        except Exception:
+            pass
+
+
+def release_m3e_switch(view):
+    if view is None:
+        return
+    try:
+        _M3E_SWITCHES.pop(view.hashCode(), None)
+    except Exception:
+        pass
+
+
 class _M3eFlip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
     """Interactive M3E pill switch controller with live track-palette repainting and programmatic set_checked."""
 
@@ -693,6 +842,8 @@ def make_m3e_switch(owner, checked, changed, description):
         on = state["on"]
         track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
         thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
+        track.invalidate()
+        thumb.invalidate()
 
     def place(animate=False):
         on = state["on"]
@@ -716,6 +867,7 @@ def make_m3e_switch(owner, checked, changed, description):
     place(animate=False)
     flip = _M3eFlip(state, paint, place, changed)
     track.setOnClickListener(flip)
+    _M3E_SWITCHES[track.hashCode()] = flip
     track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
     return track, flip
 

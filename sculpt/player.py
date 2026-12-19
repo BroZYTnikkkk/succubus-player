@@ -399,7 +399,7 @@ class Player:
         self.artistView.setIsCenter()
 
         self.album = TextView(context)
-        self.album.setTextSize(1, 14.0)
+        self.album.setTextSize(2, 14.0)
         self.album.setSingleLine(True)
         self.album.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         self.album.setGravity(Gravity.CENTER)
@@ -1710,7 +1710,7 @@ class Player:
             self.like.setImageResource(self._like_res[0] if favorite else self._like_res[1])
             self.like.setContentDescription(tr("Убрать из любимых") if favorite else tr("В любимые"))
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
-        if colors is not None:
+        if colors is not None or self._is_m3e():
             self.tint_like(colors, path, favorite)
         if self._is_m3e():
             self._check_m3e_song_changed()
@@ -3769,6 +3769,13 @@ class Player:
             return
         lyrics_root = self.m3e_lyrics.root if (self.m3e_lyrics is not None and self.m3e_lyrics.root is not None) else None
         menu_open = bool(lyrics_root is not None and getattr(self.m3e_lyrics, "menu_open", False))
+        if lyrics_root is not None:
+            try:
+                want_z = float(_dp(24)) if menu_open else 0.0
+                if abs(float(lyrics_root.getTranslationZ()) - want_z) > 0.1:
+                    lyrics_root.setTranslationZ(want_z)
+            except Exception:
+                pass
         ordered = []
         if lyrics_root is not None and not menu_open:
             ordered.append(lyrics_root)
@@ -4270,13 +4277,26 @@ class Player:
         h = int(lay.getMeasuredHeight() or lay.getHeight() or 0)
         if w <= 0 or h <= 0:
             return None
-        safe_top = int(self.plugin.layout_fields.int(lay, "contentTop"))
-        if safe_top <= 0:
-            try:
-                safe_top = max(0, int(jclass("org.telegram.messenger.AndroidUtilities").statusBarHeight))
-            except Exception:
-                safe_top = 0
+        content_top = 0
+        status_top = 0
+        try:
+            content_top = max(0, int(self.plugin.layout_fields.int(lay, "contentTop")))
+        except Exception:
+            content_top = 0
+        try:
+            status_top = max(0, int(jclass("org.telegram.messenger.AndroidUtilities").statusBarHeight))
+        except Exception:
+            status_top = 0
+        safe_top = max(content_top, status_top)
         top_y = safe_top + _dp(12)
+        extra_top = 0
+        try:
+            if (not self.plugin.power.cut_vis
+                    and (bool(self.plugin.get_setting("vis_top", True)) or bool(self.plugin.get_setting("vis_bottom", True)))
+                    and int(self.plugin.get_setting("lyrics_vis", 0)) == 1):
+                extra_top = _dp(38)
+        except Exception:
+            extra_top = 0
         if self.landscape:
             if self.fold.on:
                 left_pad, right_pad = _dp(24), _dp(24)
@@ -4286,11 +4306,11 @@ class Player:
                 left_pad, right_pad = _dp(24), _dp(24)
             else:
                 left_pad, right_pad = _dp(24), _dp(124)
-            body_top = top_y + _dp(44 + 4 + 18 + 6)
+            body_top = top_y + _dp(48 + 4 + 18 + 6) + extra_top
             bottom_pad = _dp(24)
         else:
             left_pad, right_pad = _dp(20), _dp(20)
-            body_top = top_y + _dp(44 + 4 + 18 + 6)
+            body_top = top_y + _dp(48 + 4 + 18 + 6) + extra_top
             bottom_pad = _dp(24)
         return left_pad, body_top, max(left_pad + 1, w - right_pad), max(body_top + 1, h - bottom_pad)
 

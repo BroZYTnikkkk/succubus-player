@@ -92,12 +92,17 @@ class Preview:
 
         self.cover = jclass("android.widget.ImageView")(context)
         self.cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-        self.cover.setBackground(rounded(with_alpha(colors.text, 20), _dp(22)))
-        self.cover.setClipToOutline(True)
-        self.cover.setElevation(float(_dp(10)))
+        if sheet.m3e:
+            self.cover.setBackground(rounded(colors.plate, _dp(24)))
+            self.cover.setClipToOutline(True)
+            self.cover.setElevation(float(_dp(6)))
+        else:
+            self.cover.setBackground(rounded(with_alpha(colors.text, 20), _dp(22)))
+            self.cover.setClipToOutline(True)
+            self.cover.setElevation(float(_dp(10)))
         note = drawable(context, ("msg_filled_data_music", "files_music", "msg_round_play_m"))
         if note is not None:
-            note.setTint(with_alpha(colors.text, 90))
+            note.setTint(colors.gray if sheet.m3e else with_alpha(colors.text, 90))
             self.cover.setImageDrawable(note)
             self.cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         at = sheet.params(_dp(COVER_DP), _dp(COVER_DP), top=14)
@@ -123,7 +128,9 @@ class Preview:
         self.seek.setMax(1000)
         self.seek.setProgressTintList(States.valueOf(colors.accent))
         self.seek.setThumbTintList(States.valueOf(colors.accent))
-        self.seek.setProgressBackgroundTintList(States.valueOf(with_alpha(colors.text, 70)))
+        self.seek.setProgressBackgroundTintList(
+            States.valueOf(colors.surface_highest if sheet.m3e else with_alpha(colors.text, 70))
+        )
         self.seek.setPadding(_dp(6), _dp(8), _dp(6), _dp(8))
         self.listener = _seek_listener()(self)
         self.seek.setOnSeekBarChangeListener(self.listener)
@@ -146,7 +153,10 @@ class Preview:
         controls.setOrientation(0)
         controls.setGravity(17)
         self.button = FrameLayout(context)
-        pressable(self.button, colors.accent, _dp(32), with_alpha(colors.on_accent, 60), shine=True)
+        if sheet.m3e:
+            pressable(self.button, colors.primary_container, _dp(20), with_alpha(colors.on_primary_container, 50), shine=False)
+        else:
+            pressable(self.button, colors.accent, _dp(32), with_alpha(colors.on_accent, 60), shine=True)
         self.icon = jclass("android.widget.ImageView")(context)
         self.icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         self.button.addView(self.icon, FrameLayout.LayoutParams(-1, -1))
@@ -162,10 +172,16 @@ class Preview:
         sheet.column.addView(controls, at)
         self.paint_button(True)
         if self.play_next is not None:
-            later = sheet.label(14, colors.text, bold=True, center=True)
-            later.setText(tr("Играть следующей"))
-            later.setPadding(_dp(18), _dp(9), _dp(18), _dp(9))
-            pressable(later, colors.plate, _dp(18), with_alpha(colors.text, 40))
+            if sheet.m3e:
+                later = sheet.label(14, colors.on_secondary_container, bold=True, center=True)
+                later.setText(tr("Играть следующей"))
+                later.setPadding(_dp(20), _dp(10), _dp(20), _dp(10))
+                pressable(later, colors.secondary_container, _dp(22), with_alpha(colors.on_secondary_container, 45))
+            else:
+                later = sheet.label(14, colors.text, bold=True, center=True)
+                later.setText(tr("Играть следующей"))
+                later.setPadding(_dp(18), _dp(9), _dp(18), _dp(9))
+                pressable(later, colors.plate, _dp(18), with_alpha(colors.text, 40))
             sheet.click(later, self.queue_it)
             at = sheet.params(-2, -2, top=8)
             at.bottomMargin = _dp(10)
@@ -183,15 +199,20 @@ class Preview:
         colors = self.sheet.colors
         FrameLayout = jclass("android.widget.FrameLayout")
         box = FrameLayout(context)
-        pressable(box, 0, _dp(26), with_alpha(colors.text, 40))
+        if self.sheet.m3e:
+            fg = colors.on_secondary_container
+            pressable(box, colors.secondary_container, _dp(26), with_alpha(fg, 45))
+        else:
+            fg = colors.text
+            pressable(box, 0, _dp(26), with_alpha(colors.text, 40))
         mark = drawn("sculpt_back10" if back else "sculpt_ahead10")
         if mark is not None:
-            mark.setTint(colors.text)
+            mark.setTint(fg)
             image = jclass("android.widget.ImageView")(context)
             image.setImageDrawable(mark)
             image.setScaleType(jclass("android.widget.ImageView$ScaleType").FIT_CENTER)
             box.addView(image, FrameLayout.LayoutParams(_dp(30), _dp(30), 17))
-        ten = self.sheet.label(9, colors.text, bold=True, center=True)
+        ten = self.sheet.label(9, fg, bold=True, center=True)
         ten.setText("10")
         box.addView(ten, FrameLayout.LayoutParams(-1, -1, 17))
         box.setContentDescription(tr("Назад на 10 секунд") if back else tr("Вперёд на 10 секунд"))
@@ -221,8 +242,12 @@ class Preview:
 
     def paint_button(self, playing):
         icon = drawable(self.sheet.context, PAUSE_ICONS if playing else PLAY_ICONS)
+        colors = self.sheet.colors
+        if self.sheet.m3e:
+            pressable(self.button, colors.primary_container, _dp(20 if playing else 32),
+                      with_alpha(colors.on_primary_container, 50), shine=False)
         if icon is not None:
-            icon.setTint(self.sheet.colors.on_accent)
+            icon.setTint(colors.on_primary_container if self.sheet.m3e else colors.on_accent)
             self.icon.setImageDrawable(icon)
         self.button.setContentDescription(tr("Пауза") if playing else tr("Играть"))
 

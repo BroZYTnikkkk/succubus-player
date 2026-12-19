@@ -117,12 +117,13 @@ def _check_row(sheet, container, title, subtitle, checked, on_change):
     # DESIGN: align checkbox style, spacing and section headers with the rest of sheets.py
     context = sheet.context
     colors = sheet.colors
+    m3e_on = bool(sheet.m3e)
     LinearLayout = jclass("android.widget.LinearLayout")
     Params = jclass("android.widget.LinearLayout$LayoutParams")
     row = LinearLayout(context)
     row.setOrientation(0)
     row.setGravity(16)
-    row.setPadding(_dp(12), _dp(8), _dp(12), _dp(8))
+    row.setPadding(_dp(14 if m3e_on else 12), _dp(10 if m3e_on else 8), _dp(14 if m3e_on else 12), _dp(10 if m3e_on else 8))
 
     box = jclass("android.widget.ImageView")(context)
     box.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
@@ -145,10 +146,13 @@ def _check_row(sheet, container, title, subtitle, checked, on_change):
 
     def paint(on):
         if on:
-            box.setBackground(rounded(colors.accent, _dp(6)))
+            box.setBackground(rounded(colors.accent, _dp(7 if m3e_on else 6)))
             if tick is not None:
                 tick.setTint(colors.on_accent)
                 box.setImageDrawable(tick)
+        elif m3e_on:
+            box.setBackground(rounded(colors.surface_highest, _dp(7)))
+            box.setImageDrawable(None)
         else:
             box.setBackground(rounded(0, _dp(6), _dp(2), with_alpha(colors.text, 110)))
             box.setImageDrawable(None)
@@ -161,8 +165,11 @@ def _check_row(sheet, container, title, subtitle, checked, on_change):
         paint(state[0])
         on_change(state[0])
 
+    if m3e_on:
+        from .sheets import pressable
+        pressable(row, colors.plate, _dp(16), with_alpha(colors.text, 34))
     sheet.click(row, flipped)
-    top = 4 if container.getChildCount() else 0
+    top = 6 if (m3e_on and container.getChildCount()) else (4 if container.getChildCount() else 0)
     container.addView(row, sheet.params(-1, -2, top=top))
 
 
@@ -424,6 +431,7 @@ class BackupScreen(ExtScreen):
             icons=("msg_openin", "msg_archive", "msg_download"),
             link="restore",
         )
+        self.m3e_segment_body()
 
     def toggled(self, part_id, on):
         self.selected[part_id] = bool(on)

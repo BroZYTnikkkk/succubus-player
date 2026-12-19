@@ -153,17 +153,22 @@ class QualityPill:
         self._cu = None
 
     def where(self):
+        if self.player._is_m3e():
+            from . import m3e
+            return UNDER if m3e.get(self.plugin, "m3e_quality_pill") else OFF
         return int(self.plugin.get_setting("quality_pill", UNDER))
 
     def cornered(self):
         """In the cover's corner: chosen so, or the player lies down on a screen too low for it over the title."""
+        if self.player._is_m3e():
+            return False
         where = self.where()
         land = self.player.land if getattr(self.player, "landscape", False) else None
         return where == CORNER or (where == UNDER and land is not None and not land["pill"])
 
     def build(self, layout):
         view = jclass("android.widget.TextView")(self.player.context)
-        view.setTextSize(1, 11.0)
+        view.setTextSize(2, 11.0)
         view.setSingleLine(True)
         view.setGravity(17)
         view.setPadding(_dp(10), 0, _dp(10), 0)
@@ -239,6 +244,14 @@ class QualityPill:
 
     def colors(self, colors):
         if self.view is None or colors is None:
+            return
+        if self.player._is_m3e():
+            self._last_colors = None
+            self.corner = False
+            try:
+                self.player.style.m3e_style_quality_pill(colors)
+            except Exception:
+                pass
             return
         corner = self.cornered()
         self.corner = corner

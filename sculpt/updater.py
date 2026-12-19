@@ -335,7 +335,7 @@ def offer(plugin, update):
         say(plugin, tr("Версия %s пропущена. Проверить вручную: Настройки → Обновления.") % update["version"])
 
     UpdateSheet(_context(), update["version"], update["notes"], current=VERSION, kind=kind, size=update["size"],
-                on_update=lambda: install(plugin, update), on_skip=skip).show()
+                on_update=lambda: install(plugin, update), on_skip=skip, plugin=plugin).show()
 
 
 FIRST_UPDATER = "0.67.0"  # the first version that updates itself (Settings -> Updates)
@@ -353,7 +353,7 @@ def offer_version(plugin, item, context=None, owner=None):
     else:
         mode, action = "rollback", lambda: confirm_rollback(plugin, item, context, owner)
     UpdateSheet(_context(), version, item["notes"], current=VERSION, kind=kind, size=item["size"],
-                on_update=action, mode=mode).show()
+                on_update=action, mode=mode, plugin=plugin).show()
 
 
 def confirm_rollback(plugin, item, context=None, owner=None):
@@ -414,5 +414,5 @@ def whats_new(plugin):
 
     def show():
         from .update_sheet import UpdateSheet
-        UpdateSheet(_context(), VERSION, saved.get("notes")).show()
+        UpdateSheet(_context(), VERSION, saved.get("notes"), plugin=plugin).show()
     on_ui(show)

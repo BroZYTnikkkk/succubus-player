@@ -992,6 +992,15 @@ class BindHook(_Hook):
                 player._lyrics_at_zero = False
                 player._album_alpha = None
                 player._like_alpha = None
+                if player._is_m3e():
+                    reset_tr = sculpt_method("sculpt.Frame", "resetTransportTouch")
+                    if reset_tr is not None:
+                        try:
+                            reset_tr.invoke(None)
+                        except Exception:
+                            pass
+                    if player.controlsView is not None:
+                        player.controlsView.invalidate()
                 from . import words
                 if player.active_tab != PANEL_ACTIVE:
                     # a tab covers the big player: defer its hidden views until song_settled or show_tab(PANEL_ACTIVE)
@@ -1003,6 +1012,8 @@ class BindHook(_Hook):
                     return
                 if self.same and not player.bind_dirty:
                     # client bound the exact same song again (e.g. play/pause or duplicate notify): skip heavy refresh
+                    if player._is_m3e():
+                        player.style.m3e_apply_tray()
                     return
                 player.bind_dirty = False
                 in_wave = self.plugin._words_pending is not None
@@ -1018,6 +1029,9 @@ class BindHook(_Hook):
                 if in_wave:
                     words.after_bind(self.plugin, param.thisObject, new_album)
                     player.recenter()
+                if player._is_m3e():
+                    player.style.m3e_apply_tray()
+                    player.style.m3e_update_top_right()
                 recheck_colors(self.plugin)
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
@@ -1799,6 +1813,21 @@ class SpeedClickHook(_Hook):
             self.fail(e)
 
 
+class ToggleColorsHook(_Hook):
+    """MusicPlayerSheet.updateToggleColors: re-applies M3E action tray & lyrics toggle tints synchronously so client
+    colors.accent never overwrites active shuffle/repeat icons or causes flicker on track change."""
+
+    def after_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is not None and player.sheet == param.thisObject and player._is_m3e():
+                colors = self.plugin.sheet_fields.get(param.thisObject, "colors")
+                player.style.m3e_apply_tray(colors)
+                player.style._apply_lyrics_button(player.style._m3e_palette(colors))
+        except Exception as e:
+            self.fail(e)
+
+
 class SpeedButtonsHook(_Hook):
     """MusicPlayerSheet.updateSpeedButtons(animated): exact 0.01 label, highlight and per-song dot."""
 
@@ -1807,6 +1836,10 @@ class SpeedButtonsHook(_Hook):
             speed = self.plugin.speed
             if speed is not None:
                 speed.update_button(param.thisObject, param.args[0])
+            player = self.plugin.player
+            if player is not None and player.sheet == param.thisObject and player._is_m3e():
+                colors = self.plugin.sheet_fields.get(param.thisObject, "colors")
+                player.style.m3e_apply_tray(colors)
         except Exception as e:
             self.fail(e)
 

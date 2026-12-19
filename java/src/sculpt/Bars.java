@@ -712,6 +712,9 @@ public final class Bars {
         advance(bands, cfgLayerParams, count, layered, System.nanoTime() / 1_000_000_000.0);
 
         float wanted = (strip ? 48f : cfgHeightDp) * cfgDensity;
+        if (strip && showBottom && cfgStripOnTop && cfgStripTopPx > 0f) {
+            wanted = 34f * cfgDensity;
+        }
         if (strip && showTop && cfgLandscape && cfgStripH > 0f) {
             wanted = cfgStripH - 4f * cfgDensity;
         }

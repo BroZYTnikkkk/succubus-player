@@ -430,9 +430,9 @@ class MiniPlayer(SongCover):
                 clp.width = _dp(M3E_COVER)
                 clp.height = _dp(M3E_COVER)
                 self.cover.setLayoutParams(clp)
-            self.title.setTextSize(1, 15.0)
+            self.title.setTextSize(2, 15.0)
             self.title.setTypeface(_semibold_face())
-            self.artist.setTextSize(1, 13.0)
+            self.artist.setTextSize(2, 13.0)
             self.artist.setTypeface(Typeface.DEFAULT)
             for view in (self.viz_top, self.viz_back, self.prev, self.pause, self.next, self.popup,
                          self.line, self.line_back):
@@ -471,9 +471,9 @@ class MiniPlayer(SongCover):
                 clp.width = _dp(COVER)
                 clp.height = _dp(COVER)
                 self.cover.setLayoutParams(clp)
-            self.title.setTextSize(1, 14.0)
+            self.title.setTextSize(2, 14.0)
             self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
-            self.artist.setTextSize(1, 12.0)
+            self.artist.setTextSize(2, 12.0)
             self.artist.setTypeface(Typeface.DEFAULT)
             for view in (self.m3e_ring_wrap, self.m3e_hint_left, self.m3e_hint_right):
                 if view is not None:
@@ -656,10 +656,12 @@ class MiniPlayer(SongCover):
         weight.weight = 1.0
         self.slider.addView(texts, weight)
         self.title = TextView(context)
-        self.title.setTextSize(1, 14.0)
+        self.title.setTextSize(2, 14.0)
+        self.title.setIncludeFontPadding(False)
         self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
         self.artist = TextView(context)
-        self.artist.setTextSize(1, 12.0)
+        self.artist.setTextSize(2, 12.0)
+        self.artist.setIncludeFontPadding(False)
         for view in (self.title, self.artist):
             view.setSingleLine(True)
             view.setEllipsize(TruncateAt.END)

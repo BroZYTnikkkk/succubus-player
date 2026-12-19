@@ -33,6 +33,7 @@ class VersionsScreen(ExtScreen):
         self.clear_body()
         self.note(self.body, tr("Не удалось загрузить список версий: %s") % text, top=4)
         self.item_row(self.body, tr("Попробовать ещё раз"), None, action=lambda *_: self.load(), icons=("msg_retry",))
+        self.m3e_segment_body()
 
     def loaded(self, versions):
         self.versions = versions
@@ -48,6 +49,7 @@ class VersionsScreen(ExtScreen):
                               action=lambda *_, i=item: self.guarded(self.pick, i), icons=self.icons(item))
         self.item_row(self.body, tr("Все выпуски на GitHub"), updater.PAGE_URL.replace("https://", ""),
                       action=lambda *_: self.guarded(self.owner.open_url, updater.PAGE_URL), icons=("msg_link",))
+        self.m3e_segment_body()
 
     @staticmethod
     def describe(item):
