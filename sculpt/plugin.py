@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -258,6 +258,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.install(cover, "setCover", (_java_class(MESSAGE_OBJECT), b, i), CoverSwapHook(self, "coverSetCover"))
             self.install(cover, "dispatchTouchEvent", (_java_class("android.view.MotionEvent"),), CoverTouchHook(self, "coverTouch"))
             self.install(config, "getNewPlayerStyle", (), NewPlayerHook(self, "getNewPlayerStyle"))
+            self.install(config, "getPlayerMode", (), OpenModeHook(self, "getPlayerMode"))
             self.install(sheet, "updateHeader", (), HeaderHook(self, "updateHeader"))
             self.install(sheet, "setMode", (i, b), ModeHook(self, "setMode"))
             self.install(layout, "onDetachedFromWindow", (), DetachHook(self, "onDetachedFromWindow"))

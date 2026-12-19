@@ -11,7 +11,7 @@ from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
 from .styles import DESIGN_M3E
-from .common import add_own_view, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
+from .common import add_own_view, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -1443,9 +1443,14 @@ class Player:
             self.fold.collapse()
 
     def set_mode(self, mode):
-        """The player's own switch, without saving it as the mode the next opening starts in."""
+        """MusicPlayerSheet.selectMode: the switch, and the mode the next opening starts in. Not saved, lyrics closed
+        by a tab or back came again with the next player (BroNik 2026-12-20)."""
         method = self.plugin.sheet_method("setMode", JInteger.TYPE, JBoolean.TYPE)
         method.invoke(self.sheet, JInteger(mode), JBoolean(True))
+        try:
+            jclass(CONFIG).setPlayerMode(mode)
+        except Exception as e:
+            self.plugin.report("save mode", e)
 
     def mode_changed(self, mode):
         """After MusicPlayerSheet.setMode: the player's own queue mode, if anything opens it, is the Queue tab; the

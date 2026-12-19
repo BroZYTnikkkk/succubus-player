@@ -2201,6 +2201,18 @@ class NewPlayerHook(_Hook):
         param.setResult(JBoolean.TRUE)
 
 
+class OpenModeHook(_Hook):
+    """ExteraConfig.getPlayerMode, read when a player is built: Settings -> Lyrics -> При открытии плеера."""
+
+    def before_hooked_method(self, param):
+        try:
+            start = int(self.plugin.get_setting("open_mode", 0))  # 0: as it was left, 1: the cover, 2: the lyrics
+            if start in (1, 2):
+                param.setResult(JInteger(MODE_LYRICS if start == 2 else 0))
+        except Exception as e:
+            self.fail(e)
+
+
 class OpenFileHook(_Hook):
     """AndroidUtilities.openForView(File, name, mime, Activity, ResourcesProvider, boolean): a .sbm or .sflx opens the
     player's install dialog, and succubus-backup-*.zip opens the backup restore sheet instead of the app chooser."""

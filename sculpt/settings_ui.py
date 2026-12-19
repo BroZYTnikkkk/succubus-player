@@ -1187,6 +1187,8 @@ class LyricsScreen(LookScreen):
                                     "«Свой экран»: кнопка текста сразу открывает LyricFy."))
         self.native("getLyricsOnline", "setLyricsOnline", tr("Автоматический поиск текста"),
                     tr("Если в файле текста нет: сначала расширения, потом LRCLIB и lrcmux."), "onLyricsOnlineChanged")
+        self.choice("open_mode", tr("При открытии плеера"),
+                    (tr("Как в прошлый раз"), tr("Всегда обложка"), tr("Всегда текст песни")), 0)
         self.lyrics_next_rows()
         self.lyrics_progress()
         self.choice("lyrics_align", tr("Выравнивание текста"), ALIGN_LABELS, 0)
