@@ -197,7 +197,7 @@ def page(api, lyricfy, ui):
     if get("pane"):
         _effects(api, lyricfy, ui)
     _search(api, lyricfy, ui)
-    _text(api, ui, get)
+    _text(api, lyricfy, ui, get)
     if get("pane"):
         def reset():
             api.set("fx", "")
@@ -387,7 +387,7 @@ def experimental(api, lyricfy):
         lambda on: api.set("autosync", bool(on))))
 
 
-def _text(api, ui, get):
+def _text(api, lyricfy, ui, get):
     def setter(key):
         return lambda value: api.set(key, value)
 
@@ -405,7 +405,8 @@ def _text(api, ui, get):
             if seconds is None:
                 ui.toast("Нужно число секунд, например -0,4 или 1,25")
                 return
-            api.set("offset", seconds)
+            lyricfy.set_offset(seconds)
+            ui.refresh()
 
         def ask():
             if "steps" in ui.ask_text.__func__.__code__.co_varnames:  # players before 0.76.9: the field alone
@@ -419,5 +420,5 @@ def _text(api, ui, get):
     else:
         ui.choice("Сдвиг всех текстов", [shift_label(o) for o in OFFSETS],
                   min(range(len(OFFSETS)), key=lambda i: abs(OFFSETS[i] - offset)),
-                  lambda i: api.set("offset", OFFSETS[i]))
+                  lambda i: lyricfy.set_offset(OFFSETS[i]))
     ui.note("Плюс — строки позже, минус — раньше. Для одной песни — кнопка с часами под текстом; оба сдвига складываются.")

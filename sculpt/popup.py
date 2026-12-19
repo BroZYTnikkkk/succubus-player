@@ -537,6 +537,9 @@ class Popup(SongCover):
         query = jclass(TRACK_QUERY).forMessage(message)
         lyrics = repository.fromTags(message)
         if lyrics is None and query is not None:
+            upgrade = getattr(self.plugin, "lyrics_upgrade", None)
+            if upgrade is not None and upgrade.ready() is not None:
+                upgrade.recheck(query)
             lyrics = repository.getCached(query)
         have = rank(lyrics)
         if have:

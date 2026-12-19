@@ -36,6 +36,7 @@ REPOSITORY = "com.exteragram.messenger.player.lyrics.LyricsRepository"
 TRACK_QUERY = "com.exteragram.messenger.player.TrackQuery"
 MEDIA_CONTROLLER = "org.telegram.messenger.MediaController"
 TRIED_FILE = "lyricfy_tried.json"
+STAMPS_FILE = "lyricfy_stamps.json"
 TRIED_MAX = 800
 LOOKUP_BUDGET = 7.0  # seconds the client's own search waits for LyricFy's; what LyricFy finds later is in its cache
 FROM_NETWORK = 1
@@ -129,6 +130,10 @@ class Upgrade:
         # keys LyricFy asked to show again (the listener's choice, a late upgrade): the client's copy, however well
         # timed, is passed over once, and LyricFy's text is the answer of the next request
         self.forced = set()
+        # the client keeps LyricFy's text with the shift of every text already in its times: key -> that shift ("" is
+        # none and is not written). After another shift is set the copy is passed over once (recheck)
+        self.stamps = None
+        self.stale = set()
         self.broken = False
         self.pending = None  # (thread, Lyrics): LyricFy's plain text, waiting for the client's search
 
@@ -187,9 +192,51 @@ class Upgrade:
             self.tried_set = set(self.tried)
         return self.tried_set
 
-    def looked(self, key):
+    def stamp(self):
+        """The shift LyricFy gives its texts with now ("lyrics_stamp", LyricFy 1.9.3 on), "" without one."""
+        give = self.plugin.modules.get("lyrics_stamp") if self.plugin.modules is not None else None
+        return str(give() or "") if give is not None else ""
+
+    def kept_stamps(self):
+        if self.stamps is None:
+            try:
+                with open(os.path.join(data_dir(), STAMPS_FILE), "r", encoding="utf-8") as f:
+                    self.stamps = {str(key): str(stamp) for key, stamp in json.load(f).items()}
+            except Exception:
+                self.stamps = {}
+        return self.stamps
+
+    def stamped(self, key, stamp):
+        stamps = self.kept_stamps()
+        if stamps.get(key, "") == stamp:
+            return
+        stamps.pop(key, None)
+        if stamp:
+            stamps[key] = stamp
+        while len(stamps) > TRIED_MAX:
+            stamps.pop(next(iter(stamps)))
+        try:
+            path = os.path.join(data_dir(), STAMPS_FILE)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(stamps, f, ensure_ascii=False)
+            os.replace(path + ".tmp", path)
+        except Exception as e:
+            _log("lyricfy stamps: %s" % e)
+
+    def recheck(self, query):
+        """The client's copy of a LyricFy text with another shift than now is forgotten: LyricFy is asked again."""
+        key = self.key_of(query)
+        if key not in self.tried_keys() or self.kept_stamps().get(key, "") == self.stamp():
+            return
+        self.stale.add(key)  # its disk copy (after_read_disk)
+        self.missing.remove(key)
+        self.memory.remove(key)
+
+    def looked(self, key, stamp=""):
         """LyricFy has looked for this song: from now on the client's caches answer for it. Lyrics thread."""
         self.unsure.discard(key)
+        self.stale.discard(key)
+        self.stamped(key, stamp)
         if key in self.tried_keys():
             return
         self.tried.append(key)
@@ -226,6 +273,7 @@ class Upgrade:
         """A song LyricFy has not looked for yet loses the client's "no lyrics" mark and anything short of word timing
         in its memory (UI thread): the next load or fetch of it asks LyricFy first. Also for the next song's text
         looked for ahead (lyrics_next.py)."""
+        self.recheck(query)
         key = self.key_of(query)
         if key in self.tried_keys() or key in self.unsure:
             return
@@ -268,20 +316,43 @@ class Upgrade:
                 self.forced.add(key)  # whatever its timing: it once kept the client from asking LyricFy at all
                 self.missing.remove(key)
                 self.memory.remove(key)
-                popup = getattr(self.plugin, "popup", None)
-                if popup is not None:
-                    popup.lyrics_changed(query)
-                player = self.plugin.player
-                sheet = player.sheet if player is not None else None
-                if sheet is None:
-                    return
-                load = _java_class("com.exteragram.messenger.player.MusicPlayerSheet").getDeclaredMethod(
-                    "loadLyrics", JBoolean.TYPE)
-                load.setAccessible(True)
-                load.invoke(sheet, JBoolean(True))
-                _log("lyricfy: a better text for %s - %s, shown again" % (artist, title))
+                if self.reload(query):
+                    _log("lyricfy: a better text for %s - %s, shown again" % (artist, title))
             except Exception as e:
                 _log("lyricfy refresh: %s" % e)
+
+        run_on_ui_thread(run)
+
+    def reload(self, query):
+        """The playing song's lyrics loaded again in the popup and in the open player (UI thread). True: in the player."""
+        popup = getattr(self.plugin, "popup", None)
+        if popup is not None:
+            popup.lyrics_changed(query)
+        player = self.plugin.player
+        sheet = player.sheet if player is not None else None
+        if sheet is None:
+            return False
+        load = _java_class("com.exteragram.messenger.player.MusicPlayerSheet").getDeclaredMethod("loadLyrics", JBoolean.TYPE)
+        load.setAccessible(True)
+        load.invoke(sheet, JBoolean(True))
+        return True
+
+    def restamp(self):
+        """LyricFy's shift of every text is another now: the playing song's text is shown with it. Any thread."""
+        from android_utils import run_on_ui_thread
+
+        def run():
+            try:
+                if self.ready() is None:
+                    return
+                playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+                query = jclass(TRACK_QUERY).forMessage(playing) if playing is not None else None
+                if query is not None:
+                    self.recheck(query)
+                    self.reload(query)
+                    _log("lyricfy: every text is shifted by %s s" % (self.stamp() or "0"))
+            except Exception as e:
+                _log("lyricfy shift: %s" % e)
 
         run_on_ui_thread(run)
 
@@ -291,7 +362,7 @@ class Upgrade:
         if not param.args:
             return
         key = str(param.args[0])
-        if key in self.forced or (key in self.unsure and rank(param.getResult()) < 3):
+        if key in self.forced or key in self.stale or (key in self.unsure and rank(param.getResult()) < 3):
             param.setResult(None)
 
     def convert(self, found):
@@ -353,6 +424,7 @@ class Upgrade:
         key = self.key_of(query)
         forced = key in self.forced
         self.forced.discard(key)
+        stamp = self.stamp()
         started = time.monotonic()
         box = {}
         done = threading.Event()
@@ -378,7 +450,7 @@ class Upgrade:
         took = time.monotonic() - started
         _log("lyricfy first: %s - %s: %s, rank %d in %.1f s" % (artist, title, "found" if found else "nothing",
                                                                   rank(lyrics), took))
-        self.looked(key)
+        self.looked(key, stamp)
         return forced, lyrics
 
     def after_request(self, param):

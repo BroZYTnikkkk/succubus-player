@@ -183,6 +183,7 @@ def setup(api):
     _state["lyricfy"] = lyricfy
     api.provide("lyrics_source", lyricfy.find)
     api.provide("lyrics_chosen", lyricfy.has_choice)
+    api.provide("lyrics_stamp", lyricfy.stamp)  # players 0.99.1 on: texts kept with another shift are asked for again
     api.provide("lyrics_export", lyricfy.export)  # players 0.82 on: "Save the lyrics into the song"
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
@@ -475,6 +476,22 @@ class LyricFy:
             return float(self.setting("offset") or 0) + float(self.choices.entry(key).get("offset") or 0)
         except (TypeError, ValueError):
             return 0.0
+
+    def stamp(self):
+        """The shift of every text as the player remembers it beside the texts it keeps, "" for none."""
+        seconds = round(float(self.setting("offset") or 0), 2)
+        return "%g" % seconds if seconds else ""
+
+    def set_offset(self, seconds):
+        """Another shift for every text; the playing song's moves at once."""
+        self.api.set("offset", round(float(seconds), 2))
+        upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
+        if hasattr(upgrade, "restamp"):
+            upgrade.restamp()
+            return
+        query = _playing_query()
+        if upgrade is not None and query is not None:  # players before 0.99.1
+            upgrade.refresh(query[0], query[1])
 
     def song_offset(self, title, artist, duration=0):
         return float(self.choices.entry(Track(title, artist or "", duration).cache_key).get("offset") or 0)
