@@ -58,12 +58,12 @@ def people(found):
 
 def commits(span):
     out = git("log", "--no-merges", "--format=%H%x1f%ad%x1f%s%x1f%(trailers:key=Fixes,valueonly,separator=%x20)",
-              "--date=format:%d.%m %H:%M", *span)
+              "--date=format-local:%d.%m %H:%M", *span)
     return [line.split("\x1f") for line in out.splitlines()]
 
 
 def label(commit, known):
-    date, subject = git("log", "-1", "--format=%ad%x1f%s", "--date=format:%d.%m.%Y", commit).strip().split("\x1f")
+    date, subject = git("log", "-1", "--format=%ad%x1f%s", "--date=format-local:%d.%m.%Y", commit).strip().split("\x1f")
     return "%s  %s  %s  %s" % (commit[:7], date, known.get(commit, "not pushed yet or before 04.12.2026"), subject)
 
 
