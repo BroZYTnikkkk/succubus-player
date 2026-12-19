@@ -3,16 +3,18 @@
 nor a main button in its middle. The mini player opens the player across the whole screen, with no tab bar under it; the
 down arrow, a drag down and Back fold it into the mini player again, over the tab it was opened from.
 
-Two moves, each made by a finger or by itself, either way. The fold: the player goes down and the tab comes out from
-behind it; a swipe up on the mini player is the same move backwards. The lift: the Queue comes up from below over the
-player (a swipe up on the player, its Queue button), and goes down again into it (the arrow, Back, a drag down by the
-Queue's header)."""
+Two moves, each made by a finger or by itself, either way. The fold: the player shrinks into the mini player, its cover
+and words fly to their places there (Morph.shrink), as a swipe up on the mini player grows it into the player; on its
+side, or with the system's animations off, it only goes down and the tab comes out from behind it. The lift: the Queue
+comes up from below over the player (a swipe up on the player, its Queue button), and goes down again into it (the
+arrow, Back, a drag down by the Queue's header)."""
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
 
 from .common import MODE_LYRICS, PANEL_ACTIVE, PANEL_QUEUE, PANEL_SEARCH, _dp, no_player_tab
 from .gestures import DRAG, Ends, Updates
+from .mini_player import GROW_DP
 
 FOLD_MS, RISE_MS, LIFT_MS = 220, 240, 300
 TRAVEL = 0.45  # of the player's height: a drag this long folds it whole
@@ -22,6 +24,16 @@ FOLLOW = 0.55  # how much of the finger's way the player's own views go
 READY_MS = 900  # after the player opened: its own opening is over by then
 RISE = 64.0  # dp the player comes up from, opening
 FOLD, LIFT = "fold", "lift"
+
+
+class Landing:
+    """The morph's own animation, ended as the others here are."""
+
+    def __init__(self, morph):
+        self.morph = morph
+
+    def end(self):
+        self.morph.land()
 
 
 class Fold:
@@ -38,6 +50,7 @@ class Fold:
         self.own, self.roots = [], []  # the views that move meanwhile
         self.shifted = {}  # view's hashCode -> (translationY set here, the shift in it)
         self.share = 0.0  # 0: the player whole, 1: the tab
+        self.shrinks = False  # the fold is drawn by the morph: the player becomes the mini player
         self.base = 0.0  # the share a finger began at
         self.start_y = 0.0
         self.last = (0.0, 0.0)
@@ -62,6 +75,10 @@ class Fold:
     def whole(self):
         """The player is open whole and at rest: no tab bar under it (Player.hide_panel)."""
         return self.expanded() and self.target is None and not self.rising
+
+    def over_tab(self):
+        """The mini player stands where it does over a tab: one is open, or on its way in."""
+        return self.player.active_tab != PANEL_ACTIVE or self.target not in (None, PANEL_ACTIVE)
 
     def home(self):
         """The tab under the folded player: the one it was opened from, else Home, else the first one."""
@@ -164,7 +181,7 @@ class Fold:
         if now - last_t > 0.004:
             self.speed = 0.6 * self.speed + 0.4 * (y - last_y) / (now - last_t)
             self.last = (y, now)
-        way = max(1.0, self.player.layout.getHeight() * TRAVEL)
+        way = max(1.0, float(self.player.mini.base_top) if self.shrinks else self.player.layout.getHeight() * TRAVEL)
         down = (y - self.start_y) / way
         self.place(max(0.0, min(1.0, self.base + (down if self.kind == FOLD else -down))))
 
@@ -176,7 +193,8 @@ class Fold:
         done = self.share
         if self.base:
             speed, done = -speed, 1.0 - done
-        going = not cancelled and speed > -FLING_PX_S and (done > COMMIT or speed > FLING_PX_S)
+        far = _dp(GROW_DP) / max(1.0, float(self.player.mini.base_top)) if self.shrinks else COMMIT
+        going = not cancelled and speed > -FLING_PX_S and (done > far or speed > FLING_PX_S)
         self.settle(1.0 - self.base if going else self.base, FOLD_MS if self.kind == FOLD else LIFT_MS)
 
     # -- the move itself
@@ -194,10 +212,18 @@ class Fold:
             player.hide_panel()  # the bar and the mini player come out with the tab
             if player.mini is not None:
                 player.mini.tab_changed(tab)
+            self.shrinks = kind == FOLD and player.plugin.morph.shrink(player, player.layout, self.own,
+                                                                       self.roots + player.panel_views())
+            if self.shrinks:
+                self.share = 0.0
+                return
         self.place(0.0 if whole else 1.0)
 
     def place(self, share):
         self.share = share
+        if self.shrinks:
+            self.player.plugin.morph.hold(1.0 - share)
+            return
         way = self.player.layout.getHeight() * TRAVEL
         lifted, opening = self.kind == LIFT, self.kind == FOLD and self.target == PANEL_ACTIVE
         # how soon the player goes: under the Queue at once; under a finger that opens it, it shows earlier than it
@@ -247,6 +273,7 @@ class Fold:
 
         def done():
             player = self.player
+            self.shrinks = False
             tab, target, self.target = self.tab, self.target, None
             here = player.active_tab
             goal = tab if end == 1.0 else PANEL_ACTIVE
@@ -273,6 +300,21 @@ class Fold:
             self.own, self.roots = [], []
             self.share = 0.0
 
+        if self.shrinks:
+            landing = self.animator = Landing(self.player.plugin.morph)
+
+            def landed():
+                if self.animator is landing:
+                    self.animator = None
+                    for root in self.roots:
+                        root.setTransitionAlpha(1.0)
+                    done()
+
+            if self.player.plugin.morph.call("active"):
+                self.player.plugin.morph.settle(end == 0.0, lambda: self.player.guarded_menu(landed))
+            else:
+                landed()
+            return
         self.run(lambda t: self.place(begin + (end - begin) * t), done, max(90, duration * abs(end - begin)))
 
     def landed(self):
@@ -350,5 +392,8 @@ class Fold:
 
     def dispose(self):
         self.stop()
+        if self.shrinks:
+            self.player.plugin.morph.call("drop")
+        self.player.plugin.morph.call("cool")
         self.animator = None
         self.own, self.roots = [], []

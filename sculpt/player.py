@@ -632,9 +632,10 @@ class Player:
             if extra is not None:
                 views = views + [extra]
         views = views + list(getattr(self, "badges", {}).values())
-        mini = getattr(getattr(self, "mini", None), "root", None)
-        if mini is not None:
-            views = views + [mini]
+        for mini in (getattr(getattr(self, "mini", None), "_m3e_glass_holder", None),
+                     getattr(getattr(self, "mini", None), "root", None)):
+            if mini is not None:
+                views = views + [mini]
         chosen = self.selection.root() if getattr(self, "selection", None) is not None else None
         if chosen is not None:
             views = views + [chosen]
@@ -1481,6 +1482,7 @@ class Player:
                     self.mini.set_over_lyrics(False)
         if mode != MODE_LYRICS:
             self.lyrics_closed()
+            self.plugin.morph.soon(self)  # opened with the lyrics, the player has no picture yet
         if self.immersive is not None:
             self.immersive.restart()  # the buttons over the lyrics show, then fade after a while
         if self.indicator is None or mode != MODE_QUEUE:

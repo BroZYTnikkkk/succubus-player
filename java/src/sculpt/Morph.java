@@ -23,6 +23,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.PixelCopy;
 import android.view.View;
@@ -45,6 +46,9 @@ import java.util.Comparator;
  * Building the player holds the UI thread for a while. Let go (or after a tap), the rest of the way is drawn by a thread
  * of its own in a window over this one (MorphStage), and the player is built under it at the same time; it fades in
  * when both are ready. Without that window the old way: the player comes after the picture has arrived. One at a time.
+ *
+ * Folding is the same picture on its way back (shrink, BroNik 2026-12-19): it takes the player's place in the first
+ * moment of the drag, and from then on the tab and its mini player stand under it.
  */
 public final class Morph extends View implements MorphStage.Painter {
     private static final float FILL_AT = 0.03f;  // of the way: by here the card hides the bar under it
@@ -52,6 +56,8 @@ public final class Morph extends View implements MorphStage.Painter {
     private static final float SHADE_AT = 0.5f;  // and by here it has the player's color instead of the bar's
     private static final long LEAVE_MS = 180;  // picture to player: fast smooth handoff into Canvas and live cover
     private static final long LOST_MS = 2500;  // no player came: the picture does not stay over Telegram
+    private static final float SWAP_MS = 50f, CATCH_MS = 90f;  // folding: the picture comes in over the player, then it moves
+    private static final long READ_MS = 250;  // it waits so long for its files
 
     private static final PathInterpolator TAP = new PathInterpolator(0.35f, 0f, 0.1f, 1f);
 
@@ -66,6 +72,7 @@ public final class Morph extends View implements MorphStage.Painter {
     private static float[] wantedMini;  // the cover of that tab's mini player on the screen: left, top, side; or null
     private static String head, song, title, artist;
     private static View[] buttons;
+    private static float corner = -1f;  // of the small cover, px; -1: as on Telegram's bar
 
     private static Bitmap lastTab;  // the sheet as it looked when it was closed on another tab than the player's
     private static int lastTabOf;
@@ -102,6 +109,17 @@ public final class Morph extends View implements MorphStage.Painter {
     private boolean melting, arrived, near, closed;
     private Runnable whenNear, whenArrived;
     private boolean typing;  // a keyboard stood on the screen: it needs the UI thread to slide away
+    // folding: the player's own views, and what comes out from under them
+    private View[] leaving, coming;
+    private boolean read, swapped;
+    private long started, frame;  // ms
+    private float veil, caught;  // 0..1: how far the picture covers the player, and follows the finger
+    private ValueAnimator waits;  // the rest of the way, until the picture is whole
+    private Runnable landing;
+
+    private static String warmOf;  // what the fold's cover and backdrop were read from, ahead of it
+    private static Bitmap warmCover, warmBehind;
+    private static boolean warming;
 
     private Morph(ViewGroup host, View bar, View small, float radius, boolean up) {
         super(host.getContext());
@@ -117,7 +135,8 @@ public final class Morph extends View implements MorphStage.Painter {
             float side = from.height() * 0.75f;
             coverFrom.set(from.left + side * 0.2f, from.centerY() - side / 2f, from.left + side * 1.2f, from.centerY() + side / 2f);
         }
-        float own = Fab.coverRadius(bar);
+        float own = corner >= 0f ? corner : Fab.coverRadius(bar);
+        corner = -1f;
         coverRadius = own >= 0f ? own : Math.min(coverFrom.width() / 2f, 8f * density);
         kind = wantedKind & ~SHADE;
         shade = (wantedKind & SHADE) != 0;
@@ -272,6 +291,11 @@ public final class Morph extends View implements MorphStage.Painter {
         buttons = small;
     }
 
+    /** The small cover's corners in the next one. */
+    public static void corner(float radius) {
+        corner = radius;
+    }
+
     /** The picture an earlier run of the app kept, and what is in it. */
     public static void use(String file, String text) {
         MorphScene.use(file, text);
@@ -370,6 +394,203 @@ public final class Morph extends View implements MorphStage.Painter {
         reader.start();
     }
 
+    /** The cover and the player's backdrop are read while it stands open: the fold has them from its first frame. */
+    public static void warm(final String file, final int backdrop, final float blur) {
+        final int kind = backdrop & ~SHADE;
+        final String of = file + "|" + kind + "|" + blur;
+        warming = true;
+        if (file == null || of.equals(warmOf)) {
+            return;
+        }
+        Thread reader = new Thread("succubus-morph-warm") {
+            @Override
+            public void run() {
+                final Bitmap read = BitmapFactory.decodeFile(file);
+                final Bitmap blurred = kind > 0 && read != null ? Backdrop.make(read, kind, blur, false) : null;
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!warming) {
+                            return;
+                        }
+                        warmOf = of;
+                        warmCover = read;
+                        warmBehind = blurred;
+                    }
+                });
+            }
+        };
+        reader.setPriority(Thread.MIN_PRIORITY);
+        reader.start();
+    }
+
+    /** The player is closed: nothing folds without it. */
+    public static void cool() {
+        warmOf = null;
+        warmCover = warmBehind = null;
+        warming = false;
+    }
+
+    /** The player folds into bar: player's views leave, tab's come out from under the picture. Then hold and settle.
+     *  parts, kinds, place: as keep takes them, for the picture to be of this very moment; null with the lyrics open. */
+    public static void shrink(ViewGroup host, View bar, View small, float radius, View[] player, View[] tab, View[] parts,
+                              int[] kinds, float[] place) {
+        drop();
+        if (host.getWidth() <= 0 || bar.getWidth() <= 0 || host.getWidth() > host.getHeight()) {
+            return;
+        }
+        final Morph made = new Morph(host, bar, small, radius, true);
+        if (parts != null) {
+            made.coverTo.set(place[0], place[1], place[0] + place[2], place[1] + place[2]);
+            made.scene.live(host, parts, kinds, made.coverTo);
+        }
+        made.leaving = player;
+        made.coming = tab;
+        made.share = 1f;
+        made.started = SystemClock.uptimeMillis();
+        now = made;
+        made.measure(MeasureSpec.makeMeasureSpec(host.getWidth(), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(host.getHeight(), MeasureSpec.EXACTLY));
+        made.layout(0, 0, host.getWidth(), host.getHeight());
+        host.getOverlay().add(made);
+        made.swap(false);
+        if (!made.scene.ready()) {
+            made.scene.load();
+        }
+        final String file = picture;
+        final int kind = made.kind;
+        final float blur = wantedBlur;
+        if ((file + "|" + kind + "|" + blur).equals(warmOf)) {
+            made.take(warmCover);
+            made.behind = warmBehind;
+            made.read = true;
+            return;
+        }
+        Thread reader = new Thread("succubus-morph") {
+            @Override
+            public void run() {
+                Bitmap read = file != null ? BitmapFactory.decodeFile(file) : null;
+                made.take(read);
+                Bitmap source = read != null ? read : made.bitmap;
+                Bitmap blurred = kind > 0 && source != null ? Backdrop.make(source, kind, blur, false) : null;
+                synchronized (made.lock) {
+                    made.behind = blurred;
+                    made.read = true;
+                }
+                made.changed();
+            }
+        };
+        reader.start();
+    }
+
+    /** One frame of the fold's beginning. It stands exactly over the player while it comes in, so nothing is seen twice;
+     *  a frame that took long does not skip it: the tab under it is drawn for the first time just then. */
+    private void enter() {
+        long now = SystemClock.uptimeMillis();
+        if (frame == 0) {
+            if (!(read && scene.ready()) && now - started < READ_MS) {
+                postInvalidateOnAnimation();
+                return;
+            }
+            frame = now - 8;
+        }
+        float passed = Math.min(20f, now - frame);
+        frame = now;
+        if (veil < 1f) {
+            veil = Math.min(1f, veil + passed / SWAP_MS);
+        } else if (caught < 1f) {
+            caught = Math.min(1f, caught + passed / CATCH_MS);
+        }
+        if (veil >= 1f && !swapped) {
+            swapped = true;
+            post(new Runnable() {  // not while the window is being drawn
+                @Override
+                public void run() {
+                    if (Morph.now == Morph.this) {
+                        swap(true);
+                        if (waits != null) {
+                            waits.start();
+                            waits = null;
+                        }
+                    }
+                }
+            });
+        }
+        if (caught < 1f) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    /** Under the picture: the player until it is covered whole, then the tab. */
+    private void swap(boolean out) {
+        for (View view : leaving) {
+            view.setTransitionAlpha(out ? 0f : 1f);
+        }
+        for (View view : coming) {
+            view.setTransitionAlpha(out ? 1f : 0f);
+        }
+        Glass.refresh();
+    }
+
+    /** The folding picture at this point of the way, 1: the player. */
+    public static void hold(float value) {
+        Morph it = now;
+        if (it != null && it.leaving != null && it.animator == null) {
+            it.set(value);
+        }
+    }
+
+    /** A fold still on its way lands at once. */
+    public static void land() {
+        Morph it = now;
+        if (it != null && it.leaving != null && it.animator != null) {
+            drop();
+        }
+    }
+
+    private void fold(final boolean back, Runnable done) {
+        landing = done;
+        final float begin = share, end = back ? 1f : 0f;
+        ValueAnimator run = ValueAnimator.ofFloat(begin, end);
+        boolean tap = begin > 0.98f && !back;
+        run.setDuration(tap ? 300L : (long) (260f * Math.max(0.4f, Math.sqrt(Math.abs(end - begin)))));
+        run.setInterpolator(tap ? TAP : new DecelerateInterpolator(1.6f));
+        run.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                set((Float) animation.getAnimatedValue());
+            }
+        });
+        run.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (now != Morph.this) {
+                    return;
+                }
+                if (!back) {
+                    drop();
+                    return;
+                }
+                swap(false);  // over the player again, it melts: what moves behind the player is not in it
+                animate().alpha(0f).setDuration(80).withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (now == Morph.this) {
+                            drop();
+                        }
+                    }
+                });
+            }
+        });
+        animator = run;
+        if (swapped) {
+            run.start();
+        } else {
+            waits = run;
+            invalidate();
+        }
+    }
+
     /** The finger is dy px from where it began. */
     public static void follow(float dy) {
         Morph it = now;
@@ -386,6 +607,10 @@ public final class Morph extends View implements MorphStage.Painter {
             if (open && done != null) {
                 done.run();
             }
+            return;
+        }
+        if (it.leaving != null) {
+            it.fold(open, done);
             return;
         }
         if (open && it.stage != null) {
@@ -702,6 +927,9 @@ public final class Morph extends View implements MorphStage.Painter {
             } catch (Throwable e) {
                 Log.w("SculptPlayer", "morph: " + e);
             }
+            if (it.landing != null) {  // a fold cut off by anything lands too
+                it.landing.run();
+            }
         }
     }
 
@@ -726,8 +954,18 @@ public final class Morph extends View implements MorphStage.Painter {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (leaving != null) {
+            enter();
+            if (veil <= 0f) {
+                return;
+            }
+        }
         synchronized (lock) {
-            picture(canvas, share, 0f);
+            int layer = leaving != null && veil < 1f ? canvas.saveLayerAlpha(0f, 0f, getWidth(), getHeight(), (int) (255 * veil)) : -1;
+            picture(canvas, leaving != null ? 1f - (1f - share) * smooth(caught) : share, 0f);
+            if (layer >= 0) {
+                canvas.restoreToCount(layer);
+            }
         }
     }
 

@@ -10,6 +10,9 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RecordingCanvas;
+import android.graphics.RenderNode;
+import android.os.Build;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.Log;
@@ -45,10 +48,12 @@ final class MorphScene {
         final RectF place = new RectF();
         int kind;
         float begins;  // of the way: when it starts to come in
+        RenderNode live;  // the view itself as it is now, instead of its place in the kept picture
+        float seen = 1f;  // its own alpha
     }
 
     private static final class Words {
-        String text;
+        String full, text;  // text: as much of it as there is room for
         float size, line, anchor, room;  // in the player; line: what they stand on, anchor: their left edge, or their middle
         int color;
         boolean centered;
@@ -77,7 +82,7 @@ final class MorphScene {
     private final RectF box = new RectF(), coverFrom = new RectF(), coverTo = new RectF();
     private ColorMatrixColorFilter recolor;
     private volatile Bitmap sheet;
-    private boolean up;
+    private boolean up, living;
     private float shaded;
 
     final RectF cover = new RectF();
@@ -88,8 +93,8 @@ final class MorphScene {
         this.look = look;
         this.song = song;
         this.accent = accent;
-        this.title.text = title;
-        this.artist.text = artist;
+        this.title.full = this.title.text = title;
+        this.artist.full = this.artist.text = artist;
         density = owner.getResources().getDisplayMetrics().density;
     }
 
@@ -121,17 +126,9 @@ final class MorphScene {
             if (kinds[i] == TITLE || kinds[i] == ARTIST) {
                 TextView words = words(view);
                 if (words != null) {
-                    int inside = 0, under = words.getBaseline();
-                    for (View up = words; up != view; up = (View) up.getParent()) {
-                        inside += up.getLeft();
-                        under += up.getTop();
-                    }
-                    int gravity = words.getGravity() & Gravity.HORIZONTAL_GRAVITY_MASK;
-                    boolean centered = gravity == Gravity.CENTER_HORIZONTAL
-                            || inside > view.getWidth() * 0.06f && words.getWidth() < view.getWidth();
-                    float anchor = centered ? x + view.getWidth() / 2f : x + inside + words.getPaddingLeft();
+                    float[] stands = line(view, words);
                     text.append(String.format(Locale.US, "%d %.1f %.1f %.1f %.1f %d %d\n", kinds[i], words.getTextSize(),
-                            (float) y + under, anchor, (float) view.getWidth(), words.getCurrentTextColor(), centered ? 1 : 0));
+                            y + stands[0], x + stands[1], (float) view.getWidth(), words.getCurrentTextColor(), (int) stands[2]));
                     if (kinds[i] == TITLE) {
                         titlePaint = new TextPaint(words.getPaint());
                     } else {
@@ -171,6 +168,32 @@ final class MorphScene {
         writer.start();
     }
 
+    /** Where the words stand in view: their line, their left edge or middle, and 1 when it is the middle. */
+    private static float[] line(View view, TextView words) {
+        int inside = 0, under = words.getBaseline();
+        for (View up = words; up != view; up = (View) up.getParent()) {
+            inside += up.getLeft();
+            under += up.getTop();
+        }
+        int gravity = words.getGravity() & Gravity.HORIZONTAL_GRAVITY_MASK;
+        boolean centered = gravity == Gravity.CENTER_HORIZONTAL
+                || inside > view.getWidth() * 0.06f && words.getWidth() < view.getWidth();
+        return new float[]{under, centered ? view.getWidth() / 2f : inside + words.getPaddingLeft(), centered ? 1f : 0f};
+    }
+
+    /** The client's one view with three buttons, drawn at left, top .. of made: where each stands, null when not drawn. */
+    private static int[][] three(Bitmap made, int l, int t, int r, int b, int over) {
+        int width = r - l, height = b - t;
+        int third = Math.min(height - 2 * over, width / 3), middle = (l + r) / 2;
+        int[] edges = {l, gap(made, middle - third * 6 / 7, middle - third * 5 / 9, t, b),
+                gap(made, middle + third * 5 / 9, middle + third * 6 / 7, t, b), r};
+        int[][] found = new int[3][];
+        for (int i = 0; i < 3; i++) {
+            found[i] = tight(made, edges[i], t, edges[i + 1], b, i == 1 ? 8 : 100);
+        }
+        return found;
+    }
+
     private static void write(Bitmap made, List<int[]> found, StringBuilder text, String file) {
         for (int[] part : found) {
             if (part[3] <= part[1] || part[4] <= part[2]) {
@@ -180,13 +203,9 @@ final class MorphScene {
                 line(text, part[0], part[1], part[2], part[3], part[4]);
                 continue;
             }
-            // the client's one view with three buttons: each is what is drawn in its part, play in the middle
-            int width = part[3] - part[1], height = part[4] - part[2];
-            int third = Math.min(height - 2 * part[5], width / 3), middle = (part[1] + part[3]) / 2;
-            int[] edges = {part[1], gap(made, middle - third * 6 / 7, middle - third * 5 / 9, part[2], part[4]),
-                    gap(made, middle + third * 5 / 9, middle + third * 6 / 7, part[2], part[4]), part[3]};
+            int[][] three = three(made, part[1], part[2], part[3], part[4], part[5]);
             for (int i = 0; i < 3; i++) {
-                int[] tight = tight(made, edges[i], part[2], edges[i + 1], part[4], i == 1 ? 8 : 100);
+                int[] tight = three[i];
                 if (tight != null) {
                     feather(made, tight);
                     line(text, 10 + i, tight[0], tight[1], tight[2], tight[3]);
@@ -316,6 +335,120 @@ final class MorphScene {
         kept = text;
     }
 
+    /** The player stands open: its views are drawn as they are this moment, not as they were when it was kept. */
+    void live(ViewGroup host, View[] views, int[] kinds, RectF big) {
+        if (Build.VERSION.SDK_INT < 29) {
+            return;
+        }
+        living = true;
+        coverTo.set(big);
+        List<Part> parts = new ArrayList<>();
+        for (int i = 0; i < views.length; i++) {
+            View view = views[i];
+            if (view.getVisibility() != View.VISIBLE || view.getAlpha() < 0.05f || view.getWidth() <= 0 || view.getHeight() <= 0
+                    || view.getHeight() > host.getHeight() / 2) {
+                continue;
+            }
+            float x = view.getLeft() + view.getTranslationX(), y = view.getTop() + view.getTranslationY();
+            if (kinds[i] == TITLE || kinds[i] == ARTIST) {
+                TextView shown = words(view);
+                if (shown != null) {
+                    Words words = kinds[i] == TITLE ? title : artist;
+                    float[] at = line(view, shown);
+                    words.size = shown.getTextSize();
+                    words.line = y + at[0];
+                    words.anchor = x + at[1];
+                    words.centered = at[2] > 0f;
+                    words.room = view.getWidth();
+                    words.color = shown.getCurrentTextColor();
+                    words.paint = new TextPaint(shown.getPaint());
+                    fit(words);
+                }
+                continue;
+            }
+            if (kinds[i] == CONTROLS) {
+                if (controls[1] == null) {
+                    find(view, x, y);
+                }
+                for (Part part : controls) {
+                    if (part != null) {
+                        record(part, view, x, y);
+                    }
+                }
+                continue;
+            }
+            Part part = new Part();
+            part.kind = kinds[i];
+            part.place.set(x, y, x + view.getWidth(), y + view.getHeight());
+            record(part, view, x, y);
+            parts.add(part);
+        }
+        rest.clear();
+        rest.addAll(parts);
+        order();
+    }
+
+    /** The three buttons, when no kept picture says where they are. */
+    private void find(View view, float x, float y) {
+        int over = Math.round(12 * density);
+        Bitmap made = Bitmap.createBitmap(view.getWidth(), view.getHeight() + 2 * over, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(made);
+            canvas.translate(0f, over);
+            view.draw(canvas);
+            int[][] three = three(made, 0, 0, made.getWidth(), made.getHeight(), over);
+            for (int i = 0; i < 3; i++) {
+                if (three[i] != null) {
+                    controls[i] = new Part();
+                    controls[i].kind = 10 + i;
+                    controls[i].place.set(three[i][0] + x, three[i][1] + y - over, three[i][2] + x, three[i][3] + y - over);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "morph live: " + e);
+        }
+        made.recycle();
+    }
+
+    private static void record(Part part, View view, float x, float y) {
+        RenderNode node = new RenderNode("succubus-morph");
+        int width = Math.round(part.place.width()), height = Math.round(part.place.height());
+        node.setPosition(0, 0, width, height);
+        RecordingCanvas canvas = node.beginRecording(width, height);
+        try {
+            canvas.translate(x - part.place.left - view.getScrollX(), y - part.place.top - view.getScrollY());
+            view.draw(canvas);
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "morph live: " + e);
+        } finally {
+            node.endRecording();
+        }
+        part.live = node;
+        part.seen = view.getAlpha();
+    }
+
+    /** One part of the player into box. */
+    private void draw(Canvas canvas, Bitmap sheet, Part part, float alpha, boolean colored) {
+        if (part.live != null && Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated()) {
+            canvas.save();
+            canvas.translate(box.left, box.top);
+            canvas.scale(box.width() / part.place.width(), box.height() / part.place.height());
+            part.live.setAlpha(alpha * part.seen);
+            canvas.drawRenderNode(part.live);
+            canvas.restore();
+        } else if (sheet != null && !part.source.isEmpty()) {
+            paint.setAlpha((int) (255 * alpha));
+            paint.setColorFilter(colored ? recolor : null);
+            canvas.drawBitmap(sheet, part.source, box, paint);
+            paint.setColorFilter(null);
+        }
+    }
+
+    /** The picture is here, or there is none to wait for. */
+    boolean ready() {
+        return living || sheet != null || keptFile == null || rest.isEmpty() && controls[1] == null;
+    }
+
     /** Where things are in the player, moved to a host that stands at x, y of the screen. False: not known. */
     boolean read(int x, int y) {
         String text = kept;
@@ -407,13 +540,7 @@ final class MorphScene {
             if (own != null) {
                 words.paint = new TextPaint(own);
             }
-            words.paint.setShader(null);
-            words.paint.clearShadowLayer();
-            words.paint.setSubpixelText(true);
-            if (words.size > 0f && words.text != null) {
-                words.paint.setTextSize(words.size);
-                words.text = TextUtils.ellipsize(words.text, words.paint, words.room, TextUtils.TruncateAt.END).toString();
-            }
+            fit(words);
         }
         if (given == null) {
             given = new View[]{icons.size() > 1 ? icons.get(0) : null,
@@ -439,6 +566,20 @@ final class MorphScene {
             }
             buttons[i] = button;
         }
+        order();
+    }
+
+    private static void fit(Words words) {
+        words.paint.setShader(null);
+        words.paint.clearShadowLayer();
+        words.paint.setSubpixelText(true);
+        if (words.size > 0f && words.full != null) {
+            words.paint.setTextSize(words.size);
+            words.text = TextUtils.ellipsize(words.full, words.paint, words.room, TextUtils.TruncateAt.END).toString();
+        }
+    }
+
+    private void order() {
         // the rest comes one after another: down the screen behind a finger going down, up it behind one going up
         float first = Float.MAX_VALUE, last = -Float.MAX_VALUE;
         for (Part part : rest) {
@@ -507,9 +648,6 @@ final class MorphScene {
     /** Everything rides with the card: what is under the cover follows the cover, the tabs stand on the card's edge. */
     void drawRest(Canvas canvas, float s, RectF cover, RectF card, float floor) {
         Bitmap sheet = this.sheet;
-        if (sheet == null) {
-            return;
-        }
         float behind = cover.bottom - coverTo.bottom;
         for (Part part : rest) {
             if (up && part.kind == DOCK) {
@@ -532,11 +670,8 @@ final class MorphScene {
             box.set(middle + (part.place.left - middle) * size, part.place.centerY() - part.place.height() * size / 2f,
                     middle + (part.place.right - middle) * size, part.place.centerY() + part.place.height() * size / 2f);
             box.offset(0f, dy);
-            paint.setAlpha((int) (255 * t));
-            paint.setColorFilter(part.kind == REST ? null : recolor);
-            canvas.drawBitmap(sheet, part.source, box, paint);
+            draw(canvas, sheet, part, t, part.kind != REST);
         }
-        paint.setColorFilter(null);
     }
 
     /** shaded: how far the card has gone from the bar's color to the player's, and the words with it. */
@@ -559,7 +694,7 @@ final class MorphScene {
             float x = big != null ? Morph.mid(from.centerX(), big.place.centerX(), s) : from.centerX();
             float y = big != null ? Morph.mid(from.centerY(), big.place.centerY(), s) : from.centerY();
             Bitmap sheet = this.sheet;
-            float turn = big != null && sheet != null ? ease((s - 0.1f) / 0.5f) : 0f;
+            float turn = big != null && (sheet != null || big.live != null) ? ease((s - 0.1f) / 0.5f) : 0f;
             if (!born && button.small != null && turn < 1f) {
                 // without a big one to become it only melts
                 float size = 1f + 0.5f * s;
@@ -570,12 +705,9 @@ final class MorphScene {
             if (turn > 0f) {
                 float begin = Math.min(1f, from.height() * 0.55f / big.place.height());
                 float size = Morph.mid(begin, 1f, s);
-                paint.setAlpha((int) (255 * turn));
-                paint.setColorFilter(recolor);
                 box.set(x - big.place.width() * size / 2f, y - big.place.height() * size / 2f,
                         x + big.place.width() * size / 2f, y + big.place.height() * size / 2f);
-                canvas.drawBitmap(sheet, big.source, box, paint);
-                paint.setColorFilter(null);
+                draw(canvas, sheet, big, turn, true);
             }
         }
     }

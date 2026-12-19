@@ -180,33 +180,39 @@ class Morph:
             song = self.plugin.song_identity(message)
             self.colors = (song,) + self.player_colors(player)
             place = self.place(player)
+            if player.fold.on:
+                self.warm()
             what = (self.look(), self.colors, place)
             if place is None or what == self.kept:
                 return
-            kinds = {}
-            for name, kind in KINDS.items():
-                view = getattr(player, name, None)
-                if view is not None:
-                    kinds[view.hashCode()] = kind
-            if getattr(player.quality, "view", None) is not None:
-                kinds[player.quality.view.hashCode()] = OF_SONG
-            skip = {player.coverView.hashCode()}
-            for root in (getattr(getattr(player, "backdrop", None), "holder", None), getattr(player.mini, "root", None),
-                         getattr(player, "light_holder", None), getattr(player, "m3e_dock_glass_holder", None),
-                         getattr(getattr(player, "mini", None), "_m3e_glass_holder", None),
-                         player.selection.root()):
-                if root is not None:
-                    skip.add(root.hashCode())
-            own = [(v, kinds.get(v.hashCode(), REST)) for v in player.own_views() if v.hashCode() not in skip]
-            own += [(v, DOCK) for v in player.panel_views() if v is not None and v.hashCode() not in skip]
-            own.sort(key=lambda pair: pair[1] != ACCENT)  # cut out of the picture before anything is drawn over it
-            View = jclass("android.view.View")
-            self.call("keep", player.layout, jarray(View)([v for v, _ in own]), jarray(jint)([k for _, k in own]),
-                      self.file(), self.look(), self.key(song), JInteger(self.colors[2]),
+            views, kinds = self.parts(player)
+            self.call("keep", player.layout, views, kinds, self.file(), self.look(), self.key(song), JInteger(self.colors[2]),
                       *[JFloat(float(v)) for v in place])
             self.kept = what
         except Exception as e:
             self.plugin.report("morph", e)
+
+    @staticmethod
+    def parts(player):
+        """The player's own views and what each is (KINDS), without its cover and what lies behind it."""
+        kinds = {}
+        for name, kind in KINDS.items():
+            view = getattr(player, name, None)
+            if view is not None:
+                kinds[view.hashCode()] = kind
+        if getattr(player.quality, "view", None) is not None:
+            kinds[player.quality.view.hashCode()] = OF_SONG
+        skip = {player.coverView.hashCode()}
+        for root in (getattr(getattr(player, "backdrop", None), "holder", None), getattr(player.mini, "root", None),
+                     getattr(player, "light_holder", None), getattr(player, "m3e_dock_glass_holder", None),
+                     getattr(getattr(player, "mini", None), "_m3e_glass_holder", None),
+                     player.selection.root()):
+            if root is not None:
+                skip.add(root.hashCode())
+        own = [(v, kinds.get(v.hashCode(), REST)) for v in player.own_views() if v.hashCode() not in skip]
+        own += [(v, DOCK) for v in player.panel_views() if v is not None and v.hashCode() not in skip]
+        own.sort(key=lambda pair: pair[1] != ACCENT)  # cut out of the picture before anything is drawn over it
+        return jarray(jclass("android.view.View"))([v for v, _ in own]), jarray(jint)([k for _, k in own])
 
     def closing(self, player):
         """The tab has stood a moment, or the sheet is about to go away: how it looks is kept for the tap that brings it back."""
@@ -242,6 +248,7 @@ class Morph:
             return False
         try:
             self.dress(player, buttons)
+            self.call("corner", JFloat(player.mini.corner))
             from .library_ui import shaped
             self.call("begin", player.layout, card, cover, JFloat(float(shaped(_dp(18)))), JBoolean(True))
             return bool(self.call("active"))
@@ -259,6 +266,35 @@ class Morph:
 
     def leave(self):
         self.call("leave")
+
+    def shrink(self, player, root, own, coming):
+        """The same the other way (fold.py): the player becomes its mini player. False: it does not."""
+        mini = player.mini
+        if not self.ready() or mini is None or not mini.shown or not mini.stand():
+            return False
+        try:
+            self.dress(player, mini.flying())
+            self.call("corner", JFloat(mini.corner))
+            from .library_ui import shaped
+            View = jclass("android.view.View")
+            place = self.place(player)  # None: the lyrics are open, and the kept picture takes their place
+            parts, kinds = self.parts(player) if place is not None else (None, None)
+            self.call("shrink", root, mini.card, mini.cover, JFloat(float(shaped(_dp(18)))), jarray(View)(own),
+                      jarray(View)(coming), parts, kinds, jarray(jfloat)([float(v) for v in place]) if place else None)
+            return bool(self.call("active"))
+        except Exception as e:
+            self.plugin.report("morph", e)
+            return False
+
+    def hold(self, share):
+        self.call("hold", JFloat(float(share)))
+
+    def land(self):
+        self.call("land")
+
+    def warm(self):
+        kind, strength = self.backdrop()
+        self.call("warm", self.picture(self.song()), JInteger(kind), JFloat(strength))
 
     # -- Telegram's bar over the chats
 

@@ -274,6 +274,8 @@ class MiniPlayer(SongCover):
         self.offset = 0.0  # px above its place over the tab bar, stepped off a tab's search field; how far up it may go
         self.max_offset = 0.0
         self.base_top = 0
+        self.corner = 0.0  # the cover's, px: the morph begins with it
+        self.stood = None  # what place() was given last
         self.gesture = None  # None, "tap", "lift", "swipe", "menu", "grow" or "held" (the player comes instead) while a finger is down
         self.down = (0.0, 0.0)
         self.touched = 0  # counts touches: a long press is of the one it began with
@@ -314,7 +316,7 @@ class MiniPlayer(SongCover):
 
     def _m3e_bottom_dp(self):
         """Bottom clearance (dp above usable screen bottom) for the M3E 60dp pill mini-player."""
-        p138_on_player = bool(self.player.fold.on and self.player.active_tab == PANEL_ACTIVE)
+        p138_on_player = bool(self.player.fold.on and not self.player.fold.over_tab())
         if self.player.landscape:
             if self.player.dock_side != "bottom" or p138_on_player:
                 return M3E_EDGE_BOTTOM
@@ -814,6 +816,7 @@ class MiniPlayer(SongCover):
             self.text_color = _signed(pal["on_surface"])
             self.accent = _signed(pal["primary"])
             c_rad = _dp(M3E_COVER / 2.0)
+            self.corner = float(c_rad)
             self.cover.setRoundRadius(c_rad)
             if self.cover_plate is not None:
                 self.cover_plate.setStroke(0, 0)
@@ -906,6 +909,7 @@ class MiniPlayer(SongCover):
                 self.line.setBackgroundColor(accent_c)
             self.accent = accent_c
             if prev is None or prev[5] != radius:
+                self.corner = float(radius)
                 self.cover.setRoundRadius(radius)
                 if self.cover_plate is not None:
                     self.cover_plate.setCornerRadius(float(radius))
@@ -1038,6 +1042,7 @@ class MiniPlayer(SongCover):
     def place(self, put, pane_left, panel_top):
         if self.root is None:
             return
+        self.stood = (pane_left, panel_top)
         self.sync_m3e()
         from . import landscape
         _, content_width = self.player.content_span()
@@ -1063,6 +1068,25 @@ class MiniPlayer(SongCover):
         if self._m3e_active:
             self._m3e_glass_box = (int(left), int(self.base_top - round(self.offset)), int(width), int(_dp(M3E_HEIGHT)))
             self._sync_m3e_glass()
+
+    def stand(self):
+        """At its place over the tab that comes now, before the next layout: the player folds into it (Morph.shrink)."""
+        if self.root is None or self.stood is None:
+            return False
+
+        def sized(view, width, height):
+            spec = jclass("android.view.View$MeasureSpec")
+            view.measure(spec.makeMeasureSpec(int(width), spec.EXACTLY), spec.makeMeasureSpec(int(height), spec.EXACTLY))
+
+        def put(view, x, y):
+            view.layout(int(x), int(y), int(x) + view.getMeasuredWidth(), int(y) + view.getMeasuredHeight())
+
+        self.root.animate().cancel()
+        self.measure(sized, self.player.content_span()[1])
+        self.place(put, *self.stood)
+        self.root.setAlpha(1.0)
+        self.root.setTranslationY(-self.offset)
+        return True
 
     # -- shown with every tab but the player
 
