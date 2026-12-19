@@ -14,9 +14,9 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
-from . import chat_songs
+from . import chat_songs, m3e, notices
 from .i18n import tr
-from .common import profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, swallow_touches, tab_scrim
+from .common import profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
 
@@ -280,8 +280,47 @@ class QueueScreen:
         if self.list is not None:
             self.methods[self.STATIC[name]].invoke(None, self.list, *args)
 
+    def _is_m3e(self):
+        return m3e.is_m3e(self.plugin)
+
+    def _sync_segmented(self, colors=None):
+        """Pushes M3E segmented/flat grouped list state to sculpt.QueueList (or resets when not M3E)."""
+        fn = self.methods.get("setSegmented") or sculpt_method("sculpt.QueueList", "setSegmented")
+        if fn is None:
+            return
+        try:
+            if self._is_m3e():
+                c = m3e.cfg(self.plugin)
+                pal = m3e.tonal_palette(colors if colors is not None else self.colors)
+                flat = (c["m3e_list_style"] == m3e.LIST_FLAT)
+                compact = bool(c["m3e_compact_rows"])
+                surface_mid = 0 if flat else int(pal["surface_mid"])
+                fn.invoke(
+                    None,
+                    JBoolean(True),
+                    JBoolean(compact),
+                    JInteger(surface_mid),
+                    JInteger(int(pal["primary_container"])),
+                    JInteger(int(pal["on_primary_container"])),
+                    JInteger(int(pal["on_surface"])),
+                    JInteger(int(pal["on_surface_var"])),
+                )
+            else:
+                fn.invoke(
+                    None,
+                    JBoolean(False),
+                    JBoolean(False),
+                    JInteger(0),
+                    JInteger(0),
+                    JInteger(0),
+                    JInteger(0),
+                    JInteger(0),
+                )
+        except Exception as e:
+            self.plugin.report("queue segmented", e)
+
     def say(self, text, animation="info"):
-        self.plugin.bulletin(self.player.sheet, animation, text)
+        notices.show_notice(self.plugin, text, animation=animation)
 
     @staticmethod
     def controller():
@@ -378,9 +417,37 @@ class QueueScreen:
         if colors is None:
             return
         self.colors = colors
-        self.root.setBackgroundColor(tab_scrim(colors))
+        from .looks import current
+        self.look = current()
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        if self._is_m3e():
+            pal = m3e.tonal_palette(colors)
+            on_surf = int(pal["on_surface"])
+            on_surf_var = int(pal["on_surface_var"])
+            primary = int(pal["primary"])
+            on_primary = int(pal["on_primary"])
+            surface = int(pal["surface"])
+            self.root.setBackgroundColor(surface)
+            for view in (self.collapse, self.close, self.sort_button, self.play_button, self.more_button):
+                view.setColorFilter(PorterDuffColorFilter(on_surf, mode))
+            self.search_icon.setColorFilter(PorterDuffColorFilter(on_surf_var, mode))
+            self.paint_picker(colors)
+            self.position_text.setTextColor(on_surf)
+            self.length_text.setTextColor(on_surf_var)
+            self.empty.setTextColor(on_surf_var)
+            self.divider.setBackgroundColor(0)
+            self.divider.setVisibility(4)
+            self.search_line.setBackgroundColor(0)
+            self.search.setTextColor(on_surf)
+            self.search.setHintTextColor(on_surf_var)
+            self.call("setColors", JInteger(on_surf), JInteger(on_surf_var), JInteger(primary), JInteger(on_surf_var))
+            check = self.resource("msg_check_s") or self.resource("msg_check") or self.resource("checkbig")
+            self.call("setCheck", JInteger(check or 0), JInteger(on_primary), JInteger(surface))
+            self.paint_look(colors)
+            self._sync_segmented(colors)
+            return
+        self.root.setBackgroundColor(tab_scrim(colors))
         for view in (self.collapse, self.chevron, self.close, self.sort_button, self.play_button, self.more_button, self.search_icon):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_picker(colors)
@@ -389,6 +456,7 @@ class QueueScreen:
         self.length_text.setTextColor(colors.textSecondary)
         self.empty.setTextColor(colors.textSecondary)
         self.divider.setBackgroundColor(colors.divider)
+        self.divider.setVisibility(0)
         self.search_line.setBackgroundColor(colors.divider)
         self.search.setTextColor(colors.text)
         self.search.setHintTextColor(colors.textSecondary)
@@ -396,10 +464,33 @@ class QueueScreen:
         check = self.resource("msg_check_s") or self.resource("msg_check") or self.resource("checkbig")
         self.call("setCheck", JInteger(check or 0), JInteger(colors.onAccent), JInteger(colors.background))
         self.paint_look(colors)
+        self._sync_segmented(colors)
 
     def paint_picker(self, colors):
         """Which queue, as the design draws a title you can open: outlined, plain, on a plate or a chip."""
         from .looks import face
+        if self._is_m3e():
+            pal = m3e.tonal_palette(colors)
+            frame = jclass("android.graphics.drawable.GradientDrawable")()
+            frame.setShape(0)
+            frame.setStroke(0, 0)
+            frame.setCornerRadius(float(_dp(22)))
+            frame.setColor(int(pal["secondary_container"]))
+            self.picker.setBackground(frame)
+            self.picker.setPadding(_dp(16), 0, _dp(12), 0)
+            fg = int(pal["on_secondary_container"])
+            self.picker_text.setTextColor(fg)
+            self.picker_text.setTextSize(2, 16.0)
+            self.picker_text.setTypeface(face(True))
+            self.chevron.setColorFilter(
+                jclass("android.graphics.PorterDuffColorFilter")(fg, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
+            )
+            params = self.picker.getLayoutParams()
+            height = _dp(44)
+            if params is not None and int(params.height) != height:
+                params.height = height
+                self.picker.setLayoutParams(params)
+            return
         look = self.look
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         mode = look.queue_picker
@@ -433,6 +524,27 @@ class QueueScreen:
 
     def paint_look(self, colors):
         """The search at the bottom and the rows (QueueList.look) as the design draws them."""
+        if self._is_m3e():
+            pal = m3e.tonal_palette(colors)
+            params = self.search_row.getLayoutParams()
+            height = _dp(52)
+            if params is not None and (int(params.height) != height or int(params.leftMargin) != _dp(16)
+                                       or int(params.topMargin) != _dp(6) or int(params.rightMargin) != _dp(16)
+                                       or int(params.bottomMargin) != _dp(8)):
+                params.setMargins(_dp(16), _dp(6), _dp(16), _dp(8))
+                params.height = height
+                self.search_row.setLayoutParams(params)
+            bg = jclass("android.graphics.drawable.GradientDrawable")()
+            bg.setShape(0)
+            bg.setStroke(0, 0)
+            bg.setCornerRadius(float(_dp(26)))
+            bg.setColor(int(pal["surface_high"]))
+            self.search_row.setBackground(bg)
+            self.call("setLook", JInteger(_dp(52)), JInteger(_dp(12)), JInteger(_dp(20)), JInteger(0),
+                      JInteger(0), JInteger(int(pal["primary_container"])), JInteger(int(pal["primary_container"])),
+                      JInteger(int(pal["on_primary_container"])), JInteger(int(pal["on_primary_container"])),
+                      JBoolean(True))
+            return
         look = self.look
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         # the search: a plate like the library's, at the bottom of the tab
@@ -885,7 +997,12 @@ class QueueScreen:
             self.shown_key = entry["key"]
             self.refresh(scroll=True)
 
-        self.plugin.bulletin_undo(self.player.sheet, tr("Очередь «%s» убрана.") % tr(entry["title"]), lambda: self.guarded(undo))
+        notices.show_notice(
+            self.plugin,
+            tr("Очередь «%s» убрана.") % tr(entry["title"]),
+            action_label=tr("Отменить"),
+            action=lambda: self.guarded(undo),
+        )
 
     def save_queue(self):
         tracks = self.library_tracks()

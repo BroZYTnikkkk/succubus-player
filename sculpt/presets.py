@@ -9,10 +9,12 @@ import json
 import re
 import zlib
 
+from . import m3e
 from .common import PLUGIN_ID
 
 PREFIX = "SUCCUBUS-PRESET:1:"
 MAX_CODE = 64 * 1024
+M3E_KEYS = frozenset(m3e.ALL_PRESET_KEYS)
 
 # the phone's own state, not a choice of look
 OWN_KEYS = {
@@ -32,9 +34,24 @@ def portable(key, value):
     """Whether a setting goes into a preset (and may come from one)."""
     if not isinstance(key, str) or not KEY_SHAPE.match(key):
         return False
+    if key in M3E_KEYS:
+        return _plain(value)
     if key in OWN_KEYS or key.startswith(OWN_PREFIXES) or PRIVATE.search(key):
         return False
     return _plain(value)
+
+
+def _sanitize_player(values):
+    """Keeps portable settings and coerces any Material 3 Expressive keys to valid bounds/defaults."""
+    cleaned = {}
+    for k, v in values.items():
+        if not portable(k, v):
+            continue
+        if k in M3E_KEYS:
+            cleaned[k] = m3e._coerce(m3e.SETTINGS_BY_KEY[k], v)
+        else:
+            cleaned[k] = v
+    return cleaned
 
 
 def _plain(value, depth=0):
@@ -65,7 +82,11 @@ def collect(plugin):
     """The preset as a dict: {"player": {...}, "modules": {id: {...}}}."""
     import plugin_settings
     mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
-    preset = {"player": {k: v for k, v in mine.items() if portable(k, v)}, "modules": {}}
+    player_values = _sanitize_player(mine)
+    if m3e.is_m3e(plugin):
+        for key in m3e.ALL_PRESET_KEYS:
+            player_values[key] = m3e.get(plugin, key)
+    preset = {"player": player_values, "modules": {}}
     for module_id in _module_ids(plugin):
         own = plugin_settings.get_all_settings("mod_" + module_id) or {}
         kept = {k: v for k, v in own.items() if portable(k, v)}
@@ -104,7 +125,7 @@ def decode(text):
         return None
     if not isinstance(body, dict) or not isinstance(body.get("player"), dict):
         return None
-    preset = {"player": {k: v for k, v in body["player"].items() if portable(k, v)}, "modules": {},
+    preset = {"player": _sanitize_player(body["player"]), "modules": {},
               "from": str(body.get("from") or "")[:20]}
     modules = body.get("modules")
     if isinstance(modules, dict):
@@ -124,8 +145,9 @@ def apply(preset):
     import plugin_settings
     mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
     merged = {k: v for k, v in mine.items() if not portable(k, v)}
-    merged.update(preset["player"])
+    merged.update(_sanitize_player(preset["player"]))
     plugin_settings.set_all_settings(PLUGIN_ID, merged)
+    m3e.reset_java_cache()
     for module_id, values in preset["modules"].items():
         own = plugin_settings.get_all_settings("mod_" + module_id) or {}
         kept = {k: v for k, v in own.items() if not portable(k, v)}

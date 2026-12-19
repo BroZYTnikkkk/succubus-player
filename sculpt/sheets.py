@@ -14,9 +14,11 @@ cover; opened over the chats they take Telegram's theme. Modules get this file t
 """
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import cast, dynamic_proxy, jarray, jclass, jint
+from java import cast, dynamic_proxy, jarray, jclass, jfloat, jint
+from java.lang import Boolean as JBoolean, Integer as JInteger
 
-from .common import _dp, _log
+from . import m3e
+from .common import _dp, _log, sculpt_method
 from .i18n import tr
 
 PLAYER_ICON = ("MeruTheSuccubus7", 44)  # metainfo.yml: icon
@@ -42,6 +44,48 @@ def rounded(color, radius, stroke=0, stroke_color=0):
     if stroke:
         plate.setStroke(stroke, stroke_color)
     return plate
+
+
+def rounded_corners(color, tl, tr_r, br, bl):
+    """Zero-stroke GradientDrawable with per-corner radii in px (tl, tr, br, bl)."""
+    plate = jclass("android.graphics.drawable.GradientDrawable")()
+    plate.setShape(0)
+    plate.setStroke(0, 0)
+    plate.setColor(int(color))
+    plate.setCornerRadii(jarray(jfloat)([
+        float(tl), float(tl),
+        float(tr_r), float(tr_r),
+        float(br), float(br),
+        float(bl), float(bl),
+    ]))
+    return plate
+
+
+def _owner_plugin(owner):
+    if owner is None:
+        return None
+    plugin = getattr(owner, "plugin", None)
+    if plugin is not None:
+        return plugin
+    parent = getattr(owner, "owner", None)
+    return getattr(parent, "plugin", None) if parent is not None else None
+
+
+def _owner_raw_colors(owner):
+    if owner is None:
+        return None
+    raw = getattr(owner, "colors", None)
+    if raw is not None:
+        return raw
+    parent = getattr(owner, "owner", None)
+    if parent is not None and getattr(parent, "colors", None) is not None:
+        return parent.colors
+    if getattr(owner, "sheet", None) is not None and getattr(owner, "plugin", None) is not None:
+        try:
+            return owner.plugin.sheet_fields.get(owner.sheet, "colors")
+        except Exception:
+            return None
+    return None
 
 
 def shaded(colors, radius=0, oval=False):
@@ -392,6 +436,28 @@ class Palette:
         self.plate = with_alpha(self.text, 14)
         self.edge = with_alpha(self.text, 22)
         self.danger = WARNING_RED
+        plugin = _owner_plugin(owner)
+        self.m3e = bool(plugin is not None and m3e.is_m3e(plugin))
+        self.pal = None
+        if self.m3e:
+            raw = _owner_raw_colors(owner)
+            if raw is None:
+                raw = {"background": self.background, "text": self.text, "accent": self.accent}
+            pal = m3e.tonal_palette(raw)
+            self.pal = pal
+            self.background = pal["surface_high"]
+            self.text = pal["on_surface"]
+            self.accent = pal["primary"]
+            self.on_accent = pal["on_primary"]
+            self.gray = pal["on_surface_var"]
+            self.soft = pal["on_surface_var"]
+            self.plate = pal["surface_mid"]
+            self.edge = 0
+            self.primary_container = pal["primary_container"]
+            self.on_primary_container = pal["on_primary_container"]
+            self.secondary_container = pal["secondary_container"]
+            self.on_secondary_container = pal["on_secondary_container"]
+            self.surface_highest = pal["surface_highest"]
 
 
 class Sheet:
@@ -402,7 +468,10 @@ class Sheet:
     def __init__(self, context, owner=None, focus=False, on_close=None, center=False, bare=False):
         self.context = context
         self.bare = bare  # center only: no card of its own, what is in it floats over the blur (the song's card)
+        self.plugin = _owner_plugin(owner)
         self.colors = Palette(owner)
+        self.m3e = self.colors.m3e
+        self._morph_views = []
         self.focus = focus  # a field in it: the keyboard may open
         self.on_close = on_close
         self.center = center
@@ -494,7 +563,10 @@ class Sheet:
         view.setText(text)
         view.setLineSpacing(float(_dp(3)), 1.0)
         view.setPadding(_dp(16), _dp(14), _dp(16), _dp(14))
-        view.setBackground(rounded(self.colors.plate, _dp(18), _dp(1), self.colors.edge))
+        if self.m3e:
+            view.setBackground(rounded(self.colors.plate, _dp(20)))
+        else:
+            view.setBackground(rounded(self.colors.plate, _dp(18), _dp(1), self.colors.edge))
         self.column.addView(view, self.params(-1, -2, top=top))
         return self
 
@@ -509,7 +581,30 @@ class Sheet:
         filled = kind in ("primary", "danger")
         fill = colors.danger if kind == "danger" else colors.accent
         from .looks import current as look_now
-        if look_now().button_mark:  # Succubus: spaced capitals on a plate of glass, the way on tinted
+        if self.m3e:
+            if kind == "danger":
+                bg, ink = colors.danger, -1
+            elif kind == "primary":
+                bg, ink = colors.primary_container, colors.on_primary_container
+            else:
+                bg, ink = colors.secondary_container, colors.on_secondary_container
+            view = self.label(14, ink, bold=True, center=True)
+            view.setText(text)
+            view.setSingleLine(True)
+            view.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
+            view.setPadding(_dp(16), 0, _dp(16), 0)
+            attach = sculpt_method("sculpt.M3eControls", "attachPressMorph")
+            if attach is not None:
+                try:
+                    m3e.apply_java(self.plugin)
+                    attach.invoke(None, view, JInteger(22), JInteger(14), JInteger(22),
+                                  JInteger(int(bg)), JInteger(int(bg)), JBoolean(False))
+                    self._morph_views.append(view)
+                except Exception:
+                    pressable(view, bg, _dp(22), with_alpha(ink, 48), shine=False, outline=0)
+            else:
+                pressable(view, bg, _dp(22), with_alpha(ink, 48), shine=False, outline=0)
+        elif look_now().button_mark:  # Succubus: spaced capitals on a plate of glass, the way on tinted
             from .library_ui import glass_button, mark_words
             ink = colors.text if filled else with_alpha(colors.text, 170)
             view = self.label(13, ink, bold=True, center=True)
@@ -537,12 +632,13 @@ class Sheet:
 
         self.click(view, pressed)
         if self.center:  # side by side: the way on on the right, the way back on the left
-            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(48), 1.0)
+            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(44 if self.m3e else 48), 1.0)
             at.leftMargin = at.rightMargin = _dp(4)
             self.buttons.addView(view, 0, at)
         else:
             top = 8 if self.buttons.getChildCount() else 0
-            self.buttons.addView(view, self.params(-1, _dp(50 if filled else 46), top=top))
+            btn_h = 44 if self.m3e else (50 if filled else 46)
+            self.buttons.addView(view, self.params(-1, _dp(btn_h), top=top))
         if wait > 0:
             self.count_down(view, text, wait)
         return self
@@ -568,10 +664,11 @@ class Sheet:
         page.setOrientation(1)
         if not self.center:  # the grip: the panel can be pulled down
             grip = jclass("android.view.View")(self.context)
-            grip.setBackground(rounded(with_alpha(self.colors.text, 46), _dp(2)))
+            grip_color = with_alpha(self.colors.gray, 102) if self.m3e else with_alpha(self.colors.text, 46)
+            grip.setBackground(rounded(grip_color, _dp(2)))
             at = jclass("android.widget.LinearLayout$LayoutParams")(_dp(36), _dp(4))
             at.gravity = 1
-            at.topMargin = _dp(10)
+            at.topMargin = _dp(12 if self.m3e else 10)
             page.addView(grip, at)
         scroll = jclass("android.widget.ScrollView")(self.context)
         scroll.setVerticalScrollBarEnabled(False)
@@ -601,7 +698,11 @@ class Sheet:
         if landscape.lying(metrics):
             # a panel of at most 480 dp in the middle instead of one stretched across the lying screen
             width = landscape.sheet_width(int(metrics.widthPixels), margin_dp=16.0, dp=_dp)
-            page.setBackground(rounded(self.colors.background, _dp(24), _dp(1), self.colors.edge))
+            if self.m3e:
+                r32 = float(_dp(32))
+                page.setBackground(rounded_corners(self.colors.background, r32, r32, r32, r32))
+            else:
+                page.setBackground(rounded(self.colors.background, _dp(24), _dp(1), self.colors.edge))
             page.setClickable(True)
             wrap = jclass("android.widget.FrameLayout")(self.context)
             at = jclass("android.widget.FrameLayout$LayoutParams")(width, -2, 1)
@@ -614,6 +715,26 @@ class Sheet:
                 sheet.fixNavigationBar(0)
             except Exception as e:
                 _log("sheet colors: %s" % e)
+        elif self.m3e:
+            r32 = float(_dp(32))
+            page.setBackground(rounded_corners(self.colors.background, r32, r32, 0.0, 0.0))
+            page.setClickable(True)
+            sheet.setCustomView(page)
+            try:
+                sheet.setApplyTopPadding(False)
+            except Exception:
+                pass
+            try:
+                sheet.setBackgroundColor(0)
+                sheet.fixNavigationBar(self.colors.background)
+            except Exception as e:
+                _log("sheet colors: %s" % e)
+            try:
+                cv = _field(sheet, "containerView").get(sheet)
+                if cv is not None:
+                    cv.setBackground(rounded_corners(self.colors.background, r32, r32, 0.0, 0.0))
+            except Exception:
+                pass
         else:
             sheet.setCustomView(page)
             if self.colors.own:
@@ -646,7 +767,10 @@ class Sheet:
         root.addView(frame, Params(-1, -1))
         page, _ = self.build()
         if not self.bare:
-            page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
+            if self.m3e:
+                page.setBackground(rounded(self.colors.background, _dp(28)))
+            else:
+                page.setBackground(rounded(self.colors.background, _dp(28), _dp(1), self.colors.edge))
             page.setElevation(float(_dp(16)))
             page.setClickable(True)  # a tap on the card stays on it
         from . import landscape
@@ -711,6 +835,15 @@ class Sheet:
         for view in self.listeners:
             view.setOnClickListener(None)  # the listeners hold this sheet: let both go
         self.listeners = []
+        if self._morph_views:
+            rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+            if rel is not None:
+                for view in self._morph_views:
+                    try:
+                        rel.invoke(None, view)
+                    except Exception:
+                        pass
+            self._morph_views = []
         if self.backdrop is not None:
             self.backdrop.release()
         if self.keys is not None:
@@ -763,8 +896,12 @@ def confirm(context, title, text, button, action, owner=None, icons=None, danger
 
 
 def field_plate(colors):
-    """A field's plate: soft, with a thin accent border while it has the cursor."""
+    """A field's plate: soft, with a thin accent border while it has the cursor (tonal-only in M3E)."""
     states = jclass("android.graphics.drawable.StateListDrawable")()
+    if getattr(colors, "m3e", False):
+        states.addState(jarray(jint)([FOCUSED]), rounded(colors.surface_highest, _dp(16)))
+        states.addState(jarray(jint)([]), rounded(colors.plate, _dp(16)))
+        return states
     states.addState(jarray(jint)([FOCUSED]), rounded(colors.plate, _dp(16), _dp(2), with_alpha(colors.accent, 200)))
     states.addState(jarray(jint)([]), rounded(colors.plate, _dp(16), _dp(1), colors.edge))
     return states
@@ -817,10 +954,17 @@ def ask_text(context, title, value, button, done, owner=None, hint="", icons=Non
                 pass
 
         for index, (label, change) in enumerate(steps):
-            step = sheet.label(14, colors.accent, bold=True, center=True)
-            step.setText(label)
-            step.setSingleLine(True)
-            pressable(step, with_alpha(colors.accent, 30), _dp(14), with_alpha(colors.accent, 60))
+            if sheet.m3e:
+                step = sheet.label(14, colors.on_secondary_container, bold=True, center=True)
+                step.setText(label)
+                step.setSingleLine(True)
+                pressable(step, colors.secondary_container, _dp(20), with_alpha(colors.on_secondary_container, 48),
+                          shine=False, outline=0)
+            else:
+                step = sheet.label(14, colors.accent, bold=True, center=True)
+                step.setText(label)
+                step.setSingleLine(True)
+                pressable(step, with_alpha(colors.accent, 30), _dp(14), with_alpha(colors.accent, 60))
             sheet.click(step, lambda change=change: stepped(change))
             at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(40), 1.0)
             at.leftMargin = _dp(3) if index else 0
@@ -883,6 +1027,8 @@ def pick(context, title, options, current, chosen, owner=None, text=None, icons=
     LinearLayout = jclass("android.widget.LinearLayout")
     column = LinearLayout(context)
     column.setOrientation(1)
+    count = len(options)
+    attach_morph = sculpt_method("sculpt.M3eControls", "attachRowMorph") if sheet.m3e else None
     for index, (name, subtitle) in enumerate(options):
         mine = index == current
         row = LinearLayout(context)
@@ -891,11 +1037,17 @@ def pick(context, title, options, current, chosen, owner=None, text=None, icons=
         row.setPadding(_dp(16), _dp(13), _dp(14), _dp(13))
         texts = LinearLayout(context)
         texts.setOrientation(1)
-        head = sheet.label(16, colors.accent if mine else colors.text, bold=mine)
+        if sheet.m3e:
+            head_c = colors.on_primary_container if mine else colors.text
+            sub_c = with_alpha(colors.on_primary_container, 204) if mine else colors.gray
+        else:
+            head_c = colors.accent if mine else colors.text
+            sub_c = colors.gray
+        head = sheet.label(16, head_c, bold=mine)
         head.setText(name)
         texts.addView(head)
         if subtitle:
-            line = sheet.label(13, colors.gray)
+            line = sheet.label(13, sub_c)
             line.setText(subtitle)
             line.setPadding(0, _dp(2), 0, 0)
             texts.addView(line)
@@ -903,13 +1055,45 @@ def pick(context, title, options, current, chosen, owner=None, text=None, icons=
         mark = jclass("android.widget.ImageView")(context)
         check = drawable(context, ("msg_check", "checkbig"))
         if check is not None and mine:
-            check.setTint(colors.accent)
+            check.setTint(colors.on_primary_container if sheet.m3e else colors.accent)
             mark.setImageDrawable(check)
         row.addView(mark, jclass("android.widget.LinearLayout$LayoutParams")(_dp(24), _dp(24)))
-        pressable(row, with_alpha(colors.accent, 26) if mine else colors.plate, _dp(16), with_alpha(colors.text, 40),
-                  outline=with_alpha(colors.accent, 140) if mine else 0)
-        sheet.click(row, lambda i=index: (sheet.close(), chosen(i)))
-        column.addView(row, sheet.params(-1, -2, top=8 if index else 0))
+        if sheet.m3e:
+            if mine:
+                top_r, bot_r = 20, 20
+                top_m = 4 if index else 0
+                bot_m = 4 if index < count - 1 else 0
+            else:
+                is_first = (index == 0) or (index - 1 == current)
+                is_last = (index == count - 1) or (index + 1 == current)
+                top_r = 20 if is_first else 4
+                bot_r = 20 if is_last else 4
+                top_m = 0 if (index == 0 or index - 1 == current) else 2
+                bot_m = 0
+            if attach_morph is not None:
+                try:
+                    m3e.apply_java(sheet.plugin)
+                    attach_morph.invoke(
+                        None, row,
+                        JInteger(top_r), JInteger(bot_r), JInteger(16), JInteger(20),
+                        JInteger(int(colors.plate)), JInteger(int(colors.primary_container)), JBoolean(mine),
+                    )
+                    sheet._morph_views.append(row)
+                except Exception:
+                    row.setBackground(rounded_corners(colors.primary_container if mine else colors.plate,
+                                                      _dp(top_r), _dp(top_r), _dp(bot_r), _dp(bot_r)))
+            else:
+                row.setBackground(rounded_corners(colors.primary_container if mine else colors.plate,
+                                                  _dp(top_r), _dp(top_r), _dp(bot_r), _dp(bot_r)))
+            sheet.click(row, lambda i=index: (sheet.close(), chosen(i)))
+            lp = sheet.params(-1, -2, top=top_m)
+            lp.bottomMargin = _dp(bot_m)
+            column.addView(row, lp)
+        else:
+            pressable(row, with_alpha(colors.accent, 26) if mine else colors.plate, _dp(16), with_alpha(colors.text, 40),
+                      outline=with_alpha(colors.accent, 140) if mine else 0)
+            sheet.click(row, lambda i=index: (sheet.close(), chosen(i)))
+            column.addView(row, sheet.params(-1, -2, top=8 if index else 0))
     sheet.view(column, top=18)
     sheet.button(tr("Закрыть"), None, kind="tonal")
     return sheet.show()

@@ -8,10 +8,12 @@ import re
 from android_utils import OnClickListener, run_on_ui_thread
 from java import jarray, jclass, jint
 
+from . import m3e
 from .i18n import tr
 from .common import fence_scroll_to, fenced_scroll, text_grow, _dp
+from .kit import apply_segmented_group
 from .music import format_time, songs_label, sort_text
-from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
+from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, _is_m3e_look, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
 from .looks import current as look_now
 from .rows import EditorAction
 
@@ -98,6 +100,18 @@ class MixScreen(SongsScreen):
         from .mix_art import _alpha
         owner = self.owner
         if self.filter_pill is None:
+            return
+        if _is_m3e_look(self.look):
+            pal = m3e.tonal_palette(owner.colors)
+            gd = jclass("android.graphics.drawable.GradientDrawable")()
+            gd.setShape(0)
+            gd.setStroke(0, 0)
+            gd.setCornerRadius(float(_dp(20)))
+            gd.setColor(int(pal["surface_high"]))
+            self.filter_pill.setBackground(gd)
+            self.filter_field.setTextColor(int(pal["on_surface"]))
+            self.filter_field.setHintTextColor(int(pal["on_surface_var"]))
+            owner.tint(self.filter_clear, int(pal["on_surface_var"]))
             return
         ink = owner.color("text")
         if self.look.field_line:  # Succubus: one line under the words, as every search of the design
@@ -463,6 +477,13 @@ class HomeScreen(Screen):
         self.mix_cards = []
         self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
         self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
+        self.m3e_albums_head = None
+        self.m3e_albums_scroller = None
+        self.m3e_albums_row = None
+        self.m3e_album_tiles = []
+        self._m3e_albums_shown = None
+        if _is_m3e_look(self.look):
+            self._build_m3e_albums()
 
         # the answers: the library's songs, then the services
         self.answers = LinearLayout(context)
@@ -472,7 +493,10 @@ class HomeScreen(Screen):
         self.library_title = self.section(self.answers, tr("В медиатеке"))
         self.rows_box = LinearLayout(context)
         self.rows_box.setOrientation(1)
-        self.answers.addView(self.rows_box, Params(-1, -2))
+        rows_lp = Params(-1, -2)
+        if _is_m3e_look(self.look):
+            rows_lp.setMargins(_dp(16), _dp(2), _dp(16), _dp(4))
+        self.answers.addView(self.rows_box, rows_lp)
         self.none_note = self.label(15, "textSecondary")
         self.none_note.setSingleLine(False)
         self.none_note.setPadding(_dp(20), _dp(4), _dp(20), _dp(8))
@@ -498,7 +522,9 @@ class HomeScreen(Screen):
 
     @staticmethod
     def field_place():
-        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(44 if look_now().field_line else look_now().home_field_h))
+        look = look_now()
+        height = 52 if _is_m3e_look(look) else (44 if look.field_line else look.home_field_h)
+        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(height))
         place.setMargins(_dp(16), _dp(4), _dp(16), _dp(8))
         return place
 
@@ -539,6 +565,12 @@ class HomeScreen(Screen):
 
     def paint_field(self):
         owner = self.owner
+        if _is_m3e_look(self.look):
+            pal = m3e.tonal_palette(owner.colors)
+            self.pill_view.setBackground(field_plate(owner, self.look, _dp(26)))
+            self.field.setTextColor(int(pal["on_surface"]))
+            self.field.setHintTextColor(int(pal["on_surface_var"]))
+            return
         self.pill_view.setBackground(field_plate(owner, self.look, field_radius(self.look, 52)))
         if self.look.field_fill == "inverse":
             words = owner.color("background")
@@ -608,8 +640,93 @@ class HomeScreen(Screen):
         self.fill_mixes()
         self.fill(self.added_row, data.recently_added(), "")
         self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
+        if _is_m3e_look(self.look):
+            self._sync_m3e_carousels()
         if self.query:
             self.show_answers(False)
+
+    def _build_m3e_albums(self):
+        owner = self.owner
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        ImageView = jclass("android.widget.ImageView")
+        head = jclass("android.widget.LinearLayout")(owner.context)
+        head.setOrientation(0)
+        head.setGravity(16)
+        head.setPadding(_dp(20), 0, _dp(12), 0)
+        head.setBackground(owner.selector(0))
+        name = self.heavy_label(self.look.preview_sp, "text", self.look.preview_heavy)
+        name.setText(tr("Недавние альбомы"))
+        head.addView(name, Params(0, -2, 1.0))
+        arrow = ImageView(owner.context)
+        owner.set_icon(arrow, ("msg_arrowright",))
+        arrow.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
+        self.back(arrow, "tonal", _dp(18))
+        self.tint_icon(arrow, "onTonal")
+        head.addView(arrow, owner.params(36, 36))
+        self.click(head, owner.open_groups, "albums", tr("Альбомы"))
+        top = Params(-1, _dp(52))
+        top.topMargin = _dp(self.look.section_gap)
+        self.content.addView(head, top)
+        scroller, row = self.sideways()
+        scroller.setPadding(_dp(16), _dp(4), _dp(8), _dp(8))
+        self.content.addView(scroller, Params(-1, -2))
+        self.m3e_albums_head = head
+        self.m3e_albums_scroller = scroller
+        self.m3e_albums_row = row
+
+    def _sync_m3e_carousels(self):
+        if not _is_m3e_look(self.look):
+            return
+        owner = self.owner
+        show = bool(m3e.get(owner.plugin, "m3e_show_carousel"))
+        for block in (self.added_row, self.played_row):
+            if block is not None and block.get("scroller") is not None:
+                has_tracks = bool(block.get("tracks"))
+                block["scroller"].setVisibility(0 if (show and has_tracks) else 8)
+        if self.m3e_albums_head is None:
+            return
+        albums = owner.data.groups().get("albums", []) if show else []
+        if show and albums:
+            ordered = sorted(
+                albums,
+                key=lambda a: max((t.get("added", 0) or 0) for t in a["tracks"]) if a.get("tracks") else 0,
+                reverse=True,
+            )[:14]
+        else:
+            ordered = []
+        shown = [(a["name"], len(a["tracks"])) for a in ordered]
+        if shown != self._m3e_albums_shown:
+            self._m3e_albums_shown = shown
+            Params = jclass("android.widget.LinearLayout$LayoutParams")
+            tiles = self.m3e_album_tiles
+            for idx, album in enumerate(ordered):
+                if idx == len(tiles):
+                    held = {"album": album}
+                    t = self.tile(None, "", "", lambda h=held: owner.open_group("albums", h["album"]), size=124)
+                    t["held"] = held
+                    lp = Params(-2, -2)
+                    lp.setMarginEnd(_dp(12))
+                    self.m3e_albums_row.addView(t["view"], lp)
+                    tiles.append(t)
+                tile = tiles[idx]
+                tile["held"]["album"] = album
+                owner.bind_cover(tile["image"], owner.group_cover(album["tracks"]), 124)
+                tile["name"].setText(album["name"])
+                tile["second"].setText(album.get("artist") or songs_label(len(album["tracks"])))
+                tile["view"].setVisibility(0)
+            for tile in tiles[len(ordered):]:
+                tile["view"].setVisibility(8)
+        vis = 0 if ordered else 8
+        self.m3e_albums_head.setVisibility(vis)
+        self.m3e_albums_scroller.setVisibility(vis)
+
+    def refresh_m3e(self):
+        if not _is_m3e_look(self.look):
+            return
+        self._sync_m3e_carousels()
+        if self.query and self.answers.getVisibility() == 0:
+            self.bind_rows(self.found[:FOUND_ROWS])
+        self.colors_changed()
 
     # -- the mixes (mixes.py): cards that scroll sideways, each a page of its songs
 
@@ -789,35 +906,64 @@ class HomeScreen(Screen):
     def bind_rows(self, tracks):
         owner = self.owner
         look = look_now()
+        is_m3e = _is_m3e_look(self.look)
+        m3e_cfg = m3e.cfg(owner.plugin) if is_m3e else None
+        row_h_dp = (60 if m3e_cfg["m3e_compact_rows"] else 72) if is_m3e else look.row_h
+        row_h_px = int(_dp(row_h_dp) * text_grow())
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         while len(self.found_rows) < len(tracks):
             index = len(self.found_rows)
             row = owner.song_row(self.holders, self)
             holder = self.holders[row.hashCode()]
-            holder["base"] = owner.selector(0)
-            row.setBackground(holder["base"])
+            holder["base"] = None if is_m3e else owner.selector(0)
+            if not is_m3e:
+                row.setBackground(holder["base"])
             self.click(row, self.open_found, index)
             self.long_click(row, lambda view, i=index: self.found_chosen(i))
-            self.rows_box.addView(row, Params(-1, int(_dp(look.row_h) * text_grow())))
+            self.rows_box.addView(row, Params(-1, row_h_px))
             self.found_rows.append((row, holder))
         playing = owner.playing_path()
+        playing_index = -1
         for index, (row, holder) in enumerate(self.found_rows):
             if index >= len(tracks):
                 row.setVisibility(8)
                 continue
+            lp = row.getLayoutParams()
+            if lp is not None and int(lp.height) != row_h_px:
+                lp.height = row_h_px
+                row.setLayoutParams(lp)
             track = tracks[index]
             owner.bind_more(holder, index)
-            owner.mark_row(row, holder, owner.player.selection.has(track["path"]), base=holder["base"])
+            if not is_m3e:
+                owner.mark_row(row, holder, owner.player.selection.has(track["path"]), base=holder["base"])
             owner.bind_cover(holder["image"], track["path"], 48)
             holder["title"].setText(track["title"])
             holder["subtitle"].setText(track["artist"])
             holder["time"].setText(format_time(track.get("duration", 0)))
             now = track["path"] == playing
+            if now:
+                playing_index = index
             holder["title"].setTextColor(owner.color("accent" if now else "text"))
             holder["title"].setTypeface(owner.bold if now or self.look.row_title_bold else owner.regular)
             holder["subtitle"].setTextColor(owner.color("textSecondary"))
             holder["time"].setTextColor(owner.color("textSecondary"))
             row.setVisibility(0)
+        if is_m3e and tracks:
+            apply_segmented_group(
+                self.rows_box,
+                self.look,
+                owner.colors,
+                compact=bool(m3e_cfg["m3e_compact_rows"]),
+                flat=(m3e_cfg["m3e_list_style"] == m3e.LIST_FLAT),
+                playing_index=playing_index,
+            )
+            for index, (row, holder) in enumerate(self.found_rows[:len(tracks)]):
+                if owner.player.selection.has(tracks[index]["path"]):
+                    owner.mark_row(row, holder, True)
+                else:
+                    check = holder.get("check")
+                    if check is not None:
+                        check.setVisibility(8)
 
     def open_found(self, index):
         """A found song leads into "All songs" at that song, as the library's search does; nothing starts."""
@@ -916,8 +1062,18 @@ class HomeScreen(Screen):
             button.setText(tr("Поискать в %s") % name if name else tr("Поискать в Mornye"))
             button.setGravity(17)
             button.setPadding(_dp(20), 0, _dp(20), 0)
-            button.setTextColor(owner.color("onAccent"))
-            button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
+            if _is_m3e_look(self.look):
+                pal = m3e.tonal_palette(owner.colors)
+                button.setTextColor(int(pal["on_primary_container"]))
+                gd = jclass("android.graphics.drawable.GradientDrawable")()
+                gd.setShape(0)
+                gd.setStroke(0, 0)
+                gd.setCornerRadius(float(_dp(22)))
+                gd.setColor(int(pal["primary_container"]))
+                button.setBackground(gd)
+            else:
+                button.setTextColor(owner.color("onAccent"))
+                button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
             button.setForeground(owner.selector(_dp(22)))
             self.extra_click(button, lambda: self.open_online(self.query))
             place = Params(-2, _dp(44))
@@ -928,7 +1084,17 @@ class HomeScreen(Screen):
         row.setOrientation(0)
         row.setGravity(16)
         row.setPadding(_dp(20), 0, _dp(16), 0)
-        row.setBackground(owner.selector(0))
+        if _is_m3e_look(self.look):
+            pal = m3e.tonal_palette(owner.colors)
+            flat = m3e.get(owner.plugin, "m3e_list_style") == m3e.LIST_FLAT
+            gd = jclass("android.graphics.drawable.GradientDrawable")()
+            gd.setShape(0)
+            gd.setStroke(0, 0)
+            gd.setCornerRadius(float(_dp(12 if flat else 20)))
+            gd.setColor(0 if flat else int(pal["surface_mid"]))
+            row.setBackground(gd)
+        else:
+            row.setBackground(owner.selector(0))
         icon = jclass("android.widget.ImageView")(owner.context)
         owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
         owner.tint(icon, owner.color("accent"))
@@ -944,7 +1110,10 @@ class HomeScreen(Screen):
         owner.tint(arrow, owner.color("textSecondary"))
         row.addView(arrow, owner.params(24, 24))
         self.extra_click(row, lambda: self.open_online(self.query))
-        self.online_body.addView(row, Params(-1, _dp(52)))
+        row_lp = Params(-1, _dp(52))
+        if _is_m3e_look(self.look):
+            row_lp.setMargins(_dp(16), _dp(4), _dp(16), _dp(4))
+        self.online_body.addView(row, row_lp)
 
     def extra_click(self, view, action):
         listener = OnClickListener(lambda _: self.guarded(action))
@@ -1002,12 +1171,13 @@ class HomeScreen(Screen):
         owner = self.owner
         self.paint_field()
         self.paint_chip()
-        for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
-            if block is not None and block.get("pill") is not None:
-                frame = jclass("android.graphics.drawable.GradientDrawable")()
-                frame.setCornerRadius(float(_dp(16)))
-                frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
-                block["pill"].setBackground(frame)
+        if not _is_m3e_look(self.look):
+            for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
+                if block is not None and block.get("pill") is not None:
+                    frame = jclass("android.graphics.drawable.GradientDrawable")()
+                    frame.setCornerRadius(float(_dp(16)))
+                    frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
+                    block["pill"].setBackground(frame)
         if self.query and self.answers.getVisibility() == 0:
             self.show_answers(False)
 

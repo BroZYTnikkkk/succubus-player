@@ -6,6 +6,7 @@ is not played and the lyrics do not close. A scroll goes through as usual. Only 
 are the views' own animations."""
 
 from java import dynamic_proxy, jarray, jclass, jint
+from java.lang import Boolean as JBoolean
 
 DELAY = "immersive_delay"  # seconds before the buttons fade; 0 keeps them
 DELAYS = (0, 3, 5, 10)
@@ -34,6 +35,63 @@ class Immersive:
         self.handler = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
         self.timer = _Run(self.guarded_hide)
         self.where = jarray(jint)(2)
+        self._m3e_suppressed = False
+        self._m3e_controller = None
+        self._native_immersive = None  # cached MusicPlayerSheet.setImmersive(boolean, boolean), or False on 13.1.1
+
+    # -- M3 Expressive auto-immersive coordination (13.1.1 & 13.2.2 safe)
+
+    def suppress_native(self, on):
+        """Suppresses both non-M3E button-fade immersive mode and exteraGram 13.2's native immersive state
+        while Material 3 Expressive auto-immersive mode owns the lyrics chrome."""
+        want = bool(on)
+        changed = want != self._m3e_suppressed
+        self._m3e_suppressed = want
+        if want:
+            self.handler.removeCallbacks(self.timer)
+            self.waking = None
+            if self.hidden:
+                self.show()
+            self._clear_client_immersive()
+        elif changed:
+            self.restart()
+
+    def is_m3e_managed(self):
+        """True when M3E's auto-immersive controller owns the lyrics screen chrome."""
+        if self._m3e_suppressed:
+            return True
+        ctrl = self._m3e_controller
+        if ctrl is not None:
+            try:
+                return bool(ctrl.is_active())
+            except Exception:
+                return False
+        return False
+
+    def set_m3e_controller(self, controller):
+        """Registers or clears the M3eLyricsController receiving sheet touch coordination."""
+        self._m3e_controller = controller
+
+    def _clear_client_immersive(self):
+        """Ensures exteraGram 13.2's native immersive mode stays off; safe no-op on AyuGram 13.1.1."""
+        method = self._native_immersive
+        if method is False:
+            return
+        sheet = getattr(self.player, "sheet", None)
+        plugin = getattr(self.player, "plugin", None)
+        if sheet is None or plugin is None:
+            return
+        if method is None:
+            try:
+                method = plugin.sheet_method("setImmersive", JBoolean.TYPE, JBoolean.TYPE)
+                self._native_immersive = method
+            except Exception:
+                self._native_immersive = False
+                return
+        try:
+            method.invoke(sheet, JBoolean.FALSE, JBoolean.FALSE)
+        except Exception:
+            self._native_immersive = False
 
     def delay(self):
         try:
@@ -42,6 +100,8 @@ class Immersive:
             return DEFAULT
 
     def active(self):
+        if self.is_m3e_managed():
+            return False
         gestures = self.player.gestures
         return self.delay() > 0 and gestures is not None and gestures.lyrics_open()
 
@@ -81,6 +141,9 @@ class Immersive:
         self.handler.removeCallbacks(self.timer)
         if self.hidden:
             self.show()
+        if self.is_m3e_managed():
+            self._clear_client_immersive()
+            return
         if self.active():
             self.handler.postDelayed(self.timer, self.delay() * 1000)
 
@@ -110,6 +173,15 @@ class Immersive:
     # -- touches (MusicPlayerSheet.dispatchTouchEvent, before the tab pager)
 
     def touch(self, event):
+        if self.is_m3e_managed():
+            self.waking = None
+            ctrl = self._m3e_controller
+            if ctrl is not None:
+                try:
+                    ctrl.handle_touch(event)
+                except Exception as e:
+                    self.player.plugin.report("m3e immersive touch", e)
+            return
         action = event.getActionMasked()
         if action == 0:  # down
             self.waking = None
@@ -136,5 +208,8 @@ class Immersive:
     def dispose(self):
         self.handler.removeCallbacks(self.timer)
         self.timer.action = None
+        self._m3e_suppressed = False
+        self._m3e_controller = None
+        self._native_immersive = None
         if self.hidden:
             self.show()

@@ -45,7 +45,8 @@ public final class SeekLine {
     public static final int BARS = 9;
     public static final int ONE_UI = 10;
     public static final int APPLE = 11;  // Apple Music: a thin capsule in the text's color, no handle, thicker while held
-    private static final int LAST = APPLE;
+    public static final int M3E_WAVE = 12;  // Material 3 Expressive: smooth sine wave playing, flattens via spring on pause
+    private static final int LAST = M3E_WAVE;
     /** The ONE_UI style's versions, as Samsung drew its media line. */
     public static final int ONE_UI_6 = 0, ONE_UI_7 = 1, ONE_UI_85 = 2, ONE_UI_9 = 3;
 
@@ -93,6 +94,14 @@ public final class SeekLine {
             return false;
         }
         Line line = current instanceof Line ? (Line) current : new Line(bar);  // a reloaded DEX makes a new one
+        if (line.style != style && style == M3E_WAVE) {
+            boolean playingNow = false;
+            try {
+                playingNow = playingField != null && playingField.getBoolean(bar);
+            } catch (Throwable ignored) {
+            }
+            line.m3eWaveAmp.snap(playingNow ? 3.5f : 0f);
+        }
         line.style = style;
         Line.pulseShown = style == PULSE;
         line.lastFrame = 0;
@@ -243,6 +252,10 @@ public final class SeekLine {
         float grab;  // 0..1, how much the handle is held
         float turn;  // the cover thumb's angle, degrees
         final Path path = new Path();
+        // M3E_WAVE: smooth sine wave that flattens to a straight line on pause via Default Spatial spring.
+        private final Spring1D m3eWaveAmp = Spring1D.create(3.5f, Spring1D.DEFAULT_SPATIAL_Z, Spring1D.DEFAULT_SPATIAL_K);
+        private float m3ePhase = 0f;
+        private float m3eCollapse = 0f;
         float swing;  // ONE_UI: the hills' height now, 0..1, eased in and out with the playback
         static final int MOUNDS = 5;  // ONE_UI: four in the cover's colors, a white one in front
         static final float[] DRIFT = {0.35f, 0.5f, 0.27f, 0.43f, 0.6f};
@@ -311,7 +324,9 @@ public final class SeekLine {
             } catch (Throwable error) {
                 return;
             }
-            float fade = 1f - Math.max(0f, Math.min(1f, collapse));
+            float clampedCollapse = Math.max(0f, Math.min(1f, collapse));
+            m3eCollapse = clampedCollapse;
+            float fade = 1f - clampedCollapse;
             if (fade <= 0.01f) {
                 lastFrame = 0;
                 return;  // the immersive mode's thin line is the bar's own again
@@ -355,6 +370,7 @@ public final class SeekLine {
         boolean drawFree(Canvas canvas, int look, float x0, float x1, float cy, float reported, boolean held,
                          boolean playing, int wave, int track, int onWave) {
             style = look;
+            m3eCollapse = 0f;
             long now = SystemClock.uptimeMillis();
             float dt = lastFrame == 0 || now - lastFrame > 400 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
             lastFrame = now;
@@ -891,9 +907,100 @@ public final class SeekLine {
                     }
                     return playing || swing > 0.01f;
                 }
+                case M3E_WAVE:
+                    return drawM3eWave(canvas, x0, x1, cy, hx, bx, wave, track, buffer, playing, dt);
                 default:
                     return false;
             }
+        }
+
+        /**
+         * Material 3 Expressive Wavy SeekBar: active left segment is a smooth 28 dp sine wave whose amplitude springs
+         * cleanly to 0 on pause; inactive right segment is a flat 4 dp line; thumb is a 4x24 dp (5x28 dp dragging)
+         * vertical rounded pill with 5 dp visual gaps on both sides. Zero per-frame allocations.
+         */
+        boolean drawM3eWave(Canvas canvas, float x0, float x1, float cy, float hx, float bx, int wave, int track,
+                            int buffer, boolean playing, float dt) {
+            float d = dp;
+            boolean collapsed = m3eCollapse > 0.05f;
+            boolean activeWave = playing && !collapsed;
+            m3eWaveAmp.setTarget(activeWave ? 3.5f : 0f);
+            boolean ampMoving = m3eWaveAmp.step(dt);
+            if (activeWave && !Spring1D.motionCut()) {
+                float speed = 1f;
+                try {
+                    speed = Math.max(0.25f, Math.min(4f, free ? freeSpeed : speedField.getFloat(bar)));
+                } catch (Throwable ignored) {
+                }
+                m3ePhase = wrap(m3ePhase + dt * 4.5f * speed);
+            }
+
+            float stroke = 4f * d;
+            float halfStroke = stroke * 0.5f;
+            float thumbW = (4f + 1f * grab) * d;
+            float thumbH = (24f + 4f * grab) * d;
+            float thumbHalf = thumbW * 0.5f;
+            float thumbR = thumbHalf;
+            float gap = 5f * d;
+
+            float activeLeft = x0 + halfStroke;
+            float activeRight = hx - thumbHalf - gap - halfStroke;
+            float inactiveLeft = hx + thumbHalf + gap + halfStroke;
+            float inactiveRight = x1 - halfStroke;
+
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(stroke);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+
+            // Inactive flat track right of thumb (+ optional buffer + M3E end stop dot).
+            if (inactiveRight >= inactiveLeft) {
+                paint.setColor(track);
+                canvas.drawLine(inactiveLeft, cy, inactiveRight, cy, paint);
+                float bufRight = Math.min(inactiveRight, bx - halfStroke);
+                if (bufRight >= inactiveLeft && buffer != 0 && buffer != track) {
+                    paint.setColor(buffer);
+                    canvas.drawLine(inactiveLeft, cy, bufRight, cy, paint);
+                }
+                if (inactiveRight > inactiveLeft + 2f * d) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(wave);
+                    canvas.drawCircle(inactiveRight, cy, 1.5f * d, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                }
+            }
+
+            // Active wavy (or settled flat) track left of thumb.
+            float ampPx = Math.max(0f, m3eWaveAmp.value) * d;
+            if (activeRight >= activeLeft) {
+                paint.setColor(wave);
+                if (ampPx < 0.05f || activeRight - activeLeft < 1f) {
+                    canvas.drawLine(activeLeft, cy, activeRight, cy, paint);
+                } else {
+                    float k = (float) (2.0 * Math.PI / (28.0 * d));
+                    float step = Math.max(1f, 2f * d);
+                    path.rewind();
+                    float y0 = cy + (float) Math.sin((activeLeft - x0) * k - m3ePhase) * ampPx;
+                    path.moveTo(activeLeft, y0);
+                    for (float x = activeLeft + step; x < activeRight; x += step) {
+                        float y = cy + (float) Math.sin((x - x0) * k - m3ePhase) * ampPx;
+                        path.lineTo(x, y);
+                    }
+                    float yEnd = cy + (float) Math.sin((activeRight - x0) * k - m3ePhase) * ampPx;
+                    path.lineTo(activeRight, yEnd);
+                    canvas.drawPath(path, paint);
+                }
+            }
+            paint.setStrokeJoin(Paint.Join.MITER);
+
+            // Vertical M3E pill thumb (4x24 dp resting -> 5x28 dp dragging).
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(wave);
+            rect.set(hx - thumbHalf, cy - thumbH * 0.5f, hx + thumbHalf, cy + thumbH * 0.5f);
+            canvas.drawRoundRect(rect, thumbR, thumbR, paint);
+
+            return (activeWave && !Spring1D.motionCut()) || ampMoving;
         }
 
         /** Keeps an angle small, so the sine stays exact after hours of playback. */

@@ -11,9 +11,9 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
-from .i18n import tr
-from . import tags
+from . import m3e, tags
 from .common import MEDIA_CONTROLLER, Fields, _dp, _log, sculpt_method
+from .i18n import tr
 from .music import local_path
 
 LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
@@ -37,9 +37,154 @@ class LyricsEffects:
         self.save_button = None
         self.pane_tried = 0  # hashCode of the lyrics the pane was last offered from position()
         self.full = None  # the corner button that opens LyricFy's full-screen viewer
+        self._m3e_state = None
+        self._m3e_cuts = None
+        self._missing_fields = set()
 
     def view(self):
-        return self.plugin.sheet_fields.get(self.player.sheet, "lyricsView")
+        try:
+            return self.plugin.sheet_fields.get(self.player.sheet, "lyricsView")
+        except Exception:
+            return None
+
+    # -- guarded reflection helpers (13.1.1 / 13.2.2 safe)
+
+    def _field_get(self, view, name, default=None):
+        if view is None or name in self._missing_fields:
+            return default
+        try:
+            return self.fields.get(view, name)
+        except Exception:
+            self._missing_fields.add(name)
+            return default
+
+    def _field_int(self, view, name, default=-1):
+        if view is None or name in self._missing_fields:
+            return default
+        try:
+            return self.fields.int(view, name)
+        except Exception:
+            self._missing_fields.add(name)
+            return default
+
+    def _field_long(self, view, name, default=0):
+        if view is None or name in self._missing_fields:
+            return default
+        try:
+            return int(self.fields.field(name).getLong(view))
+        except Exception:
+            self._missing_fields.add(name)
+            return default
+
+    def _lyrics_bool(self, lyrics, name, default=False):
+        if lyrics is None:
+            return default
+        key = "lyrics:" + name
+        if key in self._missing_fields:
+            return default
+        try:
+            return bool(self.lyrics_fields.bool(lyrics, name))
+        except Exception:
+            self._missing_fields.add(key)
+            return default
+
+    def _secondary_color(self, view):
+        color = self._field_int(view, "secondaryColor", 0)
+        if color != 0:
+            return color
+        color = self._field_int(view, "textColor", 0)
+        return color if color != 0 else -1
+
+    # -- M3 Expressive lyrics sync
+
+    def sync_m3e(self, view=None, colors=None, force=False):
+        """Pushes M3E progressive focus/blur, typography, and color options to sculpt.LyricsFx.
+
+        Zero impact on non-M3E themes or LyricFy's Pane: when M3E is inactive, options are cleared once."""
+        active = m3e.is_m3e(self.plugin)
+        power = getattr(self.plugin, "power", None)
+        cut_blur = bool(getattr(power, "cut_blur", False))
+        cut_motion = bool(getattr(power, "cut_motion", False))
+        cuts = (cut_blur, cut_motion)
+        if force or cuts != self._m3e_cuts:
+            set_cuts = sculpt_method("sculpt.LyricsFx", "setM3ePowerCuts")
+            if set_cuts is not None:
+                try:
+                    set_cuts.invoke(None, JBoolean(cut_blur), JBoolean(cut_motion))
+                    self._m3e_cuts = cuts
+                except Exception as e:
+                    _log("lyrics m3e cuts: %s" % e)
+
+        if active:
+            c = m3e.cfg(self.plugin)
+            if colors is None:
+                try:
+                    colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
+                except Exception:
+                    colors = None
+            pal = m3e.tonal_palette(colors) if colors is not None else None
+            primary = int(pal["primary"]) if pal is not None else 0
+            on_surface = int(pal["on_surface"]) if pal is not None else 0
+            on_surface_var = int(pal["on_surface_var"]) if pal is not None else 0
+            state = (
+                True,
+                bool(c["m3e_lyrics_blur"]),
+                bool(c["m3e_lyrics_sweep"]),
+                int(c["m3e_lyrics_align"]) == m3e.ALIGN_CENTER,
+                float(c["m3e_lyrics_size"]),
+                primary,
+                on_surface,
+                on_surface_var,
+            )
+        else:
+            state = (False, False, False, False, 22.0, 0, 0, 0)
+
+        was_active = self._m3e_state[0] if self._m3e_state is not None else False
+        changed = force or state != self._m3e_state
+        if not changed:
+            return active
+
+        setter = sculpt_method("sculpt.LyricsFx", "setM3eOptions")
+        if setter is not None:
+            try:
+                setter.invoke(
+                    None,
+                    JBoolean(state[0]),
+                    JBoolean(state[1]),
+                    JBoolean(state[2]),
+                    JBoolean(state[3]),
+                    JFloat(state[4]),
+                    JInteger(state[5]),
+                    JInteger(state[6]),
+                    JInteger(state[7]),
+                )
+                self._m3e_state = state
+            except Exception as e:
+                _log("lyrics m3e options: %s" % e)
+                return active
+        else:
+            self._m3e_state = state
+
+        target_view = view if view is not None else self.view()
+        if target_view is not None and (active or was_active):
+            pane = self.pane()
+            pane_active = False
+            if pane is not None:
+                try:
+                    pane_active = bool(pane.showing(target_view))
+                except Exception:
+                    pane_active = False
+            if not pane_active:
+                apply_view = sculpt_method("sculpt.LyricsFx", "applyM3eLyricsView")
+                if apply_view is not None:
+                    try:
+                        apply_view.invoke(None, target_view)
+                    except Exception as e:
+                        _log("lyrics m3e view: %s" % e)
+                if was_active and not active:
+                    self.align(target_view)
+            self.last = None
+        return active
 
     # -- the lines
 
@@ -53,34 +198,46 @@ class LyricsEffects:
         pane = self.pane()
         if pane is not None:
             pane.state(view)
+        m3e_lyrics = getattr(self.player, "m3e_lyrics", None)
+        if m3e_lyrics is not None:
+            try:
+                m3e_lyrics.on_lyrics_state(view)
+            except Exception as e:
+                _log("m3e lyrics state: %s" % e)
 
     def position(self, view):
         """After every LyricsView.setPosition: the blur moves only when the current line or the scrolling changed."""
         if getattr(self.player, "viewer_open", False):
             return  # LyricFy's full-screen viewer covers the player: its lines are not seen
         pane = self.pane()
-        lyrics = self.fields.get(view, "lyrics")
+        lyrics = self._field_get(view, "lyrics")
         if pane is not None:
             if pane.showing(view):
                 return  # the module's pane draws the lines; the client's are hidden under it
             # lyrics set before this object existed (the sheet opened on a song whose lyrics were loaded) never went
             # through lyrics_set: the pane takes them here, once per lyrics
             key = lyrics.hashCode() if lyrics is not None else 0
-            if key and key != self.pane_tried and self.fields.int(view, "state") == STATE_READY:
+            if key and key != self.pane_tried and self._field_int(view, "state") == STATE_READY:
                 self.pane_tried = key
                 pane.show(view)
                 if pane.showing(view):
                     return
-        user_scrolls = self.fields.field("userScrollUntil").getLong(view) > self.clock.elapsedRealtime()
+        is_m3e_now = self.sync_m3e(view)
+        user_scrolls = self._field_long(view, "userScrollUntil", 0) > self.clock.elapsedRealtime()
         # by reflection: Lyrics also has a static synced(), and on a Java object Python finds the method, always true
-        blur = not self.plugin.power.cut_motion and lyrics is not None and self.lyrics_fields.bool(lyrics, "synced") and not user_scrolls
-        state = (self.fields.int(view, "currentIndex"), blur, lyrics.hashCode() if lyrics is not None else 0)
+        power = self.plugin.power
+        synced = lyrics is not None and self._lyrics_bool(lyrics, "synced", False)
+        blur = not power.cut_motion and not power.cut_blur and synced and not user_scrolls
+        m3e_blur = bool(m3e.get(self.plugin, "m3e_lyrics_blur")) if is_m3e_now else False
+        index = self._field_int(view, "currentIndex", -1)
+        state = (index, blur, lyrics.hashCode() if lyrics is not None else 0, is_m3e_now, m3e_blur)
         if state == self.last:
             return
         self.last = state
         focus = sculpt_method("sculpt.LyricsFx", "focus")
-        if focus is not None:
-            focus.invoke(None, self.fields.get(view, "lineViews"), JInteger(state[0]), JBoolean(blur), JFloat(self.density))
+        lines = self._field_get(view, "lineViews")
+        if focus is not None and lines is not None:
+            focus.invoke(None, lines, JInteger(index), JBoolean(blur), JFloat(self.density))
 
     def lyrics_set(self, view):
         """New lines were made: they take the alignment, and the blur is worked out again."""
@@ -92,29 +249,52 @@ class LyricsEffects:
         if pane is not None:
             self.pane_tried = 0
             pane.show(view)  # before the corner button, which stays above it
+        self.sync_m3e(view, force=True)
         self.offer_save(view)
         self.full_button(view)
         if getattr(self.player, "immersive", None) is not None:
             self.player.immersive.restart()  # new buttons start shown, the old faded ones come back with them
+        m3e_lyrics = getattr(self.player, "m3e_lyrics", None)
+        if m3e_lyrics is not None:
+            try:
+                m3e_lyrics.on_lyrics_state(view)
+            except Exception as e:
+                _log("m3e lyrics set: %s" % e)
+
+    def _align_mode(self):
+        if m3e.is_m3e(self.plugin):
+            return 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
+        mode = int(self.plugin.get_setting("lyrics_align", 0))
+        return mode if 0 <= mode < len(ALIGN_LABELS) else 0
 
     def align(self, view=None):
         align = sculpt_method("sculpt.LyricsFx", "align")
         if align is None:
             return
         view = view if view is not None else self.view()
-        mode = int(self.plugin.get_setting("lyrics_align", 0))
-        align.invoke(None, self.fields.get(view, "lineViews"), JInteger(mode if 0 <= mode < len(ALIGN_LABELS) else 0))
+        if view is None:
+            return
+        mode = self._align_mode()
+        lines = self._field_get(view, "lineViews")
+        if lines is not None:
+            align.invoke(None, lines, JInteger(mode))
         gravity = self.gravity()
-        credit = self.fields.get(view, "creditView")
+        credit = self._field_get(view, "creditView")
         if credit is not None:
-            credit.setGravity(gravity)
+            try:
+                credit.setGravity(gravity)
+            except Exception:
+                pass
         if self.save_button is not None:
-            place = self.save_button.getLayoutParams()
-            place.gravity = gravity
-            self.save_button.setLayoutParams(place)
+            try:
+                place = self.save_button.getLayoutParams()
+                place.gravity = gravity
+                self.save_button.setLayoutParams(place)
+            except Exception:
+                pass
 
     def gravity(self):
-        mode = int(self.plugin.get_setting("lyrics_align", 0))
+        mode = self._align_mode()
         return 1 if mode == 1 else 8388613 if mode == 2 else 8388611
 
     def dispose(self):
@@ -126,6 +306,8 @@ class LyricsEffects:
             self.save_button.setOnClickListener(None)
             self.save_button = None
         self.backdrop = None
+        self._m3e_state = None
+        self._m3e_cuts = None
         release = sculpt_method("sculpt.LyricsFx", "release")
         if release is not None:
             try:
@@ -138,18 +320,18 @@ class LyricsEffects:
     def full_button(self, view):
         """A round button in the lyrics' top corner that opens LyricFy full screen, while the module is on and the
         player's own screen shows the lyrics (Settings -> Lyrics -> LyricFy: В плеере)."""
-        from .lyrics_more import mode, MODE_PLAYER
+        from .lyrics_more import MODE_PLAYER, mode
         modules = self.plugin.modules
         wanted = modules is not None and modules.get("lyrics_viewer") is not None and mode(self.plugin) == MODE_PLAYER
         # only over a text (BroNik 2026-12-11): not while it loads, not over "not found"
-        wanted = wanted and self.fields.int(view, "state") == STATE_READY and self.fields.get(view, "lyrics") is not None
+        wanted = wanted and self._field_int(view, "state") == STATE_READY and self._field_get(view, "lyrics") is not None
         if self.full is not None and self.full.getParent() is None:
             self.full = None
         if not wanted:
             if self.full is not None:
                 self.full.setVisibility(8)
             return
-        color = self.fields.int(view, "secondaryColor")
+        color = self._secondary_color(view)
         if self.full is None:
             button = jclass("android.widget.ImageView")(self.player.context)
             button.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
@@ -180,19 +362,27 @@ class LyricsEffects:
         if self.save_button is not None:
             self.save_button.setOnClickListener(None)
             self.save_button = None
-        lyrics = self.fields.get(view, "lyrics")
-        lines = self.fields.get(view, "lineViews")
+        lyrics = self._field_get(view, "lyrics")
+        lines = self._field_get(view, "lineViews")
         playing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
         path = local_path(playing) if playing is not None else None
+        source = -1
+        if lyrics is not None:
+            try:
+                source = int(lyrics.source)
+            except Exception:
+                source = -1
         # an instrumental never gets here: exteraGram shows it as a state of its own, without setLyrics
-        if lyrics is None or lines is None or lines.isEmpty() or path is None or int(lyrics.source) == FROM_FILE:
+        if lyrics is None or lines is None or lines.isEmpty() or path is None or source == FROM_FILE:
             return
         # exteraGram credits most services under the text, but not lrcmux: then the button stands right under the last line
-        credit = self.fields.get(view, "creditView")
+        credit = self._field_get(view, "creditView")
         above = credit if credit is not None else lines.get(lines.size() - 1)
-        column = self.fields.get(view, "linesLayout")
+        column = self._field_get(view, "linesLayout")
+        if column is None:
+            return
         Params = jclass("android.widget.LinearLayout$LayoutParams")
-        color = self.fields.int(view, "secondaryColor")
+        color = self._secondary_color(view)
         button = jclass("android.widget.TextView")(self.player.context)
         button.setText(tr("Сохранить текст в файл"))
         button.setContentDescription(tr("Сохранить этот текст в файл песни"))

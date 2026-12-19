@@ -11,6 +11,8 @@ through the one path it always had. The numbers go to the DEX once per change (a
 No "Max": the bars are laid out 41 times a second and their fall is counted per layout, so drawing them on every
 vsync would show nothing new (agy's review, 2026-12-16)."""
 
+import weakref
+
 from .common import _log, sculpt_method
 
 AUTO = -1
@@ -168,6 +170,7 @@ def save_own(plugin, saving, key=None, value=None):
 def effective(plugin, saving):
     """(level, cuts) in force now. Power saving never raises the graphics: it takes the lower of the two levels;
     with its own set, its switches add to the level's cuts and the numbers are Medium's at most."""
+    _remember_plugin(plugin)
     current = level(plugin)
     if current == CUSTOM:
         own = own_set(plugin, False)
@@ -190,6 +193,7 @@ def effective(plugin, saving):
 
 def numbers(plugin, current):
     """(bars ms, mini ms, cover scale) of the level in force: the tables, or an own set's rate and cover."""
+    _remember_plugin(plugin)
     if current == CUSTOM:
         own = own_set(plugin, False)
         fast = int(own["fps"]) >= 60
@@ -204,19 +208,99 @@ def full_cover_side(scale, screen_short, big):
 
 
 _applied = {}
+_last_plugin = None
 
 
-def apply_java(frames):
-    """Hands numbers()' frame delays to the DEX; called on every change, cheap when nothing changed."""
-    for key, cls, frame_ms in (("bars", "sculpt.Bars", frames[0]), ("mini", "sculpt.MiniViz", frames[1])):
-        if _applied.get(key) == frame_ms:
-            continue
-        method = sculpt_method(cls, "frameMs")
-        if method is None:
-            continue
+def _remember_plugin(plugin):
+    """Keeps a weak reference to the active plugin so apply_java(numbers) can sync M3E cuts too."""
+    global _last_plugin
+    if plugin is None:
+        return
+    try:
+        _last_plugin = weakref.ref(plugin)
+    except TypeError:
+        _last_plugin = plugin
+
+
+def _resolve_plugin(plugin=None):
+    if plugin is not None:
+        return plugin
+    ref = _last_plugin
+    if ref is None:
+        return None
+    return ref() if isinstance(ref, weakref.ReferenceType) else ref
+
+
+def apply_java(frames, plugin=None):
+    """Hands frame delays and Material 3 Expressive power/graphics cuts to the DEX.
+
+    Accepts either numbers()' tuple (from PowerSaver.refresh) or a plugin instance directly
+    (apply_java(plugin)); cheap when unchanged, never called per frame."""
+    if frames is not None and not isinstance(frames, (tuple, list)):
+        plugin = frames
+        _remember_plugin(plugin)
+        power = getattr(plugin, "power", None)
+        frames = getattr(power, "numbers", None)
+        if frames is None:
+            try:
+                frames = numbers(plugin, level(plugin))
+            except Exception:
+                frames = None
+    else:
+        plugin = _resolve_plugin(plugin)
+
+    if frames is not None and len(frames) >= 2:
+        for key, cls, frame_ms in (("bars", "sculpt.Bars", frames[0]), ("mini", "sculpt.MiniViz", frames[1])):
+            if _applied.get(key) == frame_ms:
+                continue
+            method = sculpt_method(cls, "frameMs")
+            if method is None:
+                continue
+            try:
+                from java.lang import Long as JLong
+                method.invoke(None, JLong(frame_ms))
+                _applied[key] = frame_ms
+            except Exception as e:
+                _log("graphics %s: %s" % (key, e))
+
+    if plugin is None:
+        return
+
+    try:
+        from . import m3e
+        m3e.apply_java(plugin, force=True)
+    except Exception as e:
+        _log("graphics m3e.apply_java: %s" % e)
+
+    power = getattr(plugin, "power", None)
+    cut_blur = bool(getattr(power, "cut_blur", False))
+    cut_motion = bool(getattr(power, "cut_motion", False))
+    cut_glow = bool(getattr(power, "cut_glow", False))
+
+    set_cuts = sculpt_method("sculpt.LyricsFx", "setM3ePowerCuts")
+    if set_cuts is not None:
         try:
-            from java.lang import Long as JLong
-            method.invoke(None, JLong(frame_ms))
-            _applied[key] = frame_ms
+            from java.lang import Boolean as JBoolean
+            set_cuts.invoke(None, JBoolean(cut_blur), JBoolean(cut_motion))
+            _applied["m3e_lyrics_cuts"] = (cut_blur, cut_motion)
         except Exception as e:
-            _log("graphics %s: %s" % (key, e))
+            _log("graphics m3e lyrics cuts: %s" % e)
+
+    try:
+        from . import m3e as _m3e
+        if _m3e.is_m3e(plugin):
+            player = getattr(plugin, "player", None)
+            style = getattr(player, "style", None) if player is not None else None
+            if cut_glow:
+                set_surf = sculpt_method("sculpt.Frame", "setM3eSurface")
+                if set_surf is not None:
+                    from java.lang import Integer as JInteger
+                    set_surf.invoke(None, JInteger(1), JInteger(0))  # Frame.M3E_SURFACE_FLAT
+                if style is not None and hasattr(style, "_m3e_surface_state"):
+                    style._m3e_surface_state = None
+            elif _applied.get("m3e_cut_glow"):
+                if style is not None and hasattr(style, "_m3e_surface_state"):
+                    style._m3e_surface_state = None
+            _applied["m3e_cut_glow"] = cut_glow
+    except Exception as e:
+        _log("graphics m3e glow cut: %s" % e)

@@ -5,14 +5,15 @@
 
 from android_utils import run_on_ui_thread
 from java import cast, dynamic_proxy, jboolean, jclass
+from java.lang import Boolean as JBoolean, Integer as JInteger
 
+from . import devmode, m3e
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, sculpt_method, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import SECTION_MARK, ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
-from . import devmode
 
 
 SPOTIFY_REPO = "com.exteragram.messenger.player.motion.SpotifyCanvasRepository"
@@ -80,6 +81,232 @@ def sheet_options(plugin, sheet):
     raise RuntimeError("the player's settings delegate is not there")
 
 
+# -- Material 3 Expressive segmented settings & outline-free controls (P-148) --
+
+def _m3e_signed(color):
+    value = int(color) & 0xFFFFFFFF
+    return value - 0x100000000 if value >= 0x80000000 else value
+
+
+def _m3e_release_morphs(views):
+    """Releases M3eControls press-morph animators attached to standalone chips or rows."""
+    if not views:
+        return
+    rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+    if rel is None:
+        return
+    for view in views:
+        try:
+            if view is not None:
+                rel.invoke(None, view)
+        except Exception:
+            pass
+
+
+def _m3e_release_groups(groups):
+    """Releases M3eControls press-morph animators on every row inside segmented groups."""
+    if not groups:
+        return
+    rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
+    if rel is None:
+        return
+    for group in groups:
+        try:
+            for idx in range(group.getChildCount()):
+                child = group.getChildAt(idx)
+                if child is not None:
+                    rel.invoke(None, child)
+        except Exception:
+            pass
+
+
+def _m3e_recolor_sliders(screen, pal, flat):
+    """Updates M3E vertical-thumb sliders and their value plates when cover colors or list style change."""
+    sliders = getattr(screen, "sliders", None)
+    if not sliders:
+        return
+    set_cols = sculpt_method("sculpt.M3eControls", "setSliderColors")
+    gap_col = int(pal["surface"] if flat else pal["surface_mid"])
+    TextView = jclass("android.widget.TextView")
+    ViewGroup = jclass("android.view.ViewGroup")
+    for holder, _, kind in sliders:
+        if kind != "m3e" or holder is None:
+            continue
+        if set_cols is not None:
+            try:
+                set_cols.invoke(
+                    None, holder,
+                    JInteger(int(pal["primary"])),
+                    JInteger(int(pal["surface_highest"])),
+                    JInteger(gap_col),
+                )
+            except Exception:
+                pass
+        try:
+            col = holder.getParent()
+            if col is not None and isinstance(col, ViewGroup) and col.getChildCount() >= 1:
+                top = col.getChildAt(0)
+                if isinstance(top, ViewGroup) and top.getChildCount() >= 2:
+                    name = top.getChildAt(0)
+                    plate = top.getChildAt(1)
+                    if isinstance(name, TextView):
+                        name.setTextColor(_m3e_signed(pal["on_surface"]))
+                    if isinstance(plate, TextView):
+                        plate.setTextColor(_m3e_signed(pal["on_secondary_container"]))
+                        bg = plate.getBackground()
+                        if bg is not None and str(bg.getClass().getName()) == "android.graphics.drawable.GradientDrawable":
+                            bg = bg.mutate()
+                            bg.setStroke(0, 0)
+                            bg.setColor(_m3e_signed(pal["secondary_container"]))
+        except Exception:
+            pass
+
+
+def _paint_m3e_groups(screen, force_segmented=False):
+    """Applies M3E segmented card backgrounds (20/4dp corners, 2dp gap, zero outlines) to screen._m3e_groups."""
+    look = getattr(screen, "look", None)
+    if getattr(look, "key", None) != "m3e":
+        return
+    groups = getattr(screen, "_m3e_groups", None)
+    if not groups:
+        return
+    from .kit import apply_segmented_group
+    plugin = getattr(screen, "plugin", None) or getattr(screen.owner, "plugin", None)
+    flat = False if force_segmented else (m3e.get(plugin, "m3e_list_style") == m3e.LIST_FLAT)
+    colors = screen.owner.colors
+    for group in groups:
+        apply_segmented_group(group, look, colors, compact=True, flat=flat)
+    _m3e_recolor_sliders(screen, m3e.tonal_palette(colors), flat)
+
+
+def _segment_m3e_body(screen):
+    """Wraps contiguous setting rows in screen.body into M3E tonal segmented cards (zero outlines)."""
+    if getattr(getattr(screen, "look", None), "key", None) != "m3e":
+        return
+    body = getattr(screen, "body", None)
+    if body is None:
+        return
+    total = int(body.getChildCount())
+    if total <= 0:
+        return
+    LinearLayout = jclass("android.widget.LinearLayout")
+    Params = jclass("android.widget.LinearLayout$LayoutParams")
+    TextView = jclass("android.widget.TextView")
+    items = [body.getChildAt(i) for i in range(total)]
+    body.removeAllViews()
+    groups = []
+    run = []
+
+    def flush():
+        if not run:
+            return
+        group = LinearLayout(screen.owner.context)
+        group.setOrientation(1)
+        for child in run:
+            try:
+                child.setPadding(_dp(16), child.getPaddingTop(), _dp(16), child.getPaddingBottom())
+            except Exception:
+                pass
+            lp = child.getLayoutParams()
+            if lp is not None:
+                try:
+                    lp.leftMargin = 0
+                    lp.rightMargin = 0
+                except Exception:
+                    pass
+                group.addView(child, lp)
+            else:
+                group.addView(child, Params(-1, -2))
+        glp = Params(-1, -2)
+        glp.setMargins(_dp(16), _dp(6), _dp(16), _dp(4))
+        body.addView(group, glp)
+        groups.append(group)
+        run.clear()
+
+    for child in items:
+        if child is None:
+            continue
+        if isinstance(child, TextView):
+            flush()
+            lp = child.getLayoutParams()
+            body.addView(child, lp if lp is not None else Params(-1, -2))
+        else:
+            run.append(child)
+    flush()
+    screen._m3e_groups = groups
+    _paint_m3e_groups(screen)
+
+
+def _make_m3e_switch(screen, checked, description):
+    """Outline-free Material 3 Expressive pill switch (52x32dp track, 24/16dp thumb, native ViewPropertyAnimator).
+
+    Zero borders/outlines and zero Python per-frame callbacks; identical on exteraGram 13.2.2 and AyuGram 13.1.1."""
+    context = screen.owner.context
+    FrameLayout = jclass("android.widget.FrameLayout")
+    FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+    GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+    View = jclass("android.view.View")
+
+    track = FrameLayout(context)
+    track.setClickable(False)
+    track.setContentDescription(description)
+    track_bg = GradientDrawable()
+    track_bg.setShape(0)
+    track_bg.setStroke(0, 0)
+    track_bg.setCornerRadius(float(_dp(16)))
+    track.setBackground(track_bg)
+
+    thumb = View(context)
+    thumb.setClickable(False)
+    thumb_bg = GradientDrawable()
+    thumb_bg.setShape(1)  # OVAL
+    thumb_bg.setStroke(0, 0)
+    thumb.setBackground(thumb_bg)
+    thumb_size = _dp(24)
+    thumb_lp = FrameParams(thumb_size, thumb_size, 16)  # CENTER_VERTICAL
+    track.addView(thumb, thumb_lp)
+
+    state = {"on": bool(checked)}
+    tx_on = float(_dp(24))
+    tx_off = float(_dp(4))
+    sc_off = 16.0 / 24.0
+
+    def paint(pal=None):
+        if pal is None:
+            pal = m3e.tonal_palette(screen.owner.colors)
+        on = state["on"]
+        track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
+        thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
+
+    def place(animate=False):
+        on = state["on"]
+        tx = tx_on if on else tx_off
+        sc = 1.0 if on else sc_off
+        track.setSelected(on)
+        thumb.animate().cancel()
+        plugin = getattr(screen, "plugin", None) or getattr(screen.owner, "plugin", None)
+        cut = bool(getattr(getattr(plugin, "power", None), "cut_motion", False))
+        if animate and not cut:
+            springs_on = m3e.get(plugin, "m3e_springs") if plugin is not None else True
+            interp = (jclass("android.view.animation.OvershootInterpolator")(1.35) if springs_on
+                      else jclass("android.view.animation.DecelerateInterpolator")(1.5))
+            thumb.animate().translationX(tx).scaleX(sc).scaleY(sc).setDuration(200).setInterpolator(interp).start()
+        else:
+            thumb.setTranslationX(tx)
+            thumb.setScaleX(sc)
+            thumb.setScaleY(sc)
+
+    def set_checked(on, animate=True):
+        state["on"] = bool(on)
+        paint()
+        place(animate=animate)
+
+    paint()
+    place(animate=False)
+    track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
+    return track, state, paint, set_checked
+
+
 class SettingsRoot(Screen):
     """The settings tab's first screen: one list in sections, from the look to the player's parts, where it opens,
     modules and services, the preset, and about (updates, authors, developer). The long screens behind each row.
@@ -115,6 +342,7 @@ class SettingsRoot(Screen):
         self.updates_row = None
         self.updates_badge = None
         self.jump = None
+        self._m3e_groups = []
         self.make_jump(frame)
         self.marks = (len(self.tints), len(self.backs), len(self.lines))
         self.build()
@@ -126,6 +354,33 @@ class SettingsRoot(Screen):
         column = self.column
         owner = self.owner
         self.with_search = owner.mornye_search() is not None
+        is_m3e = getattr(self.look, "key", None) == "m3e"
+        self._m3e_groups = []
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+
+        def make_group():
+            if not is_m3e:
+                return column
+            group = LinearLayout(owner.context)
+            group.setOrientation(1)
+            glp = Params(-1, -2)
+            glp.setMargins(_dp(16), _dp(4), _dp(16), _dp(2))
+            column.addView(group, glp)
+            self._m3e_groups.append(group)
+            return group
+
+        def pad_group(group):
+            if not is_m3e:
+                return
+            for idx in range(group.getChildCount()):
+                try:
+                    child = group.getChildAt(idx)
+                    if child is not None:
+                        child.setPadding(_dp(16), child.getPaddingTop(), _dp(16), child.getPaddingBottom())
+                except Exception:
+                    pass
+
         # by what is being looked at: the player itself, its small copies, then how it all plays and runs
         # (BroNik 2026-12-18: the screen mixed the looks, the parts and the battery)
         looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look, "look."),
@@ -134,6 +389,9 @@ class SettingsRoot(Screen):
                  (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis, "vis."),
                  (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."),
                  (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."))
+        if is_m3e:
+            looks = (looks[0],
+                     (("msg_customize", "msg_palette", "msg_theme"), "Material 3 Expressive", owner.open_m3e, "m3e.")) + looks[1:]
         small = ((("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
                  (("msg_openin", "msg_media"), tr("Попап-плеер"), owner.open_popup, "popup."))
         parts = ((("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
@@ -146,31 +404,39 @@ class SettingsRoot(Screen):
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)
             else:
+                target = make_group()
                 for icons, title, action, link in entries:
-                    self.nav_row(column, icons, title, action, link)
+                    self.nav_row(target, icons, title, action, link)
+                pad_group(target)
         # the rare things one row deeper (BroNik 2026-12-15: the screen was too long): where the player opens,
         # Mornye's services, the preset and the backup each have a screen of their own
         self.section_title(column, tr("Ещё"), "more")
-        self.modules_count = self.nav_row(column, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules,
+        more_box = make_group()
+        self.modules_count = self.nav_row(more_box, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules,
                                           "module.")
-        self.nav_row(column, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services, "services.")
-        self.nav_row(column, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries,
+        self.nav_row(more_box, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services, "services.")
+        self.nav_row(more_box, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries,
                      "entries.")
-        self.nav_row(column, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset,
+        self.nav_row(more_box, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset,
                      "preset.")
+        pad_group(more_box)
         self.section_title(column, tr("О плеере"), "about")
-        self.updates_count = self.nav_row(column, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates,
+        about_box = make_group()
+        self.updates_count = self.nav_row(about_box, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates,
                                           "updates.")
         self.updates_row = cast(jclass("android.widget.LinearLayout"), self.updates_count.getParent())
         self.updates_badge = self.make_badge()
         badge_at = jclass("android.widget.LinearLayout$LayoutParams")(-2, _dp(20))
         badge_at.setMarginEnd(_dp(8))
         self.updates_row.addView(self.updates_badge, self.updates_row.indexOfChild(self.updates_count), badge_at)
-        self.nav_row(column, ("msg_info", "msg_help"), tr("О плеере и авторах"),
+        self.nav_row(about_box, ("msg_info", "msg_help"), tr("О плеере и авторах"),
                      lambda *_: self.guarded(owner.open_about_player), "about.")
-        self.nav_row(column, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about, "mornye.")
-        self.dev_count = self.nav_row(column, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev,
+        self.nav_row(about_box, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about, "mornye.")
+        self.dev_count = self.nav_row(about_box, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev,
                                       "dev.")
+        pad_group(about_box)
+        if is_m3e:
+            _paint_m3e_groups(self)
         self.show_counts()
 
     def refresh(self):
@@ -193,6 +459,8 @@ class SettingsRoot(Screen):
             self.show_counts()
 
     def release_rows(self):
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
         for view, listener in getattr(self, "switch_listeners", []):
             view.setOnCheckedChangeListener(None)
             listener.action = None
@@ -201,6 +469,12 @@ class SettingsRoot(Screen):
         del self.tints[tints:]
         del self.backs[backs:]
         del self.lines[lines:]
+
+    def colors_changed(self):
+        _paint_m3e_groups(self)
+
+    def refresh_m3e(self):
+        _paint_m3e_groups(self)
 
     def show_counts(self):
         from . import updater
@@ -328,6 +602,8 @@ class SettingsRoot(Screen):
         container.addView(row, Params(-1, -2))
 
     def dispose(self):
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
         from . import notices
         listener = getattr(self, "notice_listener", None)
         if listener is not None and listener in notices.listeners(self.plugin):
@@ -353,9 +629,26 @@ class UpdatesScreen(ExtScreen):
     def __init__(self, owner):
         super().__init__(owner, tr("Обновления"))
         self.plugin = owner.plugin
+        self._m3e_groups = []
         self.page()
         self.start_body()
         self.show()
+
+    def clear_body(self):
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
+        ExtScreen.clear_body(self)
+
+    def colors_changed(self):
+        _paint_m3e_groups(self)
+
+    def refresh_m3e(self):
+        _paint_m3e_groups(self)
+
+    def dispose(self):
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
+        ExtScreen.dispose(self)
 
     def show(self):
         from . import updater
@@ -373,6 +666,7 @@ class UpdatesScreen(ExtScreen):
                              lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
         self.item_row(self.body, title, tr("Не чаще двух раз в день. О новой версии скажет сообщение внизу."),
                       trailing=switch, link="update_auto")
+        _segment_m3e_body(self)
 
     def notice(self, text):
         self.say(text, "info")
@@ -442,9 +736,29 @@ class LookScreen(ExtScreen):
         super().__init__(owner, tr(self.TITLE))
         self.plugin = owner.plugin
         self.options = None
+        self.sliders = []
+        self._m3e_groups = []
         self.page()
         self.start_body()
         self.show()
+
+    def clear_body(self):
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
+        ExtScreen.clear_body(self)
+
+    def colors_changed(self):
+        _paint_m3e_groups(self)
+
+    def refresh_m3e(self):
+        _paint_m3e_groups(self)
+
+    def dispose(self):
+        from .kit import release_sliders
+        _m3e_release_groups(getattr(self, "_m3e_groups", ()))
+        self._m3e_groups = []
+        release_sliders(self)
+        ExtScreen.dispose(self)
 
     # -- exteraGram's own settings
 
@@ -569,12 +883,16 @@ class LookScreen(ExtScreen):
 
     def show(self):
         from .kit import slider_row, release_sliders
-        from .styles import BACKDROP_LABELS, BACKDROP_STYLE, BACKDROPS_FIXED, DESIGN_CHOICES, DESIGN_SCULPT, STYLES, design_of
+        from .looks import current as look_now
+        from .styles import BACKDROP_LABELS, BACKDROP_STYLE, BACKDROPS_FIXED, DESIGN_CHOICES, DESIGN_M3E, DESIGN_SCULPT, STYLES, design_of
+        self.look = look_now()
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
+        design = design_of(self.plugin)
+        m3e_gear = (tr("Настройки Material 3 Expressive"), self.owner.open_m3e) if design == DESIGN_M3E else None
         self.choice("player_design", tr("Дизайн"), [tr(label) for _, label in DESIGN_CHOICES], DESIGN_SCULPT,
-                    values=[value for value, _ in DESIGN_CHOICES], current=design_of(self.plugin))
+                    values=[value for value, _ in DESIGN_CHOICES], current=design, gear=m3e_gear)
         self.note(self.body, tr("Дизайн меняет и вкладки: заголовки, строки, обложки, кнопки, очередь и нижнюю "
                                 "панель. Вкладка обновится, когда откроешь её снова."))
         self.section(self.body, tr("Фон"))
@@ -633,6 +951,7 @@ class LookScreen(ExtScreen):
                        "Выключено — спокойная полоска."))
         self.toggle("play_beat", tr("Кнопка плея в такт"),
                     tr("Ореол вокруг кнопки дышит под музыку, а сама она подпрыгивает на ударах."))
+        _segment_m3e_body(self)
 
     def toggle(self, key, title, hint, default=True):
         switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)
@@ -731,6 +1050,7 @@ class CoverScreen(LookScreen):
                     tr("Для песен без картинки — из iTunes или Deezer. Туда уходят только название и исполнитель."))
         self.toggle("crop_bars", tr("Обрезать полосы по бокам"),
                     tr("У картинок из видео убираются однотонные поля: остаётся квадрат обложки."))
+        _segment_m3e_body(self)
 
 
 class VisScreen(LookScreen):
@@ -757,6 +1077,7 @@ class VisScreen(LookScreen):
                    lambda v: self.save("vis_bars", int(v)), link="vis_bars")
         self.choice("vis_color_mode", tr("Цвет"), VIS_COLORS, 0)
         self.note(self.body, tr("Где столбики стоят при тексте и у мини-плеера — в настройках текста и мини-плеера."))
+        _segment_m3e_body(self)
 
 
 class CanvasScreen(LookScreen):
@@ -796,6 +1117,7 @@ class CanvasScreen(LookScreen):
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)), link="canvas_cover_alpha")
         self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))
         self.spotify()
+        _segment_m3e_body(self)
 
 
 LOOK_SCREENS = (LookScreen, CoverScreen, VisScreen, CanvasScreen)
@@ -845,6 +1167,7 @@ class LyricsScreen(LookScreen):
                 page(ModulePage(self))
             except Exception as e:
                 self.plugin.report("lyrics_settings", e)
+        _segment_m3e_body(self)
 
 
     def lyrics_next_rows(self):
@@ -1064,6 +1387,7 @@ class SoundScreen(LookScreen):
             "очереди у них значок ∞.")
                   + (vibes.analysed_note(self.plugin) if vibes.endless_mode(self.plugin) in (vibes.E_CALM, vibes.E_ENERGETIC)
                      else ""))
+        _segment_m3e_body(self)
 
     def copy_mix_report(self):
         text = self.plugin.transitions.report_text()
@@ -1113,6 +1437,7 @@ class MiniScreen(LookScreen):
         self.section(self.body, tr("Полоска Telegram над чатами"))
         self.toggle("bar_open", tr("Свайп вниз открывает плеер"), tr("Свайп вверх по-прежнему закрывает полоску."))
         self.toggle("bar_skip", tr("Свайп вбок переключает песню"), tr("Влево — следующая, вправо — предыдущая."))
+        _segment_m3e_body(self)
 
     def mini_changed(self, on):
         from .common import no_player_tab
@@ -1196,6 +1521,7 @@ class PopupScreen(LookScreen):
                     gear=(tr("Визуализатор попапа"), self.owner.open_popup_vis))
         self.slide("popup_round", tr("Скругление карточки"), 0, 40, 2, 0, lambda v: tr("Авто") if v == 0 else "%d dp" % v)
         self.slide("popup_cover_round", tr("Скругление обложки"), 0, 50, 5, 25)
+        _segment_m3e_body(self)
 
     def rest_seek(self):
         """The seek bar of the card at rest; its numbers are sculpt.SeekLine's, one less than "popup_seek"."""
@@ -1276,6 +1602,7 @@ class PopupLookScreen(PopupScreen):
         self.toggle("popup_motion", tr("Анимация кнопки"), tr("Только в фокусе, чтобы в покое не тратить заряд."))
         self.section(self.body, tr("Текст и очередь"))
         self.choice("popup_align", tr("Выравнивание текста"), list(ALIGN_LABELS), 0)
+        _segment_m3e_body(self)
 
     def save(self, key, value):
         from .popup import follows
@@ -1309,6 +1636,7 @@ class PopupButtonsScreen(PopupScreen):
                 self.choice("popup_at_open", tr(label), spots[:2], 1, current=spot)
             else:
                 self.choice("popup_at_" + key, tr(label), spots, 0, current=spot)
+        _segment_m3e_body(self)
 
     def save(self, key, value):
         """A small button goes to the end of the card's row (0) or of the menu (1), or away (2)."""
@@ -1389,6 +1717,7 @@ class PowerScreen(LookScreen):
         self.item_row(self.body, tr("Нагрузка на телефон"),
                       tr("Кадры, процессор, память и проверка, какой эффект тяжелее"),
                       action=self.owner.open_profiler, icons=("msg_stats", "msg_statistics"), link="profiler")
+        _segment_m3e_body(self)
 
     def refresh(self):
         self.show()  # back from an own set: the level's name and hint again
@@ -1423,6 +1752,12 @@ def apply_power(plugin):
         plugin.power_changed(before_canvas != plugin.power.cut_canvas)
     else:
         plugin.settings_changed()
+    player = getattr(plugin, "player", None)
+    if player is not None and hasattr(player, "refresh_m3e"):
+        try:
+            player.refresh_m3e()
+        except Exception as e:
+            plugin.report("power m3e refresh", e)
 
 
 class CutsScreen(LookScreen):
@@ -1466,6 +1801,7 @@ class CutsScreen(LookScreen):
             switch = self.switch(on, lambda value, f=flag: self.save(f, value if self.saving else not value), tr(title))
             row, _, _ = self.item_row(self.body, tr(title), tr(hint), trailing=switch)
             self.linked(row, flag)
+        _segment_m3e_body(self)
 
     def save(self, key, value):
         from . import graphics
@@ -1553,6 +1889,7 @@ class DockScreen(LookScreen):
         self.section(self.body, tr("Списки песен"))
         self.toggle("row_more", tr("Кнопка «Ещё» (⋯) у песен"),
                     tr("Меню песни справа в строке. Без кнопки удержите песню: всё нужное — в «Опциях»."))
+        _segment_m3e_body(self)
 
     def action_row(self, title, action):
         self.item_row(self.body, title, None, action=action, icons=("msg_reset", "msg_retry"), link="dock_reset")
@@ -1674,6 +2011,7 @@ class LibrarySettingsScreen(LookScreen):
                                   action=self.owner.open_hidden_songs,
                                   icons=("msg_archive_hide", "msg_archive", "msg_block"))
         self.linked(row, "hidden")
+        _segment_m3e_body(self)
 
 
 class EntriesScreen(LookScreen):
@@ -1694,6 +2032,7 @@ class EntriesScreen(LookScreen):
             switch = self.switch(bool(self.plugin.get_setting(key, True)), lambda on, k=key: self.entry_changed(k, on), title)
             row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
             self.linked(row, key)
+        _segment_m3e_body(self)
 
     def entry_changed(self, key, on):
         self.plugin.set_setting(key, bool(on))
@@ -1721,6 +2060,7 @@ class ServicesScreen(LookScreen):
                           link="download")
         self.item_row(self.body, tr("Mornye Link (бета)"), None, owner.open_mornye_link,
                       icons=("msg2_devices", "menu_devices", "msg_link"), link="mornye_link")
+        _segment_m3e_body(self)
 
     def refresh(self):
         self.show()  # back from a module's screen: mornye_search may have come or gone
@@ -1741,6 +2081,7 @@ class PresetScreen(LookScreen):
                       icons=("su_paste", "msg_customize", "msg_download"), link="paste")
         self.item_row(self.body, tr("Резервная копия"), None, self.owner.open_backup, icons=("msg_archive", "msg_download"),
                       link="backup")
+        _segment_m3e_body(self)
 
     # -- the preset (sculpt/presets.py)
 
@@ -1791,7 +2132,539 @@ class PresetScreen(LookScreen):
                 player.dock_changed()
             except Exception as e:
                 plugin.report("preset tabs", e)
+            if hasattr(player, "refresh_m3e"):
+                try:
+                    player.refresh_m3e()
+                except Exception as e:
+                    plugin.report("preset m3e", e)
         self.notice(tr("Пресет применён. Если что-то не поменялось, закрой и открой плеер."))
+
+
+class M3eSettingsScreen(ExtScreen):
+    """Material 3 Expressive settings screen (P-148): 4-tab Connected Button Group (Player / Lyrics / Lists / Dock),
+    segmented tonal cards, outline-free switches, press-morphing choice chips, and vertical-thumb M3E sliders."""
+
+    LINK = "m3e"
+    TAB_KEYS = m3e.GROUPS
+
+    def __init__(self, owner):
+        super().__init__(owner, "Material 3 Expressive")
+        from .kit import segments
+        from .looks import ExpressiveLook
+        self.look = ExpressiveLook
+        self.plugin = owner.plugin
+        self.tab = 0
+        self.sliders = []
+        self._m3e_groups = []
+        self._m3e_switches = []
+        self._m3e_chips = []
+        self._morph_views = []
+        self._preview_plates = []
+        self._section_counts = []
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        page = LinearLayout(owner.context)
+        page.setOrientation(1)
+        page.addView(self.header(False))
+        tabs = (
+            (None, tr("Плеер")),
+            (None, tr("Текст")),
+            (None, tr("Списки")),
+            (None, tr("Док")),
+        )
+        self.tabs_bar, self.paint_tabs = segments(self, tabs, 0, self.select_tab)
+        page.addView(self.tabs_bar, Params(-1, -2))
+        self.content = LinearLayout(owner.context)
+        self.content.setOrientation(1)
+        self.content.setPadding(0, 0, 0, _dp(24))
+        self.scroll = fenced_scroll(owner.context, self.content)
+        page.addView(self.scroll, Params(-1, 0, 1.0))
+        self.view = page
+        self.start_body()
+        self.show()
+
+    def select_tab(self, index):
+        index = max(0, min(len(self.TAB_KEYS) - 1, int(index)))
+        if index == self.tab:
+            return
+        self.tab = index
+        self.paint_tabs(index)
+        self.show()
+        fence_scroll_to(self.scroll, 0, False)
+
+    def _release_body_controls(self):
+        from .kit import release_sliders
+        release_sliders(self)
+        _m3e_release_morphs(self._morph_views)
+        _m3e_release_groups(self._m3e_groups)
+        self._morph_views = []
+        self._m3e_groups = []
+        self._m3e_switches = []
+        self._m3e_chips = []
+        self._preview_plates = []
+        self._section_counts = []
+
+    def show(self):
+        self._release_body_controls()
+        self.clear_body()
+        owner = self.owner
+        context = owner.context
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        pal = m3e.tonal_palette(owner.colors)
+        groups = m3e.ui_groups()
+        group_def = groups[self.tab]
+        items = list(group_def["items"])
+        cfg = m3e.cfg(self.plugin)
+
+        if not m3e.is_m3e(self.plugin):
+            self.note(
+                self.body,
+                tr("Сейчас выбран другой дизайн. Выбери «Material 3 Expressive» в «Дизайн и фон», чтобы увидеть изменения в плеере."),
+                top=4,
+            )
+
+        total_count = len(items) + (1 if self.tab == 3 else 0)
+        head = LinearLayout(context)
+        head.setOrientation(0)
+        head.setGravity(16)
+        head.setPadding(_dp(20), _dp(12), _dp(20), _dp(4))
+        sec_title = self.heavy_label(self.look.section_sp, self.look.section_role, self.look.section_heavy)
+        sec_title.setText(group_def["title"])
+        head.addView(sec_title, Params(0, -2, 1.0))
+        sec_count = owner.text_view(12, False)
+        sec_count.setText(tr("Настроек: %d") % total_count)
+        sec_count.setTextColor(_m3e_signed(pal["on_surface_var"]))
+        head.addView(sec_count, Params(-2, -2))
+        self._section_counts.append(sec_count)
+        self.body.addView(head, Params(-1, -2))
+
+        card_group = LinearLayout(context)
+        card_group.setOrientation(1)
+        glp = Params(-1, -2)
+        glp.setMargins(_dp(16), _dp(6), _dp(16), _dp(4))
+        self.body.addView(card_group, glp)
+        self._m3e_groups.append(card_group)
+
+        for spec in items:
+            key = spec["key"]
+            kind = spec["kind"]
+            if kind == "bool":
+                self._add_switch_row(
+                    card_group, key, spec["title"], spec.get("subtitle") or "",
+                    bool(cfg[key]), lambda on, k=key: self.save_m3e(k, bool(on)),
+                )
+            elif kind == "choice":
+                self._add_choice_row(
+                    card_group, key, spec["title"], spec["options"],
+                    int(cfg[key]), lambda val, k=key: self.save_m3e(k, int(val)),
+                )
+            elif kind == "range":
+                self._add_slider_row(
+                    card_group, key, spec["title"],
+                    spec["min"], spec["max"], spec["step"], int(cfg[key]),
+                    spec.get("unit") or "", lambda val, k=key: self.save_m3e(k, int(val)),
+                )
+
+        if self.tab == 3:
+            from .common import NO_PLAYER_TAB, no_player_tab
+            self._add_switch_row(
+                card_group, NO_PLAYER_TAB,
+                tr("Без кнопки «Плеер»"), tr("Скрывает вкладку и док в плеере"),
+                bool(no_player_tab(self.plugin)),
+                lambda on: self.save_m3e(NO_PLAYER_TAB, bool(on)),
+            )
+            self.section(self.body, tr("Предпросмотр листа"))
+            preview_group = LinearLayout(context)
+            preview_group.setOrientation(1)
+            plp = Params(-1, -2)
+            plp.setMargins(_dp(16), _dp(6), _dp(16), _dp(4))
+            self.body.addView(preview_group, plp)
+            self._add_preview_row(preview_group)
+            self._m3e_groups.append(preview_group)
+
+        _paint_m3e_groups(self)
+
+    def _add_switch_row(self, container, key, title, subtitle, value, changed):
+        owner = self.owner
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        row = LinearLayout(owner.context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+        row.setMinimumHeight(_dp(60))
+
+        texts = LinearLayout(owner.context)
+        texts.setOrientation(1)
+        name = self.label(16, "text")
+        name.setSingleLine(False)
+        name.setText(title)
+        texts.addView(name)
+        if subtitle:
+            sub = self.label(13, "textSecondary")
+            sub.setSingleLine(False)
+            sub.setMaxLines(3)
+            sub.setText(subtitle)
+            texts.addView(sub)
+        tlp = Params(0, -2, 1.0)
+        tlp.setMarginEnd(_dp(12))
+        row.addView(texts, tlp)
+
+        track, state, paint, set_checked = _make_m3e_switch(self, value, title)
+        row.addView(track, Params(_dp(52), _dp(32)))
+
+        def toggled():
+            nxt = not state["on"]
+            set_checked(nxt, animate=True)
+            changed(nxt)
+
+        self.click(row, toggled)
+        self._m3e_switches.append(paint)
+        container.addView(row, Params(-1, -2))
+        self.linked(row, key)
+
+    def _add_choice_row(self, container, key, title, options, selected, changed):
+        owner = self.owner
+        context = owner.context
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+
+        row = LinearLayout(context)
+        row.setOrientation(1)
+        row.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+        row.setMinimumHeight(_dp(60))
+
+        name = self.label(16, "text")
+        name.setText(title)
+        row.addView(name, Params(-1, -2))
+
+        state = {"current": int(selected)}
+        pal = m3e.tonal_palette(owner.colors)
+        chips = []
+        attach_morph = sculpt_method("sculpt.M3eControls", "attachPressMorph")
+        set_morph = sculpt_method("sculpt.M3eControls", "setPressMorphState")
+        m3e.apply_java(self.plugin)
+
+        def paint_chips(cur_pal=None):
+            p = cur_pal if cur_pal is not None else m3e.tonal_palette(owner.colors)
+            bg_off = int(p["surface_highest"])
+            bg_on = int(p["secondary_container"])
+            fg_off = _m3e_signed(p["on_surface_var"])
+            fg_on = _m3e_signed(p["on_secondary_container"])
+            cur = state["current"]
+            for idx, (chip, morph_ok, fallback_bg) in enumerate(chips):
+                on = idx == cur
+                chip.setTextColor(fg_on if on else fg_off)
+                chip.setTypeface(owner.bold if on else owner.regular)
+                chip.setSelected(on)
+                if morph_ok and set_morph is not None:
+                    try:
+                        set_morph.invoke(None, chip, JInteger(bg_off), JInteger(bg_on), JBoolean(on))
+                        continue
+                    except Exception:
+                        pass
+                if fallback_bg is not None:
+                    fallback_bg.setCornerRadius(float(_dp(18 if on else 8)))
+                    fallback_bg.setColor(_m3e_signed(bg_on if on else bg_off))
+
+        def pick(idx):
+            if idx == state["current"]:
+                return
+            state["current"] = idx
+            paint_chips()
+            changed(idx)
+
+        def make_chip(idx, label_text):
+            on = idx == state["current"]
+            chip = owner.text_view(13, on)
+            chip.setText(label_text)
+            chip.setGravity(17)
+            chip.setSingleLine(True)
+            chip.setPadding(_dp(14), 0, _dp(14), 0)
+            chip.setContentDescription(label_text)
+            morph_ok = False
+            fallback_bg = None
+            if attach_morph is not None:
+                try:
+                    attach_morph.invoke(
+                        None, chip,
+                        JInteger(8), JInteger(12), JInteger(18),
+                        JInteger(int(pal["surface_highest"])),
+                        JInteger(int(pal["secondary_container"])),
+                        JBoolean(on),
+                    )
+                    self._morph_views.append(chip)
+                    morph_ok = True
+                except Exception:
+                    morph_ok = False
+            if not morph_ok:
+                fallback_bg = GradientDrawable()
+                fallback_bg.setShape(0)
+                fallback_bg.setStroke(0, 0)
+                fallback_bg.setCornerRadius(float(_dp(18 if on else 8)))
+                fallback_bg.setColor(_m3e_signed(pal["secondary_container"] if on else pal["surface_highest"]))
+                chip.setBackground(fallback_bg)
+            self.click(chip, pick, idx)
+            chips.append((chip, morph_ok, fallback_bg))
+            return chip
+
+        if len(options) > 3:
+            # Wrap 5-choice rows cleanly into 2 visible rows (3 + 2) so every option is immediately accessible
+            chunks = (list(enumerate(options[:3])), [(i + 3, opt) for i, opt in enumerate(options[3:])])
+            for row_i, chunk in enumerate(chunks):
+                line = LinearLayout(context)
+                line.setOrientation(0)
+                line.setGravity(16)
+                for pos, (idx, label_text) in enumerate(chunk):
+                    clp = Params(-2, _dp(36))
+                    if pos:
+                        clp.setMarginStart(_dp(6))
+                    line.addView(make_chip(idx, label_text), clp)
+                llp = Params(-1, -2)
+                llp.topMargin = _dp(8 if row_i == 0 else 6)
+                row.addView(line, llp)
+        else:
+            scroller = jclass("android.widget.HorizontalScrollView")(context)
+            scroller.setHorizontalScrollBarEnabled(False)
+            scroller.setOverScrollMode(2)
+            line = LinearLayout(context)
+            line.setOrientation(0)
+            line.setGravity(16)
+            for idx, label_text in enumerate(options):
+                clp = Params(-2, _dp(36))
+                if idx:
+                    clp.setMarginStart(_dp(6))
+                line.addView(make_chip(idx, label_text), clp)
+            scroller.addView(line, Params(-2, -2))
+            slp = Params(-1, -2)
+            slp.topMargin = _dp(8)
+            row.addView(scroller, slp)
+
+        paint_chips(pal)
+        self._m3e_chips.append(paint_chips)
+        container.addView(row, Params(-1, -2))
+        self.linked(row, key)
+
+    def _add_slider_row(self, container, key, title, low, high, step, value, unit, changed):
+        from .kit import slider_row
+        if key == "m3e_immersive_delay":
+            fmt = lambda v: tr("%d с") % int(v)
+        elif unit:
+            fmt = lambda v, u=unit: "%d %s" % (int(v), u)
+        else:
+            fmt = lambda v: "%d" % int(v)
+        slider_row(
+            self, container, title, float(low), float(high), float(step), float(value),
+            fmt, lambda v: changed(int(v)), link=key,
+        )
+        if container.getChildCount() > 0:
+            col = container.getChildAt(container.getChildCount() - 1)
+            if col is not None:
+                col.setPadding(_dp(16), _dp(12), _dp(16), _dp(8))
+
+    def _add_preview_row(self, container):
+        owner = self.owner
+        context = owner.context
+        LinearLayout = jclass("android.widget.LinearLayout")
+        ImageView = jclass("android.widget.ImageView")
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        pal = m3e.tonal_palette(owner.colors)
+
+        row = LinearLayout(context)
+        row.setOrientation(0)
+        row.setGravity(16)
+        row.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+        row.setMinimumHeight(_dp(60))
+
+        icon = ImageView(context)
+        owner.set_icon(icon, ("msg_info", "msg_help"))
+        icon.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_INSIDE)
+        icon.setPadding(_dp(9), _dp(9), _dp(9), _dp(9))
+        icon_bg = GradientDrawable()
+        icon_bg.setShape(0)
+        icon_bg.setStroke(0, 0)
+        icon_bg.setCornerRadius(float(_dp(12)))
+        icon_bg.setColor(_m3e_signed(pal["secondary_container"]))
+        icon.setBackground(icon_bg)
+        owner.tint(icon, _m3e_signed(pal["on_secondary_container"]))
+        row.addView(icon, owner.params(40, 40))
+        self._preview_plates.append((icon, icon_bg))
+
+        texts = LinearLayout(context)
+        texts.setOrientation(1)
+        name = self.label(16, "text")
+        name.setText(tr("Нижний лист M3E"))
+        texts.addView(name)
+        sub = self.label(13, "textSecondary")
+        sub.setSingleLine(False)
+        sub.setText(tr("Открыть карточку «О треке» (углы 32 dp)"))
+        texts.addView(sub)
+        tlp = Params(0, -2, 1.0)
+        tlp.setMarginStart(_dp(14))
+        row.addView(texts, tlp)
+
+        self.click(row, self.open_sheet_preview)
+        container.addView(row, Params(-1, -2))
+        self.linked(row, "m3e_sheet_preview")
+
+    def save_m3e(self, key, value):
+        from .common import NO_PLAYER_TAB
+        self.plugin.set_setting(key, value)
+        m3e.apply_java(self.plugin, force=True)
+        player = getattr(self.owner, "player", None) or getattr(self.plugin, "player", None)
+        if key == NO_PLAYER_TAB:
+            self.plugin.settings_changed()
+            if player is not None:
+                try:
+                    player.dock_changed()
+                except Exception as e:
+                    self.plugin.report("m3e dock_changed", e)
+                if hasattr(player, "refresh_m3e"):
+                    try:
+                        player.refresh_m3e()
+                    except Exception as e:
+                        self.plugin.report("m3e refresh", e)
+        elif player is not None and hasattr(player, "refresh_m3e"):
+            try:
+                player.refresh_m3e()
+            except Exception as e:
+                self.plugin.report("m3e refresh", e)
+        else:
+            self.plugin.settings_changed()
+        if key in ("m3e_list_style", "m3e_springs", "m3e_morph"):
+            _paint_m3e_groups(self)
+
+    def open_sheet_preview(self):
+        """Opens a Material 3 Expressive 32dp bottom sheet previewing the playing track's card."""
+        import os
+        from .common import MEDIA_CONTROLLER
+        from .music import local_path
+        from .kit import apply_segmented_group
+        from .sheets import Sheet
+
+        owner = self.owner
+        context = owner.context
+        player = getattr(owner, "player", None) or getattr(self.plugin, "player", None)
+        pal = m3e.tonal_palette(owner.colors)
+
+        track_title = tr("Текущий трек")
+        meta_parts = []
+        passport_text = tr("Нижний лист Material 3 Expressive (32 dp)")
+        has_playing = False
+        try:
+            msg = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject()
+        except Exception:
+            msg = None
+        if msg is not None:
+            has_playing = True
+            t = str(msg.getMusicTitle() or "").strip()
+            a = str(msg.getMusicAuthor() or "").strip()
+            if t:
+                track_title = t
+            if a:
+                meta_parts.append(a)
+            path = local_path(msg)
+            if path:
+                music = getattr(self.plugin, "music", None)
+                info = music.by_path.get(path) if music is not None else None
+                album = (info or {}).get("album") or ""
+                if album:
+                    meta_parts.append(album)
+                ext = os.path.splitext(path)[1].lstrip(".").upper()
+                if ext:
+                    meta_parts.append(ext)
+                passports = getattr(self.plugin, "passports", None)
+                item = passports.get(path) if passports is not None else None
+                if isinstance(item, dict) and item.get("bpm"):
+                    bpm = ("%.0f" % float(item.get("bpm", 0)))
+                    loud = ("%.1f" % float(item.get("loud", 0))).replace(".", ",")
+                    passport_text = "%s BPM · %s %s" % (bpm, loud, tr("дБ"))
+        track_meta = " · ".join(meta_parts) if meta_parts else tr("Плеер на паузе или трек не выбран")
+
+        sheet = Sheet(context, owner)
+        sheet.title(tr("О треке"))
+
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        group = LinearLayout(context)
+        group.setOrientation(1)
+
+        def add_info_row(head_text, sub_text):
+            row = LinearLayout(context)
+            row.setOrientation(1)
+            row.setPadding(_dp(16), _dp(12), _dp(16), _dp(12))
+            row.setMinimumHeight(_dp(60))
+            title_v = owner.text_view(16, True)
+            title_v.setText(head_text)
+            title_v.setTextColor(_m3e_signed(pal["on_surface"]))
+            row.addView(title_v, Params(-1, -2))
+            sub_v = owner.text_view(13, False)
+            sub_v.setSingleLine(False)
+            sub_v.setText(sub_text)
+            sub_v.setTextColor(_m3e_signed(pal["on_surface_var"]))
+            row.addView(sub_v, Params(-1, -2))
+            group.addView(row, Params(-1, -2))
+
+        add_info_row(track_title, track_meta)
+        add_info_row(tr("Паспорт трека"), passport_text)
+        apply_segmented_group(group, self.look, owner.colors, compact=True, flat=False)
+        sheet.view(group, top=12)
+
+        taps = getattr(player, "taps", None) if player is not None else None
+        if has_playing and taps is not None:
+            sheet.button(tr("Подробнее о треке"), lambda: self.guarded(taps.song_info), kind="primary")
+        sheet.button(tr("Закрыть"), None, kind="tonal")
+        sheet.show()
+
+    def colors_changed(self):
+        pal = m3e.tonal_palette(self.owner.colors)
+        if getattr(self, "paint_tabs", None) is not None:
+            self.paint_tabs(self.tab)
+        for paint in self._m3e_switches:
+            paint(pal)
+        for paint in self._m3e_chips:
+            paint(pal)
+        for icon, icon_bg in self._preview_plates:
+            icon_bg.setColor(_m3e_signed(pal["secondary_container"]))
+            self.owner.tint(icon, _m3e_signed(pal["on_secondary_container"]))
+        for label in self._section_counts:
+            label.setTextColor(_m3e_signed(pal["on_surface_var"]))
+        _paint_m3e_groups(self)
+
+    def refresh_m3e(self):
+        self.colors_changed()
+
+    def highlight(self, key):
+        from .common import NO_PLAYER_TAB
+        bare = key[len(SECTION_MARK):] if key.startswith(SECTION_MARK) else key
+        target_tab = None
+        spec = m3e.SETTINGS_BY_KEY.get(bare)
+        if spec is not None and spec["group"] in self.TAB_KEYS:
+            target_tab = self.TAB_KEYS.index(spec["group"])
+        elif bare in (NO_PLAYER_TAB, "m3e_sheet_preview"):
+            target_tab = 3
+        if target_tab is not None and target_tab != self.tab:
+            self.select_tab(target_tab)
+            run_on_ui_thread(lambda: self.alive and ExtScreen.highlight(self, key), 80)
+            return
+        ExtScreen.highlight(self, key)
+
+    def dispose(self):
+        if getattr(self, "tabs_bar", None) is not None:
+            rel_cg = sculpt_method("sculpt.M3eControls", "releaseConnectedGroup")
+            if rel_cg is not None:
+                try:
+                    capsule = self.tabs_bar.getChildAt(0)
+                    row = capsule.getChildAt(1) if capsule is not None and capsule.getChildCount() > 1 else None
+                    if row is not None:
+                        rel_cg.invoke(None, row)
+                except Exception:
+                    pass
+        self._release_body_controls()
+        ExtScreen.dispose(self)
 
 
 class SettingsView(MornyeView):
@@ -1802,6 +2675,9 @@ class SettingsView(MornyeView):
 
     def open_look(self):
         self.push(LookScreen(self))
+
+    def open_m3e(self):
+        self.push(M3eSettingsScreen(self))
 
     def open_cover(self):
         self.push(CoverScreen(self))
@@ -1908,6 +2784,7 @@ class SettingsView(MornyeView):
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
         opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
+                  "m3e": lambda: (self.open_look(), self.open_m3e()),
                   "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
                   "popup": self.open_popup, "popup_look": lambda: (self.open_popup(), self.open_popup_look()),
                   "popup_vis": lambda: (self.open_popup(), self.open_popup_vis()),

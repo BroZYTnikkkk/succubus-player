@@ -115,6 +115,10 @@ public final class PlayLook {
     /** drawSkip: the skip's box on its fixed place beside our play (the client places it by its own play's width);
      *  before the previous one, REMOTE's capsule under all three. */
     static void placeSkip(XC_MethodHook.MethodHookParam param, float dp) {
+        if (look == DESIGN && M3eControls.isTransportActive()) {
+            M3eControls.placeTransportSkip(param, dp);
+            return;
+        }
         if (!drawn()) {
             return;
         }
@@ -136,6 +140,10 @@ public final class PlayLook {
 
     /** drawPlay(canvas, rect, radius): our shape and the client's icon on it, instead of the client's. */
     static void drawPlay(XC_MethodHook.MethodHookParam param, float dp) {
+        if (look == DESIGN && M3eControls.isTransportActive()) {
+            M3eControls.drawTransportPlay(param, dp);
+            return;
+        }
         if (!drawn()) {
             return;
         }

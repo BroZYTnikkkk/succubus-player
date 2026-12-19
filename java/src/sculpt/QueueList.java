@@ -11,6 +11,7 @@ import android.graphics.RectF;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -41,6 +42,7 @@ import com.exteragram.messenger.player.PlayerCovers;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.MessageObject;
 
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -118,6 +120,16 @@ public class QueueList extends RecyclerView {
 
     private static String dragLabel = "";
     private static String menuLabel = "";
+
+    // Material 3 Expressive segmented grouped list configuration (global across active queue lists).
+    private static final WeakHashMap<QueueList, Boolean> INSTANCES = new WeakHashMap<>();
+    private static boolean segEnabled = false;
+    private static boolean segCompact = false;
+    private static int segSurfaceMid = 0;
+    private static int segPrimaryContainer = 0;
+    private static int segOnPrimaryContainer = 0;
+    private static int segOnSurface = 0;
+    private static int segOnSurfaceVar = 0;
 
     // -- what Python calls -----------------------------------------------------------------
     //
@@ -227,6 +239,36 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /**
+     * Enables or updates Material 3 Expressive segmented grouped list styling for queue rows.
+     * When enabled is false, existing non-segmented behavior and styling remain identical.
+     */
+    public static void setSegmented(boolean enabled, boolean compact, int surfaceMid, int primaryContainer,
+                                    int onPrimaryContainer, int onSurface, int onSurfaceVar) {
+        boolean changed = segEnabled != enabled || segCompact != compact || segSurfaceMid != surfaceMid
+                || segPrimaryContainer != primaryContainer || segOnPrimaryContainer != onPrimaryContainer
+                || segOnSurface != onSurface || segOnSurfaceVar != onSurfaceVar;
+        segEnabled = enabled;
+        segCompact = compact;
+        segSurfaceMid = surfaceMid;
+        segPrimaryContainer = primaryContainer;
+        segOnPrimaryContainer = onPrimaryContainer;
+        segOnSurface = onSurface;
+        segOnSurfaceVar = onSurfaceVar;
+        if (!changed) {
+            return;
+        }
+        QueueList[] snapshot;
+        synchronized (INSTANCES) {
+            snapshot = INSTANCES.keySet().toArray(new QueueList[0]);
+        }
+        for (QueueList list : snapshot) {
+            if (list != null) {
+                list.notifySegmentedChanged();
+            }
+        }
+    }
+
     public static void scroll(ViewGroup holder, int position, int offset) {
         QueueList list = in(holder);
         if (list != null) {
@@ -256,6 +298,21 @@ public class QueueList extends RecyclerView {
         dragger.attachToRecyclerView(this);
         addItemDecoration(new Lines());
         addItemDecoration(new Checks());
+        synchronized (INSTANCES) {
+            INSTANCES.put(this, Boolean.TRUE);
+        }
+    }
+
+    private void notifySegmentedChanged() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            adapter.notifyDataSetChanged();
+            invalidateItemDecorations();
+        } else {
+            main.post(() -> {
+                adapter.notifyDataSetChanged();
+                invalidateItemDecorations();
+            });
+        }
     }
 
     public void setLook(int cover, int coverRadius, int plateRadius, int inset, int divider, int plate, int plateEnd,
@@ -280,7 +337,7 @@ public class QueueList extends RecyclerView {
     private class Lines extends RecyclerView.ItemDecoration {
         @Override
         public void onDraw(Canvas canvas, RecyclerView parent, RecyclerView.State state) {
-            if (!styled || dividerColor == 0) {
+            if (segEnabled || !styled || dividerColor == 0) {
                 return;
             }
             float height = Math.max(1, dp(0.5f));
@@ -394,11 +451,32 @@ public class QueueList extends RecyclerView {
     public void setCurrent(int position) {
         int old = current;
         current = position;
+        if (segEnabled) {
+            notifyIfValid(old - 1);
+            notifyIfValid(old);
+            notifyIfValid(old + 1);
+            if (position - 1 != old - 1 && position - 1 != old && position - 1 != old + 1) {
+                notifyIfValid(position - 1);
+            }
+            if (position != old - 1 && position != old && position != old + 1) {
+                notifyIfValid(position);
+            }
+            if (position + 1 != old - 1 && position + 1 != old && position + 1 != old + 1) {
+                notifyIfValid(position + 1);
+            }
+            return;
+        }
         if (old >= 0 && old < titles.length) {
             adapter.notifyItemChanged(old);
         }
         if (position >= 0 && position < titles.length) {
             adapter.notifyItemChanged(position);
+        }
+    }
+
+    private void notifyIfValid(int pos) {
+        if (pos >= 0 && pos < titles.length) {
+            adapter.notifyItemChanged(pos);
         }
     }
 
@@ -428,6 +506,10 @@ public class QueueList extends RecyclerView {
             current--;
         }
         adapter.notifyItemRemoved(position);
+        if (segEnabled) {
+            notifyIfValid(position - 1);
+            notifyIfValid(position);
+        }
     }
 
     public void setDragEnabled(boolean enabled) {
@@ -478,6 +560,10 @@ public class QueueList extends RecyclerView {
 
     private int dp(float value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
+    }
+
+    private float dpF(float value) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
     }
 
     private void send(int what, int arg1, int arg2, Object obj) {
@@ -681,6 +767,11 @@ public class QueueList extends RecyclerView {
         final ImageView menu;
         final GradientDrawable frame = new GradientDrawable();
         final GradientDrawable coverBack = new GradientDrawable();
+        private final float[] segRadii = new float[8];
+        private final int[] plateColors = new int[2];
+        private int lastTintColor;
+        private PorterDuffColorFilter lastTintFilter;
+        private boolean wasSegmented;
 
         @SuppressLint("ClickableViewAccessibility")
         Holder(Context context) {
@@ -711,7 +802,8 @@ public class QueueList extends RecyclerView {
             cover.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), styled ? coverRadius : dp(8));
+                    float radius = segEnabled ? dpF(segCompact ? 10f : 12f) : (styled ? coverRadius : dp(8));
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
                 }
             });
             cover.setClipToOutline(true);
@@ -771,7 +863,149 @@ public class QueueList extends RecyclerView {
          * its paint, so a row that had played showed its choice as a trace of that gradient. */
         private void plate(int start, int end) {
             frame.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-            frame.setColors(new int[] {start, end});
+            plateColors[0] = start;
+            plateColors[1] = end;
+            frame.setColors(plateColors);
+        }
+
+        private PorterDuffColorFilter tintFilter(int color) {
+            if (lastTintFilter == null || lastTintColor != color) {
+                lastTintColor = color;
+                lastTintFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+            }
+            return lastTintFilter;
+        }
+
+        private void setButtonHeight(View view, int height) {
+            ViewGroup.LayoutParams lp = view.getLayoutParams();
+            if (lp != null && lp.height != height) {
+                lp.height = height;
+                view.setLayoutParams(lp);
+            }
+        }
+
+        /** M3 Expressive segmented grouped list row: standalone 20dp playing capsule, 20/4dp neighbors, zero borders. */
+        private void styleSegmented(int position, boolean playing) {
+            wasSegmented = true;
+            int count = titles.length;
+            int minH = dp(segCompact ? 60f : 72f);
+            if (itemView.getMinimumHeight() != minH) {
+                itemView.setMinimumHeight(minH);
+            }
+            int pL = dp(4f);
+            int pV = dp(segCompact ? 6f : 8f);
+            int pR = dp(6f);
+            if (itemView.getPaddingLeft() != pL || itemView.getPaddingTop() != pV
+                    || itemView.getPaddingRight() != pR || itemView.getPaddingBottom() != pV) {
+                itemView.setPadding(pL, pV, pR, pV);
+            }
+            int cSize = dp(segCompact ? 44f : 52f);
+            float cRad = dpF(segCompact ? 10f : 12f);
+            LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
+            if (coverParams.width != cSize || coverParams.height != cSize) {
+                coverParams.width = cSize;
+                coverParams.height = cSize;
+                cover.setLayoutParams(coverParams);
+            }
+            cover.invalidateOutline();
+            coverBack.setCornerRadius(cRad);
+
+            int btnH = dp(segCompact ? 44f : 48f);
+            setButtonHeight(handle, btnH);
+            setButtonHeight(bars, btnH);
+            setButtonHeight(menu, btnH);
+
+            boolean flat = segSurfaceMid == 0;
+            int sideM = dp(16f);
+            int topM;
+            int botM;
+            float topR;
+            float botR;
+            if (playing) {
+                float r20 = dpF(20f);
+                topR = r20;
+                botR = r20;
+                topM = position == 0 ? 0 : dp(4f);
+                botM = position == count - 1 ? 0 : dp(4f);
+            } else if (flat) {
+                float r12 = dpF(12f);
+                topR = r12;
+                botR = r12;
+                topM = 0;
+                botM = (position == count - 1 || position + 1 == current) ? 0 : dp(4f);
+            } else {
+                boolean isFirst = (position == 0) || (position - 1 == current);
+                boolean isLast = (position == count - 1) || (position + 1 == current);
+                float outer = dpF(20f);
+                float inner = dpF(4f);
+                topR = isFirst ? outer : inner;
+                botR = isLast ? outer : inner;
+                topM = 0;
+                botM = (position == count - 1 || position + 1 == current) ? 0 : dp(2f);
+            }
+
+            RecyclerView.LayoutParams rowParams = (RecyclerView.LayoutParams) itemView.getLayoutParams();
+            if (rowParams != null && (rowParams.leftMargin != sideM || rowParams.rightMargin != sideM
+                    || rowParams.topMargin != topM || rowParams.bottomMargin != botM)) {
+                rowParams.leftMargin = sideM;
+                rowParams.rightMargin = sideM;
+                rowParams.topMargin = topM;
+                rowParams.bottomMargin = botM;
+                itemView.setLayoutParams(rowParams);
+            }
+
+            segRadii[0] = topR;
+            segRadii[1] = topR;
+            segRadii[2] = topR;
+            segRadii[3] = topR;
+            segRadii[4] = botR;
+            segRadii[5] = botR;
+            segRadii[6] = botR;
+            segRadii[7] = botR;
+            frame.setCornerRadii(segRadii);
+            int bgCol = playing ? segPrimaryContainer : segSurfaceMid;
+            plate(bgCol, bgCol);
+
+            int titleCol = playing ? segOnPrimaryContainer : segOnSurface;
+            int subCol = playing ? ((segOnPrimaryContainer & 0x00ffffff) | 0xcc000000) : segOnSurfaceVar;
+            title.setTextColor(titleCol);
+            title.setTypeface(playing ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            artist.setTextColor(subCol);
+            album.setTextColor(subCol);
+            time.setTextColor(subCol);
+        }
+
+        /** Restores ViewHolder metrics and background when switching off M3E segmented mode. */
+        private void restoreNonSegmented() {
+            wasSegmented = false;
+            if (itemView.getMinimumHeight() != 0) {
+                itemView.setMinimumHeight(0);
+            }
+            itemView.setPadding(dp(4), dp(8), dp(8), dp(8));
+            int cSize = styled ? coverSize : dp(56);
+            LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
+            if (coverParams.width != cSize || coverParams.height != cSize) {
+                coverParams.width = cSize;
+                coverParams.height = cSize;
+                cover.setLayoutParams(coverParams);
+            }
+            cover.invalidateOutline();
+            coverBack.setCornerRadius(styled ? coverRadius : dp(8));
+            int btnH = dp(48);
+            setButtonHeight(handle, btnH);
+            setButtonHeight(bars, btnH);
+            setButtonHeight(menu, btnH);
+            RecyclerView.LayoutParams rowParams = (RecyclerView.LayoutParams) itemView.getLayoutParams();
+            int inset = styled ? plateInset : 0;
+            if (rowParams != null && (rowParams.leftMargin != inset || rowParams.rightMargin != inset
+                    || rowParams.topMargin != 0 || rowParams.bottomMargin != 0)) {
+                rowParams.leftMargin = inset;
+                rowParams.rightMargin = inset;
+                rowParams.topMargin = 0;
+                rowParams.bottomMargin = 0;
+                itemView.setLayoutParams(rowParams);
+            }
+            frame.setCornerRadius(styled ? plateRadius : dp(14));
         }
 
         /** The row in the design's look: cover size and corners, the playing row's plate and words. */
@@ -814,7 +1048,8 @@ public class QueueList extends RecyclerView {
             if (author.startsWith(ENDLESS_MARK)) {
                 // the mark keeps its place (the first character) and is drawn as a square of its own color
                 SpannableString marked = new SpannableString(author);
-                marked.setSpan(new EndlessMark(accentColor, itemView.getResources().getDisplayMetrics().density),
+                int markColor = segEnabled ? (playing ? segOnPrimaryContainer : accentColor) : accentColor;
+                marked.setSpan(new EndlessMark(markColor, itemView.getResources().getDisplayMetrics().density),
                         0, ENDLESS_MARK.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 artist.setText(marked);
             } else {
@@ -832,31 +1067,43 @@ public class QueueList extends RecyclerView {
             } else {
                 artist.setPadding(0, 0, 0, 0);
             }
-            if (styled) {
-                styleRow(playing);
+            if (segEnabled) {
+                styleSegmented(position, playing);
             } else {
-                title.setTextColor(playing ? accentColor : textColor);
-                artist.setTextColor(playing ? accentColor : secondaryColor);
-                album.setTextColor(playing ? accentColor : secondaryColor);
-                time.setTextColor(playing ? accentColor : secondaryColor);
-                // a faint plate of the accent behind the row instead of a frame around it
-                int color = playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0;
-                plate(color, color);
+                if (wasSegmented) {
+                    restoreNonSegmented();
+                }
+                if (styled) {
+                    styleRow(playing);
+                } else {
+                    title.setTextColor(playing ? accentColor : textColor);
+                    artist.setTextColor(playing ? accentColor : secondaryColor);
+                    album.setTextColor(playing ? accentColor : secondaryColor);
+                    time.setTextColor(playing ? accentColor : secondaryColor);
+                    // a faint plate of the accent behind the row instead of a frame around it
+                    int color = playing ? (accentColor & 0x00ffffff) | 0x2e000000 : 0;
+                    plate(color, color);
+                }
             }
             frame.setStroke(0, 0);
             if (position < chosen.length && chosen[position]) {
-                int color = (accentColor & 0x00ffffff) | 0x28000000;
+                int color = segEnabled
+                        ? ((segPrimaryContainer & 0x00ffffff) | 0x66000000)
+                        : ((accentColor & 0x00ffffff) | 0x28000000);
                 plate(color, color);
             }
             coverBack.setColor(coverColor);
-            PorterDuffColorFilter tint = new PorterDuffColorFilter(playing ? accentColor : iconColor, PorterDuff.Mode.SRC_IN);
+            int iconTint = segEnabled
+                    ? (playing ? segOnPrimaryContainer : segOnSurfaceVar)
+                    : (playing ? accentColor : iconColor);
+            PorterDuffColorFilter tint = tintFilter(iconTint);
             handle.setImageResource(handleIcon);
             handle.setColorFilter(tint);
             handle.setAlpha(dragEnabled ? 1f : 0.3f);
             menu.setImageResource(menuIcon);
             menu.setColorFilter(tint);
             bars.setVisibility(playing && playsHere ? View.VISIBLE : View.GONE);
-            bars.setColor(accentColor);
+            bars.setColor(segEnabled ? segOnPrimaryContainer : accentColor);
             itemView.setSelected(playing);
             Object message = position < messages.length ? messages[position] : null;
             if (covers[position] == null && message instanceof MessageObject) {
@@ -938,6 +1185,13 @@ public class QueueList extends RecyclerView {
             super.clearView(recyclerView, viewHolder);
             if (dragFrom >= 0 && dragTo >= 0 && dragFrom != dragTo) {
                 send(MOVED, dragFrom, dragTo, null);
+                if (segEnabled) {
+                    int lo = Math.max(0, Math.min(dragFrom, dragTo) - 1);
+                    int hi = Math.min(titles.length - 1, Math.max(dragFrom, dragTo) + 1);
+                    for (int i = lo; i <= hi; i++) {
+                        adapter.notifyItemChanged(i);
+                    }
+                }
             }
             dragFrom = -1;
             dragTo = -1;

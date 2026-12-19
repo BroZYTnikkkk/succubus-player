@@ -94,6 +94,16 @@ class Look:
     glass = False
     field_line = False
     button_mark = False
+    # Material 3 Expressive (P-148): off/None in all other looks
+    outline = True  # False: zero borders/outlines; hierarchy strictly via tonal surfaces
+    segmented_lists = False  # True: segmented cards (outer/inner radii + gap) and separate playing capsule
+    list_outer_radius = None
+    list_inner_radius = None
+    list_gap = None
+    compact_row_h = None
+    sheet_radius = None
+    split_shuffle = False  # True: SplitButton for Shuffle + dropdown
+    m3e_loader = False  # True: M3E shape-morphing loading indicator
 
 
 class ClassicLook(Look):
@@ -101,8 +111,9 @@ class ClassicLook(Look):
 
 
 class ExpressiveLook(Look):
-    """Material 3 Expressive (m3.material.io): large top app bar, list items with a 56 dp leading image, the search
-    bar, filled buttons, the connected button group, surfaces in tonal containers."""
+    """Material 3 Expressive (m3.material.io, May 2025): zero borders/outlines, tonal surface hierarchy,
+    segmented grouped lists (20 dp outer / 4 dp inner / 2 dp gap), SplitButton shuffle, connected segments,
+    and M3E morphing loader."""
 
     key = "m3e"
     preview_sp = 22.0
@@ -114,20 +125,32 @@ class ExpressiveLook(Look):
     section_sp = 14.0
     section_heavy = True
     more = "icon"
+    outline = False
+    divider = False
+    nav_divider = False
+    queue_divider = False
+    segmented_lists = True
+    list_outer_radius = 20
+    list_inner_radius = 4
+    list_gap = 2
+    compact_row_h = 60
     row_h = 72
-    row_cover = 56
+    row_cover = 52
     row_radius = 12
-    row_gap = 16
+    row_gap = 12
     row_sub_sp = 14.0
     nav_icon = "square"
     nav_arrow = False
     nav_h = 60
-    tile_size = 140
-    tile_radius = 28
-    field_h = 56
-    field_radius = 28
+    tile_size = 124
+    tile_radius = 24
+    field_h = 52
+    field_radius = 26
+    sheet_radius = 32
     shuffle = "filled"
     shuffle_radius = 24
+    split_shuffle = True
+    m3e_loader = True
     chip_h = 36
     chip_radius = 8
     chip_on = "accent"
@@ -136,11 +159,11 @@ class ExpressiveLook(Look):
     segments = "connected"
     empty_icon = True
     empty_sp = 16.0
-    queue_cover = 56
+    queue_cover = 52
     queue_radius = 12
     queue_current = "tonal"
     queue_plate_radius = 20
-    queue_inset = 8
+    queue_inset = 0
     queue_bold = True
     queue_picker = "tonal"
     queue_picker_sp = 22.0

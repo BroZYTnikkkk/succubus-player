@@ -4,12 +4,14 @@ import json
 import math
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import jarray, jclass, jint
+from java import dynamic_proxy, jarray, jclass, jfloat, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
+from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
-from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
+from .styles import DESIGN_M3E
+from .common import dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -45,8 +47,77 @@ _icon_sizes = {}  # resource id -> (drawn width, drawn height) in px of the intr
 
 CURRENT_SONG = object()  # add_playlist_item: not a song from a list, but the one that plays
 MENU_SWAP_MS = 180  # one menu closes before the other opens
+M3E_DOCK_GLASS = "m3e_dock"
+M3E_GLASS_GAUSS = 2
+M3E_LYRICS_TICK_MS = 500
+M3E_CAROUSEL_MAX_DP = 312.0
+M3E_CAROUSEL_GAP_DP = 12.0
+M3E_CAROUSEL_SCALE = 0.86
+M3E_DRAG_TAG = "succubus_drag"
 
 _player_refs = {}
+
+
+def _m3e_run(fn):
+    cls = _player_refs.get("m3e_run")
+    if cls is None:
+        class _M3eRun(dynamic_proxy(jclass("java.lang.Runnable"))):
+            def __init__(self, action):
+                super().__init__()
+                self.fn = action
+
+            def run(self):
+                action = self.fn
+                if action is not None:
+                    action()
+        cls = _player_refs["m3e_run"] = _M3eRun
+    return cls(fn)
+
+
+def _m3e_peek_touch(player, direction):
+    cls = _player_refs.get("m3e_peek_touch")
+    if cls is None:
+        class _M3ePeekTouch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+            def __init__(self, owner, side):
+                super().__init__()
+                self.player = owner
+                self.side = side
+                self.start_x = 0.0
+                self.start_y = 0.0
+                self.slop = 24.0
+                self.tracking = False
+
+            def onTouch(self, view, event):
+                try:
+                    p = self.player
+                    if p is None or not p._is_m3e():
+                        return False
+                    action = event.getActionMasked()
+                    if action == 0:  # ACTION_DOWN
+                        self.start_x = float(event.getRawX())
+                        self.start_y = float(event.getRawY())
+                        self.slop = float(jclass("android.view.ViewConfiguration").get(view.getContext()).getScaledTouchSlop())
+                        self.tracking = True
+                        view.setAlpha(0.78)
+                        return True
+                    if not self.tracking:
+                        return False
+                    if action == 2:  # ACTION_MOVE
+                        return True
+                    self.tracking = False
+                    view.setAlpha(0.52)
+                    if action == 1:  # ACTION_UP
+                        dx = float(event.getRawX()) - self.start_x
+                        dy = float(event.getRawY()) - self.start_y
+                        if abs(dx) <= self.slop and abs(dy) <= self.slop:
+                            p._m3e_skip_track(self.side)
+                        elif abs(dx) > self.slop and abs(dx) > abs(dy) * 1.2:
+                            p._m3e_skip_track(1 if dx < 0 else -1)
+                    return True
+                except Exception:
+                    return False
+        cls = _player_refs["m3e_peek_touch"] = _M3ePeekTouch
+    return cls(player, direction)
 
 
 def _src_in():
@@ -256,6 +327,36 @@ class Player:
         self.style = make_style(self)  # the design: where the page's views go (styles.py)
         self.labels_slot = None  # the place the tabs' names were last fitted to (squeeze)
         self.labels = []  # names under the tab bar's icons, for the designs that show them
+        # Material 3 Expressive runtime controllers and views
+        self.m3e_lyrics = None
+        self.m3e_dock_bg = None
+        self.m3e_dock_shape = None
+        self.m3e_scrim = None
+        self.m3e_dock_glass_holder = None
+        self._m3e_dock_glass_on = False
+        self._m3e_dock_pill_attached = False
+        self._m3e_dock_style_cache = None
+        self._m3e_dock_bg_cache = None
+        self._m3e_scrim_color = None
+        self._m3e_dock_rect = None
+        self._m3e_immersive_hidden = False
+        self._m3e_lyrics_hid = []
+        self._m3e_over_lyrics = False
+        self._m3e_lyrics_handler = None
+        self._m3e_lyrics_tick = None
+        self._m3e_lyrics_tick_on = False
+        self._m3e_song_key = None
+        self.m3e_carousel_box = None
+        self.m3e_peek_prev = None
+        self.m3e_peek_next = None
+        self.m3e_peek_prev_img = None
+        self.m3e_peek_next_img = None
+        self.m3e_carousel_fade_l = None
+        self.m3e_carousel_fade_r = None
+        self._m3e_carousel_key = None
+        self._m3e_carousel_radius = None
+        self._m3e_carousel_fade_c = None
+        self._m3e_peek_listeners = []
         from .library_ui import set_shape
         set_shape(self.style.shape_scale, self.style.look)
 
@@ -353,6 +454,8 @@ class Player:
         self.gestures = TabPager(self)
         from .immersive import Immersive
         self.immersive = Immersive(self)
+        if self._is_m3e():
+            self._ensure_m3e_attached()
         # the covers a first swipe shows are read now too: after Telegram restarts, no song starts to do it
         run_on_ui_thread(lambda: self.plugin.warm_neighbors(), 600)
         self.update_like()
@@ -478,7 +581,7 @@ class Player:
             tab.setScaleY(1.0)
         self.main_tab = index
         tab = self.tabs[index] if index is not None else None
-        if tab is not None:
+        if tab is not None and not self._is_m3e():
             tab.setBackground(self.search_pill)
             # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
             tab.setOutlineProvider(None)
@@ -525,6 +628,10 @@ class Player:
         views = self.tabs + getattr(self, "labels", []) + [self.divider, self.indicator]
         if getattr(self, "light_holder", None) is not None:
             views = views + [self.light_holder]
+        for extra in (getattr(self, "m3e_scrim", None), getattr(self, "m3e_dock_bg", None),
+                      getattr(self, "m3e_dock_glass_holder", None), notices.snackbar_view(self)):
+            if extra is not None:
+                views = views + [extra]
         views = views + list(getattr(self, "badges", {}).values())
         mini = getattr(getattr(self, "mini", None), "root", None)
         if mini is not None:
@@ -564,8 +671,13 @@ class Player:
                 badge.setVisibility(8)
                 continue
             if colors is not None:
-                badge.setBackground(self.rounded_plate(colors.accent, _dp(8)))
-                badge.setTextColor(colors.onAccent)
+                if self._is_m3e():
+                    pal = m3e.tonal_palette(colors)
+                    badge.setBackground(self.rounded_plate(int(pal["primary"]), _dp(8)))
+                    badge.setTextColor(int(pal["on_primary"]))
+                else:
+                    badge.setBackground(self.rounded_plate(colors.accent, _dp(8)))
+                    badge.setTextColor(colors.onAccent)
             badge.setText(str(count) if count < 100 else "99+")
             badge.setVisibility(0)
         self.layout.requestLayout()
@@ -646,6 +758,16 @@ class Player:
         if index == PANEL_ACTIVE:
             self.flush_bind()
             self.plugin.morph.soon(self)
+        if self._is_m3e():
+            if index != PANEL_ACTIVE and self._m3e_over_lyrics:
+                self._m3e_over_lyrics = False
+                if self.mini is not None:
+                    self.mini.set_over_lyrics(False)
+                if self.m3e_lyrics is not None:
+                    self.m3e_lyrics.wake_chrome()
+            elif index == PANEL_ACTIVE and self.mode() == MODE_LYRICS and self.mini is not None:
+                self._m3e_over_lyrics = True
+                self.mini.set_over_lyrics(True, on_tap=self._on_m3e_close_lyrics)
         self.plugin.last_tab = index  # the next opening comes back here
         self.hide_panel()
         if self.fold.on and self.dock_side != "bottom" and PANEL_ACTIVE in (was, index):
@@ -657,6 +779,9 @@ class Player:
         self.selection.raise_up()
         self.paint_tabs(colors)
         self.place_indicator()
+        if self._is_m3e():
+            self._sync_m3e_scrim(colors)
+            notices.reposition_snackbar(self)
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.refresh_glass()
         if self.fold.expanded():
@@ -818,9 +943,38 @@ class Player:
             lay = self.layout
             alone = self.fold.expanded()  # no bar beside it: the page keeps its width
             left, width = f.int(lay, "contentLeft"), f.int(lay, "contentWidth")
+            layout_w = left + width + int(self.sheet.getRightInset())
+            if self._is_m3e():
+                dock_w = _dp(80)
+                margin_outer = _dp(24)
+                inner_gap = _dp(8)
+                right = left + width
+                if self.dock_side == "right":
+                    dock_right = max(dock_w, layout_w - max(int(self.sheet.getRightInset()), margin_outer))
+                    dock_left = dock_right - dock_w
+                    new_left = left
+                    new_width = max(0, dock_left - inner_gap - left)
+                else:
+                    dock_left = max(left, margin_outer)
+                    dock_right = dock_left + dock_w
+                    new_left = dock_right + inner_gap
+                    new_width = max(0, right - new_left)
+                pane_w = f.int(lay, "paneWidth")
+                share = (width - pane_w) / float(max(1, width))
+                stage = int(round(new_width * share))
+                if not alone:
+                    for name, value in (("contentLeft", new_left), ("contentWidth", new_width),
+                                        ("stageLeft", new_left), ("paneLeft", new_left + stage),
+                                        ("paneWidth", new_width - stage),
+                                        ("stageWidth", new_width if f.bool(lay, "keyboardLayout") else stage)):
+                        f.set_int(lay, name, value)
+                self.dock_strip = (dock_left, dock_w)
+                self.dock_bar = (dock_left, dock_right)
+                self.dock_top = f.int(lay, "contentTop")
+                return old != (self.dock_side, self.dock_up)
             box = landscape.side_dock(
                 self.dock_side, left, width, f.int(lay, "paneWidth"),
-                left + width + int(self.sheet.getRightInset()), self.nav_bottom(), dp=_dp)
+                layout_w, self.nav_bottom(), dp=_dp)
             for name, value in (("contentLeft", box["content_left"]), ("contentWidth", box["content_width"]),
                                 ("stageLeft", box["content_left"]), ("paneLeft", box["pane_left"]), ("paneWidth", box["pane_width"]),
                                 ("stageWidth", box["content_width"] if f.bool(lay, "keyboardLayout") else box["stage_width"])):
@@ -852,12 +1006,25 @@ class Player:
     def slot_size(self):
         """px along the bar for one tab."""
         count = max(1, len(self.dock))
+        if self._is_m3e():
+            m = self._m3e_dock_metrics()
+            if self.dock_side == "bottom":
+                inner = max(1, self.content_span()[1] - 2 * _dp(m["margin_h_dp"]))
+                return max(1, inner // count)
+            top, bottom = self._m3e_side_span()
+            return max(1, (bottom - top) // count)
         if self.dock_side == "bottom":
             return self.content_span()[1] // count
         return max(1, self.layout.getMeasuredHeight() - self.dock_top) // count
 
     def slot_top(self, pos):
         """Where the tab's slot begins down a bar at a side."""
+        if self._is_m3e() and self.dock_side != "bottom":
+            top, bottom = self._m3e_side_span()
+            count = max(1, len(self.dock))
+            slot = max(1, (bottom - top) // count)
+            pad = (bottom - top - slot * count) // 2
+            return top + pad + (count - 1 - pos if self.dock_up else pos) * slot
         return self.dock_top + (len(self.dock) - 1 - pos if self.dock_up else pos) * self.slot_size()
 
     def light_at(self, pos):
@@ -877,7 +1044,7 @@ class Player:
         if not self.landscape:
             return left, width, 0, 0
         full = self.layout.getMeasuredWidth()
-        if self.dock_side == "bottom" or self.under_bar():
+        if self.dock_side == "bottom" or self.under_bar() or (self._is_m3e() and self.dock_side != "bottom"):
             return 0, full, left, max(0, full - left - width)
         if self.dock_side == "right":
             return 0, self.dock_bar[0], left, max(0, self.dock_bar[0] - left - width)
@@ -907,10 +1074,23 @@ class Player:
 
     def dock_labels_shown(self):
         """Labels under tab icons: hidden in the compact 48 dp landscape dock."""
+        if self._is_m3e():
+            return bool(self._m3e_dock_metrics()["labels"])
         return bool(self.style.tab_labels) and not self.landscape
 
     def move_indicator(self, fraction):
         """The line under the open tab slides along with the finger; 1.0 is one tab to the right."""
+        if self._is_m3e():
+            pos = self.dock_pos(self.active_tab)
+            if pos >= 0 and self.m3e_dock_bg is not None and self._m3e_dock_pill_attached:
+                move = sculpt_method("sculpt.M3eDock", "movePill")
+                if move is not None:
+                    try:
+                        center = self._m3e_dock_pill_center(pos + float(fraction))
+                        move.invoke(None, self.m3e_dock_bg, JFloat(float(center)), JBoolean(False))
+                    except Exception:
+                        pass
+            return
         if self.indicator is not None:
             moved = float(fraction * self.slot_size())
             side = self.dock_side != "bottom"
@@ -1240,6 +1420,9 @@ class Player:
 
     def go_back(self):
         """One step back: up the library, out of the queue's search, out of the queue or the lyrics."""
+        if self._is_m3e() and self.m3e_lyrics is not None and self.m3e_lyrics.menu_open:
+            self.m3e_lyrics.toggle_menu(False)
+            return
         if self.library_visible():
             self.visible_stack().back()
         elif self.queue_visible():
@@ -1268,6 +1451,26 @@ class Player:
                     self.effects.state(view)
             except Exception as e:
                 self.plugin.report("lyrics button", e)
+        if self._is_m3e():
+            self._ensure_m3e_lyrics()
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+            if self.effects is not None:
+                try:
+                    self.effects.sync_m3e(colors=colors)
+                except Exception:
+                    pass
+            if self.m3e_lyrics is not None:
+                is_lyr = (mode == MODE_LYRICS)
+                self.m3e_lyrics.set_mode(1.0 if is_lyr else 0.0, is_lyr)
+                if is_lyr:
+                    self.m3e_lyrics.on_lyrics_state(self.effects.view() if self.effects is not None else None)
+                    self._start_m3e_lyrics_tick()
+                else:
+                    self._stop_m3e_lyrics_tick()
+            if mode != MODE_LYRICS and self._m3e_over_lyrics:
+                self._m3e_over_lyrics = False
+                if self.mini is not None:
+                    self.mini.set_over_lyrics(False)
         if mode != MODE_LYRICS:
             self.lyrics_closed()
         if self.immersive is not None:
@@ -1313,6 +1516,9 @@ class Player:
         return self._tab_pill_pair[1]
 
     def paint_tabs(self, colors, moving=False):
+        if self._is_m3e():
+            self._paint_m3e_tabs(colors, moving)
+            return
         marker = self.style.tab_marker
         floor = marker == "floor"
         pill_mode = marker == "pill"
@@ -1406,6 +1612,11 @@ class Player:
                 self._tint(("tab", self.main_tab), self.tabs[self.main_tab], on_accent)
 
     def place_indicator(self):
+        if self._is_m3e():
+            if self.indicator is not None:
+                self.indicator.layout(0, 0, 0, 0)
+            self._sync_m3e_dock_pill(jump=False)
+            return
         slot = self.slot_size()
         side = self.dock_side != "bottom"
         pos = self.dock_pos(self.active_tab)
@@ -1466,10 +1677,14 @@ class Player:
     def like_pressed(self):
         path = local_path(self.playing())
         if path is None:
-            self.plugin.bulletin(self.sheet, "info", tr("В любимые можно добавить только песню с телефона."))
+            notices.show_notice(self.plugin, tr("В любимые можно добавить только песню с телефона."))
             return
         added = self.plugin.music.toggle_favorite(path)
-        self.plugin.bulletin(self.sheet, "saved_messages" if added else "ic_delete", tr("Добавлено в любимые") if added else tr("Убрано из любимых"))
+        notices.show_notice(
+            self.plugin,
+            tr("Добавлено в любимые") if added else tr("Убрано из любимых"),
+            animation="saved_messages" if added else "ic_delete",
+        )
         self.update_like()
         if self.library is not None:
             self.library.data_changed()
@@ -1491,8 +1706,17 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None:
             self.tint_like(colors, path, favorite)
+        if self._is_m3e():
+            self._check_m3e_song_changed()
 
     def tint_like(self, colors, path, favorite):
+        if self._is_m3e():
+            try:
+                self.style.m3e_apply_tray(colors)
+                self.style.m3e_update_top_right(colors)
+            except Exception:
+                pass
+            return
         # A song from a chat cannot be marked: the heart stays visible, dimmed, and says why when pressed.
         color = colors.accent if favorite else colors.icon
         if path is None:
@@ -1574,6 +1798,8 @@ class Player:
         layout.invalidate()
 
     def dispose(self):
+        self._cleanup_m3e(disposing=True)
+        notices.dispose_snackbar(self)
         from . import words
         words.release()
         window = getattr(self, "tag_window", None)
@@ -1717,7 +1943,7 @@ class Player:
         submenu.add(icon("ic_ab_back"), tr("Назад"), self.run_later(menu.closeSwipeback))
 
         def say(text):
-            self.plugin.bulletin(self.sheet, "info", text)
+            notices.show_notice(self.plugin, text)
 
         def to_telegram():
             menu.dismiss()
@@ -1785,6 +2011,24 @@ class Player:
             view.setEnabled(not hidden)
         for view in [self.light_holder] + list(self.badges.values()):
             view.setAlpha(0.0 if alone else 1.0)
+        if self._is_m3e():
+            m3e_hide = hidden or self._m3e_immersive_hidden
+            for view in (self.m3e_dock_bg, self.m3e_scrim):
+                if view is not None:
+                    view.animate().cancel()
+                    view.setAlpha(0.0 if m3e_hide else 1.0)
+                    view.setEnabled(not m3e_hide)
+                    if m3e_hide:
+                        view.setVisibility(4)
+                    elif view is self.m3e_dock_bg:
+                        view.setVisibility(0)
+            if m3e_hide:
+                self._hide_m3e_dock_glass()
+                self._m3e_dock_pill_visible(False)
+            else:
+                self._sync_m3e_scrim()
+                self._m3e_dock_pill_visible(self.dock_pos(self.active_tab) >= 0)
+            notices.reposition_snackbar(self)
         for index, tab in enumerate(self.tabs):
             # an unseen button would still take the touches of the player's own ones under it
             tab.setVisibility(0 if self.dock_pos(index) >= 0 and not alone else 4)
@@ -1799,6 +2043,26 @@ class Player:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         from .common import PLAY_BEATS, PLAY_GLOW, PLAY_MOTION
         look = int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN))
+        if self._is_m3e():
+            if look == PLAY_BY_DESIGN:
+                try:
+                    self.style.m3e_decorate_transport(colors)
+                except Exception as e:
+                    self.plugin.report("m3e play", e)
+            else:
+                set_tr = sculpt_method("sculpt.M3eControls", "setTransportConfig")
+                if set_tr is not None:
+                    try:
+                        set_tr.invoke(None, JBoolean(False), JInteger(0), JInteger(0), JInteger(0), JInteger(0), JInteger(0))
+                    except Exception:
+                        pass
+                res_tr = sculpt_method("sculpt.M3eControls", "resetTransport")
+                if res_tr is not None:
+                    try:
+                        res_tr.invoke(None)
+                    except Exception:
+                        pass
+                self.style._m3e_transport_state = None
         power = self.plugin.power
         options = 0
         if look >= 2 and self.plugin.get_setting("play_glow", False) and not power.cut_glow:
@@ -1871,7 +2135,7 @@ class Player:
             self.plugin.set_setting("seek_style", SEEK_ONE_UI)
             chosen = SEEK_ONE_UI
         if chosen == SEEK_BY_DESIGN:
-            chosen = self.style.seek
+            chosen = (self.style.m3e_seek_line() + 1) if self._is_m3e() else self.style.seek
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
@@ -2068,8 +2332,8 @@ class Player:
             if kind == "smart":
                 if self.plugin.smart is not None:
                     self.plugin.smart.arrange()
-                self.plugin.bulletin(self.sheet, "info", tr("Умное перемешивание: очередь подстраивается под то, что "
-                                                            "ты слушаешь. Следующая песня не меняется."))
+                notices.show_notice(self.plugin, tr("Умное перемешивание: очередь подстраивается под то, что "
+                                                    "ты слушаешь. Следующая песня не меняется."))
 
         self.checked(menu, not shuffled, self.icon_id("player_new_order") or self.icon_id("msg_sort"), tr("Выключено"),
                      later(lambda: choose("off")))
@@ -2116,9 +2380,9 @@ class Player:
             menu.dismiss()
             on = not sources.mixing()
             sources.set_mixing(on)
-            self.plugin.bulletin(self.sheet, "info", tr("Подмешивание включено: песни каналов иногда попадут в "
-                                                        "бесконечный плейлист и миксы.") if on else
-                                 tr("Подмешивание выключено."))
+            notices.show_notice(self.plugin, tr("Подмешивание включено: песни каналов иногда попадут в "
+                                                "бесконечный плейлист и миксы.") if on else
+                                tr("Подмешивание выключено."))
 
         menu.addGap()
         self.checked(menu, sources.mixing(), self.icon_id("msg_retry") or self.icon_id("msg_channel"),
@@ -2350,6 +2614,14 @@ class Player:
         want_neighbor_covers(self.plugin, self)
         if getattr(self, "quality", None) is not None:
             self.quality.update()
+        if self._is_m3e():
+            self._check_m3e_song_changed(force=True)
+            try:
+                self.style.m3e_style_quality_pill()
+                self.style.m3e_apply_tray()
+                self.style.m3e_update_top_right()
+            except Exception:
+                pass
         from . import words
         words.finish()  # the player is only coming into view: its words are the new song's at once
 
@@ -2368,6 +2640,8 @@ class Player:
         for _, stack in self.stacks():
             if stack is not None and (not moving or stack.visible):
                 stack.set_colors(colors)
+        if self._is_m3e() and not moving:
+            notices.recolor_snackbar(self, colors)
         if covered and moving:
             return  # the big player is under a tab: its views get the final colors when the fade ends
         if getattr(self, "quality", None) is not None:
@@ -2400,6 +2674,18 @@ class Player:
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
         self.style.decorate(colors)
+        if self._is_m3e():
+            self._enforce_m3e_glow_cut()
+            if not moving:
+                self._check_m3e_song_changed()
+                self._paint_m3e_carousel(colors)
+                if self.m3e_lyrics is not None:
+                    self.m3e_lyrics.on_colors(colors)
+                if self.effects is not None:
+                    try:
+                        self.effects.sync_m3e(colors=colors)
+                    except Exception:
+                        pass
         self.apply_play(colors)
         self.apply_halo(colors, moving)
         try:
@@ -2462,6 +2748,9 @@ class Player:
         self._add_ring_color = None
         self._halo_last = None
         self._play_beat_cached = None
+        was_m3e = self._is_m3e()
+        if was_m3e:
+            self._cleanup_m3e(disposing=False)
         self.style = make_style(self)
         self.style.apply()
         self.apply_time_left()  # the design's own default, until it is chosen
@@ -2477,6 +2766,27 @@ class Player:
         if self.backdrop is not None:
             self.backdrop.settings_changed()
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        if self._is_m3e():
+            self._ensure_m3e_attached()
+        else:
+            if self.mini is not None:
+                self.mini.sync_m3e()
+            if self.effects is not None:
+                try:
+                    self.effects.sync_m3e(colors=colors, force=True)
+                except Exception:
+                    pass
+            seg_fn = sculpt_method("sculpt.QueueList", "setSegmented")
+            if seg_fn is not None:
+                try:
+                    seg_fn.invoke(None, JBoolean(False), JBoolean(False), JInteger(0), JInteger(0),
+                                  JInteger(0), JInteger(0), JInteger(0))
+                except Exception:
+                    pass
+        self.apply_wave()
+        self.apply_play(colors)
+        if self.queue_screen is not None and colors is not None:
+            self.queue_screen.set_colors(colors)
         if self.tabs and colors is not None:
             self.paint_tabs(colors)
         if colors is not None and getattr(self, "selection", None) is not None:
@@ -2484,6 +2794,8 @@ class Player:
 
     def lyrics_layout(self, progress):
         self.style.lyrics_layout(progress)
+        if self._is_m3e():
+            self._sync_m3e_lyrics_chrome(progress)
 
     def more_spot(self):
         return self.style.more_spot()
@@ -2501,6 +2813,11 @@ class Player:
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None
+        if self._is_m3e():
+            self._m3e_dock_style_cache = None
+            self._m3e_dock_rect = None
+            if self.m3e_lyrics is not None:
+                self.m3e_lyrics.toggle_menu(False)
         if getattr(self, "visualizer", None) is not None:
             self.visualizer.built_key = None
         if self.backdrop is not None:
@@ -2550,7 +2867,15 @@ class Player:
         if self.landscape:
             self.style.landscape_geometry(height)
             self.page_floor = self.panel_top
-            if self.fold.on and self.dock_side == "bottom":  # the page goes on where the tabs have their bar
+            if self._is_m3e():
+                if self.dock_side == "bottom":
+                    m = self._m3e_dock_metrics()
+                    self.panel_h = _dp(m["footprint_dp"])
+                    self.panel_top = height - self.panel_h
+                    self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
+                if self.style.m3e_cover_carousel():
+                    self._apply_m3e_carousel_geometry()
+            elif self.fold.on and self.dock_side == "bottom":  # the page goes on where the tabs have their bar
                 from .landscape import DOCK_H
                 self.panel_h = _dp(DOCK_H)
                 self.panel_top = height - self.panel_h
@@ -2559,10 +2884,16 @@ class Player:
                 self.panel_top = height + _dp(MAIN_LIFT)  # under the keyboard, with the raised main tab
         else:
             self.land = None
-            self.panel_h = _dp(PANEL_H)
+            if self._is_m3e():
+                m = self._m3e_dock_metrics()
+                self.panel_h = _dp(m["footprint_dp"])
+            else:
+                self.panel_h = _dp(PANEL_H)
             self.panel_top = height - self.panel_h
             self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
             self.style.geometry(height)
+            if self._is_m3e() and self.style.m3e_cover_carousel():
+                self._apply_m3e_carousel_geometry()
         if getattr(self, "visualizer", None) is not None:
             self.visualizer.set_layout(self.landscape, self.page_floor, self.land)
         if changed:
@@ -2579,7 +2910,10 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None and self.tabs:
             self.paint_tabs(colors)
-            self.place_indicator()
+            if self._is_m3e():
+                self._sync_m3e_dock_pill(colors, jump=True)
+            else:
+                self.place_indicator()
 
     def measure(self):
         lay = self.layout
@@ -2591,18 +2925,48 @@ class Player:
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
         self.style.measure_page(measure)
-        floor = self.lyrics_floor()
-        if floor is not None and floor - self.lyricsView.getTop() > self.lyricsView.getMeasuredHeight():
-            # the lyrics (and their soft bottom edge) reach down to the visualizer's base over the title
-            measure(self.lyricsView, self.lyricsView.getMeasuredWidth(), floor - self.lyricsView.getTop())
+        is_m3e = self._is_m3e()
+        if is_m3e:
+            self._measure_m3e_lyrics_view(measure)
+        else:
+            floor = self.lyrics_floor()
+            if floor is not None and floor - self.lyricsView.getTop() > self.lyricsView.getMeasuredHeight():
+                # the lyrics (and their soft bottom edge) reach down to the visualizer's base over the title
+                measure(self.lyricsView, self.lyricsView.getMeasuredWidth(), floor - self.lyricsView.getTop())
         slot = self.slot_size()
         side = self.dock_side != "bottom"
         show_labels = self.dock_labels_shown()
-        for index, tab in enumerate(self.tabs):
-            if side:  # a little wider than the bar: the main tab's pill is not cut
-                measure(tab, self.dock_strip[1] + 2 * _dp(SIDE_OVER) if index in self.dock else 0, slot)
+        if is_m3e:
+            self._ensure_m3e_dock_views()
+            m = self._m3e_dock_metrics()
+            if side:
+                dock_top, dock_bottom = self._m3e_side_span()
+                dock_h = max(1, dock_bottom - dock_top)
+                tab_w = _dp(m["w_dp"])
+                for index, tab in enumerate(self.tabs):
+                    measure(tab, tab_w if index in self.dock else 0, slot)
+                if self.m3e_dock_bg is not None:
+                    measure(self.m3e_dock_bg, tab_w, dock_h)
+                if self.m3e_scrim is not None:
+                    measure(self.m3e_scrim, 0, 0)
             else:
-                measure(tab, slot if index in self.dock else 0, self.panel_h)
+                tab_h = _dp(m["h_dp"])
+                dock_w = max(1, content_width - 2 * _dp(m["margin_h_dp"]))
+                dock_bg_h = max(tab_h, lay.getMeasuredHeight() - self.panel_top) if m["attached"] else tab_h
+                for index, tab in enumerate(self.tabs):
+                    measure(tab, slot if index in self.dock else 0, tab_h)
+                if self.m3e_dock_bg is not None:
+                    measure(self.m3e_dock_bg, dock_w, dock_bg_h)
+                if self.m3e_scrim is not None:
+                    measure(self.m3e_scrim, content_width, _dp(96) + self.nav_bottom())
+            if self.m3e_carousel_box is not None and self.style.m3e_cover_carousel():
+                self._measure_m3e_carousel(measure)
+        else:
+            for index, tab in enumerate(self.tabs):
+                if side:  # a little wider than the bar: the main tab's pill is not cut
+                    measure(tab, self.dock_strip[1] + 2 * _dp(SIDE_OVER) if index in self.dock else 0, slot)
+                else:
+                    measure(tab, slot if index in self.dock else 0, self.panel_h)
         if show_labels and self.labels_slot != slot:
             self.labels_slot = slot
             for label in self.labels:
@@ -2624,7 +2988,8 @@ class Player:
             self.swipes.measure(measure)
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
-        under = self.under_bar()
+        m3e_float_under = is_m3e and not self.landscape and self._m3e_dock_metrics()["floating"]
+        under = self.under_bar() or m3e_float_under
         if self.mini is not None:
             self.mini.measure(measure, content_width)
         self.selection.measure(measure, content_width)
@@ -2746,7 +3111,7 @@ class Player:
         """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
         Визуализатор при тексте: Над названием), in the layout's coordinates: their base line, as Visualizer.frame
         puts the strip. None with the bars at the top or without a visualizer."""
-        if self.landscape or not self.bars_under_lyrics():
+        if self._is_m3e() or self.landscape or not self.bars_under_lyrics():
             return None
         title_top = self.plugin.layout_fields.int(self.layout, "titleTop")
         if title_top <= 0:
@@ -2787,6 +3152,7 @@ class Player:
                     put(self.headerSubtitle, text_left, text_top + self.headerTitle.getMeasuredHeight())
 
         self.style.place_page(put)
+        is_m3e = self._is_m3e()
         content_left, content_width = self.content_span()
         slot = self.slot_size()
         side = self.dock_side != "bottom"
@@ -2802,61 +3168,67 @@ class Player:
         self._like_alpha = None
         if self.backdrop is not None:
             self.backdrop.invalidate_box()
-        strip_left, strip_width = self.strip()
-        holder = getattr(self, "light_holder", None)
-        if side:
-            put(self.divider, bar[0] if self.dock_side == "right" else bar[2] - self.divider.getMeasuredWidth(), 0)
-            if holder is not None:
-                # the light rises from the holder's bottom: turned, from the screen's edge
-                put(holder, (bar[0] + bar[2] - holder.getMeasuredWidth()) // 2, (bar[1] + bar[3] - holder.getMeasuredHeight()) // 2)
+        if is_m3e:
+            self._place_m3e_lyrics_view()
+            self._place_m3e_dock(put, content_left, content_width)
         else:
-            put(self.divider, 0 if self.landscape else content_left, self.panel_top)
-            if holder is not None:
-                put(holder, self.tab_frame()[0], self.panel_top)
-        if holder is not None:
-            holder.setRotation(0.0 if not side else -90.0 if self.dock_side == "right" else 90.0)
-        # on glass the tab bar has an edge of its own
-        self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
-        self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
-                               self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
-        show_labels = self.dock_labels_shown()
-        lift = _dp(8) if show_labels else 0  # the icons make room for their names under them
-        for index, tab in enumerate(self.tabs):
-            pos = self.dock_pos(index)
-            # a view of no size still draws its icon, unclipped: a corner of it stood at the screen's top left
-            tab.setVisibility(0 if pos >= 0 and not self.fold.whole() else 4)
-            if pos < 0:
-                tab.layout(0, 0, 0, 0)  # off the panel (Settings → the bottom panel)
-                continue
+            strip_left, strip_width = self.strip()
+            holder = getattr(self, "light_holder", None)
             if side:
-                put(tab, strip_left - _dp(SIDE_OVER), self.slot_top(pos))
+                put(self.divider, bar[0] if self.dock_side == "right" else bar[2] - self.divider.getMeasuredWidth(), 0)
+                if holder is not None:
+                    # the light rises from the holder's bottom: turned, from the screen's edge
+                    put(holder, (bar[0] + bar[2] - holder.getMeasuredWidth()) // 2, (bar[1] + bar[3] - holder.getMeasuredHeight()) // 2)
             else:
-                put(tab, content_left + pos * slot, self.panel_top - lift)
-        for index, label in enumerate(self.labels):
-            label.setVisibility(0 if show_labels else 8)
-            pos = self.dock_pos(index)
-            if pos < 0 or not show_labels:
-                label.layout(0, 0, 0, 0)
-                continue
-            put(label, content_left + pos * slot + _dp(1), self.panel_top + self.panel_h - _dp(17))
-        for index, badge in getattr(self, "badges", {}).items():
-            badge_pos = self.dock_pos(index)
-            if badge_pos < 0:
-                badge.layout(0, 0, 0, 0)
-            elif badge.getVisibility() == 0:
-                spec = jclass("android.view.View$MeasureSpec")
-                badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
-                width = max(_dp(16), badge.getMeasuredWidth())
-                badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                put(self.divider, 0 if self.landscape else content_left, self.panel_top)
+                if holder is not None:
+                    put(holder, self.tab_frame()[0], self.panel_top)
+            if holder is not None:
+                holder.setRotation(0.0 if not side else -90.0 if self.dock_side == "right" else 90.0)
+            # on glass the tab bar has an edge of its own
+            self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
+            self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
+                                   self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
+            show_labels = self.dock_labels_shown()
+            lift = _dp(8) if show_labels else 0  # the icons make room for their names under them
+            for index, tab in enumerate(self.tabs):
+                pos = self.dock_pos(index)
+                # a view of no size still draws its icon, unclipped: a corner of it stood at the screen's top left
+                tab.setVisibility(0 if pos >= 0 and not self.fold.whole() else 4)
+                if pos < 0:
+                    tab.layout(0, 0, 0, 0)  # off the panel (Settings → the bottom panel)
+                    continue
                 if side:
-                    put(badge, strip_left + strip_width // 2 + _dp(4), self.slot_top(badge_pos) + slot // 2 - _dp(18))
+                    put(tab, strip_left - _dp(SIDE_OVER), self.slot_top(pos))
                 else:
-                    center = content_left + badge_pos * slot + slot // 2
-                    put(badge, center + _dp(4), self.panel_top + self.panel_h // 2 - _dp(18) - lift)
-        self.place_indicator()
+                    put(tab, content_left + pos * slot, self.panel_top - lift)
+            for index, label in enumerate(self.labels):
+                label.setVisibility(0 if show_labels else 8)
+                pos = self.dock_pos(index)
+                if pos < 0 or not show_labels:
+                    label.layout(0, 0, 0, 0)
+                    continue
+                put(label, content_left + pos * slot + _dp(1), self.panel_top + self.panel_h - _dp(17))
+            for index, badge in getattr(self, "badges", {}).items():
+                badge_pos = self.dock_pos(index)
+                if badge_pos < 0:
+                    badge.layout(0, 0, 0, 0)
+                elif badge.getVisibility() == 0:
+                    spec = jclass("android.view.View$MeasureSpec")
+                    badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    width = max(_dp(16), badge.getMeasuredWidth())
+                    badge.measure(spec.makeMeasureSpec(width, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    if side:
+                        put(badge, strip_left + strip_width // 2 + _dp(4), self.slot_top(badge_pos) + slot // 2 - _dp(18))
+                    else:
+                        center = content_left + badge_pos * slot + slot // 2
+                        put(badge, center + _dp(4), self.panel_top + self.panel_h // 2 - _dp(18) - lift)
+            self.place_indicator()
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
-        if getattr(self, "quality", None) is not None:
+        if is_m3e:
+            self._place_m3e_carousel(put)
+        elif getattr(self, "quality", None) is not None:
             over = None
             if self.landscape:
                 start, end, _ = self.style.edges()
@@ -2875,12 +3247,27 @@ class Player:
         if self.mini is not None:
             self.mini.place(put, content_left, floor)
         self.selection.place(put, content_left, floor)
-        if self.backdrop is not None:
+        if self.queue_screen is not None:
+            put(self.queue_screen.root, tab_left, 0)
+        if is_m3e:
+            if self.m3e_lyrics is not None:
+                self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)
+            if not self.landscape and self._m3e_dock_metrics()["floating"]:
+                underlay = sculpt_method("sculpt.Glass", "underlay")
+                if underlay is not None:
+                    room = max(self.panel_h, lay.getHeight() - self.panel_top)
+                    for _, stack in self.stacks():
+                        if stack is not None:
+                            try:
+                                underlay.invoke(None, stack.root, JInteger(int(room)))
+                            except Exception:
+                                pass
+            self._raise_m3e_dock_chrome()
+            notices.reposition_snackbar(self)
+        elif self.backdrop is not None:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
                                       [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator] + list(getattr(self, "badges", {}).values()) + [
                                        getattr(self.mini, "root", None), self.selection.root()])
-        if self.queue_screen is not None:
-            put(self.queue_screen.root, tab_left, 0)
         # A layout pass with the lyrics open (a new title, the keyboard, a tab) puts the lyrics button back on its slot
         # in the icon row, near the middle, and kept the old offset: it stayed there until the next mode change.
         # The offset to the corner is counted again from the slot just set.
@@ -2890,3 +3277,1200 @@ class Player:
                 self.style.lyrics_button(max(0.0, min(1.0, progress)))
         except Exception as e:
             self.plugin.report("lyrics_button", e)
+
+    # =========================================================================
+    # Material 3 Expressive: Dock, Carousel, Lyrics/Auto-Immersive & Live Sync
+    # =========================================================================
+
+    def _is_m3e(self):
+        return getattr(self.style, "key", None) == DESIGN_M3E
+
+    def _m3e_dock_metrics(self):
+        """Returns Material 3 Expressive dock dimensions, margins, pill size, and options."""
+        c = m3e.cfg(self.plugin)
+        style_attached = (c["m3e_dock_style"] == m3e.DOCK_ATTACHED)
+        compact = bool(c["m3e_dock_compact"]) and not style_attached and not self.landscape
+        labels = bool(c["m3e_dock_labels"]) and not compact and not self.landscape
+        glass = bool(c["m3e_dock_glass"]) and not bool(self.plugin.power.cut_blur)
+        if self.landscape:
+            if self.dock_side != "bottom":
+                return {
+                    "vertical": True, "floating": True, "attached": False, "compact": False,
+                    "labels": False, "glass": glass, "w_dp": 80.0, "h_dp": 0.0,
+                    "margin_h_dp": 24.0, "margin_v_dp": 24.0, "margin_b_dp": 24.0,
+                    "radius_dp": 40.0, "pill_w_dp": 56, "pill_h_dp": 32, "top_offset_dp": -1,
+                    "footprint_dp": 0.0,
+                }
+            return {
+                "vertical": False, "floating": not style_attached, "attached": style_attached,
+                "compact": True, "labels": False, "glass": glass, "w_dp": 0.0,
+                "h_dp": 52.0 if not style_attached else 56.0,
+                "margin_h_dp": 44.0 if not style_attached else 0.0,
+                "margin_v_dp": 0.0, "margin_b_dp": 12.0 if not style_attached else 0.0,
+                "radius_dp": 26.0 if not style_attached else 0.0,
+                "pill_w_dp": 52, "pill_h_dp": 34, "top_offset_dp": 12 if style_attached else -1,
+                "footprint_dp": 64.0 if not style_attached else 56.0,
+            }
+        if style_attached:
+            return {
+                "vertical": False, "floating": False, "attached": True, "compact": False,
+                "labels": labels, "glass": glass, "w_dp": 0.0, "h_dp": 68.0,
+                "margin_h_dp": 0.0, "margin_v_dp": 0.0, "margin_b_dp": 0.0,
+                "radius_dp": 0.0, "pill_w_dp": 64, "pill_h_dp": 32,
+                "top_offset_dp": 10 if labels else 18, "footprint_dp": 68.0,
+            }
+        if compact:
+            return {
+                "vertical": False, "floating": True, "attached": False, "compact": True,
+                "labels": False, "glass": glass, "w_dp": 0.0, "h_dp": 52.0,
+                "margin_h_dp": 44.0, "margin_v_dp": 0.0, "margin_b_dp": 14.0,
+                "radius_dp": 26.0, "pill_w_dp": 52, "pill_h_dp": 34,
+                "top_offset_dp": -1, "footprint_dp": 66.0,
+            }
+        return {
+            "vertical": False, "floating": True, "attached": False, "compact": False,
+            "labels": labels, "glass": glass, "w_dp": 0.0, "h_dp": 64.0,
+            "margin_h_dp": 16.0, "margin_v_dp": 0.0, "margin_b_dp": 16.0,
+            "radius_dp": 32.0, "pill_w_dp": 64, "pill_h_dp": 32,
+            "top_offset_dp": 8 if labels else -1, "footprint_dp": 80.0,
+        }
+
+    def _m3e_side_span(self):
+        """(top, bottom) px of the landscape vertical floating M3E dock (24dp margins, clamped on short screens)."""
+        lay_h = int(self.layout.getMeasuredHeight() or self.layout.getHeight() or 0)
+        avail = max(1, lay_h - self.dock_top)
+        margin = _dp(24) if avail >= _dp(280) else _dp(12)
+        top = self.dock_top + margin
+        bottom = max(top + _dp(120), lay_h - margin)
+        return top, bottom
+
+    def _ensure_m3e_dock_views(self):
+        if self.context is None or self.layout is None:
+            return
+        if self.m3e_scrim is None:
+            View = jclass("android.view.View")
+            FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+            scrim = View(self.context)
+            scrim.setClickable(False)
+            scrim.setFocusable(False)
+            scrim.setVisibility(4)
+            self.layout.addOwnView(scrim)
+            scrim.setLayoutParams(FrameParams(-1, _dp(96)))
+            self.m3e_scrim = scrim
+        if self.m3e_dock_bg is None:
+            FrameLayout = jclass("android.widget.FrameLayout")
+            FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+            GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+            shape = GradientDrawable()
+            shape.setShape(0)
+            shape.setStroke(0, 0)
+            bg = FrameLayout(self.context)
+            bg.setBackground(shape)
+            bg.setClipChildren(True)
+            bg.setClipToPadding(True)
+            bg.setClickable(False)
+            bg.setFocusable(False)
+            bg.setVisibility(4)
+            self.layout.addOwnView(bg)
+            bg.setLayoutParams(FrameParams(-1, _dp(64)))
+            self.m3e_dock_shape = shape
+            self.m3e_dock_bg = bg
+        if self.tabs:
+            try:
+                first_tab_idx = self.layout.indexOfChild(self.tabs[0])
+                if first_tab_idx >= 0:
+                    for v in (self.m3e_scrim, self.m3e_dock_bg):
+                        cur = self.layout.indexOfChild(v)
+                        if cur > first_tab_idx:
+                            lp = v.getLayoutParams()
+                            self.layout.removeView(v)
+                            self.layout.addView(v, first_tab_idx, lp)
+                            first_tab_idx += 1
+            except Exception:
+                pass
+
+    def _m3e_dock_chrome_views(self):
+        views = [self.m3e_dock_bg, self.m3e_scrim] + list(self.tabs) + list(self.labels) + list(self.badges.values())
+        return [v for v in views if v is not None]
+
+    def _m3e_dock_pill_visible(self, visible):
+        if self.m3e_dock_bg is None or not self._m3e_dock_pill_attached:
+            return
+        fn = sculpt_method("sculpt.M3eDock", "setPillVisible")
+        if fn is not None:
+            try:
+                fn.invoke(None, self.m3e_dock_bg, JBoolean(bool(visible)))
+            except Exception:
+                pass
+
+    def _hide_m3e_dock_glass(self):
+        if not self._m3e_dock_glass_on:
+            return
+        self._m3e_dock_glass_on = False
+        hide = sculpt_method("sculpt.Glass", "hide")
+        if hide is not None:
+            try:
+                hide.invoke(None, M3E_DOCK_GLASS)
+            except Exception:
+                pass
+
+    def _remove_m3e_dock_glass(self):
+        if self.m3e_dock_glass_holder is None and not self._m3e_dock_glass_on:
+            return
+        self._m3e_dock_glass_on = False
+        self.m3e_dock_glass_holder = None
+        remove = sculpt_method("sculpt.Glass", "remove")
+        if remove is not None:
+            try:
+                remove.invoke(None, M3E_DOCK_GLASS)
+            except Exception:
+                pass
+
+    def _sync_m3e_dock_glass(self, rect, radius_px, pal, colors):
+        m = self._m3e_dock_metrics()
+        want = (
+            self._is_m3e()
+            and m["glass"]
+            and not self.panel_hidden
+            and not self.fold.whole()
+            and not self.cramped
+            and not self._m3e_immersive_hidden
+            and rect is not None
+        )
+        if not want:
+            self._hide_m3e_dock_glass()
+            if self.m3e_dock_shape is not None and pal is not None:
+                self.m3e_dock_shape.setStroke(0, 0)
+                self.m3e_dock_shape.setColor(int(pal["surface_high"]))
+                self.m3e_dock_shape.setCornerRadius(float(radius_px))
+            return
+        left, top, right, bottom = rect
+        if right <= left or bottom <= top:
+            self._hide_m3e_dock_glass()
+            return
+        try:
+            if self.m3e_dock_glass_holder is None and self.m3e_dock_bg is not None:
+                attach = sculpt_method("sculpt.Glass", "attach")
+                if attach is None:
+                    raise RuntimeError("no Glass.attach")
+                idx = max(0, int(self.layout.indexOfChild(self.m3e_dock_bg)))
+                self.m3e_dock_glass_holder = attach.invoke(None, self.layout, M3E_DOCK_GLASS, JInteger(idx))
+                if self.m3e_dock_glass_holder is None:
+                    raise RuntimeError("Glass.attach returned None")
+            place_fn = sculpt_method("sculpt.Glass", "place")
+            if place_fn is None:
+                raise RuntimeError("no Glass.place")
+            dark = m3e.is_dark(colors)
+            place_fn.invoke(
+                None, M3E_DOCK_GLASS,
+                JInteger(int(left)), JInteger(int(top)),
+                JInteger(int(right)), JInteger(int(bottom)),
+                JFloat(float(radius_px)), JInteger(M3E_GLASS_GAUSS),
+                JInteger(int(pal["surface_high"])), JInteger(int(pal["on_surface"])),
+                JBoolean(bool(dark)), JFloat(0.5), JFloat(1.0),
+            )
+            front = sculpt_method("sculpt.Glass", "front")
+            if front is not None:
+                View = jclass("android.view.View")
+                over = [self.m3e_dock_bg] + list(self.tabs) + list(self.labels) + list(self.badges.values())
+                for extra in (getattr(self.mini, "root", None), self.selection.root(), notices.snackbar_view(self)):
+                    if extra is not None:
+                        over.append(extra)
+                front.invoke(None, M3E_DOCK_GLASS, jarray(View)([v for v in over if v is not None]))
+            if self.m3e_dock_shape is not None:
+                self.m3e_dock_shape.setStroke(0, 0)
+                self.m3e_dock_shape.setColor(0)
+                self.m3e_dock_shape.setCornerRadius(float(radius_px))
+            self._m3e_dock_glass_on = True
+        except Exception:
+            self._hide_m3e_dock_glass()
+            if self.m3e_dock_shape is not None and pal is not None:
+                self.m3e_dock_shape.setStroke(0, 0)
+                self.m3e_dock_shape.setColor(int(pal["surface_high"]))
+                self.m3e_dock_shape.setCornerRadius(float(radius_px))
+
+    def _m3e_dock_pill_center(self, pos_frac):
+        count = max(1, len(self.dock))
+        slot = self.slot_size()
+        if self.dock_side != "bottom":
+            top, bottom = self._m3e_side_span()
+            pad = (bottom - top - slot * count) / 2.0
+            slot_pos = (count - 1 - pos_frac) if self.dock_up else pos_frac
+            return float(pad + (slot_pos + 0.5) * slot)
+        m = self._m3e_dock_metrics()
+        inner = max(1, self.content_span()[1] - 2 * _dp(m["margin_h_dp"]))
+        pad = (inner - slot * count) / 2.0
+        return float(pad + (pos_frac + 0.5) * slot)
+
+    def _sync_m3e_dock_pill(self, colors=None, jump=False):
+        if not self._is_m3e() or self.m3e_dock_bg is None:
+            return
+        if colors is None:
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        pal = m3e.tonal_palette(colors)
+        m = self._m3e_dock_metrics()
+        vertical = bool(m["vertical"])
+        pill_w = int(m["pill_w_dp"])
+        pill_h = int(m["pill_h_dp"])
+        if not vertical:
+            density = max(1.0, float(self.plugin.density()))
+            slot_dp = self.slot_size() / density
+            pill_w = min(pill_w, max(36, int(slot_dp) - 4))
+        top_off = int(m["top_offset_dp"])
+        pill_col = int(pal["secondary_container"])
+        if not self._m3e_dock_pill_attached:
+            attach = sculpt_method("sculpt.M3eDock", "attachPill")
+            if attach is not None:
+                try:
+                    attach.invoke(None, self.m3e_dock_bg, JInteger(pill_col), JBoolean(vertical),
+                                  JInteger(pill_w), JInteger(pill_h))
+                    self._m3e_dock_pill_attached = True
+                    self._m3e_dock_style_cache = None
+                except Exception as e:
+                    self.plugin.report("m3e dock pill", e)
+                    return
+        style_key = (pill_col, vertical, pill_w, pill_h, top_off)
+        if self._m3e_dock_pill_attached and self._m3e_dock_style_cache != style_key:
+            setter = sculpt_method("sculpt.M3eDock", "setPillStyle")
+            if setter is not None:
+                try:
+                    setter.invoke(None, self.m3e_dock_bg, JInteger(pill_col), JBoolean(vertical),
+                                  JInteger(pill_w), JInteger(pill_h), JInteger(top_off))
+                    self._m3e_dock_style_cache = style_key
+                except Exception as e:
+                    self.plugin.report("m3e dock style", e)
+        pos = self.dock_pos(self.active_tab)
+        visible = (pos >= 0 and not self.panel_hidden and not self.fold.whole() and not self._m3e_immersive_hidden)
+        self._m3e_dock_pill_visible(visible)
+        if pos >= 0 and self._m3e_dock_pill_attached:
+            move = sculpt_method("sculpt.M3eDock", "movePill")
+            if move is not None:
+                try:
+                    center = self._m3e_dock_pill_center(float(pos))
+                    move.invoke(None, self.m3e_dock_bg, JFloat(center), JBoolean(bool(jump)))
+                except Exception:
+                    pass
+
+    def _sync_m3e_scrim(self, colors=None):
+        if self.m3e_scrim is None:
+            return
+        show = (
+            self._is_m3e()
+            and not self.landscape
+            and not self.panel_hidden
+            and not self.fold.whole()
+            and not self._m3e_immersive_hidden
+            and self.active_tab != PANEL_ACTIVE
+        )
+        want_vis = 0 if show else 4
+        if self.m3e_scrim.getVisibility() != want_vis:
+            self.m3e_scrim.setVisibility(want_vis)
+        if not show:
+            return
+        if colors is None:
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        pal = m3e.tonal_palette(colors)
+        surf = int(pal["surface"])
+        if self._m3e_scrim_color != surf:
+            self._m3e_scrim_color = surf
+            cu = _color_utils()
+            c_bot = int(cu.setAlphaComponent(surf, 240))
+            c_mid = int(cu.setAlphaComponent(surf, 155))
+            c_top = int(cu.setAlphaComponent(surf, 0))
+            gd = jclass("android.graphics.drawable.GradientDrawable")(
+                jclass("android.graphics.drawable.GradientDrawable$Orientation").BOTTOM_TOP,
+                jarray(jint)([c_bot, c_mid, c_top]),
+            )
+            self.m3e_scrim.setBackground(gd)
+
+    def _paint_m3e_tabs(self, colors, moving=False):
+        if colors is None:
+            return
+        self._ensure_m3e_dock_views()
+        pal = m3e.tonal_palette(colors)
+        on_sec = int(pal["on_secondary_container"])
+        on_surf = int(pal["on_surface"])
+        on_surf_var = int(pal["on_surface_var"])
+        bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
+        regular = jclass("android.graphics.Typeface").DEFAULT
+
+        if self._tab_bg_owner is not None and 0 <= self._tab_bg_owner < len(self.tabs):
+            self.tabs[self._tab_bg_owner].setBackground(None)
+            self._tab_bg_owner = None
+
+        for index, tab in enumerate(self.tabs):
+            active = (index == self.active_tab)
+            if not moving:
+                if tab.getBackground() is not None:
+                    tab.setBackground(None)
+                if tab.getTranslationZ() != 0.0:
+                    tab.setTranslationZ(0.0)
+                if tab.getTranslationX() != 0.0 or tab.getTranslationY() != 0.0 or tab.getScaleX() != 1.0:
+                    tab.animate().cancel()
+                    tab.setTranslationX(0.0)
+                    tab.setTranslationY(0.0)
+                    tab.setScaleX(1.0)
+                    tab.setScaleY(1.0)
+            self._tint(("tab", index), tab, on_sec if active else on_surf_var)
+            if index < len(self.labels):
+                lbl = self.labels[index]
+                lcol = on_surf if active else on_surf_var
+                if self._tab_label_colors.get(index) != (lcol, active):
+                    self._tab_label_colors[index] = (lcol, active)
+                    lbl.setTextColor(lcol)
+                    lbl.setTypeface(bold if active else regular)
+                if not moving and (lbl.getTranslationX() != 0.0 or lbl.getTranslationY() != 0.0):
+                    lbl.animate().cancel()
+                    lbl.setTranslationX(0.0)
+                    lbl.setTranslationY(0.0)
+
+        if self.indicator is not None and self.indicator.getVisibility() != 4:
+            self.indicator.setVisibility(4)
+        if self.divider is not None and self.divider.getVisibility() != 4:
+            self.divider.setVisibility(4)
+        holder = getattr(self, "light_holder", None)
+        if holder is not None and holder.getVisibility() != 8:
+            holder.setVisibility(8)
+
+        m = self._m3e_dock_metrics()
+        radius_px = float(_dp(m["radius_dp"]))
+        if self.m3e_dock_bg is not None:
+            self.m3e_dock_bg.setClipToOutline(radius_px > 0.0)
+        if not moving:
+            self._sync_m3e_dock_glass(self._m3e_dock_rect, radius_px, pal, colors)
+            self._sync_m3e_scrim(colors)
+        elif self.m3e_dock_shape is not None and not self._m3e_dock_glass_on:
+            self.m3e_dock_shape.setStroke(0, 0)
+            self.m3e_dock_shape.setColor(int(pal["surface_high"]))
+            self.m3e_dock_shape.setCornerRadius(radius_px)
+        self._sync_m3e_dock_pill(colors, jump=False)
+
+    def _place_m3e_dock(self, put, content_left, content_width):
+        self._ensure_m3e_dock_views()
+        lay = self.layout
+        lay_h = int(lay.getHeight() or lay.getMeasuredHeight() or 0)
+        m = self._m3e_dock_metrics()
+        side = self.dock_side != "bottom"
+        slot = self.slot_size()
+        count = max(1, len(self.dock))
+        show_labels = self.dock_labels_shown()
+        alone = self.fold.whole()
+        dock_hidden = self.panel_hidden or alone or self._m3e_immersive_hidden
+
+        if self.divider is not None:
+            self.divider.setVisibility(4)
+            self.divider.layout(0, 0, 0, 0)
+        if self.indicator is not None:
+            self.indicator.setVisibility(4)
+            self.indicator.layout(0, 0, 0, 0)
+        holder = getattr(self, "light_holder", None)
+        if holder is not None:
+            holder.setVisibility(8)
+
+        if side:
+            dock_left = self.dock_strip[0] + self.aside()
+            dock_w = _dp(m["w_dp"])
+            dock_top, dock_bottom = self._m3e_side_span()
+            dock_rect = (dock_left, dock_top, dock_left + dock_w, dock_bottom)
+            if self.m3e_dock_bg is not None:
+                self.m3e_dock_bg.setVisibility(4 if dock_hidden else 0)
+                self.m3e_dock_bg.layout(*dock_rect)
+            if self.m3e_scrim is not None:
+                self.m3e_scrim.setVisibility(4)
+            for index, tab in enumerate(self.tabs):
+                pos = self.dock_pos(index)
+                tab.setPadding(0, 0, 0, 0)
+                tab.setVisibility(0 if pos >= 0 and not alone else 4)
+                if pos < 0:
+                    tab.layout(0, 0, 0, 0)
+                    continue
+                put(tab, dock_left, self.slot_top(pos))
+            for label in self.labels:
+                label.setVisibility(8)
+                label.layout(0, 0, 0, 0)
+            for index, badge in getattr(self, "badges", {}).items():
+                badge_pos = self.dock_pos(index)
+                if badge_pos < 0:
+                    badge.layout(0, 0, 0, 0)
+                elif badge.getVisibility() == 0:
+                    spec = jclass("android.view.View$MeasureSpec")
+                    badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    bw = max(_dp(16), badge.getMeasuredWidth())
+                    badge.measure(spec.makeMeasureSpec(bw, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    put(badge, dock_left + dock_w // 2 + _dp(4), self.slot_top(badge_pos) + slot // 2 - _dp(18))
+        else:
+            margin_h = _dp(m["margin_h_dp"])
+            dock_left = content_left + margin_h
+            dock_w = max(1, content_width - 2 * margin_h)
+            tab_h = _dp(m["h_dp"])
+            dock_top = self.panel_top
+            dock_bg_bottom = max(dock_top + tab_h, lay_h) if m["attached"] else (dock_top + tab_h)
+            dock_rect = (dock_left, dock_top, dock_left + dock_w, dock_bg_bottom)
+            if self.m3e_dock_bg is not None:
+                self.m3e_dock_bg.setVisibility(4 if dock_hidden else 0)
+                self.m3e_dock_bg.layout(*dock_rect)
+            if self.m3e_scrim is not None:
+                scrim_h = self.m3e_scrim.getMeasuredHeight() or (_dp(96) + self.nav_bottom())
+                self.m3e_scrim.layout(content_left, max(0, lay_h - scrim_h), content_left + content_width, lay_h)
+            dock_pad_x = (dock_w - slot * count) // 2
+            pad_b = _dp(16) if show_labels else 0
+            for index, tab in enumerate(self.tabs):
+                pos = self.dock_pos(index)
+                if tab.getPaddingBottom() != pad_b:
+                    tab.setPadding(0, 0, 0, pad_b)
+                tab.setVisibility(0 if pos >= 0 and not alone else 4)
+                if pos < 0:
+                    tab.layout(0, 0, 0, 0)
+                    continue
+                put(tab, dock_left + dock_pad_x + pos * slot, dock_top)
+            label_y = dock_top + _dp(43 if m["floating"] else 45)
+            for index, label in enumerate(self.labels):
+                label.setVisibility(0 if show_labels else 8)
+                pos = self.dock_pos(index)
+                if pos < 0 or not show_labels:
+                    label.layout(0, 0, 0, 0)
+                    continue
+                put(label, dock_left + dock_pad_x + pos * slot + _dp(1), label_y)
+            icon_cy = dock_top + (tab_h - pad_b) // 2
+            for index, badge in getattr(self, "badges", {}).items():
+                badge_pos = self.dock_pos(index)
+                if badge_pos < 0:
+                    badge.layout(0, 0, 0, 0)
+                elif badge.getVisibility() == 0:
+                    spec = jclass("android.view.View$MeasureSpec")
+                    badge.measure(spec.makeMeasureSpec(_dp(40), spec.AT_MOST), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    bw = max(_dp(16), badge.getMeasuredWidth())
+                    badge.measure(spec.makeMeasureSpec(bw, spec.EXACTLY), spec.makeMeasureSpec(_dp(16), spec.EXACTLY))
+                    cx = dock_left + dock_pad_x + badge_pos * slot + slot // 2
+                    put(badge, cx + _dp(4), icon_cy - _dp(18))
+
+        self._m3e_dock_rect = dock_rect
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        pal = m3e.tonal_palette(colors) if colors is not None else None
+        radius_px = float(_dp(m["radius_dp"]))
+        if self.m3e_dock_bg is not None:
+            self.m3e_dock_bg.setClipToOutline(radius_px > 0.0)
+        self._sync_m3e_dock_glass(dock_rect, radius_px, pal, colors)
+        self._sync_m3e_scrim(colors)
+        self._sync_m3e_dock_pill(colors, jump=False)
+
+    def _raise_m3e_dock_chrome(self):
+        """Keeps M3E tab screens, scrim, dock glass, dock pill, tabs, mini-player, selection, and snackbar
+        in strict Z-order without calling bringToFront() when already ordered (avoids layout loops)."""
+        lay = self.layout
+        if lay is None:
+            return
+        ordered = []
+        if self.m3e_lyrics is not None and self.m3e_lyrics.root is not None:
+            ordered.append(self.m3e_lyrics.root)
+        for _, stack in self.stacks():
+            if stack is not None and stack.visible and stack.root is not None:
+                ordered.append(stack.root)
+        if self.queue_screen is not None and self.queue_screen.visible and self.queue_screen.root is not None:
+            ordered.append(self.queue_screen.root)
+        if self.m3e_scrim is not None and self.m3e_scrim.getVisibility() == 0:
+            ordered.append(self.m3e_scrim)
+        if self.m3e_dock_glass_holder is not None and self._m3e_dock_glass_on:
+            ordered.append(self.m3e_dock_glass_holder)
+        if self.m3e_dock_bg is not None:
+            ordered.append(self.m3e_dock_bg)
+        for view in list(self.tabs) + list(self.labels) + list(self.badges.values()):
+            if view is not None:
+                ordered.append(view)
+        mini = getattr(self, "mini", None)
+        if mini is not None:
+            if getattr(mini, "_m3e_glass_holder", None) is not None and getattr(mini, "_m3e_glass_on", False):
+                ordered.append(mini._m3e_glass_holder)
+            if mini.root is not None:
+                ordered.append(mini.root)
+        if getattr(self, "selection", None) is not None and self.selection.root() is not None:
+            ordered.append(self.selection.root())
+        sview = notices.snackbar_view(self)
+        if sview is not None and sview.getVisibility() == 0:
+            ordered.append(sview)
+        indices = []
+        present = []
+        for view in ordered:
+            idx = lay.indexOfChild(view)
+            if idx >= 0:
+                indices.append(idx)
+                present.append(view)
+        if len(indices) <= 1 or all(indices[i] < indices[i + 1] for i in range(len(indices) - 1)):
+            return
+        for view in present:
+            view.bringToFront()
+
+    def _release_m3e_dock(self):
+        if self.m3e_dock_bg is not None:
+            rel = sculpt_method("sculpt.M3eDock", "releasePill")
+            if rel is not None:
+                try:
+                    rel.invoke(None, self.m3e_dock_bg)
+                except Exception:
+                    pass
+            self.m3e_dock_bg.setVisibility(4)
+        self._m3e_dock_pill_attached = False
+        self._m3e_dock_style_cache = None
+        self._m3e_dock_bg_cache = None
+        self._m3e_dock_rect = None
+        self._remove_m3e_dock_glass()
+        if self.m3e_scrim is not None:
+            self.m3e_scrim.setVisibility(4)
+        self._m3e_scrim_color = None
+        for tab in self.tabs:
+            try:
+                tab.setPadding(0, 0, 0, 0)
+            except Exception:
+                pass
+        if self.main_tab is not None and 0 <= self.main_tab < len(self.tabs) and getattr(self, "search_pill", None) is not None:
+            tab = self.tabs[self.main_tab]
+            tab.setBackground(self.search_pill)
+            tab.setOutlineProvider(None)
+            tab.setTranslationZ(float(_dp(2)))
+
+    # -- M3E Cover Carousel (center ~312dp + neighbor cover peeks + landscape edge fade)
+
+    def _apply_m3e_carousel_geometry(self):
+        f = self.plugin.layout_fields
+        lay = self.layout
+        old_size = float(f.float(lay, "coverSize"))
+        if old_size <= 0.0:
+            return
+        old_top = float(f.float(lay, "coverTop"))
+        if self.landscape:
+            stage_left = float(f.int(lay, "stageLeft"))
+            stage_w = float(f.int(lay, "stageWidth"))
+            target = min(old_size, max(float(_dp(180)), stage_w - float(_dp(72))))
+            if target < old_size - 1.0:
+                new_left = stage_left + (stage_w - target) / 2.0
+                new_top = old_top + (old_size - target) / 2.0
+                f.set_float(lay, "coverSize", target)
+                f.set_float(lay, "coverLeft", new_left)
+                f.set_float(lay, "coverTop", new_top)
+        else:
+            c_left, c_w = self.content_span()
+            max_cap = min(float(_dp(M3E_CAROUSEL_MAX_DP)), max(float(_dp(200)), float(c_w) - float(_dp(68))))
+            target = min(old_size, max_cap)
+            if target < old_size - 1.0:
+                new_left = float(c_left) + (float(c_w) - target) / 2.0
+                new_top = old_top + (old_size - target) / 2.0
+                f.set_float(lay, "coverSize", target)
+                f.set_float(lay, "coverLeft", new_left)
+                f.set_float(lay, "coverTop", new_top)
+
+    def _m3e_skip_track(self, direction):
+        try:
+            mc = _media_inst()
+            if direction > 0:
+                mc.playNextMessage()
+            else:
+                mc.playPreviousMessage()
+        except Exception as e:
+            self.plugin.report("m3e carousel skip", e)
+
+    def _ensure_m3e_carousel(self):
+        if self.m3e_carousel_box is not None or self.context is None or self.layout is None:
+            return
+        FrameLayout = jclass("android.widget.FrameLayout")
+        FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
+        BackupImageView = jclass("org.telegram.ui.Components.BackupImageView")
+        View = jclass("android.view.View")
+
+        box = FrameLayout(self.context)
+        box.setClipChildren(True)
+        box.setClipToPadding(True)
+        box.setVisibility(4)
+
+        def make_peek(side, desc):
+            wrap = FrameLayout(self.context)
+            wrap.setAlpha(0.52)
+            wrap.setTag(M3E_DRAG_TAG)
+            wrap.setContentDescription(desc)
+            wrap.setVisibility(4)
+            img = BackupImageView(self.context)
+            wrap.addView(img, FrameParams(-1, -1))
+            listener = _m3e_peek_touch(self, side)
+            wrap.setOnTouchListener(listener)
+            self._m3e_peek_listeners.append((wrap, listener))
+            box.addView(wrap, FrameParams(_dp(240), _dp(240)))
+            return wrap, img
+
+        self.m3e_peek_prev, self.m3e_peek_prev_img = make_peek(-1, tr("Предыдущий трек"))
+        self.m3e_peek_next, self.m3e_peek_next_img = make_peek(1, tr("Следующий трек"))
+
+        fade_l = View(self.context)
+        fade_l.setClickable(False)
+        fade_l.setVisibility(4)
+        fade_r = View(self.context)
+        fade_r.setClickable(False)
+        fade_r.setVisibility(4)
+        box.addView(fade_l, FrameParams(_dp(28), -1))
+        box.addView(fade_r, FrameParams(_dp(28), -1))
+        self.m3e_carousel_fade_l = fade_l
+        self.m3e_carousel_fade_r = fade_r
+
+        self.add_own(box)
+        box.setLayoutParams(FrameParams(-1, _dp(320)))
+        if self.coverView is not None:
+            try:
+                cover_idx = self.layout.indexOfChild(self.coverView)
+                cur_idx = self.layout.indexOfChild(box)
+                if cover_idx >= 0 and cur_idx > cover_idx:
+                    lp = box.getLayoutParams()
+                    self.layout.removeView(box)
+                    self.layout.addView(box, cover_idx, lp)
+            except Exception:
+                pass
+        self.m3e_carousel_box = box
+
+    def _paint_m3e_carousel(self, colors=None):
+        if self.m3e_carousel_box is None:
+            return
+        if colors is None:
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        pal = m3e.tonal_palette(colors)
+        surf = int(pal["surface"])
+        surf_high = int(pal["surface_high"])
+        radius_dp = float(m3e.get(self.plugin, "m3e_cover_radius")) * M3E_CAROUSEL_SCALE
+        radius_px = max(1, int(round(_dp(radius_dp))))
+        if self._m3e_carousel_radius != (radius_px, surf_high):
+            self._m3e_carousel_radius = (radius_px, surf_high)
+            GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+            for img in (self.m3e_peek_prev_img, self.m3e_peek_next_img):
+                if img is not None:
+                    img.setRoundRadius(radius_px)
+                    bg = GradientDrawable()
+                    bg.setShape(0)
+                    bg.setStroke(0, 0)
+                    bg.setColor(surf_high)
+                    bg.setCornerRadius(float(radius_px))
+                    img.setBackground(bg)
+        if self._m3e_carousel_fade_c != surf:
+            self._m3e_carousel_fade_c = surf
+            Orient = jclass("android.graphics.drawable.GradientDrawable$Orientation")
+            GD = jclass("android.graphics.drawable.GradientDrawable")
+            cu = _color_utils()
+            c0 = int(cu.setAlphaComponent(surf, 235))
+            c1 = int(cu.setAlphaComponent(surf, 0))
+            if self.m3e_carousel_fade_l is not None:
+                self.m3e_carousel_fade_l.setBackground(GD(Orient.LEFT_RIGHT, jarray(jint)([c0, c1])))
+            if self.m3e_carousel_fade_r is not None:
+                self.m3e_carousel_fade_r.setBackground(GD(Orient.RIGHT_LEFT, jarray(jint)([c0, c1])))
+
+    def _refresh_m3e_carousel_covers(self, force=False):
+        if not self._is_m3e() or not self.style.m3e_cover_carousel():
+            if self.m3e_carousel_box is not None and self.m3e_carousel_box.getVisibility() != 4:
+                self.m3e_carousel_box.setVisibility(4)
+            return
+        self._ensure_m3e_carousel()
+        if self.m3e_carousel_box is None:
+            return
+        playing = self.playing()
+        p_id = (playing.getDialogId(), playing.getId()) if playing is not None else None
+        delegate = None
+        try:
+            delegate = self.plugin.cover_fields.get(self.coverView, "delegate")
+        except Exception:
+            delegate = None
+        prev_msg = delegate.getNeighbor(-1) if delegate is not None and playing is not None else None
+        next_msg = delegate.getNeighbor(1) if delegate is not None and playing is not None else None
+        prev_id = (prev_msg.getDialogId(), prev_msg.getId()) if prev_msg is not None else None
+        next_id = (next_msg.getDialogId(), next_msg.getId()) if next_msg is not None else None
+        if prev_id == p_id:
+            prev_msg = None
+            prev_id = None
+        if next_id == p_id:
+            next_msg = None
+            next_id = None
+        key = (p_id, prev_id, next_id)
+        if not force and key == self._m3e_carousel_key:
+            return
+        self._m3e_carousel_key = key
+
+        def bind(wrap, img, msg):
+            if wrap is None or img is None:
+                return
+            if msg is None:
+                wrap.setVisibility(4)
+                img.getImageReceiver().clearImage()
+                return
+            wrap.setVisibility(0)
+            path = local_path(msg)
+            if path is not None:
+                known, jpg = self.plugin.music.covers.cached(path)
+                if jpg is not None:
+                    img.setImage(jpg, "240_240", None)
+                    return
+                img.getImageReceiver().clearImage()
+                if not known:
+                    self.plugin.music.covers.warm([path], first=True)
+                    run_on_ui_thread(lambda: self._refresh_m3e_carousel_covers(force=True) if self._is_m3e() else None, 450)
+                return
+            try:
+                jclass(PLAYER_COVERS).setCover(img.getImageReceiver(), msg, 240, True)
+            except Exception:
+                img.getImageReceiver().clearImage()
+
+        bind(self.m3e_peek_prev, self.m3e_peek_prev_img, prev_msg)
+        bind(self.m3e_peek_next, self.m3e_peek_next_img, next_msg)
+        self._paint_m3e_carousel()
+
+    def _measure_m3e_carousel(self, measure):
+        if self.m3e_carousel_box is None:
+            return
+        f = self.plugin.layout_fields
+        lay = self.layout
+        size = int(round(f.float(lay, "coverSize")))
+        if size <= 0:
+            measure(self.m3e_carousel_box, 0, 0)
+            return
+        if self.landscape:
+            box_w = f.int(lay, "stageWidth")
+        else:
+            box_w = self.content_span()[1]
+        measure(self.m3e_carousel_box, max(0, box_w), max(0, size))
+
+    def _place_m3e_carousel(self, put):
+        if not self._is_m3e() or not self.style.m3e_cover_carousel():
+            if self.m3e_carousel_box is not None and self.m3e_carousel_box.getVisibility() != 4:
+                self.m3e_carousel_box.setVisibility(4)
+            return
+        self._ensure_m3e_carousel()
+        box = self.m3e_carousel_box
+        if box is None:
+            return
+        f = self.plugin.layout_fields
+        lay = self.layout
+        cover_size = int(round(f.float(lay, "coverSize")))
+        cover_left = int(round(f.float(lay, "coverLeft")))
+        cover_top = int(round(f.float(lay, "coverTop")))
+        if cover_size <= 0:
+            box.setVisibility(4)
+            return
+        if self.landscape:
+            box_left = f.int(lay, "stageLeft")
+            box_w = f.int(lay, "stageWidth")
+        else:
+            box_left, box_w = self.content_span()
+        progress = 0.0
+        try:
+            progress = max(0.0, min(1.0, float(self.plugin.sheet_fields.float(self.sheet, "modeProgress"))))
+        except Exception:
+            progress = 0.0
+        hidden = progress >= 0.5
+        box.setVisibility(4 if hidden else 0)
+        box.setAlpha(max(0.0, 1.0 - progress * 2.0))
+        box.layout(box_left, cover_top, box_left + box_w, cover_top + cover_size)
+
+        peek_size = max(1, int(round(cover_size * M3E_CAROUSEL_SCALE)))
+        peek_top = (cover_size - peek_size) // 2
+        gap = _dp(M3E_CAROUSEL_GAP_DP)
+        rel_left = cover_left - box_left
+        spec = jclass("android.view.View$MeasureSpec")
+        if self.m3e_peek_prev is not None:
+            self.m3e_peek_prev.measure(spec.makeMeasureSpec(peek_size, spec.EXACTLY),
+                                       spec.makeMeasureSpec(peek_size, spec.EXACTLY))
+            px = rel_left - gap - peek_size
+            self.m3e_peek_prev.layout(px, peek_top, px + peek_size, peek_top + peek_size)
+        if self.m3e_peek_next is not None:
+            self.m3e_peek_next.measure(spec.makeMeasureSpec(peek_size, spec.EXACTLY),
+                                       spec.makeMeasureSpec(peek_size, spec.EXACTLY))
+            nx = rel_left + cover_size + gap
+            self.m3e_peek_next.layout(nx, peek_top, nx + peek_size, peek_top + peek_size)
+
+        fade_w = _dp(28)
+        fade_vis = 0 if self.landscape else 4
+        if self.m3e_carousel_fade_l is not None:
+            self.m3e_carousel_fade_l.setVisibility(fade_vis)
+            self.m3e_carousel_fade_l.layout(0, 0, fade_w, cover_size)
+        if self.m3e_carousel_fade_r is not None:
+            self.m3e_carousel_fade_r.setVisibility(fade_vis)
+            self.m3e_carousel_fade_r.layout(max(0, box_w - fade_w), 0, box_w, cover_size)
+        self._refresh_m3e_carousel_covers()
+
+    def _sync_m3e_carousel(self, colors=None):
+        if self._is_m3e() and self.style.m3e_cover_carousel():
+            self._ensure_m3e_carousel()
+            self._paint_m3e_carousel(colors)
+            self._refresh_m3e_carousel_covers(force=True)
+        elif self.m3e_carousel_box is not None:
+            self.m3e_carousel_box.setVisibility(4)
+
+    def _release_m3e_carousel(self):
+        for wrap, _ in self._m3e_peek_listeners:
+            try:
+                wrap.setOnTouchListener(None)
+            except Exception:
+                pass
+        self._m3e_peek_listeners = []
+        if self.m3e_carousel_box is not None:
+            try:
+                self.m3e_carousel_box.setVisibility(4)
+                parent = self.m3e_carousel_box.getParent()
+                if parent is not None:
+                    parent.removeView(self.m3e_carousel_box)
+            except Exception:
+                pass
+        self.m3e_carousel_box = None
+        self.m3e_peek_prev = None
+        self.m3e_peek_next = None
+        self.m3e_peek_prev_img = None
+        self.m3e_peek_next_img = None
+        self.m3e_carousel_fade_l = None
+        self.m3e_carousel_fade_r = None
+        self._m3e_carousel_key = None
+        self._m3e_carousel_radius = None
+        self._m3e_carousel_fade_c = None
+
+    # -- M3E Lyrics, Auto-Immersive & Mini-Player Coordination
+
+    def _ensure_m3e_lyrics(self):
+        if not self._is_m3e() or self.context is None or self.m3e_lyrics is not None:
+            return
+        try:
+            from .m3e_lyrics import M3eLyricsController
+            ctrl = M3eLyricsController()
+            ctrl.attach(
+                self,
+                on_immersive_chrome=self._on_m3e_immersive_chrome,
+                on_close_lyrics=self._on_m3e_close_lyrics,
+                on_open_info=self._on_m3e_open_info,
+            )
+            self.m3e_lyrics = ctrl
+        except Exception as e:
+            self.plugin.report("m3e lyrics attach", e)
+
+    def _on_m3e_close_lyrics(self):
+        if self.mode() != MODE_PLAYER:
+            self.set_mode(MODE_PLAYER)
+
+    def _on_m3e_open_info(self):
+        if self.taps is not None:
+            self.taps.song_info()
+        else:
+            self.open_song_menu()
+
+    def _on_m3e_immersive_chrome(self, hidden):
+        hidden = bool(hidden)
+        self._m3e_immersive_hidden = hidden
+        if self.mini is not None:
+            self.mini.set_immersive_hidden(hidden)
+        cut = bool(self.plugin.power.cut_motion)
+        dock_hidden = hidden or self.panel_hidden or self.fold.whole()
+        if dock_hidden:
+            self._hide_m3e_dock_glass()
+            self._m3e_dock_pill_visible(False)
+        for view in self._m3e_dock_chrome_views():
+            try:
+                view.animate().cancel()
+                if view is self.m3e_scrim and (self.landscape or self.active_tab == PANEL_ACTIVE):
+                    continue
+                target = 0.0 if dock_hidden else 1.0
+                if cut:
+                    view.setAlpha(target)
+                else:
+                    view.animate().alpha(target).setDuration(220 if dock_hidden else 160).start()
+                view.setEnabled(not dock_hidden)
+            except Exception:
+                pass
+        if not dock_hidden:
+            if self.m3e_dock_bg is not None:
+                self.m3e_dock_bg.setVisibility(0)
+            colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+            pal = m3e.tonal_palette(colors) if colors is not None else None
+            m = self._m3e_dock_metrics()
+            self._sync_m3e_dock_glass(self._m3e_dock_rect, float(_dp(m["radius_dp"])), pal, colors)
+            self._sync_m3e_dock_pill(colors, jump=False)
+        notices.reposition_snackbar(self)
+
+    def _start_m3e_lyrics_tick(self):
+        if self._m3e_lyrics_tick_on:
+            return
+        if self._m3e_lyrics_handler is None:
+            self._m3e_lyrics_handler = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+        if self._m3e_lyrics_tick is None:
+            self._m3e_lyrics_tick = _m3e_run(self._on_m3e_lyrics_tick)
+        self._m3e_lyrics_tick_on = True
+        self._on_m3e_lyrics_tick()
+
+    def _stop_m3e_lyrics_tick(self):
+        self._m3e_lyrics_tick_on = False
+        if self._m3e_lyrics_handler is not None and self._m3e_lyrics_tick is not None:
+            try:
+                self._m3e_lyrics_handler.removeCallbacks(self._m3e_lyrics_tick)
+            except Exception:
+                pass
+
+    def _on_m3e_lyrics_tick(self):
+        if not self._m3e_lyrics_tick_on or not self._is_m3e() or self.m3e_lyrics is None:
+            self._m3e_lyrics_tick_on = False
+            return
+        try:
+            if self.mode() != MODE_LYRICS:
+                self._stop_m3e_lyrics_tick()
+                return
+            self._check_m3e_song_changed()
+            mc = _media_inst()
+            msg = mc.getPlayingMessageObject()
+            if msg is not None:
+                dur_ms = int(round(float(msg.getDuration() or 0.0) * 1000.0))
+                pos_sec = float(getattr(msg, "audioProgressSec", 0.0) or 0.0)
+                prog = float(getattr(msg, "audioProgress", 0.0) or 0.0)
+                pos_ms = int(round(pos_sec * 1000.0)) if pos_sec > 0.0 else int(round(prog * dur_ms))
+                playing = not bool(mc.isMessagePaused())
+                self.m3e_lyrics.on_progress(pos_ms, dur_ms, playing)
+            if self.effects is not None:
+                self.m3e_lyrics.on_lyrics_state(self.effects.view())
+        except Exception:
+            pass
+        if self._m3e_lyrics_tick_on and self._m3e_lyrics_handler is not None and self._m3e_lyrics_tick is not None:
+            self._m3e_lyrics_handler.postDelayed(self._m3e_lyrics_tick, M3E_LYRICS_TICK_MS)
+
+    def _m3e_lyrics_body_rect(self):
+        lay = self.layout
+        w = int(lay.getMeasuredWidth() or lay.getWidth() or 0)
+        h = int(lay.getMeasuredHeight() or lay.getHeight() or 0)
+        if w <= 0 or h <= 0:
+            return None
+        safe_top = int(self.plugin.layout_fields.int(lay, "contentTop"))
+        if self.landscape:
+            top_y = safe_top + _dp(12)
+            if self.fold.on:
+                left_pad, right_pad = _dp(24), _dp(24)
+            elif self.dock_side == "left":
+                left_pad, right_pad = _dp(124), _dp(24)
+            elif self.dock_side == "bottom":
+                left_pad, right_pad = _dp(24), _dp(24)
+            else:
+                left_pad, right_pad = _dp(24), _dp(124)
+            body_top = top_y + _dp(40 + 4 + 18 + 4)
+            bottom_pad = _dp(24)
+        else:
+            top_y = safe_top + _dp(8)
+            left_pad, right_pad = _dp(20), _dp(20)
+            body_top = top_y + _dp(40 + 4 + 18 + 4)
+            bottom_pad = _dp(24)
+        return left_pad, body_top, max(left_pad + 1, w - right_pad), max(body_top + 1, h - bottom_pad)
+
+    def _measure_m3e_lyrics_view(self, measure):
+        if self.lyricsView is None:
+            return
+        rect = self._m3e_lyrics_body_rect()
+        if rect is None:
+            return
+        measure(self.lyricsView, rect[2] - rect[0], rect[3] - rect[1])
+
+    def _place_m3e_lyrics_view(self):
+        if self.lyricsView is None:
+            return
+        rect = self._m3e_lyrics_body_rect()
+        if rect is not None:
+            self.lyricsView.layout(rect[0], rect[1], rect[2], rect[3])
+        else:
+            self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
+                                   self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
+
+    def _sync_m3e_lyrics_chrome(self, progress):
+        p = max(0.0, min(1.0, float(progress)))
+        fading = max(0.0, 1.0 - p * 2.0)
+        hidden = p >= 0.5
+        if self.m3e_carousel_box is not None and self.style.m3e_cover_carousel():
+            self.m3e_carousel_box.setAlpha(fading)
+            self.m3e_carousel_box.setVisibility(4 if hidden else 0)
+        targets = (
+            self.collapseButton, self.headerTitle, self.headerSubtitle,
+            getattr(self, "m3e_top_right_btn", None), getattr(self, "remote_button", None),
+            self.titleView, self.artistView, self.seekBar, self.timeView, self.durationView,
+            self.controlsView, self.lyricsButton, getattr(self, "m3e_tray", None),
+            self.shuffleButton, self.like, self.repeatButton, self.moreButton,
+        )
+        if p <= 0.005:
+            for view in list(self._m3e_lyrics_hid):
+                if view is not None:
+                    view.setAlpha(1.0)
+                    view.setEnabled(True)
+                    if view.getVisibility() == 4:
+                        view.setVisibility(0)
+            self._m3e_lyrics_hid = []
+        else:
+            for view in targets:
+                if view is None:
+                    continue
+                if view.getVisibility() == 0 or view in self._m3e_lyrics_hid:
+                    view.setAlpha(fading)
+                    view.setEnabled(not hidden)
+                    if hidden and view.getVisibility() == 0:
+                        view.setVisibility(4)
+                        if view not in self._m3e_lyrics_hid:
+                            self._m3e_lyrics_hid.append(view)
+                    elif not hidden and view in self._m3e_lyrics_hid:
+                        if view.getVisibility() == 4:
+                            view.setVisibility(0)
+        if self.m3e_lyrics is not None:
+            self.m3e_lyrics.set_mode(p, self.mode() == MODE_LYRICS or hidden)
+        want_over = hidden and self.active_tab == PANEL_ACTIVE
+        if want_over != self._m3e_over_lyrics:
+            self._m3e_over_lyrics = want_over
+            if self.mini is not None:
+                self.mini.set_over_lyrics(want_over, on_tap=self._on_m3e_close_lyrics)
+            if want_over:
+                self._raise_m3e_dock_chrome()
+
+    def _release_m3e_lyrics(self):
+        self._stop_m3e_lyrics_tick()
+        if self._m3e_lyrics_tick is not None:
+            self._m3e_lyrics_tick.fn = None
+            self._m3e_lyrics_tick = None
+        for view in list(self._m3e_lyrics_hid):
+            if view is not None:
+                try:
+                    view.setAlpha(1.0)
+                    view.setEnabled(True)
+                    if view.getVisibility() == 4:
+                        view.setVisibility(0)
+                except Exception:
+                    pass
+        self._m3e_lyrics_hid = []
+        self._m3e_immersive_hidden = False
+        if self._m3e_over_lyrics:
+            self._m3e_over_lyrics = False
+            if self.mini is not None:
+                self.mini.set_over_lyrics(False)
+        if self.mini is not None:
+            self.mini.set_immersive_hidden(False)
+        if self.m3e_lyrics is not None:
+            try:
+                self.m3e_lyrics.release()
+            except Exception:
+                pass
+            self.m3e_lyrics = None
+
+    def _check_m3e_song_changed(self, force=False):
+        msg = self.playing()
+        key = (msg.getDialogId(), msg.getId()) if msg is not None else None
+        if not force and key == self._m3e_song_key:
+            return
+        self._m3e_song_key = key
+        if self.m3e_lyrics is not None:
+            try:
+                self.m3e_lyrics.on_song()
+            except Exception:
+                pass
+        self._refresh_m3e_carousel_covers(force=True)
+
+    def _enforce_m3e_glow_cut(self):
+        if self._is_m3e() and bool(self.plugin.power.cut_glow):
+            method = sculpt_method("sculpt.Frame", "setM3eSurface")
+            if method is not None:
+                try:
+                    method.invoke(None, JInteger(1), JInteger(0))  # Frame.M3E_SURFACE_FLAT
+                except Exception:
+                    pass
+
+    def _ensure_m3e_attached(self):
+        m3e.apply_java(self.plugin, force=True)
+        self._ensure_m3e_dock_views()
+        self._ensure_m3e_lyrics()
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        if self.mini is not None:
+            self.mini.sync_m3e()
+        if self.effects is not None:
+            try:
+                self.effects.sync_m3e(colors=colors, force=True)
+            except Exception:
+                pass
+        self._sync_m3e_carousel(colors)
+        self._enforce_m3e_glow_cut()
+        if self.mode() == MODE_LYRICS and self.m3e_lyrics is not None:
+            self.m3e_lyrics.set_mode(1.0, True)
+            self._start_m3e_lyrics_tick()
+
+    def _cleanup_m3e(self, disposing=False):
+        self._release_m3e_lyrics()
+        self._release_m3e_carousel()
+        self._release_m3e_dock()
+        cleanup = getattr(self.style, "m3e_cleanup", None)
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception as e:
+                self.plugin.report("m3e cleanup", e)
+        reset_tr = sculpt_method("sculpt.M3eControls", "resetTransport")
+        if reset_tr is not None:
+            try:
+                reset_tr.invoke(None)
+            except Exception:
+                pass
+        if not disposing:
+            notices.dismiss_snackbar(self, immediate=True)
+
+    def refresh_m3e(self):
+        """Applies live Material 3 Expressive setting changes immediately across player, lyrics, dock, and tabs."""
+        if self.context is None or self.layout is None:
+            return
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        m3e.apply_java(self.plugin, force=True)
+        self.plugin.invalidate_visual_cache()
+        if not self._is_m3e():
+            if self.mini is not None:
+                self.mini.sync_m3e()
+            if self.effects is not None:
+                try:
+                    self.effects.sync_m3e(colors=colors, force=True)
+                except Exception:
+                    pass
+            return
+        try:
+            self.style.m3e_sync_config(colors=colors, force=True)
+        except Exception as e:
+            self.plugin.report("m3e sync_config", e)
+        self._enforce_m3e_glow_cut()
+        self.apply_wave()
+        self.apply_play(colors)
+        if self.mini is not None:
+            self.mini.sync_m3e()
+            if colors is not None:
+                self.mini.colors(colors)
+        if self.m3e_lyrics is not None:
+            self.m3e_lyrics.on_config()
+            if colors is not None:
+                self.m3e_lyrics.on_colors(colors)
+        if self.effects is not None:
+            try:
+                self.effects.sync_m3e(colors=colors, force=True)
+            except Exception:
+                pass
+        self._sync_m3e_carousel(colors)
+        self._tints.clear()
+        self._tab_label_colors.clear()
+        self.labels_slot = None
+        self._m3e_dock_style_cache = None
+        self._m3e_dock_bg_cache = None
+        if colors is not None:
+            self.paint_tabs(colors)
+            notices.recolor_snackbar(self, colors)
+        if self.queue_screen is not None:
+            if colors is not None:
+                self.queue_screen.set_colors(colors)
+            if self.queue_screen.visible:
+                self.queue_screen.refresh(scroll=False, checking=True)
+        for _, stack in self.stacks():
+            if stack is None:
+                continue
+            for screen in list(getattr(stack, "stack", ())):
+                fn = getattr(screen, "refresh_m3e", None)
+                if fn is not None:
+                    try:
+                        fn()
+                    except Exception as e:
+                        self.plugin.report("m3e tab refresh", e)
+            if stack.visible and colors is not None:
+                stack.apply_colors()
+        frame = getattr(self.plugin, "frame", None)
+        if frame is not None:
+            frame.push()
+        self.layout.requestLayout()
+        self.layout.invalidate()
+        if self.coverView is not None:
+            self.coverView.invalidate()
+        notices.reposition_snackbar(self)

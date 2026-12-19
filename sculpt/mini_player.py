@@ -17,9 +17,10 @@ plain FrameLayout and driven by static calls. It belongs to the tab bar (Player.
 player leaves it in place. While shown it reads the song and its progress twice a second; hidden, it reads nothing."""
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import dynamic_proxy, jclass, jint
+from java import dynamic_proxy, jarray, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
+from . import m3e
 from .i18n import tr
 from .common import FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_method
 from .music import local_path
@@ -28,6 +29,18 @@ HEIGHT = 56.0  # dp, the card itself
 GAP = 8.0  # dp between the card and the tab bar
 SIDE = 20.0  # dp from the screen's sides
 COVER = 40.0
+M3E_HEIGHT = 60.0  # dp, M3E full-pill mini-player height
+M3E_RADIUS = 30.0  # dp, capsule radius (height / 2)
+M3E_SIDE = 16.0  # dp, horizontal margin from screen edges
+M3E_COVER = 44.0  # dp, circular album cover diameter
+M3E_RING = 46.0  # dp, wavy progress ring container
+M3E_PLAY = 32.0  # dp, centered Play/Pause button inside ring
+M3E_HINT = 28.0  # dp, circular swipe chevron hint badge
+M3E_DOCK_FLOAT_BOTTOM = 88.0  # dp, bottom offset above floating M3E dock
+M3E_DOCK_COMPACT_BOTTOM = 76.0  # dp, bottom offset above attached or compact M3E dock
+M3E_EDGE_BOTTOM = 16.0  # dp, bottom offset in P-138 on player tab or landscape with side dock
+MINI_GLASS = "m3e_mini"  # sculpt.Glass surface key for M3E pill live blur
+GLASS_GAUSS = 2  # sculpt.Backdrop.GAUSS: 18dp Gaussian blur, zero stroke/rim
 TICK_MS = 500
 LONG_MS = 450  # a press this long opens the song's menu
 FADE_MS = 160
@@ -63,6 +76,52 @@ def _signed(color):
     """An ARGB int as Java's int."""
     color &= 0xFFFFFFFF
     return color - 0x100000000 if color >= 0x80000000 else color
+
+
+_chevrons = {}
+_semibold = {"face": None}
+
+
+def _semibold_face():
+    """600 weight SemiBold typeface on API 28+, falling back to Telegram's bold face."""
+    found = _semibold["face"]
+    if found is not None:
+        return found
+    Typeface = jclass("android.graphics.Typeface")
+    try:
+        found = Typeface.create(Typeface.DEFAULT, 600, False)
+    except Exception:
+        found = jclass("org.telegram.messenger.AndroidUtilities").bold()
+    _semibold["face"] = found
+    return found
+
+
+def _chevron_bitmap(left):
+    """Draws a crisp 16dp Material left/right chevron bitmap once (tinted via ImageView colorFilter)."""
+    size = max(1, _dp(16))
+    key = (bool(left), size)
+    cached = _chevrons.get(key)
+    if cached is not None:
+        return cached
+    Bitmap = jclass("android.graphics.Bitmap")
+    bmp = Bitmap.createBitmap(size, size, jclass("android.graphics.Bitmap$Config").ARGB_8888)
+    canvas = jclass("android.graphics.Canvas")(bmp)
+    paint = jclass("android.graphics.Paint")(1)
+    paint.setColor(-1)
+    paint.setStyle(jclass("android.graphics.Paint$Style").FILL)
+    path = jclass("android.graphics.Path")()
+    s = float(size) / 24.0
+    if left:
+        pts = ((15.41, 7.41), (14.0, 6.0), (8.0, 12.0), (14.0, 18.0), (15.41, 16.59), (10.83, 12.0))
+    else:
+        pts = ((10.0, 6.0), (8.59, 7.41), (13.17, 12.0), (8.59, 16.59), (10.0, 18.0), (16.0, 12.0))
+    path.moveTo(float(pts[0][0] * s), float(pts[0][1] * s))
+    for px, py in pts[1:]:
+        path.lineTo(float(px * s), float(py * s))
+    path.close()
+    canvas.drawPath(path, paint)
+    _chevrons[key] = bmp
+    return bmp
 
 
 class _Done(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -166,6 +225,7 @@ class MiniPlayer(SongCover):
         self.card = None
         self.toucher = None
         self.row = None  # the card's contents: the lane, then the buttons
+        self.lane = None
         self.slider = None  # cover and texts: what slides on a swipe, inside its lane
         self.plate = None
         self.cover_plate = None
@@ -180,6 +240,24 @@ class MiniPlayer(SongCover):
         self.line_back = None
         self.viz_top = None  # FrameLayouts sculpt.MiniViz is put into
         self.viz_back = None
+        # M3E 60dp Pill Mini-Player views & state (active strictly when m3e.is_m3e(plugin))
+        self.m3e_ring_wrap = None
+        self.m3e_play_btn = None
+        self.m3e_play_bg = None
+        self.m3e_play_icon = None
+        self.m3e_hint_left = None
+        self.m3e_hint_right = None
+        self.m3e_hint_left_bg = None
+        self.m3e_hint_right_bg = None
+        self._m3e_active = False
+        self._m3e_ring_attached = False
+        self._m3e_pal = None
+        self._m3e_glass_holder = None
+        self._m3e_glass_on = False
+        self._m3e_glass_box = None
+        self.over_lyrics = False
+        self.immersive_hidden = False
+        self.on_lyrics_tap = None
         self.listeners = []
         self.runs = []
         self.animators = []
@@ -225,7 +303,261 @@ class MiniPlayer(SongCover):
 
     def extra(self):
         """The visualizer's room over the card, in px."""
+        if self._m3e_active:
+            return 0
         return _dp(VIZ_TOP_DP[self.viz_height()]) if self.viz_mode() == VIZ_TOP else 0
+
+    def card_height_dp(self):
+        return M3E_HEIGHT if self._m3e_active else HEIGHT
+
+    def side_dp(self):
+        return M3E_SIDE if self._m3e_active else SIDE
+
+    def _m3e_bottom_dp(self):
+        """Bottom clearance (dp above usable screen bottom) for the M3E 60dp pill mini-player."""
+        p138_on_player = bool(self.player.fold.on and self.player.active_tab == PANEL_ACTIVE)
+        if self.player.landscape:
+            if self.player.dock_side != "bottom" or p138_on_player:
+                return M3E_EDGE_BOTTOM
+            return M3E_DOCK_COMPACT_BOTTOM
+        if p138_on_player:
+            return M3E_EDGE_BOTTOM
+        dock_style = m3e.get(self.plugin, "m3e_dock_style")
+        dock_compact = m3e.get(self.plugin, "m3e_dock_compact")
+        if dock_style == m3e.DOCK_ATTACHED or dock_compact:
+            return M3E_DOCK_COMPACT_BOTTOM
+        return M3E_DOCK_FLOAT_BOTTOM
+
+    def _m3e_glass_wanted(self):
+        return (self._m3e_active
+                and bool(m3e.get(self.plugin, "m3e_dock_glass"))
+                and not bool(self.plugin.power.cut_blur))
+
+    def _release_m3e_ring(self):
+        if self._m3e_ring_attached and self.m3e_ring_wrap is not None:
+            try:
+                rel = sculpt_method("sculpt.M3eDock", "releaseMiniRing")
+                if rel is not None:
+                    rel.invoke(None, self.m3e_ring_wrap)
+            except Exception as e:
+                self.plugin.report("mini player ring", e)
+        self._m3e_ring_attached = False
+
+    def _hide_m3e_glass(self):
+        if not self._m3e_glass_on:
+            return
+        self._m3e_glass_on = False
+        try:
+            hide = sculpt_method("sculpt.Glass", "hide")
+            if hide is not None:
+                hide.invoke(None, MINI_GLASS)
+        except Exception:
+            pass
+
+    def _remove_m3e_glass(self):
+        if self._m3e_glass_holder is None and not self._m3e_glass_on:
+            return
+        self._m3e_glass_on = False
+        self._m3e_glass_holder = None
+        self._m3e_glass_box = None
+        try:
+            remove = sculpt_method("sculpt.Glass", "remove")
+            if remove is not None:
+                remove.invoke(None, MINI_GLASS)
+        except Exception:
+            pass
+
+    def _sync_m3e_glass(self):
+        if not self._m3e_glass_wanted() or not self.shown or self.immersive_hidden or self.player.cramped:
+            self._hide_m3e_glass()
+            return
+        box = self._m3e_glass_box
+        pal = self._m3e_pal
+        if box is None or pal is None or self.root is None:
+            return
+        left, top, width, height = box
+        if width <= 0 or height <= 0:
+            self._hide_m3e_glass()
+            return
+        try:
+            if self._m3e_glass_holder is None:
+                attach = sculpt_method("sculpt.Glass", "attach")
+                if attach is None:
+                    return
+                layout = self.player.layout
+                idx = max(0, int(layout.indexOfChild(self.root)))
+                self._m3e_glass_holder = attach.invoke(None, layout, MINI_GLASS, JInteger(idx))
+                if self._m3e_glass_holder is None:
+                    return
+            place_fn = sculpt_method("sculpt.Glass", "place")
+            if place_fn is None:
+                return
+            dark = m3e.is_dark(self.colors_now)
+            place_fn.invoke(
+                None, MINI_GLASS,
+                JInteger(int(left)), JInteger(int(top)),
+                JInteger(int(left + width)), JInteger(int(top + height)),
+                JFloat(float(_dp(M3E_RADIUS))), JInteger(GLASS_GAUSS),
+                JInteger(int(pal["surface_mid"])), JInteger(int(pal["on_surface"])),
+                JBoolean(bool(dark)), JFloat(0.5), JFloat(1.0),
+            )
+            front = sculpt_method("sculpt.Glass", "front")
+            if front is not None:
+                View = jclass("android.view.View")
+                front.invoke(None, MINI_GLASS, jarray(View)([self.root]))
+            self._m3e_glass_on = True
+        except Exception as e:
+            self._hide_m3e_glass()
+            self.plugin.report("mini player glass", e)
+
+    def sync_m3e(self):
+        """Switches views cleanly between the M3E 60dp Pill layout and the standard MiniPlayer layout."""
+        want = m3e.is_m3e(self.plugin)
+        if self.root is None or want == self._m3e_active:
+            return want
+        self._m3e_active = want
+        self._last_color_key = None
+        Typeface = jclass("android.graphics.Typeface")
+        if want:
+            m3e.apply_java(self.plugin)
+            self.cover_dp = M3E_COVER
+            lp = self.card.getLayoutParams()
+            if lp is not None and int(lp.height) != _dp(M3E_HEIGHT):
+                lp.height = _dp(M3E_HEIGHT)
+                self.card.setLayoutParams(lp)
+            self.row.setPadding(_dp(8), 0, _dp(10), 0)
+            clp = self.cover.getLayoutParams()
+            if clp is not None and (int(clp.width) != _dp(M3E_COVER) or int(clp.height) != _dp(M3E_COVER)):
+                clp.width = _dp(M3E_COVER)
+                clp.height = _dp(M3E_COVER)
+                self.cover.setLayoutParams(clp)
+            self.title.setTextSize(1, 15.0)
+            self.title.setTypeface(_semibold_face())
+            self.artist.setTextSize(1, 13.0)
+            self.artist.setTypeface(Typeface.DEFAULT)
+            for view in (self.viz_top, self.viz_back, self.prev, self.pause, self.next, self.popup,
+                         self.line, self.line_back):
+                if view is not None:
+                    view.setVisibility(8)
+            try:
+                rel_viz = sculpt_method("sculpt.MiniViz", "release")
+                if rel_viz is not None:
+                    rel_viz.invoke(None)
+            except Exception:
+                pass
+            if self.m3e_ring_wrap is not None:
+                self.m3e_ring_wrap.setVisibility(0)
+            for hint in (self.m3e_hint_left, self.m3e_hint_right):
+                if hint is not None:
+                    hint.setVisibility(0)
+                    hint.setAlpha(0.0)
+        else:
+            self._release_m3e_ring()
+            self._remove_m3e_glass()
+            self._m3e_pal = None
+            self.over_lyrics = False
+            self.immersive_hidden = False
+            self.root.setScaleX(1.0)
+            self.root.setScaleY(1.0)
+            self.card.setClickable(True)
+            self.card.setContentDescription(tr("Открыть плеер"))
+            self.cover_dp = COVER
+            lp = self.card.getLayoutParams()
+            if lp is not None and int(lp.height) != _dp(HEIGHT):
+                lp.height = _dp(HEIGHT)
+                self.card.setLayoutParams(lp)
+            self.row.setPadding(_dp(8), 0, _dp(2), 0)
+            clp = self.cover.getLayoutParams()
+            if clp is not None and (int(clp.width) != _dp(COVER) or int(clp.height) != _dp(COVER)):
+                clp.width = _dp(COVER)
+                clp.height = _dp(COVER)
+                self.cover.setLayoutParams(clp)
+            self.title.setTextSize(1, 14.0)
+            self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+            self.artist.setTextSize(1, 12.0)
+            self.artist.setTypeface(Typeface.DEFAULT)
+            for view in (self.m3e_ring_wrap, self.m3e_hint_left, self.m3e_hint_right):
+                if view is not None:
+                    view.setVisibility(8)
+            for view in (self.pause, self.popup, self.line, self.line_back):
+                if view is not None:
+                    view.setVisibility(0)
+            self.show_skips()
+            self.apply_viz()
+        if self.colors_now is not None:
+            self.colors(self.colors_now)
+        if self.shown:
+            self.update(force=True, palette=not want)
+        return want
+
+    def set_over_lyrics(self, on, on_tap=None):
+        """Keeps the M3E mini-player visible over lyrics on the Player tab; tapping invokes on_lyrics_tap."""
+        if on_tap is not None:
+            self.on_lyrics_tap = on_tap
+        on = bool(on)
+        changed = on != self.over_lyrics
+        self.over_lyrics = on
+        self.sync_m3e()
+        if not on and self.immersive_hidden:
+            self.set_immersive_hidden(False)
+        if self.card is not None:
+            self.card.setContentDescription(tr("Вернуться к обложке") if (self._m3e_active and on) else tr("Открыть плеер"))
+        self.tab_changed(self.player.active_tab)
+        if self._m3e_active and on and self.shown and self.root is not None:
+            self.root.setTransitionAlpha(1.0)
+            self.raise_up()
+        if changed and self.root is not None:
+            self.player.layout.requestLayout()
+
+    def set_immersive_hidden(self, hidden):
+        """Smoothly hides or restores the M3E pill mini-player during lyrics auto-immersive mode."""
+        hidden = bool(hidden)
+        if not self._m3e_active:
+            self.immersive_hidden = False
+            return
+        if hidden == self.immersive_hidden:
+            return
+        self.immersive_hidden = hidden
+        if self.root is None or not self.shown:
+            return
+        root = self.root
+        root.animate().cancel()
+        cut = bool(self.plugin.power.cut_motion)
+        if hidden:
+            self._hide_m3e_glass()
+            self.card.setClickable(False)
+            ty = float(-self.offset + _dp(44))
+            if cut:
+                root.setTranslationY(ty)
+                root.setScaleX(0.96)
+                root.setScaleY(0.96)
+                root.setAlpha(0.0)
+                root.setVisibility(4)
+            else:
+                from .library_ui import Run
+                end = Run(lambda: root.setVisibility(4) if (self.immersive_hidden and self.shown) else None)
+                self.fade_end = end
+                interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
+                root.animate().translationY(ty).scaleX(0.96).scaleY(0.96).alpha(0.0).setDuration(220) \
+                    .setInterpolator(interpolator).withEndAction(end).start()
+        else:
+            root.setVisibility(0)
+            root.setTransitionAlpha(1.0)
+            self.card.setClickable(True)
+            ty = float(-self.offset)
+            if cut:
+                root.setTranslationY(ty)
+                root.setScaleX(1.0)
+                root.setScaleY(1.0)
+                root.setAlpha(1.0)
+                self._sync_m3e_glass()
+            else:
+                from .library_ui import Run
+                end = Run(lambda: self._sync_m3e_glass() if (not self.immersive_hidden and self.shown) else None)
+                self.fade_end = end
+                interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
+                root.animate().translationY(ty).scaleX(1.0).scaleY(1.0).alpha(1.0).setDuration(240) \
+                    .setInterpolator(interpolator).withEndAction(end).start()
 
     # -- views
 
@@ -272,9 +604,42 @@ class MiniPlayer(SongCover):
 
         # the lane clips the slider, so a song slides out under the buttons' edge and the buttons stay
         lane = FrameLayout(context)
+        self.lane = lane
         weight = Linear(0, -1)
         weight.weight = 1.0
         self.row.addView(lane, weight)
+
+        # M3E directional swipe chevron hint badges (behind the sliding cover/title lane; GONE outside M3E)
+        ImageView = jclass("android.widget.ImageView")
+        ScaleType = jclass("android.widget.ImageView$ScaleType")
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        hint_sz = _dp(M3E_HINT)
+        self.m3e_hint_left = ImageView(context)
+        self.m3e_hint_left.setScaleType(ScaleType.CENTER)
+        self.m3e_hint_left.setImageBitmap(_chevron_bitmap(True))
+        self.m3e_hint_left_bg = GradientDrawable()
+        self.m3e_hint_left_bg.setShape(1)  # oval
+        self.m3e_hint_left.setBackground(self.m3e_hint_left_bg)
+        self.m3e_hint_left.setAlpha(0.0)
+        self.m3e_hint_left.setVisibility(8)
+        self.m3e_hint_left.setImportantForAccessibility(2)
+        hl_lp = Params(hint_sz, hint_sz, 19)  # LEFT | CENTER_VERTICAL
+        hl_lp.leftMargin = _dp(6)
+        lane.addView(self.m3e_hint_left, hl_lp)
+
+        self.m3e_hint_right = ImageView(context)
+        self.m3e_hint_right.setScaleType(ScaleType.CENTER)
+        self.m3e_hint_right.setImageBitmap(_chevron_bitmap(False))
+        self.m3e_hint_right_bg = GradientDrawable()
+        self.m3e_hint_right_bg.setShape(1)  # oval
+        self.m3e_hint_right.setBackground(self.m3e_hint_right_bg)
+        self.m3e_hint_right.setAlpha(0.0)
+        self.m3e_hint_right.setVisibility(8)
+        self.m3e_hint_right.setImportantForAccessibility(2)
+        hr_lp = Params(hint_sz, hint_sz, 21)  # RIGHT | CENTER_VERTICAL
+        hr_lp.rightMargin = _dp(6)
+        lane.addView(self.m3e_hint_right, hr_lp)
+
         self.slider = LinearLayout(context)
         self.slider.setOrientation(0)
         self.slider.setGravity(16)
@@ -311,6 +676,38 @@ class MiniPlayer(SongCover):
         self.glyph(self.popup, GLYPH_POPUP, 20.0)
         self.show_skips()
 
+        # M3E right-side 46dp wavy progress ring + centered 32dp Play/Pause button (GONE outside M3E)
+        ring_sz = _dp(M3E_RING)
+        play_sz = _dp(M3E_PLAY)
+        self.m3e_ring_wrap = FrameLayout(context)
+        self.m3e_ring_wrap.setClipChildren(False)
+        self.m3e_ring_wrap.setVisibility(8)
+        self.m3e_ring_wrap.setContentDescription(tr("Пауза"))
+
+        def m3e_pause_pressed(v):
+            try:
+                self.toggle_pause()
+            except Exception as e:
+                self.plugin.report("mini player", e)
+
+        self.m3e_ring_wrap.setOnClickListener(OnClickListener(m3e_pause_pressed))
+        self.listeners.append(self.m3e_ring_wrap)
+        self.m3e_play_btn = FrameLayout(context)
+        self.m3e_play_btn.setClipChildren(False)
+        self.m3e_play_btn.setClickable(False)
+        self.m3e_play_btn.setFocusable(False)
+        self.m3e_play_bg = View(context)
+        self.m3e_play_bg.setClickable(False)
+        self.m3e_play_bg.setFocusable(False)
+        self.m3e_play_btn.addView(self.m3e_play_bg, Params(play_sz, play_sz, 17))
+        self.m3e_play_icon = ImageView(context)
+        self.m3e_play_icon.setScaleType(ScaleType.CENTER)
+        self.m3e_play_icon.setClickable(False)
+        self.m3e_play_icon.setFocusable(False)
+        self.m3e_play_btn.addView(self.m3e_play_icon, Params(play_sz, play_sz, 17))
+        self.m3e_ring_wrap.addView(self.m3e_play_btn, Params(play_sz, play_sz, 17))
+        self.row.addView(self.m3e_ring_wrap, Linear(ring_sz, ring_sz))
+
         # the progress: a hairline along the card's bottom edge
         self.line_back = View(context)
         self.card.addView(self.line_back, Params(-1, max(1, _dp(2)), 80))
@@ -320,6 +717,7 @@ class MiniPlayer(SongCover):
         self.card.addView(self.line, Params(-1, max(1, _dp(2)), 80))
 
         self.player.layout.addOwnView(self.root)
+        self.sync_m3e()
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
 
     def button(self, context, description, action):
@@ -339,6 +737,10 @@ class MiniPlayer(SongCover):
         return button
 
     def show_skips(self):
+        if self._m3e_active:
+            for button in (self.prev, self.next):
+                button.setVisibility(8)
+            return
         seen = 0 if skips(self.plugin.get_setting) else 8
         for button in (self.prev, self.next):
             button.setVisibility(seen)
@@ -362,13 +764,107 @@ class MiniPlayer(SongCover):
                 view.setImageResource(resource)
                 return
 
+    def _tint_m3e_play(self):
+        pal = self._m3e_pal
+        if pal is None or self.m3e_play_icon is None:
+            return
+        mode = getattr(self, "_src_in", None)
+        if mode is None:
+            mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        icon_col = pal["on_primary_container"] if self.paused else pal["on_surface"]
+        self.m3e_play_icon.setColorFilter(jint(_signed(icon_col)), mode)
+
+    def _update_m3e_ring(self, progress, playing):
+        pal = self._m3e_pal
+        if not self._m3e_active or pal is None or self.m3e_ring_wrap is None:
+            return
+        ring_c = int(pal["primary"])
+        track_c = int(pal["surface_highest"])
+        play_bg_c = int(pal["primary_container"])
+        try:
+            if not self._m3e_ring_attached:
+                attach = sculpt_method("sculpt.M3eDock", "attachMiniRing")
+                if attach is not None:
+                    attach.invoke(None, self.m3e_ring_wrap, self.m3e_play_bg,
+                                  JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
+                    self._m3e_ring_attached = True
+            upd = sculpt_method("sculpt.M3eDock", "updateMiniRing")
+            if upd is not None and self._m3e_ring_attached:
+                upd.invoke(None, self.m3e_ring_wrap, JFloat(float(progress)), JBoolean(bool(playing)),
+                           JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
+        except Exception as e:
+            self.plugin.report("mini player ring", e)
+
+    def _paint_m3e(self, colors):
+        pal = m3e.tonal_palette(colors)
+        self._m3e_pal = pal
+        glass_on = self._m3e_glass_wanted()
+        bg_c = pal["glass_bg"] if glass_on else pal["surface_high"]
+        key = ("m3e", bg_c, pal["on_surface"], pal["on_surface_var"], pal["primary"],
+               pal["primary_container"], pal["on_primary_container"],
+               pal["secondary_container"], pal["on_secondary_container"], pal["surface_highest"], glass_on)
+        if getattr(self, "_last_color_key", None) != key:
+            self._last_color_key = key
+            self.plate.setStroke(0, 0)
+            self.plate.setColor(_signed(bg_c))
+            self.plate.setCornerRadius(float(_dp(M3E_RADIUS)))
+            self.title.setTextColor(_signed(pal["on_surface"]))
+            self.artist.setTextColor(_signed(pal["on_surface_var"]))
+            self.text_color = _signed(pal["on_surface"])
+            self.accent = _signed(pal["primary"])
+            c_rad = _dp(M3E_COVER / 2.0)
+            self.cover.setRoundRadius(c_rad)
+            if self.cover_plate is not None:
+                self.cover_plate.setStroke(0, 0)
+                self.cover_plate.setColor(_signed(pal["surface_highest"]))
+                self.cover_plate.setCornerRadius(float(c_rad))
+            mode = getattr(self, "_src_in", None)
+            if mode is None:
+                mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+            for bg, view in ((self.m3e_hint_left_bg, self.m3e_hint_left),
+                             (self.m3e_hint_right_bg, self.m3e_hint_right)):
+                if bg is not None:
+                    bg.setStroke(0, 0)
+                    bg.setColor(_signed(pal["secondary_container"]))
+                if view is not None:
+                    view.setColorFilter(jint(_signed(pal["on_secondary_container"])), mode)
+            self._tint_m3e_play()
+            ring_c = int(pal["primary"])
+            track_c = int(pal["surface_highest"])
+            play_bg_c = int(pal["primary_container"])
+            try:
+                if not self._m3e_ring_attached and self.m3e_ring_wrap is not None:
+                    attach = sculpt_method("sculpt.M3eDock", "attachMiniRing")
+                    if attach is not None:
+                        attach.invoke(None, self.m3e_ring_wrap, self.m3e_play_bg,
+                                      JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
+                        self._m3e_ring_attached = True
+                        upd = sculpt_method("sculpt.M3eDock", "updateMiniRing")
+                        if upd is not None:
+                            prog = max(0.0, self.progress)
+                            playing = self.paused is False
+                            upd.invoke(None, self.m3e_ring_wrap, JFloat(float(prog)), JBoolean(bool(playing)),
+                                       JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
+                elif self._m3e_ring_attached and self.m3e_ring_wrap is not None:
+                    set_c = sculpt_method("sculpt.M3eDock", "setMiniRingColors")
+                    if set_c is not None:
+                        set_c.invoke(None, self.m3e_ring_wrap,
+                                     JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
+            except Exception as e:
+                self.plugin.report("mini player ring", e)
+        self._sync_m3e_glass()
+
     def colors(self, colors, moving=False):
         if self.root is None or colors is None:
             return
         self.colors_now = colors
+        self.sync_m3e()
         self.colors_dirty = not self.shown and self.root.getVisibility() != 0
         if self.colors_dirty:
             return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
+        if self._m3e_active:
+            self._paint_m3e(colors)
+            return
         ColorUtils = getattr(self, "_cu", None)
         if ColorUtils is None:
             ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
@@ -419,6 +915,16 @@ class MiniPlayer(SongCover):
 
     def apply_viz(self):
         if self.root is None:
+            return
+        if self._m3e_active:
+            self.viz_top.setVisibility(8)
+            self.viz_back.setVisibility(8)
+            try:
+                release = sculpt_method("sculpt.MiniViz", "release")
+                if release is not None:
+                    release.invoke(None)
+            except Exception:
+                pass
             return
         mode = self.viz_mode()
         self.viz_top.setVisibility(0 if mode == VIZ_TOP else 8)
@@ -475,6 +981,8 @@ class MiniPlayer(SongCover):
 
     def read_palette(self):
         """The cover on the card changed: the bars take its colors, as the player's do (visualizer.cover_palette)."""
+        if self._m3e_active:
+            return
         receiver = self.cover.getImageReceiver()
         bitmap = receiver.getBitmap() if receiver is not None else None
         if bitmap is None or bitmap.isRecycled() or self.viz_mode() == VIZ_OFF:
@@ -493,9 +1001,13 @@ class MiniPlayer(SongCover):
 
     def viz_changed(self):
         """Settings changed the visualizer's place or height, or the buttons."""
+        self.sync_m3e()
         if self.root is not None:
             self.show_skips()
         self.apply_viz()
+        if self._m3e_active and self.colors_now is not None:
+            self._last_color_key = None
+            self.colors(self.colors_now)
         if self.shown:
             self.pad_screens()
         if self.root is not None:
@@ -511,6 +1023,7 @@ class MiniPlayer(SongCover):
 
     def measure(self, measure, pane):
         if self.root is not None:
+            self.sync_m3e()
             from . import landscape
             # the bars' room first: set during this measure pass, a later setLayoutParams would wait for a pass
             # that never comes (the layout is already being laid out), and the room kept its old height
@@ -518,16 +1031,23 @@ class MiniPlayer(SongCover):
             params = self.viz_top.getLayoutParams()
             if params.height != max(1, extra):
                 params.height = max(1, extra)
-            _, width = landscape.float_span(0, pane, SIDE, self.player.landscape, dp=_dp)
-            measure(self.root, width, _dp(HEIGHT) + extra)
+            _, width = landscape.float_span(0, pane, self.side_dp(), self.player.landscape, dp=_dp)
+            measure(self.root, width, _dp(self.card_height_dp()) + extra)
 
     def place(self, put, pane_left, panel_top):
         if self.root is None:
             return
+        self.sync_m3e()
         from . import landscape
         _, content_width = self.player.content_span()
-        left, _ = landscape.float_span(pane_left, content_width, SIDE, self.player.landscape, dp=_dp)
-        self.base_top = panel_top - _dp(GAP) - _dp(HEIGHT) - self.extra()
+        left, width = landscape.float_span(pane_left, content_width, self.side_dp(), self.player.landscape, dp=_dp)
+        if self._m3e_active:
+            usable_bottom = panel_top if self.player.cramped else (
+                panel_top + (self.player.panel_h if self.player.dock_side == "bottom" else 0)
+            )
+            self.base_top = usable_bottom - _dp(self._m3e_bottom_dp()) - _dp(M3E_HEIGHT)
+        else:
+            self.base_top = panel_top - _dp(GAP) - _dp(HEIGHT) - self.extra()
         top_limit = _dp(TOP_LIMIT)
         if self.player.landscape:
             top_limit = max(_dp(8), self.player.plugin.layout_fields.int(self.player.layout, "contentTop") + _dp(8))
@@ -537,15 +1057,20 @@ class MiniPlayer(SongCover):
         if clamped != self.offset:
             # the room shrank (rotation, a taller tab bar): the card comes down inside it
             self.offset = clamped
-            if self.gesture is None and self.shown:
+            if self.gesture is None and self.shown and not self.immersive_hidden:
                 self.root.setTranslationY(-clamped)
+        if self._m3e_active:
+            self._m3e_glass_box = (int(left), int(self.base_top - round(self.offset)), int(width), int(_dp(M3E_HEIGHT)))
+            self._sync_m3e_glass()
 
     # -- shown with every tab but the player
 
     def tab_changed(self, index):
+        self.sync_m3e()
         # songs chosen (selection.py): their panel stands here instead
-        shown = (index != PANEL_ACTIVE and self.enabled() and self.message() is not None and not self.choosing()
-                 and self.plugin.popup.cover is None)  # the popup player stands in for it
+        on_lyrics = self._m3e_active and self.over_lyrics and index == PANEL_ACTIVE
+        shown = ((index != PANEL_ACTIVE or on_lyrics) and self.enabled() and self.message() is not None
+                 and not self.choosing() and self.plugin.popup.cover is None)  # the popup player stands in for it
         was_shown = self.shown
         self.show(shown)
         if shown:
@@ -563,48 +1088,74 @@ class MiniPlayer(SongCover):
         return selection is not None and selection.active()
 
     def step_aside(self):
-        if self.disposed or not self.shown or self.gesture is not None or self.root is None:
+        if self.disposed or not self.shown or self.gesture is not None or self.root is None or self.immersive_hidden:
             return
         if self.player.fold.target is not None:
             return  # a tab is on its way in or out (fold.py): its fields are not in their places, and it calls here again
-        try:
-            self.fields = self.input_fields()
-        except Exception as e:
-            self.plugin.report("mini player fields", e)
-            return
-        target = self.avoid(0.0)
+        if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
+            target = 0.0
+        else:
+            try:
+                self.fields = self.input_fields()
+            except Exception as e:
+                self.plugin.report("mini player fields", e)
+                return
+            target = self.avoid(0.0)
         if abs(target - self.offset) < 1.0:
             return
         self.offset = target
         interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
         self.root.animate().translationY(-target).setInterpolator(interpolator).setDuration(220).start()
+        if self._m3e_active and self._m3e_glass_box is not None:
+            l, _, w, h = self._m3e_glass_box
+            self._m3e_glass_box = (l, int(self.base_top - round(self.offset)), w, h)
+            self._sync_m3e_glass()
 
     def show(self, shown):
         if self.root is None or shown == self.shown:
             return
+        self.sync_m3e()
         self.shown = shown
         root = self.root
         root.animate().cancel()
         if shown:
-            root.setVisibility(0)
+            root.setScaleX(1.0)
+            root.setScaleY(1.0)
             root.setTransitionAlpha(1.0)  # fold.py leaves it unseen under the player open whole
-            if self.colors_dirty:
+            if self.colors_dirty or (self._m3e_active and self._m3e_pal is None and self.colors_now is not None):
                 self.colors(self.colors_now)
             root.bringToFront()
             self.rest_slider()
             self.update(force=True)
-            try:
-                self.fields = self.input_fields()
-                self.offset = self.avoid(0.0)
-            except Exception as e:
-                self.plugin.report("mini player fields", e)
-            root.setTranslationY(-self.offset + _dp(8))
-            root.animate().alpha(1.0).translationY(-self.offset).setDuration(FADE_MS).start()
-            self.wake_viz()
+            if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
+                self.fields = []
+                self.offset = 0.0
+            else:
+                try:
+                    self.fields = self.input_fields()
+                    self.offset = self.avoid(0.0)
+                except Exception as e:
+                    self.plugin.report("mini player fields", e)
+            if self._m3e_active and self.immersive_hidden:
+                root.setVisibility(4)
+                root.setAlpha(0.0)
+                root.setTranslationY(float(-self.offset + _dp(44)))
+                self.card.setClickable(False)
+                self._hide_m3e_glass()
+            else:
+                root.setVisibility(0)
+                self.card.setClickable(True)
+                root.setTranslationY(-self.offset + _dp(8))
+                root.animate().alpha(1.0).translationY(-self.offset).setDuration(FADE_MS).start()
+                if self._m3e_active:
+                    self._sync_m3e_glass()
+            if not self._m3e_active:
+                self.wake_viz()
             if not self.ticking:
                 self.ticking = True
                 run_on_ui_thread(self.tick, TICK_MS)
         else:
+            self._hide_m3e_glass()
             from .library_ui import Run
             end = Run(lambda: root.setVisibility(8) if not self.shown else None)
             # held until the fade ends; not in self.runs, which also holds a running swipe's ends: dropping them
@@ -619,7 +1170,16 @@ class MiniPlayer(SongCover):
     # -- the room under the tabs' lists: they run on behind the card, and their ends can scroll out from under it
 
     def pad_screens(self):
-        room = _dp(HEIGHT) + _dp(GAP) + self.extra() if self.shown else 0
+        if not self.shown:
+            room = 0
+        elif self._m3e_active:
+            if self.player.dock_side != "bottom":
+                room = _dp(M3E_HEIGHT + M3E_EDGE_BOTTOM + 8.0)
+            else:
+                room = max(_dp(M3E_HEIGHT + 16.0),
+                           _dp(self._m3e_bottom_dp() + M3E_HEIGHT) - self.player.panel_h + _dp(8))
+        else:
+            room = _dp(HEIGHT) + _dp(GAP) + self.extra()
         selection = getattr(self.player, "selection", None)
         if selection is not None:
             room = max(room, selection.room())
@@ -688,6 +1248,8 @@ class MiniPlayer(SongCover):
         """A tab's screen was just added to the layout, over the card: the card goes back on top."""
         if self.root is not None and self.shown:
             self.root.bringToFront()
+            if self._m3e_active:
+                self._sync_m3e_glass()
 
     def tick(self):
         if self.disposed or not self.shown:
@@ -738,8 +1300,24 @@ class MiniPlayer(SongCover):
             elif self.gesture == "lift":
                 self.root.setTranslationY(-self.offset + min(0.0, dy) * LIFT_FOLLOW)
             elif self.gesture == "swipe":
-                self.slider.setTranslationX(dx)
-                self.slider.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.slider.getWidth())) * 0.8))
+                if self._m3e_active:
+                    limit = max(float(_dp(110)), float(self.slider.getWidth()) * 0.45)
+                    mx = max(-limit, min(limit, dx * 0.78))
+                    ratio = min(1.0, abs(mx) / max(1.0, float(_dp(72))))
+                    self.slider.setTranslationX(mx)
+                    sc = 1.0 - 0.04 * ratio
+                    self.slider.setScaleX(sc)
+                    self.slider.setScaleY(sc)
+                    self.slider.setAlpha(1.0 - 0.28 * ratio)
+                    thresh = float(_dp(8))
+                    span = max(1.0, float(_dp(36)))
+                    if self.m3e_hint_left is not None:
+                        self.m3e_hint_left.setAlpha(min(1.0, (mx - thresh) / span) if mx > thresh else 0.0)
+                    if self.m3e_hint_right is not None:
+                        self.m3e_hint_right.setAlpha(min(1.0, (-mx - thresh) / span) if mx < -thresh else 0.0)
+                else:
+                    self.slider.setTranslationX(dx)
+                    self.slider.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.slider.getWidth())) * 0.8))
             return True
         if action in (1, 3):  # up, cancel
             gesture, self.gesture = self.gesture, None
@@ -795,12 +1373,13 @@ class MiniPlayer(SongCover):
     def card_span(self, offset):
         """The card's top (with the bars over it) and bottom in the player for a given offset."""
         top = self.base_top - offset
-        return top, top + self.extra() + _dp(HEIGHT)
+        return top, top + self.extra() + _dp(self.card_height_dp())
 
     def beside(self, top, bottom):
         """Offsets that put the card (and its bars) just below a field (top, bottom), then just above it."""
         gap = _dp(AVOID_GAP)
-        return (float(self.base_top - (bottom + gap)), float(self.base_top + self.extra() + _dp(HEIGHT) - (top - gap)))
+        return (float(self.base_top - (bottom + gap)),
+                float(self.base_top + self.extra() + _dp(self.card_height_dp()) - (top - gap)))
 
     def avoid(self, offset):
         """offset, or the nearest offset beside the fields the card would cover there."""
@@ -891,9 +1470,21 @@ class MiniPlayer(SongCover):
         self.cancel_slide()  # still on its way back from a short swipe: a new touch takes over
         self.slider.animate().cancel()
         self.slider.setAlpha(1.0)
+        self.slider.setScaleX(1.0)
+        self.slider.setScaleY(1.0)
         self.slider.setTranslationX(0.0)
+        for hint in (self.m3e_hint_left, self.m3e_hint_right):
+            if hint is not None:
+                hint.animate().cancel()
+                hint.setAlpha(0.0)
 
     def release_swipe(self, dx, speed):
+        if self._m3e_active:
+            self.slider.setScaleX(1.0)
+            self.slider.setScaleY(1.0)
+            for hint in (self.m3e_hint_left, self.m3e_hint_right):
+                if hint is not None and float(hint.getAlpha()) > 0.0:
+                    hint.animate().alpha(0.0).setDuration(140).start()
         width = float(max(1, self.card.getWidth()))
         flung = abs(speed) > FLING_PX_S and (speed > 0) == (dx > 0)
         if abs(dx) > width * SWIPE_PART or flung:
@@ -1050,19 +1641,32 @@ class MiniPlayer(SongCover):
         elif self.cover_wanted is not None:
             self.bind_cover(message, self.cover_wanted)
         paused = bool(self.controller().isMessagePaused())
-        if force or paused != self.paused:
-            if not paused:
+        paused_changed = force or paused != self.paused
+        if paused_changed:
+            if not paused and not self._m3e_active:
                 self.wake_viz()  # the bars rest while paused
             self.paused = paused
-            if not self.glyph(self.pause, GLYPH_PLAY if paused else GLYPH_PAUSE, 24.0):
-                self.icon(self.pause, ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
-            self.pause.setContentDescription(tr("Играть") if paused else tr("Пауза"))
-        if palette:
+            desc = tr("Играть") if paused else tr("Пауза")
+            if self._m3e_active and self.m3e_play_icon is not None:
+                if not self.glyph(self.m3e_play_icon, GLYPH_PLAY if paused else GLYPH_PAUSE, 18.0):
+                    self.icon(self.m3e_play_icon,
+                              ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
+                self._tint_m3e_play()
+                self.m3e_ring_wrap.setContentDescription(desc)
+            else:
+                if not self.glyph(self.pause, GLYPH_PLAY if paused else GLYPH_PAUSE, 24.0):
+                    self.icon(self.pause, ("pip_play_large", "msg_play") if paused else ("pip_pause_large", "msg_pause"))
+                self.pause.setContentDescription(desc)
+        if palette and not self._m3e_active:
             self.read_palette()
         progress = max(0.0, min(1.0, float(message.audioProgress)))
-        if force or abs(progress - self.progress) > 0.001:
+        prog_changed = force or abs(progress - self.progress) > 0.001
+        if prog_changed:
             self.progress = progress
-            self.line.setScaleX(progress)
+            if not self._m3e_active:
+                self.line.setScaleX(progress)
+        if self._m3e_active and (paused_changed or prog_changed):
+            self._update_m3e_ring(self.progress, not self.paused)
 
     def bind_song(self, message, path):
         music = self.plugin.music
@@ -1079,6 +1683,17 @@ class MiniPlayer(SongCover):
     # -- buttons
 
     def open_player(self):
+        if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
+            callback = getattr(self, "on_lyrics_tap", None)
+            if callback is not None:
+                callback()
+                return
+            try:
+                if self.player.lyricsButton is not None:
+                    self.player.lyricsButton.performClick()
+                    return
+            except Exception:
+                pass
         if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
             self.plugin.morph.settle(True, self.grown)
         else:
@@ -1087,6 +1702,8 @@ class MiniPlayer(SongCover):
     def lift_kind(self):
         """A finger goes up over the card: it grows into the player, or with less motion is lifted a little ("held":
         the fold brings the player instead)."""
+        if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
+            return "lift"
         if self.plugin.morph.grow(self.player, self.card, self.cover, [self.prev, self.pause, self.next]):
             return "grow"
         return "held" if self.player.fold.on else "lift"
@@ -1133,6 +1750,10 @@ class MiniPlayer(SongCover):
             if hasattr(run, "owner"):
                 run.owner = None
         self.runs = []
+        self.on_lyrics_tap = None
+        self._m3e_pal = None
+        self._release_m3e_ring()
+        self._remove_m3e_glass()
         try:
             method = sculpt_method("sculpt.MiniViz", "release")
             if method is not None:

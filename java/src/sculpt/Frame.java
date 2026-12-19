@@ -5,11 +5,15 @@ package sculpt;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 
 import org.telegram.messenger.ImageReceiver;
@@ -140,16 +144,38 @@ public final class Frame {
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
             PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12,
-            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[16];
+            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15, CONTROLS_TOUCH = 16;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[17];
+
+    // M3E surface backdrop modes (0 = off / non-M3E, 1 = flat tonal surface, 2 = real-cover radial glow).
+    public static final int M3E_SURFACE_OFF = 0;
+    public static final int M3E_SURFACE_FLAT = 1;
+    public static final int M3E_SURFACE_GLOW = 2;
+
+    private static volatile int m3eSurfaceMode = M3E_SURFACE_OFF;
+    private static volatile int m3eGlowColor = 0;
+    private static volatile float m3ePauseScale = 0f;
+    private static final Paint M3E_GLOW_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static RadialGradient m3eGlowShader;
+    private static int m3eGlowShaderColor;
+    private static int m3eGlowShaderW;
+    private static int m3eGlowShaderH;
+    private static boolean bgRectBroken;
+
+    // Reactive transport touch tracking (zero allocations per event).
+    private static boolean controlsTouchTried;
+    private static int transportTouchBtn = M3eControls.BTN_NONE;
+    private static final RectF TOUCH_PLAY = new RectF();
+    private static final RectF TOUCH_PREV = new RectF();
+    private static final RectF TOUCH_NEXT = new RectF();
 
     /** Hooks one of the player's methods the frame takes over (DRAW: PlayerLayout.onDraw, VISIBLE:
      *  RhythmBackground.isVisible, POSITION: LyricsView.setPosition, COVER_DRAW: PlayerCoverView.onDraw, COVER_RECT:
      *  its setCoverRect, NO_CANVAS: its setCurrentCanvas, PLAY / SKIP: PlayerControlsView.drawPlay / drawSkip,
      *  MODE_SEGMENT: MusicPlayerSheet.applyModeSegment, SPEED_COLORS: its applySpeedColors, TRANSITIONS: its
      *  applyTransitions, MODE_SEGMENTS: PlayerLayout.layoutModeSegments, COLORS: the sheet's applyColors, SWITCHER:
-     *  ClippingTextViewSwitcher.setText, PAUSE: PlayerCoverView.setPlaying, PAUSE_HANDOVER: its handOverPauseScale);
-     *  "" when it went in, else why. */
+     *  ClippingTextViewSwitcher.setText, PAUSE: PlayerCoverView.setPlaying, PAUSE_HANDOVER: its handOverPauseScale,
+     *  CONTROLS_TOUCH: PlayerControlsView.onTouchEvent); "" when it went in, else why. */
     public static String hook(int which, Member target) {
         try {
             HOOKS[which] = XposedBridge.hookMethod(target, new XC_MethodHook() {
@@ -167,9 +193,27 @@ public final class Frame {
                     }
                 }
             });
+            if (which == PLAY && target != null && HOOKS[CONTROLS_TOUCH] == null && !controlsTouchTried) {
+                hookControlsTouch(target.getDeclaringClass());
+            }
             return "";
         } catch (Throwable e) {
             return String.valueOf(e);
+        }
+    }
+
+    /** Hooks PlayerControlsView.onTouchEvent once so M3E transport press morph reacts on ACTION_DOWN/UP/CANCEL. */
+    private static void hookControlsTouch(Class<?> controlsCls) {
+        if (controlsTouchTried || controlsCls == null || controlsCls == View.class) {
+            return;
+        }
+        controlsTouchTried = true;
+        try {
+            Method onTouch = controlsCls.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            onTouch.setAccessible(true);
+            hook(CONTROLS_TOUCH, onTouch);
+        } catch (Throwable e) {
+            Log.w(TAG, "frame: controls touch hook: " + e);
         }
     }
 
@@ -206,11 +250,28 @@ public final class Frame {
                     }
                     break;
                 }
+                if (M3eControls.isTransportActive()) {
+                    if (!attached()) {
+                        break;
+                    }
+                    if (HOOKS[CONTROLS_TOUCH] == null && !controlsTouchTried && param.thisObject != null) {
+                        hookControlsTouch(param.thisObject.getClass());
+                    }
+                    if (which == PLAY) {
+                        PlayLook.drawPlay(param, density);
+                    } else {
+                        PlayLook.placeSkip(param, density);
+                    }
+                    break;
+                }
                 if ((flags2 & BIG_TRANSPORT) != 0) {
                     bigTransport(which, param);
                 } else {
                     roundPlay(which, param);
                 }
+                break;
+            case CONTROLS_TOUCH:
+                controlsTouch(param);
                 break;
             case MODE_SEGMENT:
                 modeSegment(param);
@@ -287,6 +348,11 @@ public final class Frame {
             }
         }
         callback = null;
+        controlsTouchTried = false;
+        transportTouchBtn = M3eControls.BTN_NONE;
+        m3eSurfaceMode = M3E_SURFACE_OFF;
+        m3ePauseScale = 0f;
+        m3eGlowShader = null;
     }
 
     public static boolean drawing() {
@@ -372,6 +438,31 @@ public final class Frame {
         barsPaint = null;
         peekPaint = null;
         lyricsBackdrop = null;
+        transportTouchBtn = M3eControls.BTN_NONE;
+        M3eControls.resetTransport();
+        m3eSurfaceMode = M3E_SURFACE_OFF;
+        m3ePauseScale = 0f;
+        m3eGlowShader = null;
+    }
+
+    /** Configures M3E surface mode: 0 = off (non-M3E), 1 = flat tonal surface, 2 = real-cover radial glow. */
+    public static void setM3eSurface(int mode, int glowColor) {
+        m3eSurfaceMode = mode == M3E_SURFACE_GLOW ? M3E_SURFACE_GLOW
+                : (mode == M3E_SURFACE_FLAT ? M3E_SURFACE_FLAT : M3E_SURFACE_OFF);
+        m3eGlowColor = glowColor;
+        View layout = layoutRef.get();
+        if (layout != null) {
+            layout.postInvalidateOnAnimation();
+        }
+    }
+
+    /** Overrides the paused cover scale for M3E (0.92f on, 1.0f off, 0f = non-M3E default). */
+    public static void setM3ePauseScale(float target) {
+        boolean changed = Math.abs(m3ePauseScale - target) > 0.001f;
+        m3ePauseScale = target;
+        if (changed && cover != null) {
+            MAIN.post(() -> pauseDepth(cover, true));
+        }
     }
 
     public static void state(int bits, int backdropKind, float backdropStrength, float coverRadius, float screenDensity,
@@ -497,6 +588,9 @@ public final class Frame {
             } else {
                 passing = false;
                 pendingPlate = false;
+            }
+            if (!covered && m3eSurfaceMode == M3E_SURFACE_GLOW && (f & GLOW_KIND) != 0 && (f & CUT_GLOW) == 0) {
+                drawM3eGlow(canvas, layout);
             }
             float progress = covered ? 0f : lyricsProgress(f);
             if (progress > 0.003f && (f & EFFECTS) != 0 && (f & LYRICS_BACKDROP) != 0 && (f & CUT_BLUR) == 0) {
@@ -682,11 +776,52 @@ public final class Frame {
     /** When the player was last drawn with no tab over it (uptime ms). */
     static volatile long shownAt;
 
+    /** Draws a soft radial cover-tone glow over M3E's flat tonal surface using real cover pixels (zero per-frame allocations). */
+    private static void drawM3eGlow(Canvas canvas, View layout) {
+        int color = m3eGlowColor;
+        if ((color >>> 24) == 0) {
+            return;
+        }
+        int w = layout.getWidth();
+        int h = layout.getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        if (m3eGlowShader == null || m3eGlowShaderColor != color || m3eGlowShaderW != w || m3eGlowShaderH != h) {
+            float glowRadius = Math.max(1f, Math.max(w, h) * 0.62f);
+            m3eGlowShader = new RadialGradient(w * 0.5f, h * 0.24f, glowRadius,
+                    new int[]{color, color & 0x00ffffff}, new float[]{0f, 1f}, Shader.TileMode.CLAMP);
+            m3eGlowShaderColor = color;
+            m3eGlowShaderW = w;
+            m3eGlowShaderH = h;
+            M3E_GLOW_PAINT.setShader(m3eGlowShader);
+        }
+        RectF clip = null;
+        if (!bgRectBroken) {
+            try {
+                Object raw = field(layout, "backgroundRect").get(layout);
+                if (raw instanceof RectF) {
+                    clip = (RectF) raw;
+                }
+            } catch (Throwable ignored) {
+                bgRectBroken = true;
+            }
+        }
+        if (clip != null && clip.width() > 0f && clip.height() > 0f) {
+            canvas.drawRect(clip, M3E_GLOW_PAINT);
+        } else {
+            canvas.drawRect(0f, 0f, w, h, M3E_GLOW_PAINT);
+        }
+    }
+
     /** RhythmBackground.isVisible: under a blurred backdrop the glow is covered, the player need not draw it. */
     private static boolean glowVisible() {
         int f = flags;
         if ((f & CUT_GLOW) != 0) {
             return false;
+        }
+        if (m3eSurfaceMode != M3E_SURFACE_OFF && (f & GLOW_KIND) != 0) {
+            return false;  // M3E renders flat tonal surface or real-cover radial glow, never PlayerColors.glow
         }
         boolean coverGlow = (f & BACKDROP) != 0 && (f & GLOW_KIND) == 0 && (f & BACKDROP_FAILED) == 0
                 && !backdropFailed && hasBitmap;
@@ -774,6 +909,20 @@ public final class Frame {
         dotDp = dotDpValue;
         boolean deeper = ((flags2 ^ bits) & DEEP_PAUSE) != 0;
         flags2 = bits;
+        if ((bits & CONTAINERS) == 0) {
+            // Non-M3E style active: ensure M3E transport, surface, and pause overrides step aside cleanly.
+            if (m3eSurfaceMode != M3E_SURFACE_OFF) {
+                m3eSurfaceMode = M3E_SURFACE_OFF;
+                m3eGlowShader = null;
+            }
+            if (m3ePauseScale > 0f) {
+                m3ePauseScale = 0f;
+                deeper = true;
+            }
+            if (M3eControls.isTransportActive()) {
+                M3eControls.setTransportConfig(false, 0, 0, 0, 0, 0);
+            }
+        }
         if (deeper) {
             MAIN.post(() -> pauseDepth(cover, true));  // another design while paused: the cover goes to its size
         }
@@ -793,7 +942,7 @@ public final class Frame {
             if (field(owner, "playing").getBoolean(owner)) {
                 return;
             }
-            float target = (flags2 & DEEP_PAUSE) != 0 ? DEEP_PAUSED : PAUSED;
+            float target = m3ePauseScale > 0f ? m3ePauseScale : ((flags2 & DEEP_PAUSE) != 0 ? DEEP_PAUSED : PAUSED);
             Field scale = field(owner, "pauseScale");
             Object spring = field(owner, "pauseSpring").get(owner);
             View view = (View) owner;
@@ -936,6 +1085,72 @@ public final class Frame {
         if (Math.abs(cover.getAlpha() - alpha) > 0.004f) {
             cover.setAlpha(alpha);
         }
+    }
+
+    /** Observes PlayerControlsView.onTouchEvent so M3E reactive transport width/corner springs start on ACTION_DOWN. */
+    private static void controlsTouch(XC_MethodHook.MethodHookParam param) {
+        if (PlayLook.look != PlayLook.DESIGN || !M3eControls.isTransportActive() || !attached()) {
+            if (transportTouchBtn != M3eControls.BTN_NONE) {
+                transportTouchBtn = M3eControls.BTN_NONE;
+                M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+            }
+            return;
+        }
+        if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1
+                || !(param.args[0] instanceof MotionEvent)) {
+            return;
+        }
+        View view = (View) param.thisObject;
+        MotionEvent ev = (MotionEvent) param.args[0];
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (transportTouchBtn != M3eControls.BTN_NONE) {
+                transportTouchBtn = M3eControls.BTN_NONE;
+                M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+                view.invalidate();
+            }
+            return;
+        }
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE) {
+            return;
+        }
+        float dp = density;
+        M3eControls.layoutTransportRect(TOUCH_PLAY, TOUCH_PREV, TOUCH_NEXT, view.getWidth(), view.getHeight(), dp);
+        float x = ev.getX();
+        float y = ev.getY();
+        float slop = (action == MotionEvent.ACTION_DOWN ? 4f : 12f) * dp;
+        int hit = hitTransportRect(x, y, slop);
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (hit != transportTouchBtn) {
+                transportTouchBtn = hit;
+                M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+                if (hit != M3eControls.BTN_NONE) {
+                    M3eControls.setTransportPress(hit, true);
+                }
+                view.invalidate();
+            }
+        } else if (transportTouchBtn != M3eControls.BTN_NONE && hit != transportTouchBtn) {
+            transportTouchBtn = M3eControls.BTN_NONE;
+            M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+            view.invalidate();
+        }
+    }
+
+    private static int hitTransportRect(float x, float y, float slop) {
+        if (containsSlop(TOUCH_PLAY, x, y, slop)) {
+            return M3eControls.BTN_PLAY;
+        }
+        if (containsSlop(TOUCH_PREV, x, y, slop)) {
+            return M3eControls.BTN_PREV;
+        }
+        if (containsSlop(TOUCH_NEXT, x, y, slop)) {
+            return M3eControls.BTN_NEXT;
+        }
+        return M3eControls.BTN_NONE;
+    }
+
+    private static boolean containsSlop(RectF r, float x, float y, float slop) {
+        return x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop;
     }
 
     private static final float GAP = 14f, SKIP_BOX = 48f;  // dp: hooks.Remote
