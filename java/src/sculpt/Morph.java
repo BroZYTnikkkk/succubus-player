@@ -50,7 +50,7 @@ public final class Morph extends View implements MorphStage.Painter {
     private static final float FILL_AT = 0.03f;  // of the way: by here the card hides the bar under it
     private static final float WIDE_AT = 0.45f;  // and by here it is as wide as the screen
     private static final float SHADE_AT = 0.5f;  // and by here it has the player's color instead of the bar's
-    private static final long MELT_MS = 220;
+    private static final long LEAVE_MS = 480;  // picture to player: only the Canvas and the live cover differ, they come in softly
     private static final long LOST_MS = 2500;  // no player came: the picture does not stay over Telegram
 
     private static final PathInterpolator TAP = new PathInterpolator(0.35f, 0f, 0.1f, 1f);
@@ -482,7 +482,7 @@ public final class Morph extends View implements MorphStage.Painter {
                 if (melted == 0) {
                     melted = nanos;
                 }
-                seen = 1f - Math.min(1f, (nanos - melted) / 1000000f / MELT_MS);
+                seen = 1f - smooth(Math.min(1f, (nanos - melted) / 1000000f / LEAVE_MS));
             }
             if (seen > 0f) {
                 int layer = seen < 1f ? canvas.saveLayerAlpha(0f, 0f, getWidth(), getHeight(), (int) (255 * seen)) : -1;
@@ -581,7 +581,7 @@ public final class Morph extends View implements MorphStage.Painter {
                 final Runnable fade = new Runnable() {
                     @Override
                     public void run() {
-                        content.animate().alpha(1f).setDuration(MELT_MS).withLayer().withEndAction(new Runnable() {
+                        content.animate().alpha(1f).setDuration(LEAVE_MS).withLayer().withEndAction(new Runnable() {
                             @Override
                             public void run() {
                                 if (dim != null) {
@@ -619,7 +619,7 @@ public final class Morph extends View implements MorphStage.Painter {
             public void run() {
                 content.setAlpha(1f);
             }
-        }, 1500);
+        }, 2200);
     }
 
     /** The client's own opening of a sheet, begun right after its first drawing instead of at a fixed 150 ms. */

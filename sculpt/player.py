@@ -524,7 +524,6 @@ class Player:
             self.layout.addOwnView(badge)
             self.badges[index] = badge
         self.badge_listener = lambda: self.update_badge()
-        from . import notices
         self.notice_listener = lambda: self.count_notices()
         notices.listeners(self.plugin).append(self.notice_listener)
         self.count_notices(draw=False)
@@ -644,7 +643,6 @@ class Player:
 
     def count_notices(self, draw=True):
         """Updates not looked at yet, counted again (reads the modules' files: not on every download's step)."""
-        from . import notices
         try:
             self.notice_counts = (notices.module_count(self.plugin), notices.player_count(self.plugin))
         except Exception as e:
@@ -725,8 +723,7 @@ class Player:
         was, self.active_tab = self.active_tab, index
         self.fold.moved(was, index, fresh)
         if index == PANEL_MORNYE and self.notice_counts[0]:
-            from . import notices  # the tab opened: its updates are looked at, the count goes
-            notices.modules_seen(self.plugin)
+            notices.modules_seen(self.plugin)  # the tab opened: its updates are looked at, the count goes
         # a newer player stays counted over Settings until Settings -> Updates is opened (SettingsView.open_updates):
         # the Updates row and a button down to it show where it is
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
@@ -1812,7 +1809,6 @@ class Player:
         self.lyrics_closed()
         self.unwatch_downloads()
         self.badge_listener = None
-        from . import notices
         if self.notice_listener in notices.listeners(self.plugin):
             notices.listeners(self.plugin).remove(self.notice_listener)
         self.notice_listener = None

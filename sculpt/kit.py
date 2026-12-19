@@ -35,7 +35,7 @@ def _chevron_down_bitmap():
     bmp = Bitmap.createBitmap(size, size, jclass("android.graphics.Bitmap$Config").ARGB_8888)
     canvas = jclass("android.graphics.Canvas")(bmp)
     paint = jclass("android.graphics.Paint")(1)
-    paint.setColor(-1)
+    paint.setARGB(255, 255, 255, 255)  # setColor(-1) picks setColor(long) and throws
     paint.setStyle(jclass("android.graphics.Paint$Style").FILL)
     path = jclass("android.graphics.Path")()
     s = float(size) / 24.0

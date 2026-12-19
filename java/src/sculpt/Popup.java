@@ -2385,7 +2385,7 @@ public final class Popup extends FrameLayout {
             return true;
         }
         if (part == DOOR_PART) {
-            send(OPEN, 0, 0);
+            leave(open);  // the card goes, the player comes
             return focused;
         }
         if (part == -1 || part == OUTSIDE) {

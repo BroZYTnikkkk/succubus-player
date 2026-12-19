@@ -419,6 +419,7 @@ public final class Frame {
         layoutRef = new WeakReference<>(layout);
         sheet = playerSheet;
         cover = coverView;
+        newCover = true;
         barsPaint = paint;
         peekPaint = text;
         backdropFailed = glassFailed = false;
@@ -923,13 +924,17 @@ public final class Frame {
                 M3eControls.setTransportConfig(false, 0, 0, 0, 0, 0);
             }
         }
-        if (deeper) {
+        if (newCover) {
+            newCover = false;
+            MAIN.post(() -> pauseDepth(cover, false));  // opened paused: the client set its size before the cover was known here
+        } else if (deeper) {
             MAIN.post(() -> pauseDepth(cover, true));  // another design while paused: the cover goes to its size
         }
     }
 
     private static final float PAUSED = 0.94f, DEEP_PAUSED = 0.73f;  // PlayerCoverView.PAUSED_SCALE; Mornye's
     private static Method m3animate;
+    private static volatile boolean newCover;  // attached, its paused size not checked yet
     private static boolean pauseBroken;  // the client's cover changed: its own 0.94 stays, the frame goes on
 
     /** After setPlaying / handOverPauseScale the paused cover springs toward the client's 0.94; in a design with
