@@ -61,7 +61,7 @@ LOOK_KEYS = frozenset({
     "seek_style", "oneui_wave", "play_style", "play_glow", "play_motion", "flat_seek", "time_left", "seek_beat", "play_beat",
     "cover_radius_dp", "cover_radius", "cover_radius_all", "cover_tap", "quality_pill", "cover_online", "crop_bars",
     "vis_top", "vis_bottom", "vis_style", "vis_height_dp", "vis_height",
-    "vis_bars", "vis_density", "vis_color_mode", "vis_over_canvas",
+    "vis_bars", "vis_density", "vis_color_mode", "vis_exact", "vis_over_canvas",
     "canvas_place", "canvas_size", "smart_canvas", "own_cover_phone", "own_cover_chat", "canvas_blur_mode", "canvas_blur_always",
     "canvas_pause", "canvas_grain", "canvas_cover_alpha",
     "lyrics_align", "immersive_delay", "lyrics_vis", "lyricfy_mode",

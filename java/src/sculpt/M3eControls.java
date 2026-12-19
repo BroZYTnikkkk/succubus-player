@@ -2,6 +2,8 @@
 package sculpt;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -417,6 +419,7 @@ public final class M3eControls {
             float playW = TRANSPORT_RECT.width();
             float playH = TRANSPORT_RECT.height();
 
+            drawTransportGlow(view, canvas, TRANSPORT_RECT, dp);
             TRANSPORT_PAINT.setColor(transportPrimaryContainer);
             if (transportPlayShape == PLAY_COOKIE) {
                 float morph01 = clamp01(playCookie.value);
@@ -451,6 +454,61 @@ public final class M3eControls {
             transportBroken = true;
             Log.w(TAG, "m3e transport: " + e, e);
             return false;
+        }
+    }
+
+    private static final float GLOW_PAD_DP = 26f;
+    private static final float GLOW_BLUR_DP = 20f;
+    private static final Paint GLOW_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private static int transportGlow;
+    private static boolean transportGlowBeat;
+    private static Bitmap glowBitmap;
+    private static long glowKey;
+
+    /** The glow under the Play button, in the button's own shape: 0 for none; beat: it breathes with the music. */
+    public static void setTransportGlow(int color, boolean beat) {
+        transportGlow = color;
+        transportGlowBeat = beat;
+        if (color == 0) {
+            glowBitmap = null;
+        }
+    }
+
+    private static void drawTransportGlow(View view, Canvas canvas, RectF box, float dp) {
+        if (transportGlow == 0) {
+            return;
+        }
+        float w = BASE_PLAY_W * dp;
+        float h = box.height();
+        boolean cookie = transportPlayShape == PLAY_COOKIE;
+        float corner = cookie ? h * 0.5f : clamp(playRadius.value * dp, 8f * dp, h * 0.5f);
+        int step = Math.round(corner / (4f * dp));  // the corner's morph in steps of 4 dp
+        long key = ((long) Math.round(h) << 16) | (step << 1) | (cookie ? 1 : 0);
+        if (glowBitmap == null || glowKey != key) {
+            float pad = GLOW_PAD_DP * dp;
+            Bitmap bitmap = Bitmap.createBitmap(Math.round(w + 2f * pad), Math.round(h + 2f * pad), Bitmap.Config.ALPHA_8);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setMaskFilter(new BlurMaskFilter(GLOW_BLUR_DP * dp, BlurMaskFilter.Blur.NORMAL));
+            RectF shape = new RectF(pad, pad, pad + w, pad + h);
+            if (cookie) {
+                new Canvas(bitmap).drawOval(shape, paint);
+            } else {
+                new Canvas(bitmap).drawRoundRect(shape, step * 4f * dp, step * 4f * dp, paint);
+            }
+            glowBitmap = bitmap;
+            glowKey = key;
+        }
+        float hit = transportGlowBeat ? Beat.hit() : 0f;
+        float grow = 1f + 0.1f * hit;
+        GLOW_PAINT.setColor(transportGlow);
+        GLOW_PAINT.setAlpha(Math.round(255 * (0.6f + 0.35f * hit)));
+        int saved = canvas.save();
+        canvas.translate(box.centerX(), box.centerY());
+        canvas.scale(grow * box.width() / w, grow);
+        canvas.drawBitmap(glowBitmap, -glowBitmap.getWidth() / 2f, -glowBitmap.getHeight() / 2f, GLOW_PAINT);
+        canvas.restoreToCount(saved);
+        if (transportGlowBeat && view.isShown() && (!PlayHalo.paused() || Beat.moving())) {
+            view.postInvalidateOnAnimation();
         }
     }
 

@@ -272,6 +272,9 @@ class Visualizer:
             JBoolean(bool(over)), JFloat(density), JFloat(float(_dp(BAR_RADIUS))),
             self.layer_params,
         )
+        strip_off = sculpt_method("sculpt.Bars", "stripOff")
+        if strip_off is not None:
+            strip_off.invoke(None, JBoolean(bool(getattr(self, "strip_off", False))))
 
     def set_layout(self, landscape, panel_top, land):
         """Pushes strip/landscape bounds to Bars only when Player.geometry changes."""
@@ -330,7 +333,12 @@ class Visualizer:
             settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
                         int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
                         radius if radius is not None else self.plugin.cover_radius())
-            self.strip_on_top = int(get("lyrics_vis", 0)) == 1
+            # the gallery's smaller cover gets smaller bars, until the user sets them by hand there (VisScreen.save)
+            if not get("vis_exact", False):
+                height_dp = float(height_dp) * float(getattr(self.player, "cover_shrink", 1.0))
+            place = int(get("lyrics_vis", 0))
+            self.strip_on_top = place == 1
+            self.strip_off = place == 2
             self._config_dirty = True
             if radius is None:
                 return settings  # no design yet: asked again next time instead of kept
@@ -341,7 +349,8 @@ class Visualizer:
     def strip_under_lyrics(self):
         """Whether the lyrics open put a strip of bars on the title (not hung from the header, not off)."""
         show_top, show_bottom = self._config(time.monotonic())[:2]
-        return (show_top or show_bottom) and not getattr(self, "strip_on_top", False)
+        return ((show_top or show_bottom) and not getattr(self, "strip_on_top", False)
+                and not getattr(self, "strip_off", False))
 
     def wanted_rows(self):
         """The heights (px) of the rows over and under the cover, as set; 0 for a row that is off. The player lying
@@ -569,6 +578,8 @@ class Visualizer:
         playing = not self.media.getInstance().isMessagePaused()
         # with the lyrics open the bars leave the cover and become a low strip standing on the title
         strip = mode > 0.5
+        if strip and getattr(self, "strip_off", False):
+            return ()
 
         full_left = f.float(lay, "coverLeft")
         full_size = f.float(lay, "coverSize")

@@ -1957,7 +1957,7 @@ class ExpressiveStyle(_BaseStartStyle):
         tray = getattr(p, "m3e_tray", None)
         if tray is not None:
             put(tray, left, toolbar_top)
-            if p.landscape and tray.getVisibility() != 0:
+            if p.landscape and tray.getVisibility() != 0 and p.plugin.sheet_fields.float(p.sheet, "modeProgress") < 0.5:
                 tray.setVisibility(0)
                 tray.setAlpha(1.0)
         gap = _dp(self.TRAY_GAP)
@@ -2005,12 +2005,12 @@ class ExpressiveStyle(_BaseStartStyle):
         _BaseStartStyle.lyrics_layout(self, progress)
         p = self.p
         tray = getattr(p, "m3e_tray", None)
-        if p.landscape:
+        if p.landscape and progress < 0.5:
             if tray is not None:
                 tray.setAlpha(1.0)
                 if tray.getVisibility() != 0:
                     tray.setVisibility(0)
-        else:
+        else:  # the lyrics take the whole screen lying down too
             fading = max(0.0, 1.0 - progress * 1.6)
             hidden = progress >= 0.5
             if tray is not None:

@@ -360,9 +360,9 @@ class QualityPill:
         if self.view is None:
             return
         if not self.cornered() and (getattr(getattr(self.player, "style", None), "pill_in_lyrics", False)
-                                    or getattr(self.player, "landscape", False)):
+                                    or (getattr(self.player, "landscape", False) and not self.player._is_m3e())):
             # the design keeps the pill over the lyrics' title (SuccubusStyle); lying down the title does not move at
-            # all, the lyrics open in the other half
+            # all, the lyrics open in the other half (on M3E they take the whole screen)
             progress = 0.0
         self.view.setAlpha(max(0.0, 1.0 - progress))
         faded = progress > 0.5

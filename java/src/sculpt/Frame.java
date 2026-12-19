@@ -1149,6 +1149,7 @@ public final class Frame {
 
     /** Observes PlayerControlsView.onTouchEvent so M3E reactive transport width/corner springs start on ACTION_DOWN. */
     private static void controlsTouch(XC_MethodHook.MethodHookParam param) {
+        touchMoved = false;
         if (PlayLook.look != PlayLook.DESIGN || !M3eControls.isTransportActive() || !attached()) {
             if (transportTouchBtn != M3eControls.BTN_NONE) {
                 transportTouchBtn = M3eControls.BTN_NONE;
@@ -1191,6 +1192,7 @@ public final class Frame {
         float slop = (action == MotionEvent.ACTION_DOWN ? 4f : 12f) * dp;
         int hit = hitTransportRect(x, y, slop);
         if (action == MotionEvent.ACTION_DOWN) {
+            touchMapped = hit;
             if (hit != transportTouchBtn) {
                 transportTouchBtn = hit;
                 M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
@@ -1204,10 +1206,30 @@ public final class Frame {
             M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
             view.invalidate();
         }
+        // The client finds the button by its own narrower rects (56 dp skips next to a round play): the outer half of
+        // these wide buttons did nothing. It sees the touch in the middle of its button instead, or far away from all.
+        if (touchMapped != M3eControls.BTN_NONE) {
+            touchX = x;
+            touchY = y;
+            touchMoved = true;
+            boolean on = transportTouchBtn == touchMapped;
+            float side = touchMapped == M3eControls.BTN_NEXT ? CLIENT_SKIP_DP
+                    : touchMapped == M3eControls.BTN_PREV ? -CLIENT_SKIP_DP : 0f;
+            ev.setLocation(on ? view.getWidth() * 0.5f + side * dp : -10000f, view.getHeight() * 0.5f);
+        }
     }
+
+    private static final float CLIENT_SKIP_DP = 84f;  // the client's skip buttons: their middle from the play's middle
+    private static int touchMapped = M3eControls.BTN_NONE;  // the button the finger went down on
+    private static boolean touchMoved;
+    private static float touchX, touchY;
 
     /** Clears M3E press immediately if PlayerControlsView.onTouchEvent rejected ACTION_DOWN (no UP/CANCEL will arrive). */
     private static void controlsTouchAfter(XC_MethodHook.MethodHookParam param) {
+        if (touchMoved && param != null && param.args != null && param.args[0] instanceof MotionEvent) {
+            touchMoved = false;
+            ((MotionEvent) param.args[0]).setLocation(touchX, touchY);
+        }
         if (transportTouchBtn == M3eControls.BTN_NONE || param == null || param.args == null
                 || param.args.length < 1 || !(param.args[0] instanceof MotionEvent)) {
             return;

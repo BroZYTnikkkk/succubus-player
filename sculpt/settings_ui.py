@@ -1114,6 +1114,11 @@ class VisScreen(LookScreen):
         self.note(self.body, tr("Где столбики стоят при тексте и у мини-плеера — в настройках текста и мини-плеера."))
         _segment_m3e_body(self)
 
+    def save(self, key, value):
+        if key in ("vis_height_dp", "vis_bars") and float(getattr(self.plugin.player, "cover_shrink", 1.0)) < 1.0:
+            self.plugin.set_setting("vis_exact", True)  # set by hand with the gallery open: no scaling any more
+        LookScreen.save(self, key, value)
+
 
 class CanvasScreen(LookScreen):
     """Canvas: the short video instead of the cover, where it goes, its blur, and the services it comes from."""
@@ -1188,7 +1193,7 @@ class LyricsScreen(LookScreen):
         from .immersive import DELAY, DELAYS, DEFAULT
         self.choice(DELAY, tr("Прятать кнопки над текстом"),
                     [tr("Не прятать")] + [tr("Через %d с") % s for s in DELAYS[1:]], DEFAULT, values=DELAYS)
-        self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху")), 0)
+        self.choice("lyrics_vis", tr("Визуализатор при тексте"), (tr("Над названием"), tr("Сверху"), tr("Выключен")), 0)
         host = self.plugin.modules
         page = host.get("lyrics_settings") if host is not None else None
         module_id = host.provided.get("lyrics_settings", (None, None))[0] if host is not None else None
@@ -2573,6 +2578,8 @@ class M3eSettingsScreen(ExtScreen):
     def save_m3e(self, key, value):
         from .common import NO_PLAYER_TAB
         self.plugin.set_setting(key, value)
+        if key == "m3e_cover_style":
+            self.plugin.set_setting("vis_exact", False)  # another cover: the bars are scaled to it again
         if key == "m3e_lyrics_align":
             self.plugin.set_setting("lyrics_align", 1 if int(value) == m3e.ALIGN_CENTER else 0)
             link = self.plugin.modules.get("lyrics_pane") if self.plugin.modules is not None else None

@@ -320,6 +320,8 @@ class M3eLyricsController:
         self._swipe_pull = 0.0
         self._last_swipe_target = None
         self._strip_top_sent = None
+        self._strip_base_sent = None
+        self._empty_hidden = None  # the client's "no lyrics" view, unseen under the instrumental screen
         self.strip_top_px = 0.0
         self._styled_controls = {}
         self._styled_control_state = {}
@@ -467,7 +469,6 @@ class M3eLyricsController:
             self.toggle_menu(False)
             self._sync_instrumental_anim(playing=False)
             self._reset_swipe_transforms()
-            self._clear_strip_top_offset()
 
     def on_colors(self, colors):
         """Applies M3E tonal surface palette derived strictly from real cover pixels."""
@@ -776,6 +777,8 @@ class M3eLyricsController:
 
         self._reset_swipe_transforms()
         self._clear_strip_top_offset()
+        self._send_strip_base(0.0, 0.0)
+        self._hide_client_empty(False)
         self._restore_lyrics_controls()
 
         if self._imm_timer is not None:
@@ -882,10 +885,11 @@ class M3eLyricsController:
                     effects.full.setVisibility(8)
             except Exception:
                 pass
-        self._refresh_instrumental(pop=self.open_now, view=view)
+        self._refresh_instrumental(view=view)  # called twice a second: popping each time, the screen blinked
         self._sync_fullscreen_menu_row()
         if self.open_now:
             self._style_m3e_lyrics_controls(force=True)
+            self._sync_strip_base()
 
     def handle_touch(self, event):
         """Intercepts sheet-level touches for Auto-Immersive wake and Horizontal Swipe Track Switching
@@ -2181,9 +2185,13 @@ class M3eLyricsController:
             self.title_view.setText(tr("Инструментал") if want else tr("Текст песни"))
 
         if self.inst_box is not None:
-            want_vis = 0 if (want and self.open_now and self.is_active()) else 4
+            # until the lyrics are gone, not only until they start to close
+            seen = self.open_now or self.mode_progress > 0.01
+            want_vis = 0 if (want and seen and self.is_active()) else 4
+            self._hide_client_empty(want and self.is_active())
             if self.inst_box.getVisibility() != want_vis:
                 self.inst_box.setVisibility(want_vis)
+                changed = True
             if want_vis == 0 and (changed or pop):
                 self._update_passport_pill()
                 pop_fn = sculpt_method("sculpt.LyricsFx", "popM3eInstrumental")
@@ -2194,6 +2202,31 @@ class M3eLyricsController:
                         pass
 
         self._sync_instrumental_anim(playing=want and self.open_now and self.is_active() and self._playing)
+
+    def _hide_client_empty(self, hide):
+        """The client's own "no lyrics" picture and words stay unseen while the instrumental screen stands for them."""
+        view = self._empty_hidden
+        try:
+            if hide:
+                current = self._client_empty()
+                if view is not None and (current is None or current.hashCode() != view.hashCode()):
+                    view.setTransitionAlpha(1.0)
+                    self._empty_hidden = None
+                if current is not None:
+                    current.setTransitionAlpha(0.0)
+                    self._empty_hidden = current
+            elif view is not None:
+                view.setTransitionAlpha(1.0)
+                self._empty_hidden = None
+        except Exception as e:
+            _log("m3e client empty: %s" % e)
+
+    def _client_empty(self):
+        effects = getattr(self.player, "effects", None)
+        lv = getattr(self.player, "lyricsView", None)
+        if effects is None or lv is None:
+            return None
+        return effects._field_get(lv, "emptyView", None)
 
     def _sync_instrumental_anim(self, playing):
         if self.inst_holder is None or self.plugin is None:
@@ -2212,6 +2245,11 @@ class M3eLyricsController:
 
     def _paint_instrumental_bg(self, pal, glow):
         if self.inst_box is None or pal is None:
+            return
+        if self._client_empty() is not None:
+            # nothing to cover: the client's own view is hidden (_hide_client_empty). A filled box narrower than the
+            # screen showed its sides and cut the visualizer (BroNik 2026-12-19)
+            self.inst_box.setBackground(None)
             return
         surface = _signed(pal["surface"])
         if glow:
@@ -2303,6 +2341,8 @@ class M3eLyricsController:
         self._sync_instrumental_anim(playing=False)
         self._reset_swipe_transforms()
         self._clear_strip_top_offset()
+        self._send_strip_base(0.0, 0.0)
+        self._hide_client_empty(self._inst_visible and self.is_active())
         if self.swipe_guard is not None:
             self.swipe_guard.setVisibility(4)
         if self.inst_box is not None:
@@ -2350,11 +2390,48 @@ class M3eLyricsController:
 
     # -- Top-edge visualizer strip offset & M3E styling of module lyrics controls (LyricFy ChoiceBar / save)
 
+    def _sync_strip_base(self):
+        """The strip at the bottom stands right over what is at the bottom of this lyrics screen: LyricFy's buttons, or
+        the mini player's card / the dock with the buttons hidden. The title it stands on in the other designs is in
+        the middle of the screen here. Kept until the lyrics are gone (_hide_all_immediate)."""
+        if not self.open_now or not self.is_active():
+            return
+        base = room = 0.0
+        lv = getattr(self.player, "lyricsView", None)
+        if lv is not None and int(lv.getBottom()) > 0:
+            base = float(int(lv.getBottom()) - self._controls_bottom_margin_px())
+            if not self._immersive_hidden and not self.player.landscape:  # lying down they are in the other half
+                for view in self._module_lyrics_controls():
+                    if int(view.getVisibility()) != 0:
+                        continue
+                    if hasattr(view, "getChildCount") and int(view.getChildCount()) > 0:
+                        base -= float((view.getHeight() or _dp(44)) + _dp(8))
+                    else:
+                        room = float(_dp(44 + 8))  # the save button over the bar's right end
+        self._send_strip_base(base, room)
+
+    def _send_strip_base(self, base, room):
+        if self._strip_base_sent == (base, room) or (self._strip_base_sent is None and base == 0.0):
+            return
+        self._strip_base_sent = (base, room)
+        setter = sculpt_method("sculpt.Bars", "setStripBase")
+        if setter is None:
+            return
+        try:
+            setter.invoke(None, JFloat(base), JFloat(room))
+            lay = getattr(self.player, "layout", None)
+            if lay is not None:
+                lay.invalidate()
+        except Exception as e:
+            _log("m3e strip base: %s" % e)
+
     def _sync_strip_top_offset(self):
         """Anchors the top-edge lyrics visualizer strip below the thin progress bar when chrome is shown,
         or cleanly below the status bar when auto-immersive hides chrome."""
+        self._sync_strip_base()
         if not self.open_now or not self.is_active():
-            self._clear_strip_top_offset()
+            if self.mode_progress <= 0.5 or not self.is_active():  # until then the strip is still seen fading
+                self._clear_strip_top_offset()
             return
         safe_top = self._safe_top_inset()
         if self._immersive_hidden:

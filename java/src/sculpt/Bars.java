@@ -145,6 +145,28 @@ public final class Bars {
         }
     }
 
+    private static volatile boolean cfgStripOff;   // no strip while the lyrics are open
+    private static volatile float cfgStripBasePx;  // explicit base line (px) of the strip at the bottom, 0 = over the title
+    private static volatile float cfgStripEndPx;   // and how much room (px) it leaves free at its right end
+
+    /** Settings -> Lyrics: the bars are gone while the lyrics are open. */
+    public static void stripOff(boolean off) {
+        if (cfgStripOff != off) {
+            cfgStripOff = off;
+            needBuild = true;
+        }
+    }
+
+    /** Sets an explicit base line (px) for the strip at the bottom of the lyrics (0 = over the title). */
+    public static void setStripBase(float px, float endRoom) {
+        float next = Math.max(0f, px);
+        if (Math.abs(cfgStripBasePx - next) > 0.5f || Math.abs(cfgStripEndPx - endRoom) > 0.5f) {
+            cfgStripBasePx = next;
+            cfgStripEndPx = Math.max(0f, endRoom);
+            needBuild = true;
+        }
+    }
+
     // player colors pushed from Python on change
     private static boolean hasColors;
     private static int accentColor = 0xFFFFFFFF;
@@ -690,11 +712,16 @@ public final class Bars {
             if (cfgLandscape) {
                 fullLeft = left = getInt(layout, "stageLeft") + marginPx;
                 fullSize = size = Math.max(0f, getInt(layout, "stageWidth") - 2f * marginPx);
-                top = cfgPanelTop - 8f * cfgDensity;
+                top = cfgStripBasePx > 0f && !cfgStripOnTop ? cfgStripBasePx : cfgPanelTop - 8f * cfgDensity;
             } else {
                 fullLeft = left = getInt(layout, "paneLeft") + marginPx;
                 fullSize = size = Math.max(0f, getInt(layout, "paneWidth") - 2f * marginPx);
-                top = getInt(layout, "titleTop") + (cfgStripShiftDp - 6f) * cfgDensity;
+                if (cfgStripBasePx > 0f && !cfgStripOnTop) {
+                    fullSize = size = Math.max(0f, size - cfgStripEndPx);
+                    top = cfgStripBasePx;
+                } else {
+                    top = getInt(layout, "titleTop") + (cfgStripShiftDp - 6f) * cfgDensity;
+                }
             }
             if (cfgStripOnTop) {
                 showTop = false;
@@ -1070,6 +1097,11 @@ public final class Bars {
             }
             if (!cfgShowTop && !cfgShowBottom) {
                 batches = 0;
+                return flags;
+            }
+            if (cfgStripOff && mode > 0.5f) {
+                batches = 0;
+                needBuild = true;
                 return flags;
             }
             float scale = getFloat(cover, "pauseScale");

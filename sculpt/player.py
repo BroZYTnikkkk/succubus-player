@@ -1467,7 +1467,9 @@ class Player:
                     pass
             if self.m3e_lyrics is not None:
                 is_lyr = (mode == MODE_LYRICS)
-                self.m3e_lyrics.set_mode(1.0 if is_lyr else 0.0, is_lyr)
+                # where the client's animation stands, not where it ends: the screen showed whole over the cover on the
+                # first frame, and on the way out it was gone and then came back to fade
+                self.m3e_lyrics.set_mode(self.plugin.sheet_fields.float(self.sheet, "modeProgress"), is_lyr)
                 if is_lyr:
                     self.m3e_lyrics.on_lyrics_state(self.effects.view() if self.effects is not None else None)
                     self._start_m3e_lyrics_tick()
@@ -2124,9 +2126,16 @@ class Player:
             # a look of ours glows in its own shape (PlayLook, PLAY_GLOW): the round halo only under the design's play
             halo_color = 0 if power.cut_glow or look >= 2 else own or (int(colors.accent) if glow else 0)
             halo_beat = beat and not power.cut_vis and not power.cut_glow and not power.cut_beats
-            halo_state = (halo_color, halo_beat)
+            # Material 3 Expressive's play is a wide rounded shape: it glows in that shape, a round halo is not its own
+            m3e_glow = 0
+            if self._is_m3e() and look < 2:
+                halo_color, m3e_glow = 0, halo_color
+            halo_state = (halo_color, halo_beat, m3e_glow)
             if self._halo_last != halo_state:
                 self._halo_last = halo_state
+                shaped = sculpt_method("sculpt.M3eControls", "setTransportGlow")
+                if shaped is not None:
+                    shaped.invoke(None, JInteger(m3e_glow), JBoolean(halo_beat))
                 halo.invoke(None, self.controlsView, JInteger(halo_color), JBoolean(halo_beat))
         except Exception as e:
             self.plugin.report("play halo", e)
@@ -2763,6 +2772,11 @@ class Player:
         was_m3e = self._is_m3e()
         if was_m3e:
             self._cleanup_m3e(disposing=False)
+        # what the old style hid under open lyrics is known only to it: a setting changed there left the tray's
+        # "more" button gone for good
+        for view in getattr(getattr(self, "style", None), "_lyrics_hid", None) or ():
+            if view.getVisibility() == 4:
+                view.setVisibility(0)
         self.style = make_style(self)
         self.style.apply()
         self.apply_time_left()  # the design's own default, until it is chosen
@@ -2875,6 +2889,7 @@ class Player:
         """All the numbers PlayerLayout.onLayout and applyTransitions read: the tab bar here, the rest by the style."""
         changed = self.sync_landscape()
         self.cramped = False
+        shrink = 1.0  # the gallery's cover against the design's full one
         turned = self.place_dock(height)
         if self.landscape:
             self.style.landscape_geometry(height)
@@ -2886,7 +2901,7 @@ class Player:
                     self.panel_top = height - self.panel_h
                     self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
                 if self.style.m3e_cover_carousel():
-                    self._apply_m3e_carousel_geometry()
+                    shrink = self._apply_m3e_carousel_geometry() or 1.0
             elif self.fold.on and self.dock_side == "bottom":  # the page goes on where the tabs have their bar
                 from .landscape import DOCK_H
                 self.panel_h = _dp(DOCK_H)
@@ -2905,7 +2920,12 @@ class Player:
             self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
             self.style.geometry(height)
             if self._is_m3e() and self.style.m3e_cover_carousel():
-                self._apply_m3e_carousel_geometry()
+                shrink = self._apply_m3e_carousel_geometry() or 1.0
+        shrink = min(1.0, shrink)
+        if abs(shrink - getattr(self, "cover_shrink", 1.0)) > 0.005:
+            self.cover_shrink = shrink
+            if getattr(self, "visualizer", None) is not None:
+                self.visualizer.settings = None  # the bars' height follows the cover
         if getattr(self, "visualizer", None) is not None:
             self.visualizer.set_layout(self.landscape, self.page_floor, self.land)
         if changed:
@@ -3117,7 +3137,7 @@ class Player:
 
     def bars_under_lyrics(self):
         """The visualizer's bars stand at the bottom of the lyrics screen (Settings -> Lyrics), not at its top."""
-        return getattr(self, "visualizer", None) is not None and int(self.plugin.get_setting("lyrics_vis", 0)) != 1
+        return getattr(self, "visualizer", None) is not None and int(self.plugin.get_setting("lyrics_vis", 0)) == 0
 
     def lyrics_floor(self):
         """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
@@ -3274,6 +3294,9 @@ class Player:
             self.backdrop.under_glass([stack.root for _, stack in self.stacks() if stack is not None],
                                       [self.divider, getattr(self, "light_holder", None)] + self.tabs + self.labels + [self.indicator] + list(getattr(self, "badges", {}).values()) + [
                                        getattr(self.mini, "root", None), self.selection.root()])
+        unplaced = sculpt_method("sculpt.Unplaced", "hide")
+        if unplaced is not None:
+            unplaced.invoke(None, lay)
         # A layout pass with the lyrics open (a new title, the keyboard, a tab) puts the lyrics button back on its slot
         # in the icon row, near the middle, and kept the old offset: it stayed there until the next mode change.
         # The offset to the corner is counted again from the slot just set.
@@ -3858,6 +3881,7 @@ class Player:
         if old_size <= 0.0:
             return
         old_top = float(f.float(lay, "coverTop"))
+        target = old_size
         if self.landscape:
             stage_left = float(f.int(lay, "stageLeft"))
             stage_w = float(f.int(lay, "stageWidth"))
@@ -3878,6 +3902,7 @@ class Player:
                 f.set_float(lay, "coverSize", target)
                 f.set_float(lay, "coverLeft", new_left)
                 f.set_float(lay, "coverTop", new_top)
+        return target / old_size
 
     def _m3e_skip_track(self, direction):
         try:
@@ -4082,6 +4107,8 @@ class Player:
         box.setVisibility(4 if hidden else 0)
         box.setAlpha(max(0.0, 1.0 - progress * 2.0))
         box.layout(box_left, cover_top, box_left + box_w, cover_top + cover_size)
+        # clipChildren does not cut the box's own children to the box: lying down, the next cover went under the buttons
+        box.setClipBounds(jclass("android.graphics.Rect")(0, 0, box_w, cover_size) if self.landscape else None)
 
         peek_size = max(1, int(round(cover_size * M3E_CAROUSEL_SCALE)))
         peek_top = (cover_size - peek_size) // 2
@@ -4369,7 +4396,7 @@ class Player:
                         if view.getVisibility() == 4:
                             view.setVisibility(0)
         if self.m3e_lyrics is not None:
-            self.m3e_lyrics.set_mode(p, self.mode() == MODE_LYRICS or hidden)
+            self.m3e_lyrics.set_mode(p, self.mode() == MODE_LYRICS)
         want_over = hidden and self.active_tab == PANEL_ACTIVE
         if want_over != self._m3e_over_lyrics:
             self._m3e_over_lyrics = want_over
