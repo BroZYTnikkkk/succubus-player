@@ -186,6 +186,8 @@ def setup(api):
     api.provide("lyrics_export", lyricfy.export)  # players 0.82 on: "Save the lyrics into the song"
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
+    _state["small"] = SmallPane(api, lyricfy)
+    api.provide("lyrics_small", _state["small"])  # players 0.99 on: the same lines in the popup player's card
     api.provide("lyrics_viewer", lambda: open_viewer(api, lyricfy))
     api.provide("lyrics_viewer_leave", lambda ms, rise: viewer_leave(lyricfy, ms, rise))  # players 0.93 on
     api.provide("lyrics_past", lambda view, on: lyricfy.pane.past(view, bool(on)))  # the last song's lines only
@@ -218,6 +220,9 @@ def teardown():
     lyricfy = _state.pop("lyricfy", None)
     viewer = _state.pop("viewer", None)
     link = _state.pop("link", None)
+    small = _state.pop("small", None)
+    if small is not None:
+        small.detach()
     if lyricfy is not None:
         lyricfy.closed = True
         lyricfy.found.clear()
@@ -1198,6 +1203,44 @@ class PaneLink:
 
     def showing(self, view):
         return bool(self.pane().showing(view))
+
+
+class SmallPane(PaneLink):
+    """The pane in the popup player's card (sculpt/popup.py): the same settings, words, voices and touches. The card
+    gives the size of the letters (lyricfy.Pane.fit), the host is a FrameLayout of its own."""
+
+    host = None
+
+    def show(self, host, lyrics):
+        """True when the pane shows the client's Lyrics on host; False: the card draws its own simple lines."""
+        if not self.lyricfy.setting("pane"):
+            self.hide(host)
+            return False
+        from java import jclass
+        utils = jclass("org.telegram.messenger.AndroidUtilities")
+        self.host, self.shown = host, lyrics
+        if bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics)):
+            self.send_extras(lyrics)
+        self.pane().show(host, lyrics, "", utils.bold(), float(utils.dp(SYNCED_TEXT_DP)), WHITE)
+        return True
+
+    def hide(self, host):
+        self.shown = None
+        self.pane().hide(host)
+
+    def detach(self, delay=0):
+        host, self.host, self.shown = self.host, None, None
+        if host is None:
+            return
+
+        def run():
+            try:
+                self.pane().remove(host)
+            except Exception as e:
+                self.api.log("popup pane: %s" % e)
+
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(run, delay)
 
 
 BAN_WAIT = 4.0  # seconds the second press on ⊖ is waited for

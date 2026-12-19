@@ -401,6 +401,53 @@ public final class Pane extends View {
         }
     }
 
+    /**
+     * The popup player's card (sculpt.Popup finds this by name): the same lines in a small size. px: the letters, or
+     * with exact the height one line has with the gap under it, whatever P_TEXT_SCALE says; align: 0..2, -1 as in the
+     * settings; pace: ms between the frames, 0 the screen's rate.
+     */
+    public void fit(float px, boolean exact, int align, int pace) {
+        this.pace = pace;
+        if (exact) {
+            px = clamp(px / (1.18f + s(P_GAP_DP) / FULL_SP), 8f * touch, 34f * touch);
+        }
+        if (px != smallPx || exact != smallExact || align != ownAlign) {
+            smallPx = px;
+            smallExact = exact;
+            ownAlign = align;
+            density = px / FULL_SP;
+            laidWidth = 0;
+            placed = false;
+        }
+        invalidate();
+    }
+
+    /** px of a timed line's letters, or of a text's without timings. */
+    private float letters() {
+        return smallPx <= 0 ? textPx * s(P_TEXT_SCALE)
+                : smallPx * (synced ? 1f : PLAIN_RATIO) * (smallExact ? 1f : s(P_TEXT_SCALE));
+    }
+
+    /** px beside the lines; a small card has none to spare. */
+    private int pad() {
+        return Math.round(smallPx > 0 ? Math.min(24 * density, 12 * touch) : 24 * density);
+    }
+
+    private int align() {
+        return ownAlign >= 0 ? ownAlign : (int) s(P_ALIGN);
+    }
+
+    /** The card grows and shrinks: the sung line keeps its place in it, without a glide after every frame. */
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        if (smallPx > 0 && !dragging && SystemClock.elapsedRealtime() >= userUntil) {
+            placed = false;
+        }
+    }
+
+    private final Runnable paced = this::invalidate;
+
     private static java.lang.reflect.Field hostColor;
     private static boolean hostColorLooked;
     private long hostColorCheckedAt;
@@ -537,7 +584,13 @@ public final class Pane extends View {
     private final float[] sweepGradStops = new float[4];
     private Typeface normalFace;
     private Typeface normalFaceFor;
-    private final float density;
+    private float density;  // of the drawing: in a small card every dp shrinks with the letters (fit)
+    private final float touch;  // the screen's own, for the finger
+    private float smallPx;  // the letters' size the popup player gives, 0 elsewhere
+    private boolean smallExact;  // ... with P_TEXT_SCALE left out: the rows were counted
+    private int ownAlign = -1;  // the popup's own alignment, -1: P_ALIGN
+    private int pace;  // ms between the frames of a song that only goes on, 0: the screen's rate
+    private static final float FULL_SP = 22f;  // the module's size of a timed line, what the dp settings are made for
     private Lyrics lyrics;
     private String credit;
     private StaticLayout creditLayout;
@@ -605,7 +658,7 @@ public final class Pane extends View {
 
     private Pane(Context context) {
         super(context);
-        density = context.getResources().getDisplayMetrics().density;
+        density = touch = context.getResources().getDisplayMetrics().density;
         flinger = new OverScroller(context);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         dots.setStyle(Paint.Style.FILL);
@@ -635,6 +688,7 @@ public final class Pane extends View {
         cancelComingIn();
         animate().cancel();
         removeCallbacks(watch);
+        removeCallbacks(paced);
         removeCallbacks(singleTap);
         removeCallbacks(scrubTick);
         holdGeneration++;
@@ -1600,7 +1654,7 @@ public final class Pane extends View {
 
     private void layoutRowsTimed(int width) {
         laidWidth = width;
-        final float size = textPx * s(P_TEXT_SCALE);
+        final float size = letters();
         paint.setTypeface(face);
         paint.setTextSize(size);
         paint.setColor(color);
@@ -1619,7 +1673,7 @@ public final class Pane extends View {
         subPaint.set(paint);
         subPaint.setTypeface(normalFace);
         subPaint.setTextSize(size * 0.62f);
-        final int pad = Math.round(24 * density);
+        final int pad = pad();
         final int inner = Math.max(1, width - pad * 2);
         // MoreVoices: 1st voice left, 2nd voice right (when >= 2 solo lines), 3rd+ / ensemble centered
         int first = 0;
@@ -1637,7 +1691,7 @@ public final class Pane extends View {
         }
         final boolean duet = on(P_DUET) && first >= 2 && second >= 2;
         for (Row row : rows) {
-            int align = (int) s(P_ALIGN);
+            int align = align();
             if (synced && on(P_DUET)) {
                 if (row.group || row.voice >= 2) {
                     if (duet || first >= 2) {
@@ -1648,7 +1702,7 @@ public final class Pane extends View {
                 }
             }
             if (!synced) {
-                align = (int) s(P_ALIGN);
+                align = align();
             }
             row.align = align;
             final Layout.Alignment alignment = align == 1 ? Layout.Alignment.ALIGN_CENTER
@@ -1699,7 +1753,7 @@ public final class Pane extends View {
             smallPaint.setTextSize(13 * density);
             smallPaint.setColor(color);
             creditLayout = StaticLayout.Builder.obtain(credit, 0, credit.length(), smallPaint, inner)
-                    .setAlignment(s(P_ALIGN) == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
+                    .setAlignment(align() == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
         } else {
             creditLayout = null;
         }
@@ -1820,7 +1874,7 @@ public final class Pane extends View {
     /** The line between two songs: their names in the middle of a thin rule across the lines' width. */
     private void drawDivider(Canvas canvas, Row row) {
         final int width = Math.max(1, laidWidth);
-        final int pad = Math.round(24 * density);
+        final int pad = pad();
         final float inner = width - pad * 2f;
         final float textWidth = row.layout.getWidth();
         final float left = pad + (inner - textWidth) / 2f;
@@ -2190,7 +2244,7 @@ public final class Pane extends View {
             final float top = last.y + last.height * last.scale + 28 * density - scrollPx;
             if (top < height) {
                 canvas.save();
-                canvas.translate(24 * density, top);
+                canvas.translate(pad(), top);
                 creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
                 creditLayout.draw(canvas);
                 canvas.restore();
@@ -2204,9 +2258,15 @@ public final class Pane extends View {
         final boolean pausePlaying = (active >= 0 && active < rows.size() && rows.get(active).blank)
                 || (litActive >= 0 && litActive < rows.size() && rows.get(litActive).blank);
         final boolean staticSynced = synced && s(P_BRIGHTNESS) == 2 && !pausePlaying;
-        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished()
-                || (playing && !hiddenLines && !frozenPast && !staticSynced)) {
+        removeCallbacks(paced);
+        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished()) {
             postInvalidateOnAnimation();
+        } else if (playing && !hiddenLines && !frozenPast && !staticSynced) {
+            if (pace > 0) {
+                postDelayed(paced, pace);
+            } else {
+                postInvalidateOnAnimation();
+            }
         } else if (playing && staticSynced && !hiddenLines && !frozenPast) {
             long delay = WATCH_MS;
             final double rate = Math.max(0.25, speed);
@@ -2407,7 +2467,7 @@ public final class Pane extends View {
                 glideAt = now;
                 // a way of several lines at once into the next song's text (over its name line) takes longer and
                 // starts softly, so the lines do not fly; a seek within the song glides as always
-                final float line = textPx * 1.6f + gap;
+                final float line = (smallPx > 0 ? smallPx : textPx) * 1.6f + gap;
                 final float lines = Math.abs(kineticTarget - glideFrom) / Math.max(1f, line);
                 glideSoft = lines > 1.6f && overDivider(was, current);
                 glideMs = s(P_SLIDE_MS) * (glideSoft ? Math.min(3f, (float) Math.sqrt(lines)) : 1f);
@@ -3192,7 +3252,7 @@ public final class Pane extends View {
             case MotionEvent.ACTION_MOVE: {
                 if (scrubbing) {
                     scrubY = y;
-                    if (!pausedByScrub && Math.abs(scrubY - scrubStartY) > SCRUB_DEAD_DP * density) {
+                    if (!pausedByScrub && Math.abs(scrubY - scrubStartY) > SCRUB_DEAD_DP * touch) {
                         final MediaController controller = MediaController.getInstance();
                         if (message != null && !controller.isMessagePaused()) {
                             controller.pauseMessage(message);
@@ -3240,7 +3300,7 @@ public final class Pane extends View {
                 if (scrubbing) {
                     exitScrub();
                 } else if (horizontal) {
-                    if (held <= SWIPE_MAX_MS && Math.abs(dx) >= SWIPE_DP * density && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    if (held <= SWIPE_MAX_MS && Math.abs(dx) >= Math.min(SWIPE_DP * touch, getWidth() * 0.35f) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                         swipe(dx < 0);
                     }
                 } else if (dragging) {
@@ -3248,7 +3308,7 @@ public final class Pane extends View {
                     flinger.fling(0, Math.round(scrollPx), 0, -Math.round(tracker.getYVelocity()), 0, 0, 0, Integer.MAX_VALUE);
                     userUntil = SystemClock.elapsedRealtime() + userScrollMs();
                     invalidate();
-                } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * density) {
+                } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * touch) {
                     tap(y);
                 }
                 dragging = false;
@@ -3440,7 +3500,7 @@ public final class Pane extends View {
     /** Lines a second the scrub moves: nothing in the dead zone, then faster the farther the finger, up to 28. */
     private float scrubRate() {
         final float dy = scrubY - scrubStartY;
-        final float dead = SCRUB_DEAD_DP * density;
+        final float dead = SCRUB_DEAD_DP * touch;
         if (Math.abs(dy) <= dead) {
             return 0f;
         }

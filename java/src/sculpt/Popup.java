@@ -51,6 +51,7 @@ import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.ui.Components.BackupImageView;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -126,6 +127,7 @@ public final class Popup extends FrameLayout {
     private static final int SCROLL = 6;  // the lyrics or the queue under the finger
     private static final int HELD = 7;  // the menu has opened, the finger is still down
     private static final int SWIPE = 9;  // the title goes sideways with the finger: another song
+    private static final int LYRICS = 10;  // LyricFy's lines have the touch
     private static final int CARRY = 8;  // a small button under the finger, on its way to another place
 
     // parts of the card: 0 previous, 1 pause, 2 next
@@ -207,6 +209,10 @@ public final class Popup extends FrameLayout {
     private final HashMap<Integer, Drawable> icons = new HashMap<>();
     private final SeekLine.Line line;
     final PopupPane.Words words;
+    private final FrameLayout lyricHost;  // a class of the system's: Python cannot hold one of this DEX
+    private boolean lyricLive;
+    private Method lyricFit;  // lyricfy.Pane.fit, from the module's own DEX
+    private View lyricFitOf;
     final PopupPane.Queue queue;
 
     private int back = 0xFF1C1B1F;
@@ -325,7 +331,7 @@ public final class Popup extends FrameLayout {
     private long slideTill;
     private long lastFrame;
 
-    private final Runnable restFrame = this::invalidate;
+    private final Runnable restFrame = this::frameAtRest;
     private final Runnable rest = new Runnable() {
         @Override
         public void run() {
@@ -449,6 +455,20 @@ public final class Popup extends FrameLayout {
         }
     }
 
+    /** Where LyricFy's own lines go (lyricfy.Pane, its "lyrics_small"): the same as in the player, at the card's size. */
+    public static FrameLayout lyricHost() {
+        return active == null || active.closed ? null : active.lyricHost;
+    }
+
+    /** LyricFy's lines stand in lyricHost: the card draws none itself until the next song. */
+    public static void live(boolean on) {
+        if (active != null) {
+            active.lyricLive = on;
+            active.placeLyrics();
+            active.soon();
+        }
+    }
+
     /** The answer to WANT_QUEUE: the list MediaController plays from; backwards: it goes towards index 0. */
     public static void queue(List<?> songs, boolean backwards) {
         if (active != null) {
@@ -543,6 +563,9 @@ public final class Popup extends FrameLayout {
         text.setFontFeatureSettings("tnum");
         text.setTextAlign(Paint.Align.CENTER);
 
+        lyricHost = new FrameLayout(context);
+        lyricHost.setVisibility(INVISIBLE);
+        addView(lyricHost, new LayoutParams(1, 1));
         addView(cover, new LayoutParams(1, 1));
         cover.setPivotX(0f);
         cover.setPivotY(0f);
@@ -1366,6 +1389,15 @@ public final class Popup extends FrameLayout {
         }
     }
 
+    /** The card and LyricFy's lines in it in one frame: by timers of their own the screen was drawn twice as often. */
+    private void frameAtRest() {
+        invalidate();
+        View lines = lyricLive ? lyricHost.getChildAt(0) : null;
+        if (lines != null) {
+            lines.invalidate();
+        }
+    }
+
     /** The next frame at rest. One timer: with postInvalidateDelayed every other redraw started one more of its own. */
     private void restFrame() {
         removeCallbacks(restFrame);
@@ -1416,8 +1448,15 @@ public final class Popup extends FrameLayout {
         if (leap) {
             songId = id;
             words.forget();
+            lyricLive = false;
+            placeLyrics();
             queueAsked = false;  // the list may be another one; where it stands is found again
             invalidate();
+        }
+        if (lyricLive && lyricHost.getChildCount() == 0) {  // LyricFy was turned off meanwhile: the card's own lines
+            lyricLive = false;
+            placeLyrics();
+            words.forget();
         }
         feed();
         boolean stands = controller.isMessagePaused();
@@ -1436,7 +1475,7 @@ public final class Popup extends FrameLayout {
             right = to;
             invalidate();
         }
-        if (pane == 1 && paneFits) {
+        if (pane == 1 && paneFits && !lyricLive) {
             long ms = (long) (length * 1000.0 * place);
             if (words.at(ms)) {
                 invalidate();
@@ -1661,6 +1700,73 @@ public final class Popup extends FrameLayout {
         cover.setScaleY(scale);
         cover.setTranslationX(left() - params.x + at[COVER_X] * dp);
         cover.setTranslationY(top() - params.y + at[COVER_Y] * dp - size / 2f);
+        placeLyrics();
+    }
+
+    private boolean lyricsStand() {
+        return lyricLive && pane == 1 && paneFits && at[PANE_A] > 0.02f;
+    }
+
+    /** LyricFy's lines go with the card: their width and letters stay on the way into focus, only the height grows. */
+    private void placeLyrics() {
+        boolean there = lyricsStand();
+        if (there != (lyricHost.getVisibility() == VISIBLE)) {
+            lyricHost.setVisibility(there ? VISIBLE : INVISIBLE);
+        }
+        if (!there) {
+            return;
+        }
+        int width = Math.round(wide);
+        int height = Math.max(1, Math.round(at[PANE_H] * dp));
+        LayoutParams size = (LayoutParams) lyricHost.getLayoutParams();
+        if (size.width != width || size.height != height) {
+            size.width = width;
+            size.height = height;
+            lyricHost.setLayoutParams(size);
+        }
+        lyricHost.setTranslationX(Math.round(left() - params.x));
+        lyricHost.setTranslationY(Math.round(top() - params.y + at[PANE_T] * dp));
+        lyricHost.setAlpha(between(at[PANE_A], 0f, 1f));
+        View lines = lyricHost.getChildAt(0);
+        if (lines == null) {
+            return;
+        }
+        try {
+            if (lyricFitOf != lines) {
+                lyricFitOf = lines;
+                lyricFit = lines.getClass().getMethod("fit", float.class, boolean.class, int.class, int.class);
+            }
+            int rows = opt("lyric_rows", 0);
+            if (lyricFit != null) {
+                lyricFit.invoke(lines, rows > 0 ? fulls[PANE_H] * dp / rows : lyricSize(0), rows > 0,
+                        opt("lyric_align", 0), focused ? 0 : (int) REST_FRAME_MS);
+            }
+        } catch (Exception e) {
+            lyricFit = null;
+            Log.w("SculptPlayer", "popup lyrics: " + e);
+        }
+    }
+
+    /** The letters follow the size in focus and stay so at rest: nothing is laid out again on the way. */
+    private float lyricSize(int rows) {
+        float high = fulls[PANE_H];
+        float size = rows > 0 ? high / (rows * 1.5f) : Math.min(high / 5f, (wide / dp) / 12f);
+        return Math.round(between(size, rows > 0 ? 9f : 11.5f, rows > 0 ? 30f : 20f) * 2f) / 2f * dp;
+    }
+
+    @Override
+    protected boolean drawChild(Canvas canvas, View child, long time) {
+        if (child != lyricHost || child.getVisibility() != VISIBLE) {
+            return super.drawChild(canvas, child, time);
+        }
+        float x = child.getTranslationX();
+        float y = child.getTranslationY();
+        words.at.set(x, y, x + child.getWidth(), y + child.getHeight());
+        int saved = canvas.saveLayer(words.at, null);
+        boolean again = super.drawChild(canvas, child, time);
+        words.fade(canvas, Math.min(20f * dp, child.getHeight() / 5f), 1f, 1f);
+        canvas.restoreToCount(saved);
+        return again;
     }
 
     @Override
@@ -1927,17 +2033,13 @@ public final class Popup extends FrameLayout {
     }
 
     private boolean drawPane(Canvas canvas, float width) {
-        if (at[PANE_A] < 0.02f || pane == 0) {
+        if (at[PANE_A] < 0.02f || pane == 0 || lyricsStand()) {
             return false;
         }
         PopupPane shown = pane == 1 ? words : queue;
         float side = (pane == 1 ? 12f : 6f) * dp;
         shown.at.set(side, at[PANE_T] * dp, width - side, (at[PANE_T] + at[PANE_H]) * dp);
-        // the letters follow the size in focus and stay so at rest: nothing is laid out again on the way
-        int rows = opt("lyric_rows", 0);
-        float high = fulls[PANE_H];
-        float size = rows > 0 ? high / (rows * 1.5f) : Math.min(high / 5f, (width / dp) / 12f);
-        words.size = Math.round(between(size, rows > 0 ? 9f : 11.5f, rows > 0 ? 30f : 20f) * 2f) / 2f * dp;
+        words.size = lyricSize(opt("lyric_rows", 0));
         words.align = opt("lyric_align", 0);
         return shown.draw(canvas, at[PANE_A]);
     }
@@ -2215,6 +2317,9 @@ public final class Popup extends FrameLayout {
                         && (!paneFits || y < (at[BAR_Y] + 14f * at[BAR_S]) * dp)) {
                     gesture = SEEK;
                     seek(x);
+                } else if (focused && part == PANE_PART && lyricsStand()) {
+                    gesture = LYRICS;
+                    toLyrics(event);
                 } else {
                     gesture = PRESS;
                     if (part >= EXTRA_PART) {
@@ -2227,6 +2332,10 @@ public final class Popup extends FrameLayout {
                 return true;
             case MotionEvent.ACTION_MOVE:
                 track(event);
+                if (gesture == LYRICS) {
+                    toLyrics(event);
+                    return true;
+                }
                 boolean far = Math.hypot(rawX - downX, rawY - downY) > slop;
                 if (gesture == CARRY) {
                     moveCarry(rawX, rawY);
@@ -2265,11 +2374,23 @@ public final class Popup extends FrameLayout {
             case MotionEvent.ACTION_CANCEL:
                 track(event);
                 removeCallbacks(hold);
+                if (gesture == LYRICS) {
+                    toLyrics(event);
+                    soon();
+                }
                 release(event.getActionMasked() == MotionEvent.ACTION_UP);
                 return true;
             default:
                 return true;
         }
+    }
+
+    /** The lines take the whole touch as in the player: a tap on a line, the scroll, the hold, a swipe to the next song. */
+    private void toLyrics(MotionEvent event) {
+        MotionEvent copy = MotionEvent.obtain(event);
+        copy.offsetLocation(-lyricHost.getTranslationX(), -lyricHost.getTranslationY());
+        lyricHost.dispatchTouchEvent(copy);
+        copy.recycle();
     }
 
     private PopupPane shownPane() {

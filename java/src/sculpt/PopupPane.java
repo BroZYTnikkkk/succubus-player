@@ -126,8 +126,10 @@ abstract class PopupPane {
     /** What is drawn fades out at the ends where there is more, instead of being cut. */
     private void fade(Canvas canvas) {
         float edge = Math.min(20f * dp, at.height() / 5f);
-        float above = Math.min(1f, scroll / edge);
-        float below = Math.min(1f, (most - scroll) / edge);
+        fade(canvas, edge, Math.min(1f, scroll / edge), Math.min(1f, (most - scroll) / edge));
+    }
+
+    final void fade(Canvas canvas, float edge, float above, float below) {
         if (above > 0.01f) {
             matrix.setScale(1f, edge);
             matrix.postTranslate(0f, at.top);

@@ -529,9 +529,10 @@ class Popup(SongCover):
             return self.cover is not None and self.plugin.song_identity(_controller().getPlayingMessageObject()) == song
 
         def show(lyrics):
-            if current():
+            if current() and not self.show_live(lyrics):
                 _invoke("lyrics", text_of(self.plugin, message, lyrics), PLAIN_MARK)
 
+        self.show_live(None)
         repository = jclass(REPOSITORY)
         query = jclass(TRACK_QUERY).forMessage(message)
         lyrics = repository.fromTags(message)
@@ -561,18 +562,57 @@ class Popup(SongCover):
                 return
         search()
 
+    def small(self):
+        """LyricFy's lines for the card ("lyrics_small", LyricFy 1.9.2 on): drawn by the same code and settings as in
+        the player (BroNik 2026-12-19). None: the card draws its own simple ones."""
+        if self.plugin.modules is None or self.plugin.power.cut_motion \
+                or not self.plugin.get_setting("popup_lyric_motion", True):
+            return None
+        return self.plugin.modules.get("lyrics_small")
+
+    def show_live(self, lyrics):
+        """The client's Lyrics in LyricFy's lines; None puts them away. True: they stand in the card."""
+        from .lyrics_more import rank
+        host = _invoke("lyricHost")
+        small = self.small()
+        shown = False
+        if host is not None and small is not None:
+            try:
+                if rank(lyrics):
+                    _invoke("live", JBoolean(True))  # first, so that the lines come in softly
+                    shown = bool(small.show(host, lyrics))
+                else:
+                    small.hide(host)
+            except Exception as e:
+                _log("popup lyrics in LyricFy's lines: %s" % e)
+                shown = False
+        _invoke("live", JBoolean(shown))
+        return shown
+
     def ask_lyricfy(self, query, current, have, otherwise):
         """LyricFy's text for the query, off the UI thread, over a text of the rank `have` (lyrics_more.rank).
         otherwise() when it has none. False: LyricFy is not installed or off."""
+        from .lyrics_more import rank
         from .lyrics_save import exporter
         upgrade = getattr(self.plugin, "lyrics_upgrade", None)
         export = exporter(self.plugin)
-        if export is None or upgrade is None or upgrade.ready() is None:
+        find = upgrade.ready() if upgrade is not None else None
+        if export is None or find is None:
             return False
         title, artist, seconds = str(query.title() or ""), str(query.artist() or ""), int(query.duration())
+        lines = self.small() is not None
 
         def work():
             began = time.monotonic()
+            if lines:
+                try:
+                    lyrics = upgrade.convert(find(title, artist, seconds))
+                except Exception as e:
+                    _log("popup lyricfy: %s" % e)
+                    lyrics = None
+                _log("popup lyricfy: rank %d in %.1f s" % (rank(lyrics), time.monotonic() - began))
+                run_on_ui_thread(lambda: give_lines(lyrics))
+                return
             try:
                 found = export(title, artist, seconds) or {}
             except Exception as e:
@@ -583,6 +623,14 @@ class Popup(SongCover):
                 found.get("source") or "nothing", "words" if found.get("words") else "lines" if found.get("lrc")
                 else "no times", time.monotonic() - began))
             run_on_ui_thread(lambda: give(text))
+
+        def give_lines(lyrics):
+            if not current():
+                return
+            # of two texts timed alike LyricFy's stands: on 13.1 only it brings the words with it
+            if rank(lyrics) and rank(lyrics) >= min(have, 2) and self.show_live(lyrics):
+                return
+            otherwise()
 
         def give(text):
             if not current():
@@ -634,6 +682,9 @@ class Popup(SongCover):
         self.cover = None
         self.cover_wanted = None
         self.events = None
+        small = self.plugin.modules.get("lyrics_small") if self.plugin.modules is not None else None
+        if small is not None:
+            small.detach(300)  # the card takes them along as it goes
         self.minis(True)
 
     def hide(self):
