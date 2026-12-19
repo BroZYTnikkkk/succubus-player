@@ -1425,6 +1425,10 @@ class ExpressiveStyle(_BaseStartStyle):
         for idx, (name, btn) in enumerate(zip(names, buttons)):
             if btn is None:
                 continue
+            if name == "shuffleButton":  # the smart shuffle's star is our own drawable: Python cannot hold it
+                star = sculpt_method("sculpt.DotStar", "apply")
+                if star is not None:
+                    star.invoke(None, btn, JBoolean(False))
             self._save_client_bg(name, btn)
             if btn.getBackground() is not None:
                 btn.setBackground(None)
@@ -1617,6 +1621,10 @@ class ExpressiveStyle(_BaseStartStyle):
                     btn.setOnTouchListener(None)
                 except Exception:
                     pass
+        # the client tints its toggles again only when its own color changed or there is no tint (setIconTint)
+        for view in (p.shuffleButton, p.repeatButton, p.lyricsButton, p.moreButton, p.collapseButton):
+            if view is not None:
+                view.clearColorFilter()
         saved = getattr(p, "_m3e_saved_bgs", None) or {}
         for name, view in (("collapseButton", p.collapseButton), ("lyricsButton", p.lyricsButton),
                            ("shuffleButton", p.shuffleButton), ("like", p.like),
@@ -1626,6 +1634,12 @@ class ExpressiveStyle(_BaseStartStyle):
                     view.setBackground(saved[name])
                 except Exception:
                     pass
+        smart = getattr(p.plugin, "smart", None)
+        if smart is not None:
+            try:
+                smart.order_buttons(p.sheet)  # its star again, on the background given back
+            except Exception as e:
+                p.plugin.report("m3e star", e)
         saved_fg = getattr(p, "_m3e_saved_fgs", None) or {}
         if p.collapseButton is not None and "collapseButton" in saved_fg:
             try:

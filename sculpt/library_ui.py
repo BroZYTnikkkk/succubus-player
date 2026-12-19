@@ -79,7 +79,7 @@ def _m3e_play_smart_mix(owner, tracks, title, source=None):
     smart = getattr(owner.plugin, "smart", None)
     if smart is not None:
         run_on_ui_thread(lambda: smart.arrange(), 350)
-    notices.show_notice(owner.plugin, tr("Умный микс (AutoMix)"))
+    notices.show_notice(owner.plugin, tr("Умное перемешивание"))
 
 
 def _m3e_append_to_queue(owner, tracks):
@@ -1116,7 +1116,7 @@ class SongsScreen(ListScreen):
             menu_items = (
                 (("player_new_order", "msg_sort"), tr("Воспроизвести по порядку"),
                  lambda: _m3e_play_ordered(owner, self.tracks, self.title_text, self.queue_source)),
-                (("player_new_shuffle", "msg_shuffle"), tr("Умный микс (AutoMix)"),
+                (("player_new_shuffle", "msg_shuffle"), tr("Умное перемешивание"),
                  lambda: _m3e_play_smart_mix(owner, self.tracks, self.title_text, self.queue_source)),
                 (("player_new_queue", "msg_list"), tr("Добавить в конец очереди"),
                  lambda: _m3e_append_to_queue(owner, self.tracks)),
@@ -1256,7 +1256,7 @@ class SongsScreen(ListScreen):
         for icons, title, action in (
                 (("player_new_order", "msg_sort"), tr("Воспроизвести по порядку"),
                  lambda: _m3e_play_ordered(owner, self.tracks, self.title_text, self.queue_source)),
-                (("player_new_shuffle", "msg_shuffle"), tr("Умный микс (AutoMix)"),
+                (("player_new_shuffle", "msg_shuffle"), tr("Умное перемешивание"),
                  lambda: _m3e_play_smart_mix(owner, self.tracks, self.title_text, self.queue_source)),
                 (("player_new_queue", "msg_list"), tr("Добавить в конец очереди"),
                  lambda: _m3e_append_to_queue(owner, self.tracks))):
@@ -2051,7 +2051,7 @@ class RootScreen(Screen):
         menu_items = (
             (("player_new_order", "msg_sort"), tr("Воспроизвести по порядку"),
              lambda: _m3e_play_ordered(owner, owner.library_tracks(), tr("Все песни"), {"kind": "library"})),
-            (("player_new_shuffle", "msg_shuffle"), tr("Умный микс (AutoMix)"),
+            (("player_new_shuffle", "msg_shuffle"), tr("Умное перемешивание"),
              lambda: _m3e_play_smart_mix(owner, owner.library_tracks(), tr("Все песни"), {"kind": "library"})),
             (("player_new_queue", "msg_list"), tr("Добавить в конец очереди"),
              lambda: _m3e_append_to_queue(owner, owner.library_tracks())),
