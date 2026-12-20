@@ -153,7 +153,6 @@ public final class CardLight {
 
     private static final String OVER = COMMON
             + "uniform shader baseMap;\n"
-            + "uniform shader sheetMap;\n"
             + "uniform float2 uToLight;\n"
             + "uniform float uWall;\n"
             + "half4 main(float2 p) {\n"
@@ -181,10 +180,9 @@ public final class CardLight {
             + "  float3 spec = uPower * aniso(float3(0.0, 0.0, 1.0), float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), uEye,\n"
             + "      normalize(uKey - pos), f0, 0.22, 0.55);\n"
             + "  glint += 0.25 * 0.6 * sqrt(dot(spec, float3(0.2126, 0.7152, 0.0722))) * inside;\n"
-            // the ink is printed on the metal (BroNik: pure white cannot be on such a sheet): the sheet's color and its
-            // streaks show through, and out of the band of light it is darker, as the metal round it
-            + "  float4 s = float4(sheetMap.eval(p));\n"
-            + "  float wear = clamp(0.1 + 1.8 * (2.0 * s.r - s.a) * (0.3 + 0.7 * min(1.0, w.w * 64.0 / 30.0)), 0.03, 0.26) * w.z;\n"
+            // the ink is printed on the metal (BroNik: pure white cannot be on such a sheet): a little of the sheet's color
+            // in it, darker out of the band of light, as the metal round it. No streaks: they read as scratches over it
+            + "  float wear = 0.12 * w.z;\n"
             + "  float3 v = normalize(uEye * uSize.x * 2.4 - pos);\n"
             + "  float off = normalize(normalize(uKey - pos) + v).x / 0.17;\n"
             + "  shade += (0.03 + 0.07 * (1.0 - exp(-off * off))) * w.z;\n"
@@ -360,7 +358,6 @@ public final class CardLight {
         RuntimeShader shader = (RuntimeShader) over;
         common(shader);
         shader.setInputShader("baseMap", baseMap);
-        shader.setInputShader("sheetMap", sheetMap);
         shader.setFloatUniform("uToLight", WALL_X, WALL_Y);
         shader.setFloatUniform("uWall", wall);
         paint.setShader(shader);
