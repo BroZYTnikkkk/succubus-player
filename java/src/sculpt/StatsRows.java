@@ -5,6 +5,7 @@ import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Typeface;
@@ -12,10 +13,12 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -149,6 +152,78 @@ public final class StatsRows {
         return view;
     }
 
+    /** A cover's place has its size from the start: another picture in it does not lay the whole list out again. */
+    private static final class Cover extends ImageView {
+        private boolean filling;
+
+        Cover(Context context) {
+            super(context);
+        }
+
+        void fill(Bitmap bitmap) {
+            filling = true;
+            setImageBitmap(bitmap);
+            filling = false;
+        }
+
+        @Override
+        public void requestLayout() {
+            if (!filling) {
+                super.requestLayout();
+            }
+        }
+    }
+
+    private static final LruCache<String, Bitmap> COVERS = new LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount();
+        }
+    };
+
+    /** A cover's file read at a row's size (a 640 px one for 44 dp took sixteen times the memory). Any thread. */
+    public static Bitmap read(Context context, String key, String file) {
+        Bitmap kept = COVERS.get(key);
+        if (kept != null) {
+            return kept;
+        }
+        int side = dp(context, 44);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file, options);
+        int shorter = Math.min(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (shorter / (options.inSampleSize * 2) >= side) {
+            options.inSampleSize *= 2;
+        }
+        Bitmap bitmap = BitmapFactory.decodeFile(file, options);
+        if (bitmap != null) {
+            bitmap.prepareToDraw();
+            COVERS.put(key, bitmap);
+        }
+        return bitmap;
+    }
+
+    /** A cover read before: in its row at once. False when it has to be read. */
+    public static boolean kept(ViewGroup row, String key) {
+        Bitmap bitmap = COVERS.get(key);
+        if (bitmap == null) {
+            return false;
+        }
+        fill(row, bitmap, false);
+        return true;
+    }
+
+    /** A new row comes up into its place, each a little after the one before. */
+    public static void arrive(View row, int order) {
+        row.forceHasOverlappingRendering(false);  // its parts do not overlap: fading it needs no buffer
+        row.setAlpha(0f);
+        row.setTranslationY(dp(row.getContext(), 10));
+        row.animate().alpha(1f).translationY(0f).setStartDelay(order * 18L).setDuration(200)
+                .setInterpolator(new DecelerateInterpolator(1.5f)).start();
+    }
+
     private static void put(ViewGroup list, int index, View view, ViewGroup.LayoutParams params) {
         if (index < 0 || index > list.getChildCount()) {
             index = list.getChildCount();
@@ -222,7 +297,7 @@ public final class StatsRows {
         if (when != null) {
             row.addView(label(context, p, 13, MUTED, false, when), new LinearLayout.LayoutParams(dp(context, 46), -2));
         }
-        ImageView cover = new ImageView(context);
+        ImageView cover = new Cover(context);
         cover.setTag(ICON);
         cover.setClipToOutline(true);
         cover.setBackground(plate(p.tonal, p.coverRadius));
@@ -320,7 +395,7 @@ public final class StatsRows {
         row.setPadding(dp(context, 4), 0, dp(context, 4), 0);
         GradientDrawable mask = plate(0xffffffff, p.chosenRadius);
         row.setForeground(new RippleDrawable(ColorStateList.valueOf(p.ripple), null, mask));  // a tap opens its card
-        ImageView cover = new ImageView(context);
+        ImageView cover = new Cover(context);
         cover.setTag(ICON);
         cover.setClipToOutline(true);
         cover.setBackground(plate(p.tonal, p.coverRadius));
@@ -361,7 +436,24 @@ public final class StatsRows {
     /** A ranked song's "author · time" line. */
     public static void setLine(ViewGroup row, String line) {
         ViewGroup texts = (ViewGroup) row.getChildAt(1);
-        ((TextView) texts.getChildAt(texts.getChildCount() - 1)).setText(line);
+        say(texts.getChildAt(texts.getChildCount() - 1), line);
+    }
+
+    /** New numbers for a ranked song that has some: the line under its title, the big one and its word. */
+    public static void setRanked(ViewGroup row, String line, String count, String word) {
+        setLine(row, line);
+        ViewGroup column = (ViewGroup) row.getChildAt(2);
+        if (count != null && column.getChildCount() == 2) {
+            say(column.getChildAt(0), count);
+            say(column.getChildAt(1), word);
+        }
+    }
+
+    private static void say(View view, String text) {
+        TextView label = (TextView) view;
+        if (!text.contentEquals(label.getText())) {
+            label.setText(text);
+        }
     }
 
     /**
@@ -482,6 +574,10 @@ public final class StatsRows {
 
     /** The cover of a song row, once read: in place of the note, faded in. */
     public static void cover(ViewGroup row, Bitmap bitmap) {
+        fill(row, bitmap, true);
+    }
+
+    private static void fill(ViewGroup row, Bitmap bitmap, boolean fade) {
         for (int i = 0; i < row.getChildCount(); i++) {
             View child = row.getChildAt(i);
             if (child instanceof ImageView && Integer.valueOf(ICON).equals(child.getTag())) {
@@ -492,9 +588,11 @@ public final class StatsRows {
                 // alone does not do it again while the view keeps its size. Set after the picture, the note's
                 // CENTER stayed and a 640 px cover showed only its middle (BroNik 2026-12-11: "zoomed in")
                 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                cover.setImageBitmap(bitmap);
-                cover.setAlpha(0f);
-                ObjectAnimator.ofFloat(cover, View.ALPHA, 0f, 1f).setDuration(200).start();
+                ((Cover) cover).fill(bitmap);
+                if (fade) {
+                    cover.setAlpha(0f);
+                    ObjectAnimator.ofFloat(cover, View.ALPHA, 0f, 1f).setDuration(160).start();
+                }
                 return;
             }
         }

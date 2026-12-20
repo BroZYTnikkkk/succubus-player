@@ -15,6 +15,7 @@ author and same title once "(Official Video)", "feat." and the like are taken of
 slowed version keeps its own words in the title and stays apart (BroNik 2026-12-15). Nothing is merged on disk."""
 
 import datetime
+import functools
 import inspect
 import json
 import os
@@ -71,6 +72,7 @@ def source_of(key, path=None):
     return "dir:" + os.path.dirname(path or key)
 
 
+@functools.lru_cache(maxsize=8192)
 def identity(title, artist):
     """What makes two kept songs one, or None when there is too little to tell (no author)."""
     from .cover_search import clean, fold
@@ -812,8 +814,29 @@ def locale_names():
 
 
 def _format(pattern, stamp):
+    return _format_in(pattern, int(stamp), language())
+
+
+@functools.lru_cache(maxsize=512)
+def _format_in(pattern, stamp, _language):
+    if pattern == "H:mm":
+        at = time.localtime(int(stamp))
+        return "%d:%02d" % (at.tm_hour, at.tm_min)
     text = str(jclass("java.text.SimpleDateFormat")(pattern, _locale()).format(jclass("java.util.Date")(jlong(int(stamp) * 1000))))
     return text[:1].upper() + text[1:]
+
+
+_METHODS = {}
+
+
+def methods_of(class_name):
+    """{name: static method} of a class of ours, looked through once: a View has some 350 inherited ones."""
+    if class_name not in _METHODS:
+        cls = sculpt_class(class_name)
+        if cls is None:
+            return {}
+        _METHODS[class_name] = {str(m.getName()): m for m in cls.getDeclaredMethods() if int(m.getModifiers()) & 9 == 9}
+    return _METHODS[class_name]
 
 
 def range_name(start, end):
@@ -845,7 +868,7 @@ class StatsScreen(Screen):
     def __init__(self, owner):
         super().__init__(owner, tr("Статистика"))
         self.store = owner.plugin.stats
-        self.store.save()
+        run_on_ui_thread(self.store.save, 1500)  # what the pictures read is in memory: the files can wait
         self.events = Events(self)
         self.methods = {}
         self.chart = None
@@ -855,6 +878,7 @@ class StatsScreen(Screen):
         monday = today - datetime.timedelta(days=today.weekday())
         self.view_range = (midnight(monday), midnight(monday + datetime.timedelta(days=7)))
         self.played_all = False
+        self.numbers = {}  # song -> (plays, seconds) as its row shows them
         self.waiting = {}  # cover path -> rows without a cover yet, filled when the cover comes (looked up online)
         self.owner.plugin.music.covers.listeners.append(self.cover_came)
         self.generation = 0  # each fill of the rows under the chart; an older one still coming in stops
@@ -891,11 +915,9 @@ class StatsScreen(Screen):
         self.body.addView(self.range_label)
         holder = FrameLayout(context)
         holder.setTag(DRAG_TAG)  # its sideways drags move through time: the player does not page the tabs with them
-        cls = sculpt_class("sculpt.StatsChart")
-        if cls is not None:
+        self.methods = methods_of("sculpt.StatsChart")
+        if self.methods:
             try:
-                for method in cls.getMethods():
-                    self.methods[str(method.getName())] = method
                 self.methods["attach"].invoke(None, context, self.events, holder)
                 self.chart = holder
             except Exception as e:
@@ -910,10 +932,7 @@ class StatsScreen(Screen):
         self.views, self.order, self.pending, self.put_at = {}, [], [], None
         self.moving, self.sliding = False, True
         self.icon = None
-        self.row_methods = {}
-        rows = sculpt_class("sculpt.StatsRows")
-        for method in rows.getMethods() if rows is not None else ():
-            self.row_methods[str(method.getName())] = method
+        self.row_methods = methods_of("sculpt.StatsRows")
         self.below.setLayoutTransition(self.transitions())
         self.body.addView(self.below, Params(-1, -2))
 
@@ -1287,7 +1306,8 @@ class StatsScreen(Screen):
         run_on_work(work)
 
     def event(self, what, arg, text):
-        if self.store.version != self.sent_version:
+        if self.store.version != self.sent_version and not (what == VIEW and arg):
+            # (not under a finger that moves the strip: every day, week and month is added up again)
             # music played since the data was sent: send it again, and this month's stretches when seen
             self.send_data()
             self.call("forget", jint(int(time.strftime("%Y%m"))))
@@ -1318,50 +1338,47 @@ class StatsScreen(Screen):
     # gone from it sink a little, tilt and fade; new ones come up into their place the same way, one a frame or two
     # apart; the rest slide to their new places (a LayoutTransition), only their numbers changing.
 
-    TILT = 2.5  # degrees a row turns as it leaves (and turns back from as it comes in)
-    STREAM_STAGGER = 34  # ms between new rows: building one in Python costs a frame of the strip at most
+    FEW = 6  # more rows than this coming and going at once do not slide the others: all of them moved every frame
+    HEAD = 12  # the rows on the screen: while the strip moves only they follow it, the rest when it comes to rest
+    BATCH_SECONDS = 0.007  # rows are built for this long in one frame, then the next ones wait for the next
 
     def transitions(self):
-        """The rows' coming and going, run by Android on its own, a hardware layer on each row while it moves."""
+        """The rows' leaving and sliding, run by Android on its own. They come by themselves (StatsRows.arrive)."""
         LayoutTransition = jclass("android.animation.LayoutTransition")
         ObjectAnimator = jclass("android.animation.ObjectAnimator")
         Holder = jclass("android.animation.PropertyValuesHolder")
-        down, tilt = float(_dp(10)), float(self.TILT)
+        down = float(_dp(10))
         moves = LayoutTransition()
         moves.setAnimateParentHierarchy(False)  # the list's own rows only: never the player around it
-        coming = ObjectAnimator.ofPropertyValuesHolder(None, jarray(Holder)([
-            Holder.ofFloat("alpha", jarray(jfloat)([0.0, 1.0])),
-            Holder.ofFloat("translationY", jarray(jfloat)([down, 0.0])),
-            Holder.ofFloat("rotation", jarray(jfloat)([tilt, 0.0]))]))
         going = ObjectAnimator.ofPropertyValuesHolder(None, jarray(Holder)([
             Holder.ofFloat("alpha", jarray(jfloat)([1.0, 0.0])),
-            Holder.ofFloat("translationY", jarray(jfloat)([0.0, down])),
-            Holder.ofFloat("rotation", jarray(jfloat)([0.0, tilt]))]))
-        moves.setAnimator(LayoutTransition.APPEARING, coming)
+            Holder.ofFloat("translationY", jarray(jfloat)([0.0, down]))]))
         moves.setAnimator(LayoutTransition.DISAPPEARING, going)
-        moves.setDuration(LayoutTransition.APPEARING, 240)
-        moves.setDuration(LayoutTransition.DISAPPEARING, 160)
-        moves.setInterpolator(LayoutTransition.APPEARING, jclass("android.view.animation.DecelerateInterpolator")(1.5))
+        moves.setDuration(LayoutTransition.DISAPPEARING, 140)
         moves.setInterpolator(LayoutTransition.DISAPPEARING, jclass("android.view.animation.AccelerateInterpolator")(1.3))
-        moves.setStartDelay(LayoutTransition.APPEARING, 0)
-        moves.setStartDelay(LayoutTransition.CHANGE_DISAPPEARING, 60)
-        moves.setDuration(LayoutTransition.CHANGE_APPEARING, 220)
-        moves.setDuration(LayoutTransition.CHANGE_DISAPPEARING, 220)
-        moves.addTransitionListener(Layers())
+        moves.setStartDelay(LayoutTransition.CHANGE_DISAPPEARING, 40)
+        moves.setDuration(LayoutTransition.CHANGE_APPEARING, 200)
+        moves.setDuration(LayoutTransition.CHANGE_DISAPPEARING, 200)
+        moves.disableTransitionType(LayoutTransition.APPEARING)
         return moves
 
     def fill_below(self, now=False):
         """The rows for what is picked or in sight now: told often while the strip moves."""
         self.generation += 1
-        steps = self.plan_below()
         old = self.order
+        steps = self.plan_below()
+        if self.moving and old:
+            steps = steps[:self.HEAD]
+            head = {step[0] for step in steps}
+            steps += [(key, None, None) for key in old[self.HEAD:] if key not in head]  # below the screen: as they are
         wanted = [key for key, build, refresh in steps]
         place = {key: i for i, key in enumerate(wanted)}
         # what stays where it was among the others: the longest run of old rows still in the same order
         staying = longest_run([place[key] for key in old if key in place])
         stay = {wanted[i] for i in staying}
         gone = [key for key in old if key not in stay]
-        self.slides(not self.moving)
+        new = [(i, key, build) for i, (key, build, refresh) in enumerate(steps) if key not in stay and build is not None]
+        self.slides(not self.moving and len(gone) + len(new) <= self.FEW)
         for key in gone:
             view = self.views.pop(key, None)
             if view is not None:
@@ -1373,22 +1390,20 @@ class StatsScreen(Screen):
                     refresh(self.views[key])
                 except Exception as e:
                     _log("stats: row %r: %s" % (key, e))
-        if gone:
-            self.prune()
-        self.pending = [(key, build, wanted[:i]) for i, (key, build, refresh) in enumerate(steps) if key not in stay]
-        generation = self.generation
-        # all of it new: the old rows leave first, so the new do not come in over them
-        wait = 0 if (stay or not gone or now) else 140
-        run_on_ui_thread(lambda: self.feed(generation), wait)
+        if gone and not self.moving:
+            run_on_ui_thread(lambda: self.guarded(self.prune), 400)  # a row that leaves is attached until it is out
+        self.pending = [(key, build, wanted[:i]) for i, key, build in new]
+        self.come = 0
+        self.feed(self.generation)
 
     def slides(self, on):
-        """The other rows slide to their places at rest; while the strip moves they just stand there: sliding all
-        sixty rows on every new one cost the strip a frame in eight."""
+        """A few rows coming or going: they fade out, and the others slide to their places. Many, or the strip moving:
+        they are simply there."""
         if on == self.sliding:
             return
         self.sliding = on
         moves = self.below.getLayoutTransition()
-        for kind in (0, 1):  # CHANGE_APPEARING, CHANGE_DISAPPEARING
+        for kind in (0, 1, 3):  # CHANGE_APPEARING, CHANGE_DISAPPEARING, DISAPPEARING
             if on:
                 moves.enableTransitionType(kind)
             else:
@@ -1402,28 +1417,35 @@ class StatsScreen(Screen):
         return generation == self.generation and self.events.screen is not None
 
     def feed(self, generation):
-        if not self.live(generation) or not self.pending:
+        """The new rows, as many as a frame has room for; the rest in the next ones."""
+        if not self.live(generation):
             return
-        key, build, before = self.pending.pop(0)
-        index = 0
-        for previous in reversed(before):
-            if previous in self.views:
-                index = self.order.index(previous) + 1
+        began = time.monotonic()
+        while self.pending:
+            key, build, before = self.pending.pop(0)
+            index = 0
+            for previous in reversed(before):
+                if previous in self.views:
+                    index = self.order.index(previous) + 1
+                    break
+            self.put_at = index
+            try:
+                view = build()
+            except Exception as e:
+                self.owner.plugin.report("stats", e)
+                view = None
+            finally:
+                self.put_at = None
+            if view is not None:
+                self.views[key] = view
+                self.order.insert(index, key)
+                if index < self.HEAD and not self.moving:
+                    self.row_methods["arrive"].invoke(None, view, JInteger(min(self.come, 8)))
+                    self.come += 1
+            if time.monotonic() - began > self.BATCH_SECONDS:
                 break
-        self.put_at = index
-        self.slides(not self.moving)
-        try:
-            view = build()
-        except Exception as e:
-            self.owner.plugin.report("stats", e)
-            view = None
-        finally:
-            self.put_at = None
-        if view is not None:
-            self.views[key] = view
-            self.order.insert(index, key)
         if self.pending:
-            run_on_ui_thread(lambda: self.feed(generation), self.STREAM_STAGGER)
+            run_on_ui_thread(lambda: self.feed(generation), 1)
 
     def row(self, kind, *args):
         """A row built by sculpt.StatsRows (Java: a row built in Python cost a frame), where feed() wants it."""
@@ -1494,12 +1516,13 @@ class StatsScreen(Screen):
         for number, amount in ranked[:TOP_SONGS]:
             title, artist, path = store.songs[number][1:4]
             count = plays.get(number, 0)
-            shown = int(amount // 60) if mode == SORT_TIME else count
-            steps.append((("s", mode, number, shown),
+            steps.append((("s", mode, number, bool(count) or mode == SORT_TIME),
                           lambda n=number, t=title, a=artist, p=path, c=count, s=amount, m=mode: self.ranked_line(
                               n, t or tr("Без названия"), a, p, c, s, m),
-                          lambda view, a=artist, s=amount, c=count, m=mode: self.row_methods["setLine"].invoke(
-                              None, view, self.ranked_text(a, s, c, m))))
+                          lambda view, n=number, a=artist, s=amount, c=count, m=mode: self.ranked_again(
+                              view, n, a, c, s, m)))
+        if self.moving and len(steps) >= self.HEAD:
+            return steps  # the rest is below the screen: when the strip comes to rest
         if end - start <= 36 * 3600:
             # a day or less: what played when, under the songs (BroNik 2026-12-15: first how often, then when)
             steps += self.played(store.stretches(start, end), picked[1] if song is not None else None)
@@ -1588,12 +1611,17 @@ class StatsScreen(Screen):
         """The cover read and scaled on the work thread; it fades in over the placeholder once there. A song without
         one waits for the search online (cover_came)."""
         covers = self.owner.plugin.music.covers
+        if again and bool(self.row_methods["kept"].invoke(None, view, path)):
+            return
+        context = self.owner.context
 
         def work():
+            if self.events.screen is None or view.getParent() is None:
+                return  # the strip has moved on while other covers were read
             try:
                 covers.ensure(path)  # a cover not read since the start is read now, here
                 known, jpg = covers.cached(path)
-                bitmap = jclass("android.graphics.BitmapFactory").decodeFile(jpg) if jpg else None
+                bitmap = self.row_methods["read"].invoke(None, context, path, jpg) if jpg else None
             except Exception as e:
                 _log("stats: cover: %s" % e)
                 bitmap = None
@@ -1603,7 +1631,7 @@ class StatsScreen(Screen):
                 return
 
             def show():
-                if self.events.screen is None or not view.isAttachedToWindow():
+                if self.events.screen is None or view.getParent() is None:
                     return  # its row left before the cover came
                 self.row_methods["cover"].invoke(None, view, bitmap)
             on_ui(show)
@@ -1656,16 +1684,26 @@ class StatsScreen(Screen):
     def ranked_line(self, number, title, artist, path, count, seconds, mode=None):
         """A song of the most heard: big on the right how many times it was heard to the end (variant A), or with the
         time sort its minutes (hours:minutes past an hour); a tap opens its card."""
-        if mode == SORT_TIME:
-            minutes = int(seconds // 60)
-            big, word = (("%d:%02d" % (minutes // 60, minutes % 60), tr("ч")) if minutes >= 60
-                         else (str(max(1, minutes)), tr("мин")))
-        else:
-            big, word = (str(count) if count > 0 else None), plays_word(count)
+        big, word = self.ranked_count(count, seconds, mode)
         row = self.row("ranked", title, self.ranked_text(artist, seconds, count, mode), big, word)
         self.cover_for(row, title, artist, path)
-        self.click(row, self.song_card, number, count, seconds)
+        self.numbers[number] = (count, seconds)  # what its card says: ranked_again gives newer ones
+        self.click(row, lambda: self.song_card(number, *self.numbers[number]))
         return row
+
+    @staticmethod
+    def ranked_count(count, seconds, mode):
+        if mode == SORT_TIME:
+            minutes = int(seconds // 60)
+            return (("%d:%02d" % (minutes // 60, minutes % 60), tr("ч")) if minutes >= 60
+                    else (str(max(1, minutes)), tr("мин")))
+        return (str(count) if count > 0 else None), plays_word(count)
+
+    def ranked_again(self, row, number, artist, count, seconds, mode):
+        """The same song with the numbers of another stretch of time; its card gets them too."""
+        self.row_methods["setRanked"].invoke(None, row, self.ranked_text(artist, seconds, count, mode),
+                                             *self.ranked_count(count, seconds, mode))
+        self.numbers[number] = (count, seconds)
 
     def song_card(self, number, count, seconds):
         """All about one song (BroNik 2026-12-15, variant C): a polaroid alone over the blur, leaning under the finger
@@ -2012,18 +2050,6 @@ def longest_run(values):
         best.append(values[i])
         i = before[i]
     return set(best)
-
-
-class Layers(dynamic_proxy(jclass("android.animation.LayoutTransition$TransitionListener"))):
-    """A row coming or going is drawn from a hardware layer while it fades: no offscreen pass a frame."""
-
-    def startTransition(self, transition, parent, view, kind):
-        if kind in (2, 3):  # APPEARING, DISAPPEARING
-            view.setLayerType(2, None)
-
-    def endTransition(self, transition, parent, view, kind):
-        if kind in (2, 3):
-            view.setLayerType(0, None)
 
 
 def draw_week(owner, values, today, width, height):
