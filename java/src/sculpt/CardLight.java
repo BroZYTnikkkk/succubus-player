@@ -112,19 +112,21 @@ public final class CardLight {
             + "  float3 base = c * c;\n"
             + "  base = mix(base, float3(dot(base, float3(0.2126, 0.7152, 0.0722))), 0.1);\n"  // anodized: a touch greyed
             // a light card leaves room above it for the highlight: at full brightness it washed out to white
-            + "  base *= mix(1.0, 0.7, smoothstep(0.35, 0.85, dot(base, float3(0.2126, 0.7152, 0.0722))));\n"
-            + "  base *= 1.0 + 0.4 * streak(p);\n"
-            + "  float tiltY = (streak(p + float2(0.0, 1.0)) - streak(p - float2(0.0, 1.0))) * 0.5;\n"
+            + "  base *= mix(1.0, 0.64, smoothstep(0.35, 0.85, dot(base, float3(0.2126, 0.7152, 0.0722))));\n"
+            + "  float line = streak(p);\n"
+            + "  base *= 1.0 + 1.9 * line;\n"
+            + "  float tiltY = (streak(p + float2(0.0, 1.0)) - streak(p - float2(0.0, 1.0))) * 1.1;\n"
             // no relief here: it would lie under the ink and the cover, which hide it, and cost half of the pass
             + "  float3 n = normalize(float3(0.0, tiltY, 1.0));\n"
             + "  float3 t = normalize(float3(1.0, 0.0, 0.0) - n * n.x);\n"
             + "  float3 b = cross(n, t);\n"
-            + "  float3 v = uEye;\n"
             + "  float3 pos = float3(p - uSize * 0.5, 0.0);\n"
+            // the eye is near: across the card it looks at the room from different sides, so the light lies in a place
+            + "  float3 v = normalize(uEye * uSize.x * 2.4 - pos);\n"
             + "  float3 f0 = mix(float3(0.04), base, 0.85);\n"
             // the highlight is the sheet's own color, a little brighter: a pale one greyed the dark cards (BroNik)
             + "  float3 shine = f0 * 1.25 + 0.025;\n"
-            + "  float3 col = 0.7 * uPower * aniso(n, t, b, v, normalize(uKey - pos), shine, 0.165, 0.6);\n"
+            + "  float3 col = (1.35 + 6.0 * line) * uPower * aniso(n, t, b, v, normalize(uKey - pos), shine, 0.165, 0.6);\n"
             + "  col += 0.18 * aniso(n, t, b, v, normalize(uFill - pos), shine, 0.22, 0.55);\n"
             + "  col += 0.2 * uPower * aniso(n, t, b, v, normalize(uKey - pos), float3(0.04), 0.25, 0.25);\n"
             + "  float nv = max(dot(n, v), 0.001);\n"
@@ -132,7 +134,10 @@ public final class CardLight {
             + "  float3 r = reflect(-v, n);\n"
             + "  float3 room = float3(dot(uRoom0, r), dot(uRoom1, r), dot(uRoom2, r));\n"
             // ambient: at rest exactly the plain background's brightness (F0 ~ 0.85 base, plus 0.15 base)
-            + "  float env = mix(1.0, studio(room) / studio(float3(0.0, 0.0, 1.0)), 0.42);\n"
+            + "  float env = mix(1.0, studio(room) / studio(float3(0.0, 0.0, 1.0)), 0.6);\n"
+            // the sheet rolls away darker at both sides of the band of light, as brushed metal does (BroNik: more light)
+            + "  float off = dot(t, normalize(normalize(uKey - pos) + v)) / 0.17;\n"
+            + "  env *= 0.66 + 0.5 * exp(-off * off);\n"
             + "  col += fv * env + 0.15 * base * (0.8 + 0.2 * env);\n"
             // a soft shoulder over the middle tones, as film: the highlight keeps the card's color, never flat white
             + "  float top = max(max(col.r, col.g), max(col.b, 0.0001));\n"
