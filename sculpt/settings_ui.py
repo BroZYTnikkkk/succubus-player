@@ -857,6 +857,7 @@ class LookScreen(ExtScreen):
         if not supported:
             return
         self.section(self.body, tr("Источники"))
+        yandex = False
         for source in CANVAS_SOURCES:
             try:
                 repository = jclass(motion + source["repository"])
@@ -864,6 +865,9 @@ class LookScreen(ExtScreen):
             except Exception:
                 continue  # this client has no such source
             self.canvas_source(source, repository)
+            yandex = yandex or source["repository"] == "YandexCanvasRepository"
+        if not yandex:
+            self.note(self.body, tr("Видео из Яндекс Музыки здесь нет: его умеет только exteraGram 13.2 и новее."))
 
     def canvas_source(self, source, repository):
         config = jclass(CONFIG)
@@ -1133,8 +1137,7 @@ class CanvasScreen(LookScreen):
         release_sliders(self)
         self.clear_body()
         get = self.plugin.get_setting
-        self.note(self.body, tr("Короткое видео из Spotify или Яндекс Музыки вместо обложки. Источники и вход в них "
-                                "— внизу."), top=4)
+        self.note(self.body, tr("Короткое видео вместо обложки. Откуда его брать и вход — внизу, в «Источниках»."), top=4)
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
         self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
         self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато кадр виден шире, а края уходят в "
@@ -1153,8 +1156,10 @@ class CanvasScreen(LookScreen):
         self.toggle("canvas_grain", tr("Зерно на видео"),
                     tr("Лёгкий шум, чтобы растянутое видео не мылило. Чем хуже качество, тем его больше."),
                     True)
-        slider_row(self, self.body, tr("Обложка над видео"), 0, 100, 1, float(get("canvas_cover_alpha", 75)),
+        slider_row(self, self.body, tr("Непрозрачность обложки"), 0, 100, 1, float(get("canvas_cover_alpha", 75)),
                    lambda v: tr("Скрыта") if v == 0 else "%d%%" % v, lambda v: self.canvas_alpha(int(v)), link="canvas_cover_alpha")
+        self.note(self.body, tr("Когда видео играет за обложкой: чем меньше, тем лучше его видно сквозь неё. 0% — "
+                                "обложки нет, только видео."))
         self.toggle("vis_over_canvas", tr("Столбики поверх видео"), tr("Визуализатор виден и когда за обложкой играет видео."))
         self.spotify()
         _segment_m3e_body(self)
