@@ -1412,11 +1412,11 @@ class SoundScreen(LookScreen):
                     tr("Выключено — песня начинается сначала."),
                     default=True)
         self.toggle(GUARD_KEY, tr("Песни из чатов не забивают очереди"),
-                    tr("Чат становится очередью, только если слушать его песню долго или до конца. Иначе вернётся "
-                       "твоя очередь."),
+                    tr("Чат становится очередью, только если слушать его песни долго. Пролистанные в первые 30 "
+                       "секунд не считаются. Иначе вернётся твоя очередь."),
                     default=True)
         if bool(self.plugin.get_setting(GUARD_KEY, True)):
-            self.choice(GUARD_SECONDS_KEY, tr("Сколько слушать одну песню"),
+            self.choice(GUARD_SECONDS_KEY, tr("Сколько слушать очередь чата"),
                         [tr("%d с") % s if s < 60 else tr("%d мин") % (s // 60) for s in GUARD_SECONDS_VALUES],
                         int(GUEST_SECONDS), values=GUARD_SECONDS_VALUES)
         self.toggle(VOICE_KEY, tr("Музыка дальше после голосовых"),

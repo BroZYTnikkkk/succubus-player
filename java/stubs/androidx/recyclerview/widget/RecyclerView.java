@@ -39,6 +39,14 @@ public class RecyclerView extends ViewGroup {
         return null;
     }
 
+    public ViewHolder findViewHolderForAdapterPosition(int position) {
+        return null;
+    }
+
+    public boolean isComputingLayout() {
+        return false;
+    }
+
     public int getChildAdapterPosition(View child) {
         return 0;
     }
@@ -58,6 +66,14 @@ public class RecyclerView extends ViewGroup {
     }
 
     public static abstract class ItemAnimator {
+        public void setMoveDuration(long moveDuration) {
+        }
+
+        public void setAddDuration(long addDuration) {
+        }
+
+        public void setRemoveDuration(long removeDuration) {
+        }
     }
 
     public static class LayoutParams extends ViewGroup.MarginLayoutParams {
@@ -95,6 +111,12 @@ public class RecyclerView extends ViewGroup {
         }
 
         public void notifyItemMoved(int from, int to) {
+        }
+
+        public void notifyItemInserted(int position) {
+        }
+
+        public void notifyItemRangeChanged(int start, int count) {
         }
 
         public void notifyItemRemoved(int position) {

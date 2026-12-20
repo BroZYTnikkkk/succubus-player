@@ -22,7 +22,8 @@ from .library_ui import LibraryView, field_radius, line_plate, shaped
 
 rounded = LibraryView.rounded
 
-ROW, MENU, MOVED, HELD = 1, 2, 3, 4  # sculpt.QueueList's events
+ROW, MENU, MOVED, HELD, DRAG, ORDER = 1, 2, 3, 4, 5, 6  # sculpt.QueueList's events
+REVEAL_TOP_DP = 96  # a found song's place under the list's top, as in the library
 
 
 class Events(dynamic_proxy(jclass("android.os.Handler$Callback"))):
@@ -109,6 +110,8 @@ class QueueScreen:
         self.filled_key = None  # the queue whose rows the list holds
         self.order = []  # positions in rows of what the list shows (the search narrows it)
         self.query = ""
+        self.dragging = False  # a row is in the hand: the list is not filled anew until it lies again
+        self.late = False  # something asked for that meanwhile
         self.refresh_posted = False
         self.clicks = []
         self.events = Events(self)
@@ -248,6 +251,9 @@ class QueueScreen:
         self.watcher = Watcher(self.searched)
         self.search.addTextChangedListener(self.watcher)
         search.addView(self.search, LinearLayout.LayoutParams(0, -1, 1.0))
+        self.search_clear = self.icon(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_search)
+        self.search_clear.setVisibility(8)
+        search.addView(self.search_clear, LinearLayout.LayoutParams(_dp(36), _dp(36)))
         self.search_line = jclass("android.view.View")(context)  # kept for the colors; the plate needs no line
         self.search_line.setVisibility(8)
         self.search_row = search
@@ -299,7 +305,7 @@ class QueueScreen:
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
               "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
-              "setChosen": "chosen", "setCheck": "check", "setHere": "here"}
+              "setChosen": "chosen", "setCheck": "check", "setHere": "here", "reveal": "reveal"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -564,6 +570,7 @@ class QueueScreen:
                     except Exception:
                         pass
             self.search_icon.setColorFilter(PorterDuffColorFilter(on_surf_var, mode))
+            self.search_clear.setColorFilter(PorterDuffColorFilter(on_surf_var, mode))
             self.paint_picker(colors)
             self.position_text.setTextColor(on_surf)
             self.length_text.setTextColor(on_surf_var)
@@ -581,7 +588,8 @@ class QueueScreen:
             return
         self._sync_m3e_header(False)
         self.root.setBackgroundColor(tab_scrim(colors))
-        for view in (self.collapse, self.chevron, self.close, self.sort_button, self.play_button, self.more_button, self.search_icon):
+        for view in (self.collapse, self.chevron, self.close, self.sort_button, self.play_button, self.more_button, self.search_icon,
+                     self.search_clear):
             view.setColorFilter(PorterDuffColorFilter(colors.icon, mode))
         self.paint_picker(colors)
         self.picker_text.setTextColor(colors.text)
@@ -837,6 +845,9 @@ class QueueScreen:
         """checking: the list may well hold these songs already, and is then left alone."""
         if not self.visible:
             return
+        if self.dragging:
+            self.late = True
+            return
         self.heading()
         self.rows = self.build_rows()
         self.apply_filter()
@@ -875,12 +886,12 @@ class QueueScreen:
         run_on_ui_thread(later, 400)
 
     def apply_filter(self):
-        words = self.query.lower().split()
+        words = self.query.casefold().replace("ё", "е").split()
         if not words:
             self.order = list(range(len(self.rows)))
             return
         self.order = [i for i, r in enumerate(self.rows)
-                      if all(w in ("%s %s %s" % (r.title, r.artist, r.album)).lower() for w in words)]
+                      if all(w in ("%s %s %s" % (r.title, r.artist, r.album)).casefold().replace("ё", "е") for w in words)]
 
     def mark_here(self):
         """The bars by the current song bounce only in the queue that plays; in another one it is where it was left."""
@@ -919,7 +930,7 @@ class QueueScreen:
             covers.warm(missing[40:300])
         self.selection_changed()
         if not rows:
-            self.empty.setText(tr("Ничего не нашлось.") if self.query else tr("Очередь пуста. Включите песню в Медиатеке или в чате."))
+            self.empty.setText(tr("Ничего не нашлось по запросу «%s».") % self.query if self.query else tr("Очередь пуста. Включите песню в Медиатеке или в чате."))
         self.empty.setVisibility(0 if not rows else 8)
         if scroll and shown_current >= 0:
             self.call("scrollTo", JInteger(shown_current), JInteger(_dp(120)))
@@ -928,12 +939,18 @@ class QueueScreen:
         """A cover read from its file: the row showing it gets it."""
         if not self.visible:
             return
+        if self.dragging:
+            self.late = True
+            return
         for position, index in enumerate(self.order):
             if self.rows[index].path == path:
                 self.call("setCover", JInteger(position), self.music.covers.cached(path)[1])
 
     def playing_changed(self):
         if not self.visible:
+            return
+        if self.dragging:
+            self.late = True
             return
         if not self.is_active() and self.shown_key != self.store.active:
             self.shown_key = self.store.active
@@ -953,13 +970,38 @@ class QueueScreen:
         if query == self.query:
             return
         self.query = query
+        self.search_clear.setVisibility(0 if query else 8)
         self.apply_filter()
         self.guarded(self.show_rows, None, not query)
+        if query and self.order:
+            self.call("scrollTo", JInteger(0), JInteger(0))
+
+    def clear_search(self):
+        self.search.setText("")  # the watcher shows the whole queue again
+        self.hide_keyboard()
+
+    def leave_search(self, index):
+        """A found song: the search ends and the whole queue shows it, glowing for a moment, as in the library; the
+        next tap plays it."""
+        self.query = ""
+        self.search.setText("")  # the watcher finds nothing new to do
+        self.search_clear.setVisibility(8)
+        self.hide_keyboard()
+        self.apply_filter()
+        self.show_rows()
+        self.call("reveal", JInteger(index), JInteger(_dp(REVEAL_TOP_DP)))
 
     # -- list events -------------------------------------------------------------------------
 
     def event(self, what, first, second, view):
-        if what == ROW:
+        if what == DRAG:
+            self.dragging = bool(first)
+            if not self.dragging and self.late:
+                self.late = False
+                self.guarded(self.refresh)
+        elif what == ORDER:
+            self.guarded(self.arranged, [int(i) for i in str(view).split(",")], True)
+        elif what == ROW:
             self.guarded(self.row_pressed, self.order[first])
         elif what == HELD:
             self.guarded(self.choose, self.order[first])
@@ -988,7 +1030,7 @@ class QueueScreen:
             self.player.selection.toggle(track)
 
     def selection_changed(self):
-        if self.list is None or not self.visible:
+        if self.list is None or not self.visible or self.dragging:
             return
         selection = self.player.selection
         some = selection.active()
@@ -1016,6 +1058,9 @@ class QueueScreen:
         if self.player.selection.active():
             self.choose(index)
             return
+        if self.query:
+            self.leave_search(index)
+            return
         row = self.rows[index]
         entry = self.shown_entry()
         self.hide_keyboard()
@@ -1040,30 +1085,43 @@ class QueueScreen:
             self.store.switch(entry["key"])
 
     def moved(self, first, second):
-        """A song dragged to another place: the queue that plays (or is kept) takes the new order."""
-        self.sent = None  # the list moved the row itself
+        """A song dragged to another place."""
+        order = list(range(len(self.rows)))
+        order.insert(second, order.pop(first))
+        self.arranged(order, False, first)
+
+    def arranged(self, order, chosen, first=None):
+        """The rows put in a new order (their old places, in the new order) by hand: the queue that plays (or is kept)
+        takes it. chosen: the selection was dragged together, else the row that was at first."""
+        self.sent = None  # the list moved the rows itself
+        if sorted(order) != list(range(len(self.rows))):
+            self.refresh()
+            return
+        hand = [r for i, r in enumerate(self.rows) if (self.player.selection.has(r.key()) if chosen else i == first)]
+        rows = [self.rows[i] for i in order]
         entry = self.shown_entry()
         if entry is None or self.is_active():
             playlist, backwards = self.active_list()
-            size = playlist.size()
-            target = size - 1 - second if backwards else second
-            message = self.rows[first].message
-            playlist.remove(message)
-            playlist.add(target, message)
+            if playlist.size() != len(rows):
+                self.refresh()  # it changed while the song was in the hand
+                return
+            last = len(rows) - 1
+            for place, (old, row) in enumerate(zip(order, rows)):
+                if old != place:
+                    playlist.set(last - place if backwards else place, row.message)
             smart = getattr(self.plugin, "smart", None)
             if smart is not None:
-                smart.pin(message)  # dragged there: smart shuffle leaves it
+                for row in hand:
+                    smart.pin(row.message)  # dragged there: smart shuffle leaves it
             self.keep_position()
             self.store.keep_guest()  # a guest queue put in order by hand is wanted
         elif entry["kind"] == "library":
-            if self.store.play_order(entry) is not None:
-                entry["played"].insert(second, entry["played"].pop(first))  # the order it plays in, not the list
-            else:
-                shown = [r.path for r in self.rows]
-                shown.insert(second, shown.pop(first))
-                entry["paths"] = shown
+            if self.store.play_order(entry) is None:
+                entry["paths"] = [r.path for r in rows]
+            elif len(entry["played"]) == len(order):
+                entry["played"] = [entry["played"][i] for i in order]  # the order it plays in, not the list
             self.store.save()
-        self.rows.insert(second, self.rows.pop(first))
+        self.rows = rows
         self.order = list(range(len(self.rows)))
         current = self.current_index()
         self.counts(current)

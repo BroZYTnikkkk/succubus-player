@@ -33,6 +33,14 @@ public class ItemTouchHelper {
         public void clearView(RecyclerView recyclerView, RecyclerView.ViewHolder viewHolder) {
         }
 
+        public int interpolateOutOfBoundsScroll(RecyclerView recyclerView, int viewSize, int viewSizeOutOfBounds, int totalSize, long msSinceStartScroll) {
+            return 0;
+        }
+
+        public long getAnimationDuration(RecyclerView recyclerView, int animationType, float animateDx, float animateDy) {
+            return 0;
+        }
+
         public void onSelectedChanged(RecyclerView.ViewHolder viewHolder, int actionState) {
         }
     }

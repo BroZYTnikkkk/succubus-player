@@ -1,6 +1,7 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -23,16 +24,20 @@ import android.text.TextUtils;
 import android.text.style.ReplacementSpan;
 import android.util.LruCache;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.recyclerview.widget.DefaultItemAnimator;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -42,6 +47,7 @@ import com.exteragram.messenger.player.PlayerCovers;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.MessageObject;
 
+import java.util.Arrays;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,13 +58,17 @@ import java.util.concurrent.Executors;
  *
  * The Python side owns the data and gets events through a Handler.Callback (an interface Chaquopy can
  * implement): ROW (arg1 = position), MENU (arg1 = position, obj = the button), MOVED (arg1 = from, arg2 = to,
- * sent once when the finger is lifted), HELD (arg1 = position: a long press, which chooses the song).
+ * sent once when the finger is lifted), HELD (arg1 = position: a long press, which chooses the song), DRAG (arg1 = 1
+ * as a row is lifted, 0 once it lies again: the rows must not be given anew between the two), ORDER (obj = the old
+ * positions in their new order, "3,0,1,2": several chosen songs dragged together).
  */
 public class QueueList extends RecyclerView {
     public static final int ROW = 1;
     public static final int MENU = 2;
     public static final int MOVED = 3;
     public static final int HELD = 4;
+    public static final int DRAG = 5;
+    public static final int ORDER = 6;
 
     private static final LruCache<String, Bitmap> COVERS = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override
@@ -93,8 +103,34 @@ public class QueueList extends RecyclerView {
     private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     static final String ENDLESS_MARK = "\u221e ";  // Python puts it before the author of a song the playlist added
     private boolean dragEnabled = true;
-    private int dragFrom = -1;
-    private int dragTo = -1;
+
+    // a drag: the rows as they were at the lift, and which of them each place holds now
+    private Data lifted;
+    private int[] places = new int[0];
+    private int[] placesAtLift = new int[0];
+    private int heldPlace = -1;  // the held row's place at the lift
+    private boolean[] gathered;  // the chosen songs lying under the held one, null when it goes alone
+    private int gatheredCount;
+    private Holder held;
+    private float lift;  // 0 lying .. 1 in the hand
+    private ValueAnimator lifting;
+    private MotionEvent lastTouch;
+    private float liftY = Float.NaN;
+    private boolean feeding;
+    private boolean rolling;
+    private long rollStart;
+    private long rollLast;
+    private float rollRest;
+    private final Choreographer.FrameCallback roll = this::roll;
+    private final Runnable still = () -> {
+        if (lifted == null) {
+            setItemAnimator(null);
+            send(DRAG, 0, 0, null);
+        }
+    };
+
+    private int flashPosition = -1;  // the song a search led to: its row glows for a moment
+    private long flashStart;
 
     private int textColor = 0xffffffff;
     private int secondaryColor = 0xffaaaaaa;
@@ -276,6 +312,17 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** A found song: its row below the top edge, glowing for a moment, as in the library. */
+    public static void reveal(ViewGroup holder, int position, int offset) {
+        QueueList list = in(holder);
+        if (list != null) {
+            list.scrollTo(position, offset);
+            list.flashPosition = position;
+            list.flashStart = android.os.SystemClock.uptimeMillis();
+            list.invalidate();
+        }
+    }
+
     /** Room under the rows (the mini player's card or the selection bar over the bottom of the screen). */
     public static void pad(ViewGroup holder, int bottom) {
         QueueList list = in(holder);
@@ -358,6 +405,12 @@ public class QueueList extends RecyclerView {
     private class Checks extends RecyclerView.ItemDecoration {
         @Override
         public void onDrawOver(Canvas canvas, RecyclerView parent, RecyclerView.State state) {
+            drawFlash(canvas);
+            drawMarks(canvas, parent);
+            drawStack(canvas);
+        }
+
+        private void drawMarks(Canvas canvas, RecyclerView parent) {
             if (chosen.length == 0) {
                 return;
             }
@@ -388,6 +441,83 @@ public class QueueList extends RecyclerView {
                 }
             }
         }
+    }
+
+    private void drawFlash(Canvas canvas) {
+        if (flashPosition < 0) {
+            return;
+        }
+        long passed = android.os.SystemClock.uptimeMillis() - flashStart;
+        float left = passed < 500 ? 1f : 1f - (passed - 500) / 900f;
+        if (left <= 0f) {
+            flashPosition = -1;
+            return;
+        }
+        RecyclerView.ViewHolder holder = findViewHolderForAdapterPosition(flashPosition);
+        if (holder != null) {
+            View row = holder.itemView;
+            stackBox.set(row.getLeft(), row.getTop(), row.getRight(), row.getBottom());
+            badgePaint.setColor((accentColor & 0x00ffffff) | ((int) (96 * left) << 24));
+            float round = styled ? plateRadius : dp(14);
+            canvas.drawRoundRect(stackBox, round, round, badgePaint);
+        }
+        postInvalidateOnAnimation();
+    }
+
+    /** Several songs in the hand: the edges of the ones below, and how many there are. */
+    private void drawStack(Canvas canvas) {
+        Holder row = held;
+        if (row == null || gatheredCount < 2 || lift <= 0f) {
+            return;
+        }
+        View view = row.itemView;
+        float left = view.getLeft() + view.getTranslationX();
+        float right = view.getRight() + view.getTranslationX();
+        float bottom = view.getBottom() + view.getTranslationY() + view.getHeight() * (view.getScaleY() - 1f) / 2f;
+        float round = dp(12);
+        for (int k = Math.min(2, gatheredCount - 1); k >= 1; k--) {
+            float inset = dp(10) * k;
+            canvas.save();
+            canvas.clipRect(left, bottom + dpF(4) * (k - 1) * lift, right, bottom + dpF(4) * k * lift);
+            stackBox.set(left + inset, bottom - dp(30), right - inset, bottom + dpF(4) * k * lift);
+            badgePaint.setColor(mix(heldColor(false), accentColor, 0.16f * k));
+            canvas.drawRoundRect(stackBox, round, round, badgePaint);
+            canvas.restore();
+        }
+        String count = String.valueOf(gatheredCount);
+        countPaint.setTextSize(dpF(12));
+        countPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        countPaint.setTextAlign(Paint.Align.CENTER);
+        countPaint.setColor(onAccentColor);
+        float half = Math.max(dpF(10), countPaint.measureText(count) / 2f + dpF(6)) * lift;
+        float x = left + row.cover.getLeft() + dpF(2);
+        float y = view.getTop() + view.getTranslationY() + row.cover.getTop() + dpF(2);
+        badgePaint.setColor(accentColor);
+        stackBox.set(x - half, y - dpF(10) * lift, x + half, y + dpF(10) * lift);
+        canvas.drawRoundRect(stackBox, dpF(10), dpF(10), badgePaint);
+        if (lift > 0.6f) {
+            Paint.FontMetrics metrics = countPaint.getFontMetrics();
+            canvas.drawText(count, x, y - (metrics.ascent + metrics.descent) / 2f, countPaint);
+        }
+    }
+
+    private final RectF stackBox = new RectF();
+    private final Paint countPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private static int mix(int from, int to, float part) {
+        int out = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            int a = (from >>> shift) & 0xff, b = (to >>> shift) & 0xff;
+            out |= Math.round(a + (b - a) * part) << shift;
+        }
+        return out;
+    }
+
+    /** A row in the hand has a solid plate: the others pass under it. */
+    private int heldColor(boolean playing) {
+        int base = segEnabled && segSurfaceMid != 0 ? segSurfaceMid : ringColor;
+        int color = mix(base | 0xff000000, textColor | 0xff000000, segEnabled ? 0.05f : 0.10f);
+        return playing ? mix(color, accentColor | 0xff000000, 0.18f) : color;
     }
 
     /** The endless playlist's mark before an author: an infinity sign in a small square of the accent. */
@@ -548,14 +678,281 @@ public class QueueList extends RecyclerView {
         return out;
     }
 
-    private static void move(Object[] items, int from, int to) {
-        Object item = items[from];
-        if (from < to) {
-            System.arraycopy(items, from + 1, items, from, to - from);
-        } else {
-            System.arraycopy(items, to, items, to + 1, from - to);
+    private static int placeOf(int[] places, int row) {
+        for (int i = 0; i < places.length; i++) {
+            if (places[i] == row) {
+                return i;
+            }
         }
-        items[to] = item;
+        return -1;
+    }
+
+    /** The rows as they are now, to be laid out in another order. */
+    private final class Data {
+        final String[] titles = QueueList.this.titles, artists = QueueList.this.artists, albums = QueueList.this.albums;
+        final String[] times = QueueList.this.times, covers = QueueList.this.covers;
+        final Object[] messages = QueueList.this.messages;
+        final boolean[] chosen = QueueList.this.chosen;
+        final int current = QueueList.this.current;
+
+        private String[] pick(String[] all, int[] places) {
+            String[] out = new String[places.length];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = all[places[i]];
+            }
+            return out;
+        }
+
+        void show(int[] places) {
+            QueueList list = QueueList.this;
+            list.titles = pick(titles, places);
+            list.artists = pick(artists, places);
+            list.albums = pick(albums, places);
+            list.times = pick(times, places);
+            list.covers = pick(covers, places);
+            Object[] own = new Object[places.length];
+            boolean[] marks = new boolean[chosen.length == titles.length ? places.length : 0];
+            for (int i = 0; i < places.length; i++) {
+                own[i] = messages[places[i]];
+                if (i < marks.length) {
+                    marks[i] = chosen[places[i]];
+                }
+            }
+            list.messages = own;
+            list.chosen = marks;
+            list.current = placeOf(places, current);
+        }
+    }
+
+    // -- dragging ----------------------------------------------------------------------------
+
+    private void lift(Holder holder) {
+        int at = holder.getAdapterPosition();
+        if (!dragEnabled || lifted != null || at < 0 || at >= titles.length || messages.length != titles.length) {
+            return;
+        }
+        removeCallbacks(still);
+        DefaultItemAnimator moves = new DefaultItemAnimator();
+        moves.setSupportsChangeAnimations(false);
+        moves.setMoveDuration(190);
+        moves.setAddDuration(150);
+        moves.setRemoveDuration(110);
+        setItemAnimator(moves);
+        lifted = new Data();
+        heldPlace = at;
+        int count = 0;
+        if (chosen.length == titles.length && chosen[at]) {
+            for (boolean one : chosen) {
+                count += one ? 1 : 0;
+            }
+        }
+        gathered = count > 1 ? chosen.clone() : null;
+        gatheredCount = count;
+        places = new int[titles.length - (gathered == null ? 0 : count - 1)];
+        for (int i = 0, k = 0; i < titles.length; i++) {
+            if (gathered == null || !gathered[i] || i == at) {
+                places[k++] = i;
+            }
+        }
+        placesAtLift = places.clone();
+        liftY = Float.NaN;
+        held = holder;
+        send(DRAG, 1, 0, null);
+        dragger.startDrag(holder);
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        holder.frame.setCornerRadius(Math.max(dp(12), styled ? plateRadius : dp(14)));
+        int color = heldColor(at == current);
+        holder.plate(color, color);
+        raise(true);
+        if (gathered != null) {
+            lifted.show(places);
+            for (int i = gathered.length - 1; i >= 0; i--) {
+                if (gathered[i] && i != at) {
+                    adapter.notifyItemRemoved(i);
+                }
+            }
+        }
+    }
+
+    private void raise(boolean up) {
+        if (lifting != null) {
+            lifting.cancel();
+        }
+        final Holder row = held;
+        if (row == null) {
+            return;
+        }
+        lifting = ValueAnimator.ofFloat(lift, up ? 1f : 0f);
+        lifting.setDuration(up ? 160 : 190);
+        lifting.setInterpolator(new DecelerateInterpolator());
+        lifting.addUpdateListener(animation -> {
+            lift = (Float) animation.getAnimatedValue();
+            row.itemView.setScaleX(1f + 0.02f * lift);
+            row.itemView.setScaleY(1f + 0.02f * lift);
+            row.itemView.setTranslationZ(dpF(8) * lift);
+            invalidate();
+        });
+        lifting.start();
+    }
+
+    /** The finger is up and the row has reached its place (or the list is going away). */
+    private void settle() {
+        Data before = lifted;
+        if (before == null) {
+            return;
+        }
+        Holder row = held;
+        int at = placeOf(places, heldPlace);
+        boolean moved = !Arrays.equals(places, placesAtLift);
+        if (lifting != null) {
+            lifting.cancel();
+        }
+        if (row != null) {
+            row.itemView.setScaleX(1f);
+            row.itemView.setScaleY(1f);
+            row.itemView.setTranslationZ(0f);
+        }
+        int[] now = places;
+        if (gathered != null) {
+            now = new int[before.titles.length];
+            if (moved) {
+                int k = 0;
+                for (int place : places) {
+                    if (place != heldPlace) {
+                        now[k++] = place;
+                        continue;
+                    }
+                    for (int i = 0; i < gathered.length; i++) {
+                        if (gathered[i]) {
+                            now[k++] = i;
+                        }
+                    }
+                }
+            } else {
+                for (int i = 0; i < now.length; i++) {
+                    now[i] = i;
+                }
+            }
+            before.show(now);
+            for (int i = 0; i < now.length; i++) {
+                if (gathered[now[i]] && now[i] != heldPlace) {
+                    adapter.notifyItemInserted(i);
+                }
+            }
+        }
+        boolean several = gathered != null;
+        int from = heldPlace;
+        lifted = null;
+        held = null;
+        gathered = null;
+        gatheredCount = 0;
+        lift = 0f;
+        adapter.notifyItemRangeChanged(0, titles.length);  // the plates, and the corners of grouped rows
+        if (moved && several) {
+            StringBuilder order = new StringBuilder();
+            for (int place : now) {
+                order.append(order.length() == 0 ? "" : ",").append(place);
+            }
+            send(ORDER, 0, 0, order.toString());
+        } else if (moved && from != at) {
+            send(MOVED, from, at, null);
+        }
+        postDelayed(still, 260);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (!feeding && lifted != null) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_MOVE) {
+                forgetTouch();
+                lastTouch = MotionEvent.obtain(event);
+                if (Float.isNaN(liftY)) {
+                    liftY = event.getY();
+                }
+                if (!rolling && depth() != 0f) {
+                    rolling = true;
+                    rollStart = 0;
+                    rollRest = 0f;
+                    Choreographer.getInstance().postFrameCallback(roll);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                stopRolling();
+            }
+        }
+        return super.onTouchEvent(event);
+    }
+
+    /** How deep the finger is in the zone at an edge: -1.4 .. 1.4, up is negative, 0 outside the zones. */
+    private float depth() {
+        if (lastTouch == null || lifted == null) {
+            return 0f;
+        }
+        float top = getPaddingTop(), bottom = getHeight() - getPaddingBottom(), y = lastTouch.getY();
+        float zone = Math.max(1f, Math.min(dpF(120), (bottom - top) * 0.28f));
+        // a row lifted inside the zone does not set the list off before the finger moves on to the edge
+        if (y < top + zone && y < liftY - dpF(8)) {
+            return -Math.min(1.4f, (top + zone - y) / zone);
+        }
+        if (y > bottom - zone && y > liftY + dpF(8)) {
+            return Math.min(1.4f, (y - bottom + zone) / zone);
+        }
+        return 0f;
+    }
+
+    /** One frame of the list going by under the held row, the faster the nearer the finger is to the edge. */
+    private void roll(long nanos) {
+        float depth = depth();
+        if (!rolling || depth == 0f || !canScrollVertically(depth < 0 ? -1 : 1)) {
+            rolling = false;
+            return;
+        }
+        if (rollStart == 0) {
+            rollStart = rollLast = nanos;
+        }
+        float seconds = Math.min(0.032f, (nanos - rollLast) / 1e9f);
+        rollLast = nanos;
+        float ramp = Math.min(1f, 0.25f + (nanos - rollStart) / 5e8f);
+        float speed = dpF(60) + dpF(1500) * depth * depth;
+        rollRest += Math.signum(depth) * speed * ramp * seconds;
+        int by = (int) rollRest;
+        rollRest -= by;
+        if (by != 0) {
+            scrollBy(0, by);
+            // the helper looks for the row's new place only when the finger moves: it is told again where the finger is
+            MotionEvent same = MotionEvent.obtain(lastTouch);
+            feeding = true;
+            try {
+                super.onTouchEvent(same);
+            } finally {
+                feeding = false;
+                same.recycle();
+            }
+        }
+        Choreographer.getInstance().postFrameCallback(roll);
+    }
+
+    private void stopRolling() {
+        rolling = false;
+        Choreographer.getInstance().removeFrameCallback(roll);
+        forgetTouch();
+    }
+
+    private void forgetTouch() {
+        if (lastTouch != null) {
+            lastTouch.recycle();
+            lastTouch = null;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopRolling();
+        super.onDetachedFromWindow();
+        if (lifted != null) {
+            settle();
+        }
     }
 
     private int dp(float value) {
@@ -789,8 +1186,8 @@ public class QueueList extends RecyclerView {
             handle.setScaleType(ImageView.ScaleType.CENTER);
             handle.setContentDescription(dragLabel);
             handle.setOnTouchListener((v, event) -> {
-                if (event.getActionMasked() == MotionEvent.ACTION_DOWN && dragEnabled) {
-                    dragger.startDrag(Holder.this);
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    lift(Holder.this);
                 }
                 return false;
             });
@@ -1186,28 +1583,41 @@ public class QueueList extends RecyclerView {
         public boolean onMove(RecyclerView recyclerView, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
             int a = from.getAdapterPosition();
             int b = to.getAdapterPosition();
-            if (a < 0 || b < 0) {
+            if (lifted == null || a < 0 || b < 0 || a >= places.length || b >= places.length) {
                 return false;
             }
-            if (dragFrom < 0) {
-                dragFrom = a;
+            int place = places[a];
+            if (a < b) {
+                System.arraycopy(places, a + 1, places, a, b - a);
+            } else {
+                System.arraycopy(places, b, places, b + 1, a - b);
             }
-            dragTo = b;
-            move(titles, a, b);
-            move(artists, a, b);
-            move(albums, a, b);
-            move(times, a, b);
-            move(covers, a, b);
-            move(messages, a, b);
-            if (current == a) {
-                current = b;
-            } else if (a < current && current <= b) {
-                current--;
-            } else if (b <= current && current < a) {
-                current++;
-            }
+            places[b] = place;
+            lifted.show(places);
             adapter.notifyItemMoved(a, b);
+            if (!rolling) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
             return true;
+        }
+
+        @Override
+        public int interpolateOutOfBoundsScroll(RecyclerView recyclerView, int size, int out, int total, long since) {
+            return 0;  // roll() does it: by the finger's place, not only once the row hangs over the edge
+        }
+
+        @Override
+        public long getAnimationDuration(RecyclerView recyclerView, int type, float dx, float dy) {
+            return 190;
+        }
+
+        @Override
+        public void onSelectedChanged(RecyclerView.ViewHolder viewHolder, int state) {
+            super.onSelectedChanged(viewHolder, state);
+            if (viewHolder == null) {
+                stopRolling();
+                raise(false);
+            }
         }
 
         @Override
@@ -1217,18 +1627,11 @@ public class QueueList extends RecyclerView {
         @Override
         public void clearView(RecyclerView recyclerView, RecyclerView.ViewHolder viewHolder) {
             super.clearView(recyclerView, viewHolder);
-            if (dragFrom >= 0 && dragTo >= 0 && dragFrom != dragTo) {
-                send(MOVED, dragFrom, dragTo, null);
-                if (segEnabled) {
-                    int lo = Math.max(0, Math.min(dragFrom, dragTo) - 1);
-                    int hi = Math.min(titles.length - 1, Math.max(dragFrom, dragTo) + 1);
-                    for (int i = lo; i <= hi; i++) {
-                        adapter.notifyItemChanged(i);
-                    }
-                }
+            if (recyclerView.isComputingLayout()) {
+                post(QueueList.this::settle);
+            } else {
+                settle();
             }
-            dragFrom = -1;
-            dragTo = -1;
         }
     }
 }
