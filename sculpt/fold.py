@@ -57,6 +57,7 @@ class Fold:
         self.speed = 0.0
         self.animator = None
         self.armed = False
+        self.asked = False  # the Queue was asked for ahead once
 
     def read(self):
         """The setting changed, or the player was just built."""
@@ -68,6 +69,9 @@ class Fold:
             button.setOnClickListener(OnClickListener(lambda *a: self.arrow()))
             self.player.listeners.append(button)
             self.ready_queue(2 * READY_MS)
+        elif not self.on and not self.asked:
+            self.ready_queue(2 * READY_MS)  # the usual player too: its first opening read the whole queue (P-195)
+        self.asked = True
 
     def expanded(self):
         return self.on and self.player.active_tab == PANEL_ACTIVE
@@ -362,8 +366,11 @@ class Fold:
         """The Queue is one swipe away from the player: its screen is made and filled while the player stands still."""
         def ready():
             player = self.player
-            if player.plugin.player is player and self.whole() and not self.dragging:
+            if player.plugin.player is not player or self.dragging:
+                return
+            if self.whole() if self.on else player.active_tab == PANEL_ACTIVE:
                 player.ready_queue()
+                run_on_ui_thread(lambda: player.guarded_menu(player.ready_lyrics), READY_MS // 3)
 
         run_on_ui_thread(lambda: self.player.guarded_menu(ready), wait)
 

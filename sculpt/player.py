@@ -845,6 +845,15 @@ class Player:
             self.layout.requestLayout()
         self.queue_screen.prepare()
 
+    def ready_lyrics(self):
+        """What LyricFy lays over the lyrics, made ahead of them (its PaneLink.ready, LyricFy 1.9.5 on)."""
+        if self.plugin.player is not self:
+            return
+        pane = self.plugin.modules.get("lyrics_pane") if self.plugin.modules is not None else None
+        ready = getattr(pane, "ready", None)
+        if ready is not None:
+            ready()
+
     def end_peek(self, index):
         """The finger went back: the tab it brought in goes away again."""
         if index == self.active_tab:
@@ -4555,7 +4564,7 @@ class Player:
             if colors is not None:
                 self.queue_screen.set_colors(colors)
             if self.queue_screen.visible:
-                self.queue_screen.refresh(scroll=False, checking=True)
+                self.queue_screen.refresh_soon()
         for _, stack in self.stacks():
             if stack is None:
                 continue

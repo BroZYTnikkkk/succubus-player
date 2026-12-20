@@ -566,8 +566,26 @@ class _JInts(dict):
 JINTS = _JInts()
 
 
+_pixels = {}  # dp -> pixels at the density below
+_screen = [None, 0.0, 0.0]  # AndroidUtilities, the density, when it was last looked at
+
+
 def _dp(value):
-    return int(jclass("org.telegram.messenger.AndroidUtilities").dp(float(value)))
+    """The client's own dp(), each size asked for once: every call into Java may wait for another thread's Python, and
+    one layout of the player has a hundred of them (P-195). The density is looked at once a second."""
+    now = time.monotonic()
+    if now - _screen[2] > 1.0:
+        if _screen[0] is None:
+            _screen[0] = jclass("org.telegram.messenger.AndroidUtilities")
+        density = float(_screen[0].density)
+        _screen[2] = now
+        if density != _screen[1]:
+            _pixels.clear()
+            _screen[1] = density
+    found = _pixels.get(value)
+    if found is None:
+        found = _pixels[value] = int(_screen[0].dp(float(value)))
+    return found
 
 
 def text_grow():

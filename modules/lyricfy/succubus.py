@@ -217,6 +217,14 @@ def setup(api):
     from android_utils import run_on_ui_thread
     run_on_ui_thread(link.attach)  # a lyrics screen already open (the module loaded or updated under it)
 
+    def dictionaries():
+        """The syllable dictionaries before the first song needs them: read beside its lyrics they held the screen."""
+        time.sleep(8)  # the client's own start comes first
+        if not lyricfy.closed and any(lyricfy.token_flags()):
+            tokens.warm(api.log)
+
+    threading.Thread(target=dictionaries, name="lyricfy-warm", daemon=True).start()
+
 
 def teardown():
     lyricfy = _state.pop("lyricfy", None)
@@ -269,6 +277,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
+        "texts": ("java.lang.Object",),
         "dividerGone": ("android.view.ViewGroup",),
         "leave": ("android.view.ViewGroup", "int", "float"),
         "quiet": ("android.view.ViewGroup",),
@@ -798,7 +807,9 @@ class LyricFy:
                 except Exception as e:
                     self.api.log("prewarm: %s" % e)
 
-            threading.Thread(target=warm, name="lyricfy-prewarm", daemon=True).start()
+            from android_utils import run_on_ui_thread
+            # later: this song's own lyrics are being put on the screen now, and Python runs one thread at a time
+            run_on_ui_thread(threading.Thread(target=warm, name="lyricfy-prewarm", daemon=True).start, 2000)
         except Exception:
             pass
 
@@ -1004,6 +1015,7 @@ class PaneLink:
         self.lyrics = None  # the playing song's own text, what the save button writes
         self.shown = None  # the client's Lyrics on the screen now (the player's endless text holds more songs)
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
+        self.save_module = None  # the player's lyrics_save
         self.extras_seq = 0  # monotonic counter cancelling stale async extras workers on AyuGram 13.1
 
     def settings_changed(self):
@@ -1048,6 +1060,18 @@ class PaneLink:
         follow_viewer(self.api, self.lyricfy, lyrics)
         self.lyricfy.prewarm_next()
 
+    def client_lines(self, lyrics):
+        """[(start ms, text)] of the client's lines, read in one call."""
+        return [(int(at), text) for at, text in json.loads(str(self.pane().texts(lyrics)))]
+
+    def ready(self):
+        """The player stands open and still (sculpt/fold.py): the buttons over the lyrics are made ahead, hidden. Made
+        with the first lyrics they were a good part of its hitch (P-195)."""
+        view = self.view()
+        if view is not None and self.lyricfy.setting("pane"):
+            self.lyricfy.bar.ready(view, 6 + 36)
+            self.saver()
+
     def own_text(self, lyrics):
         """The playing song's own text inside what the screen shows: the player's endless text holds the last and the
         next song too (players 0.93 on: lyrics_next.own_text); None when the song has no text of its own."""
@@ -1089,9 +1113,11 @@ class PaneLink:
 
     def saver(self):
         try:
-            import importlib
-            root = type(self.api.plugin).__module__.rpartition(".")[0]
-            module = importlib.import_module(root + ".lyrics_save")
+            module = self.save_module
+            if module is None:  # kept: looking for it took 15 ms with every lyrics
+                import importlib
+                root = type(self.api.plugin).__module__.rpartition(".")[0]
+                module = self.save_module = importlib.import_module(root + ".lyrics_save")
             return module if module.exporter(self.api.plugin) is not None else None
         except Exception:
             return None
@@ -1175,15 +1201,13 @@ class PaneLink:
                     self.lyricfy.song_ram(*query) if query is not None else None)
                 if song is None or not any(line.group or (line.voice or 0) >= 2 for line in song.lines):
                     return
-                lines = lyrics.lines
-                client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
+                client = self.client_lines(lyrics)
                 part = own_part([text for _, text in client])
                 matched = extras_for(song, client, part, meta_only=True)
                 if matched is not None:
                     self.pane().extras(lyrics, json.dumps(matched, ensure_ascii=False, separators=(",", ":")))
                 return
-            lines = lyrics.lines
-            client = [(int(lines.get(i).time), str(lines.get(i).text or "")) for i in range(lines.size())]
+            client = self.client_lines(lyrics)
             part = own_part([text for _, text in client])
             hit = False
             song = None
@@ -1232,7 +1256,8 @@ class PaneLink:
 
                 run_on_ui_thread(commit)
 
-            threading.Thread(target=work, name="lyricfy-extras", daemon=True).start()
+            # after the frame that shows the lyrics: beside it this thread held the UI thread for a third of a second
+            run_on_ui_thread(threading.Thread(target=work, name="lyricfy-extras", daemon=True).start)
         except Exception as e:
             self.api.log("extras: %s" % e)
 
@@ -1476,11 +1501,16 @@ def extras_for(song, client, part=None, meta_only=False):
     return result if hits >= max(1, len(part) // 2) else None
 
 
+_icons = {}  # name -> resource id: the look-up by name is slow, and the heart asks for it with every lyrics
+
+
 def _icon(context, name):
-    try:
-        return int(context.getResources().getIdentifier(name, "drawable", context.getPackageName()))
-    except Exception:
-        return 0
+    if name not in _icons:
+        try:
+            _icons[name] = int(context.getResources().getIdentifier(name, "drawable", context.getPackageName()))
+        except Exception:
+            return 0
+    return _icons[name]
 
 
 def _playing_query():
@@ -1554,6 +1584,14 @@ class ChoiceBar:
             self.update_heart()
         except Exception as e:
             self.api.log("choice bar: %s" % e)
+
+    def ready(self, host, bottom_dp):
+        """The buttons made for host and left hidden until put()."""
+        key = _identity_of(host)
+        for entries, make in ((self.bars, self._make), (self.saves, self._make_save)):
+            if key not in entries:
+                entry = entries[key] = make(host, bottom_dp)
+                entry[1].setVisibility(8)
 
     def _make(self, host, bottom_dp):
         from java import jclass

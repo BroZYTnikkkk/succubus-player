@@ -21,6 +21,13 @@ def engine(log):
         return _engine or None
 
 
+def warm(log):
+    """The dictionaries read ahead of the first song. On a background thread."""
+    found = engine(log)
+    if found is not None:
+        found._hyph_dicts()
+
+
 def spans(text, log):
     """[(start, end, word)] for one line, word counted by the spaces between sounds; None when it cannot."""
     found = engine(log)

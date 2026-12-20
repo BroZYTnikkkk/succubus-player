@@ -903,7 +903,7 @@ class MusicData:
             queue = getattr(player, "queue_screen", None)
             if queue is not None:
                 # a saved queue is made of the library's songs: opened right after a start, it waits for them
-                queue.guarded(queue.refresh)
+                queue.guarded(queue.renew)
         for name in ("library", "search_tab", "settings", "downloads_tab", "mornye"):
             changed = getattr(getattr(player, name, None), "data_changed", None)
             if changed is not None:
@@ -1335,7 +1335,7 @@ class MusicData:
         player = self.plugin.player
         screen = getattr(player, "queue_screen", None) if player is not None else None
         if screen is not None:
-            screen.guarded(screen.refresh)
+            screen.guarded(screen.renew)
 
     def play(self, tracks, index, title="", progress=0.0):
         """The list becomes the queue, starting from the song that was tapped, `progress` (0..1) into it.

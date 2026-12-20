@@ -83,6 +83,9 @@ class Row:
         return self.chosen_as
 
 
+READ_ASIDE = 60  # songs: a longer queue is read on a thread when its tab opens before it was made ready
+
+
 class QueueScreen:
     # whether it covers the player: the Java frame stops drawing the bars under it (frame.py)
     @property
@@ -113,6 +116,9 @@ class QueueScreen:
         self.dragging = False  # a row is in the hand: the list is not filled anew until it lies again
         self.late = False  # something asked for that meanwhile
         self.refresh_posted = False
+        self.reading = 0  # the last reading aside (read_aside): an older one that ends later is dropped
+        self.reader = None  # (queue, reading) while one runs
+        self.asked = self.opened = False  # asked for again meanwhile; the tab waits for it
         self.clicks = []
         self.events = Events(self)
         player.selection.watch(self)  # songs chosen together (selection.py): their rows get a frame
@@ -221,7 +227,7 @@ class QueueScreen:
         cls = sculpt_class("sculpt.QueueList")
         if cls is not None:
             try:
-                for method in cls.getMethods():
+                for method in cls.getDeclaredMethods():  # with the inherited ones there are hundreds (P-195)
                     self.methods[str(method.getName())] = method
                 # made by Java inside the holder; Python keeps only the holder, never a QueueList, which Chaquopy
                 # cannot wrap after a reinstall loads the DEX again
@@ -388,7 +394,21 @@ class QueueScreen:
                 self.counts(current)
                 self.refresh_soon()
                 return
+        if self.list is not None and self.length() > READ_ASIDE:
+            # opened before it was made ready: the tab comes at once and the rows a moment later (P-195)
+            self.heading()
+            self.read_aside(True)
+            return
         self.refresh(scroll=True)
+
+    def length(self):
+        """How many songs the queue shown has; 0 when that is not known without reading it."""
+        entry = self.shown_entry()
+        if entry is None or self.is_active():
+            return self.active_list()[0].size()
+        if entry["kind"] == "library":
+            return len(entry["paths"])
+        return entry["java"].size() if entry.get("java") is not None else 0
 
     def filled(self):
         """Whether the list holds this very queue, as far as its length tells."""
@@ -401,28 +421,68 @@ class QueueScreen:
         """Fills the list while nobody sees it: the rows are read aside, only the list itself on the UI thread."""
         if self.visible or self.filled():
             return
-        key = self.shown_key = self.store.active
+        self.shown_key = self.store.active
+        self.read_aside(False)
+
+    def read_aside(self, opened):
+        """The rows read and packed for the list on a thread; opened: for the tab on the screen, not ahead of it. Asked
+        again meanwhile, the reading that runs does for both, and the list is checked once more after it."""
+        key = self.shown_key
+        if opened and (self.filled_key != key or self.sent is None):
+            self.list.setVisibility(4)  # another queue's rows are neither seen nor pressed under this one's name
+        if self.reader == (key, self.reading):
+            self.asked, self.opened = True, self.opened or opened
+            return
+        self.reading += 1
+        turn = self.reading
+        self.reader, self.asked, self.opened = (key, turn), False, opened
 
         def work():
             try:
                 rows = self.build_rows()
-                covers = self.music.covers
-                for row in rows:
-                    if row.path:
-                        covers.cached(row.path)
+                pack = self.pack(rows)
             except Exception as e:  # the queue changed meanwhile: read when it is opened
                 _log("queue ahead: %s" % e)
-                return
-            run_on_ui_thread(lambda: self.guarded(self.prepared, key, rows))
+                rows = pack = None
+            run_on_ui_thread(lambda: self.guarded(self.prepared, key, rows, pack, turn))
 
         threading.Thread(target=work, name="succubus-queue", daemon=True).start()
 
-    def prepared(self, key, rows):
-        if self.visible or self.player.queue_screen is not self or not rows or not key == self.shown_key == self.store.active:
+    def prepared(self, key, rows, pack, turn):
+        if self.player.queue_screen is not self or turn != self.reading:
+            return
+        opened, again = self.opened, self.opened or self.asked
+        self.reader = None
+        if self.dragging:
+            self.late = True
+            return
+        if self.visible:
+            # opened meanwhile: the rows read ahead do as well, if they are still this queue's
+            if not rows or key != self.shown_key or self.query:
+                self.refresh(opened, not opened)
+                return
+        elif not rows or not key == self.shown_key == self.store.active:
             return
         self.rows = rows
         self.apply_filter()
-        self.show_rows()
+        if not self.visible:
+            self.show_rows(pack=pack)
+            return
+        self.heading()
+        current = self.current_index()
+        self.counts(current)
+        self.show_rows(current, opened, checking=not opened, pack=pack)
+        if again:
+            self.refresh_soon()  # what changed while it was read
+
+    def renew(self, scroll=False, checking=False):
+        """refresh() for what needs no rows at once: a long queue is read beside the UI thread. Both at the same time
+        took turns at Python and held the screen for a second and a half (P-195)."""
+        if self.visible and not self.dragging and self.list is not None and not self.query and self.length() > READ_ASIDE:
+            self.heading()
+            self.read_aside(scroll)
+        else:
+            self.refresh(scroll, checking)
 
     def hide(self):
         self.visible = False
@@ -818,7 +878,7 @@ class QueueScreen:
         java = entry.get("java")
         if java is None:
             # saved before a restart: shown from what was kept, and the messages are on their way
-            self.store.ensure_java(entry, lambda: self.guarded(self.refresh))
+            self.store.ensure_java(entry, lambda: self.guarded(self.renew))
             return [Row(s["title"], s["artist"], "", s["duration"], s.get("path"), ref=s) for s in self.in_kept_order(entry)]
         # a profile's music is walked the other way round (common.profile_order)
         backwards = self.config().playOrderReversed == bool(entry.get("profile"))
@@ -848,6 +908,7 @@ class QueueScreen:
         if self.dragging:
             self.late = True
             return
+        self.reading += 1  # a reading aside begun before this one is older
         self.heading()
         self.rows = self.build_rows()
         self.apply_filter()
@@ -881,7 +942,7 @@ class QueueScreen:
 
         def later():
             self.refresh_posted = False
-            self.guarded(self.refresh, False, True)
+            self.guarded(self.renew, False, True)
 
         run_on_ui_thread(later, 400)
 
@@ -897,7 +958,19 @@ class QueueScreen:
         """The bars by the current song bounce only in the queue that plays; in another one it is where it was left."""
         self.call("setHere", JBoolean(self.shown_key is None or self.shown_key == self.store.active))
 
-    def show_rows(self, current=None, scroll=False, checking=False):
+    def pack(self, rows):
+        """(what the list is filled with, the same as Java arrays) for rows in the order shown. On any thread."""
+        String = jclass("java.lang.String")
+        covers = self.music.covers
+        cover_paths = [covers.cached(r.path)[1] if r.path else None for r in rows]
+        sent = [(r.title, r.artist, r.album, r.seconds, r.path or r.key(), c) for r, c in zip(rows, cover_paths)]
+        texts = [jarray(String)([r.title for r in rows]), jarray(String)([r.artist for r in rows]),
+                 jarray(String)([r.album for r in rows]), jarray(String)([clock(r.seconds) for r in rows]),
+                 jarray(String)(cover_paths)]
+        return sent, texts, jarray(jclass("java.lang.Object"))([r.message if r.path is None else None for r in rows])
+
+    def show_rows(self, current=None, scroll=False, checking=False, pack=None):
+        """pack: the rows packed ahead (read_aside), all of them in their own order."""
         if current is None:
             current = self.current_index()
         if self.list is None:
@@ -905,21 +978,19 @@ class QueueScreen:
             self.empty.setVisibility(0)
             return
         rows = [self.rows[i] for i in self.order]
-        String = jclass("java.lang.String")
         covers = self.music.covers
-        cover_paths = [covers.cached(r.path)[1] if r.path else None for r in rows]
+        if pack is None or len(pack[0]) != len(rows):
+            pack = self.pack(rows)
+        self.list.setVisibility(0)
         shown_current = self.order.index(current) if current in self.order else -1
         self.mark_here()
-        sent = [(r.title, r.artist, r.album, r.seconds, r.path or r.key(), c) for r, c in zip(rows, cover_paths)]
         self.filled_key = self.shown_key
-        if checking and sent == self.sent:
+        if checking and pack[0] == self.sent:
             self.call("setCurrent", JInteger(shown_current))
             return
-        self.sent = sent
-        self.call("setRows", jarray(String)([r.title for r in rows]), jarray(String)([r.artist for r in rows]),
-                  jarray(String)([r.album for r in rows]), jarray(String)([clock(r.seconds) for r in rows]),
-                  jarray(String)(cover_paths), JInteger(shown_current),
-                  jarray(jclass("java.lang.Object"))([r.message if r.path is None else None for r in rows]))
+        self.sent, texts, messages = pack
+        cover_paths = [s[5] for s in self.sent]
+        self.call("setRows", *texts, JInteger(shown_current), messages)
         self.call("setDragEnabled", JBoolean(not self.query))
         # the rows around the one on the screen first, ahead of the whole library a scan asks for
         middle = max(shown_current, 0)
@@ -954,11 +1025,11 @@ class QueueScreen:
             return
         if not self.is_active() and self.shown_key != self.store.active:
             self.shown_key = self.store.active
-            self.refresh(scroll=True)
+            self.renew(scroll=True)
             return
         current = self.current_index()
         if current < 0 and self.rows:
-            self.refresh()  # another list began: MediaController's queue changed under it
+            self.renew()  # another list began: MediaController's queue changed under it
             return
         self.mark_here()
         self.call("setCurrent", JInteger(self.order.index(current) if current in self.order else -1))
@@ -998,7 +1069,7 @@ class QueueScreen:
             self.dragging = bool(first)
             if not self.dragging and self.late:
                 self.late = False
-                self.guarded(self.refresh)
+                self.guarded(self.renew)
         elif what == ORDER:
             self.guarded(self.arranged, [int(i) for i in str(view).split(",")], True)
         elif what == ROW:
@@ -1050,7 +1121,7 @@ class QueueScreen:
             if row is None:
                 continue
             before = len(self.rows)
-            SongMenu(self, row, None).remove()
+            SongMenu(self, row, None).remove(now=True)
             gone += before > len(self.rows)
         return gone
 
@@ -1094,6 +1165,7 @@ class QueueScreen:
         """The rows put in a new order (their old places, in the new order) by hand: the queue that plays (or is kept)
         takes it. chosen: the selection was dragged together, else the row that was at first."""
         self.sent = None  # the list moved the rows itself
+        self.reading += 1
         if sorted(order) != list(range(len(self.rows))):
             self.refresh()
             return
@@ -1170,7 +1242,7 @@ class QueueScreen:
         self.shown_key = key
         self.query = ""
         self.search.setText("")
-        self.refresh(scroll=True)
+        self.renew(scroll=True)
 
     def play_queue(self):
         if not self.rows:

@@ -4,7 +4,7 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.9.4",
+   "version": "1.9.5",
    "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
@@ -23,18 +23,18 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "2b52a295277aaeb42766b3f6e788a444db8f272e8244e695190a570a50ff17c0",
-     "size": 78056
+     "sha256": "01b286c0c97d693438fe4c224a5bb8da58522ba6d968bce3493fcc235ff0e6d9",
+     "size": 78280
     },
     {
      "name": "module.json",
-     "sha256": "bcd3d8eb763f7332d9689fbe8ba6c42d82f73f8b6c3f7daf717a4e155012ed87",
+     "sha256": "3596ce0f710ebe6052608c1d3665a24c10ed837c55e7bd17490221a8bc8e36db",
      "size": 1173
     },
     {
      "name": "succubus.py",
-     "sha256": "f976cd9d49c9d1053cca4411fc744f0398d86b3bc1300e888f151fc6f4cbada1",
-     "size": 98496
+     "sha256": "d5461c78eac77e6e0da3dbdbe148d8108946786c42148f0a2fe18f9ab7d01071",
+     "size": 100442
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -73,8 +73,8 @@
     },
     {
      "name": "lyricfy_py/syllables.py",
-     "sha256": "f4bb56cb1817243389de30bb85e506477cd38ff6e41c46db911bf8008eaef2f2",
-     "size": 141909
+     "sha256": "b6e2e17bc0e96d3b7bc74c478bf288d37f2aee184e06a9996a84071e04113df5",
+     "size": 142324
     },
     {
      "name": "lyricfy_py/text.py",
@@ -83,8 +83,8 @@
     },
     {
      "name": "lyricfy_py/tokens.py",
-     "sha256": "4d76195ad2a82368fa974630fb09a396411b10a7a21cceefaf33dbd53b0c7bc3",
-     "size": 2378
+     "sha256": "41d9eb1250ec93ba71c739f4e47a9bc803e07ea077ab7f85ed210285abcbd8d1",
+     "size": 2554
     },
     {
      "name": "lyricfy_py/voices.py",
@@ -97,7 +97,7 @@
      "size": 35707
     }
    ],
-   "signature": "MEQCIGOSEkrALaCWSA1QZdpAfM2uKjAHxtV957tzf27Y1CNHAiAbl2Tv3/rtBas3BkEl3pyfZoc8Ysxy5/W6M1ew4rct+A=="
+   "signature": "MEYCIQD0CIk/aLZ74YHLBIcaloZYkD65NDNhJQxS3PtqWkTT1AIhAMEKVwubCbHTrL6l2Ebo6L7nIDBJmYIws0G6qnqAVjJI"
   },
   {
    "id": "mornye_link",

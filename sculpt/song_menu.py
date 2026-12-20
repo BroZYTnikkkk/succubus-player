@@ -163,7 +163,8 @@ class SongMenu:
             return
         self.player.edit_tags(self.row.path)
 
-    def remove(self):
+    def remove(self, now=False):
+        """now: the screen's rows are needed right after (QueueScreen.remove_chosen)."""
         screen = self.screen
         entry = screen.shown_entry()
         row = self.row
@@ -190,7 +191,7 @@ class SongMenu:
             java = entry.get("java")
             if java is not None:
                 java.remove(row.message)
-        screen.refresh()
+        screen.refresh() if now else screen.renew()
 
     def play_next(self):
         screen = self.screen

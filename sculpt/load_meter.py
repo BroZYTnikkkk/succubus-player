@@ -318,9 +318,10 @@ class Profiler:
     def report(self):
         """What was measured as plain English text, like devmode's bug report: to paste into a message."""
         from . import devmode, graphics
-        from .styles import design_of
+        from .styles import DESIGN_CHOICES, design_of
+        design = design_of(self.plugin)
         lines = [devmode.info_text(self.plugin), "",
-                 "Design: %s" % design_of(self.plugin),
+                 "Design: %s" % dict(DESIGN_CHOICES).get(design, design),
                  "Graphics level: %s" % graphics.level(self.plugin),
                  "Frames: %d, late %d (%.1f%%), hitches %d" % (self.frames_seen, self.frames_late, self.late_share(),
                                                                self.hitch_count)]

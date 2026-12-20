@@ -961,6 +961,15 @@ public final class Pane extends View {
         }
     }
 
+    /** [[start ms, text]...] of the client's lines as JSON: from Python each line is several calls, on the UI thread. */
+    public static String texts(Object lyrics) {
+        final org.json.JSONArray all = new org.json.JSONArray();
+        for (Lyrics.Line line : ((Lyrics) lyrics).lines) {
+            all.put(new org.json.JSONArray().put(line.time).put(line.text == null ? "" : line.text));
+        }
+        return all.toString();
+    }
+
     private void refreshExtras() {
         final float keptScroll = scrollPx;
         final float keptTarget = lastTarget;

@@ -32,6 +32,8 @@ tri-license; словари -- из репозитория LibreOffice под GP
 import base64
 import os
 import re
+import threading
+import time
 import unicodedata
 import zlib
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -74,7 +76,9 @@ class _HyphDict(object):
 
     def __init__(self, data):
         self.patterns = {}
-        for pattern in data.split("\n")[1:]:
+        for number, pattern in enumerate(data.split("\n")[1:]):
+            if number % 100 == 99:
+                time.sleep(0.002)  # thousands of lines: the player's UI thread gets its turn in between
             pattern = pattern.strip()
             if not pattern or pattern.startswith(self._IGNORED):
                 continue
@@ -120,15 +124,19 @@ class _HyphDict(object):
 
 
 _HYPH_DICTS = None
+_HYPH_LOCK = threading.Lock()
 
 
 def _hyph_dicts():
     global _HYPH_DICTS
     if _HYPH_DICTS is None:
-        _HYPH_DICTS = {}
-        for lang, blob in _DICTS_B64.items():
-            data = zlib.decompress(base64.b64decode(blob)).decode("utf-8")
-            _HYPH_DICTS[lang] = _HyphDict(data)
+        with _HYPH_LOCK:  # two songs at once: the second waits for whole dictionaries, not half of them
+            if _HYPH_DICTS is None:
+                found = {}
+                for lang, blob in _DICTS_B64.items():
+                    data = zlib.decompress(base64.b64decode(blob)).decode("utf-8")
+                    found[lang] = _HyphDict(data)
+                _HYPH_DICTS = found
     return _HYPH_DICTS
 
 
