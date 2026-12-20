@@ -19,9 +19,13 @@ import android.view.animation.OvershootInterpolator;
  * streaks; HOLO a foil whose colors swirl and turn with the lean, glitter flashing in it; GLOSS a lacquer that
  * reflects a softbox. The material lies under the card's text (a layer of its background); only a glare that sits
  * on top of everything (gloss, glass) is drawn over it.
+ *
+ * P-197: the card has a side as thick as a bank card (Slab, behind it), and on Android 13+ metal is lit by a shader
+ * (CardLight): lights fixed in the room, the card's real turn moving the highlight over it; the pressed words' walls
+ * are fixed to the card, the light only makes them brighter or weaker.
  */
 public final class Tilt {
-    private static final float MAX_DEGREES = 9f;
+    private static final float MAX_DEGREES = 16f;  // P-197: 9 hid the card's side
     public static final int GLASS = 0, METAL = 1, HOLO = 2, GLOSS = 3;
     private static final java.util.WeakHashMap<View, Shine> SHINES = new java.util.WeakHashMap<>();
     /** The card's own background, before a finish was laid under its text. */
@@ -46,6 +50,8 @@ public final class Tilt {
         card.setPadding(left, top, right, bottom);  // a new background may bring its own padding
         shine.words.clear();
         engrave(card, style == METAL, card.getResources().getDisplayMetrics().density, shine.words);
+        shine.mapsDirty = true;
+        shine.toneStyle = -1;
         // each part of the card drawn once into its own layer: under the finger the card is redrawn every frame, and
         // the words' glow must not be drawn again each time
         if (card instanceof android.view.ViewGroup) {
@@ -88,32 +94,51 @@ public final class Tilt {
     private Tilt() {
     }
 
-    /** card: the view that leans; it is wrapped in nothing, its parent keeps it. Returns nothing Python must hold. */
+    /** card: the view that leans; its parent keeps it (no side drawn: that needs attachRound). Nothing to hold. */
     public static void attach(final View card) {
         attachRound(card, 0f);
     }
 
-    /** radius: px of the rounded corners the card and its glow are cut to (0: the background's own outline). */
+    /**
+     * radius: px of the rounded corners the card and its glow are cut to (0: the background's own outline). A rounded
+     * card gets its side (Slab): the card moves into a frame at its place in the parent, the slab behind it.
+     */
     public static void attachRound(final View card, final float radius) {
+        final float density = card.getResources().getDisplayMetrics().density;
+        card.setCameraDistance(9000 * density);
+        // the card's side behind it (P-197), only for a rounded card: it needs the shape to draw
+        final Slab slab = radius > 0 ? Slab.under(card, radius) : null;
         if (radius > 0) {
             card.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                    // 1 px inside the layer: on its very border the leaning card's edge was drawn as a staircase
+                    int in = slab != null ? 1 : 0;
+                    outline.setRoundRect(in, in, view.getWidth() - in, view.getHeight() - in, radius);
+                    if (slab != null) {
+                        outline.setAlpha(0f);  // the slab casts the shadow; the clip still works
+                    }
                 }
             });
         }
-        final float density = card.getResources().getDisplayMetrics().density;
-        card.setCameraDistance(9000 * density);
         card.setClipToOutline(true);  // the glow stays inside the rounded corners (it showed square past them)
         // drawn flat into its own layer, and that picture is what leans: drawn in perspective, every letter had to be
         // made anew each frame (hundreds of glyph uploads, 80 ms frames under the finger, BroNik 2026-12-15)
         card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         final Shine shine = new Shine(card);
         shine.radius = radius;
+        shine.slab = slab;
         card.getOverlay().add(shine);
         SHINES.put(card, shine);
-        card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> shine.refresh());
+        card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            shine.mapsDirty = true;  // the words may be laid out after attach
+            shine.moved();
+        });
+        // the slab and the light move in the same frame as the card: the animator's frames and the direct setters
+        // both end in moved(); the listener is taken off when the spring back ends (a View keeps its animator)
+        final android.animation.ValueAnimator.AnimatorUpdateListener follow = a -> shine.moved();
+        final Runnable unfollow = () -> card.animate().setUpdateListener(null);
+        shine.moved();
         final float laid = card.getRotation();  // how it lies untouched: a finger straightens it, letting go lays it back
         final float[] origin = new float[2];  // the card's place on screen, flat, taken as the finger lands
         card.setOnTouchListener((view, event) -> {
@@ -143,7 +168,8 @@ public final class Tilt {
                 float rx = -ny * MAX_DEGREES;
                 float ry = nx * MAX_DEGREES;
                 if (action == MotionEvent.ACTION_DOWN) {
-                    view.animate().rotation(0).rotationX(rx).rotationY(ry).scaleX(0.97f).scaleY(0.97f).setDuration(160)
+                    view.animate().setUpdateListener(follow).rotation(0).rotationX(rx).rotationY(ry).scaleX(0.97f)
+                            .scaleY(0.97f).setDuration(160)
                             .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
                 } else {
                     view.animate().cancel();
@@ -152,13 +178,15 @@ public final class Tilt {
                     view.setRotationY(ry);
                     view.setScaleX(0.97f);
                     view.setScaleY(0.97f);
+                    shine.moved();
                 }
                 shine.at(Math.max(0, Math.min(w, x)), Math.max(0, Math.min(h, y)), 1f);
                 return true;
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                view.animate().rotation(laid).rotationX(0).rotationY(0).scaleX(1f).scaleY(1f).setDuration(520)
-                        .setInterpolator(new OvershootInterpolator(2.2f)).start();
+                view.animate().setUpdateListener(follow).rotation(laid).rotationX(0).rotationY(0).scaleX(1f)
+                        .scaleY(1f).setDuration(520).setInterpolator(new OvershootInterpolator(2.2f))
+                        .withEndAction(unfollow).start();
                 shine.fade();
                 return true;
             }
@@ -194,10 +222,54 @@ public final class Tilt {
         m.postTranslate(12, 12);
         shader.setLocalMatrix(m);
         paint.setShader(shader);
-        paint.setMaskFilter(new android.graphics.BlurMaskFilter(7f, android.graphics.BlurMaskFilter.Blur.NORMAL));
         canvas.drawRoundRect(12, 12, 52, 52, 4, 4, paint);
+        // the picture itself is blurred: a blurred mask drew the cover's edge pixels out as stripes round it
+        soften(glow, 5);
         shine.glow = glow;
+        shine.mapsDirty = true;
         shine.refresh();
+    }
+
+    /** Blurs a small square picture in place, its transparency too: three box passes each way, radius r. */
+    private static void soften(android.graphics.Bitmap picture, int r) {
+        int n = picture.getWidth();
+        int[] pixels = new int[n * n];
+        picture.getPixels(pixels, 0, n, 0, 0, n, n);
+        float[][] parts = new float[4][n * n];  // alpha, then the colors times alpha
+        for (int i = 0; i < pixels.length; i++) {
+            float a = pixels[i] >>> 24;
+            parts[0][i] = a;
+            for (int c = 1; c < 4; c++) {
+                parts[c][i] = ((pixels[i] >> (24 - 8 * c)) & 255) * a / 255f;
+            }
+        }
+        float[] line = new float[n];
+        for (float[] part : parts) {
+            for (int pass = 0; pass < 6; pass++) {
+                int step = pass % 2 == 0 ? 1 : n, next = pass % 2 == 0 ? n : 1;
+                for (int row = 0; row < n; row++) {
+                    for (int x = 0; x < n; x++) {
+                        float sum = 0;
+                        for (int k = Math.max(0, x - r); k <= Math.min(n - 1, x + r); k++) {
+                            sum += part[row * next + k * step];
+                        }
+                        line[x] = sum / (2 * r + 1);
+                    }
+                    for (int x = 0; x < n; x++) {
+                        part[row * next + x * step] = line[x];
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < pixels.length; i++) {
+            float a = parts[0][i];
+            int color = Math.min(255, Math.round(a)) << 24;
+            for (int c = 1; c < 4 && a > 0.5f; c++) {
+                color |= Math.min(255, Math.round(parts[c][i] * 255f / a)) << (24 - 8 * c);
+            }
+            pixels[i] = color;
+        }
+        picture.setPixels(pixels, 0, n, 0, 0, n, n);
     }
 
     /** A picture center-cropped into a rounded square, by itself (no outline needed). */
@@ -274,7 +346,17 @@ public final class Tilt {
         android.graphics.Path round = new android.graphics.Path();
         round.addRoundRect(0, 0, w, h, radius, radius, android.graphics.Path.Direction.CW);
         canvas.clipPath(round);
-        card.draw(canvas);
+        if (shine != null) {
+            shine.snapshotting = true;  // the light failing here falls back to the old drawing for this picture only
+            shine.snapFailed = false;
+        }
+        try {
+            card.draw(canvas);
+        } finally {
+            if (shine != null) {
+                shine.snapshotting = false;
+            }
+        }
         canvas.restore();
         return out;
     }
@@ -451,6 +533,16 @@ public final class Tilt {
         final java.util.ArrayList<android.widget.TextView> words = new java.util.ArrayList<>();
         private final android.graphics.Rect coverBox = new android.graphics.Rect();
         private final android.graphics.Path coverPath = new android.graphics.Path();
+        Slab slab;  // the card's side, or null
+        /** The metal's light shader (P-197), Android 13+; null before, CardLight.broken after any error. */
+        private final CardLight light = CardLight.usable() ? new CardLight() : null;
+        boolean snapshotting, snapFailed;  // drawing the picture to share; the shader failed in it
+        boolean mapsDirty = true;  // the light's maps need making again (size, words, cover)
+        private int mapsW, mapsH;
+        private final java.util.ArrayList<android.graphics.Rect> inkBoxes = new java.util.ArrayList<>();  // the words
+        int toneStyle = -1;
+        private int toneW, toneH;
+        private boolean lit;  // this frame's metal was drawn by the light shader: the pass over it too
         /** The material, a layer of the card's background (under the text). */
         final android.graphics.drawable.Drawable under = new android.graphics.drawable.Drawable() {
             @Override
@@ -478,9 +570,173 @@ public final class Tilt {
 
         void refresh() {
             setBounds(0, 0, card.getWidth(), card.getHeight());
+            tone();
             invalidateSelf();
             under.invalidateSelf();
             card.invalidate();
+        }
+
+        /** The card turned or moved: the side follows it and the light is drawn again, in the same frame. */
+        void moved() {
+            if (slab != null) {
+                slab.follow(card);
+            }
+            refresh();
+        }
+
+        private android.graphics.drawable.Drawable plain() {
+            return PLAIN.containsKey(card) ? PLAIN.get(card) : card.getBackground();
+        }
+
+        private static void drawPlain(Canvas canvas, android.graphics.drawable.Drawable plain, int w, int h) {
+            if (plain.getBounds().isEmpty()) {
+                plain.setBounds(0, 0, w, h);
+            }
+            plain.draw(canvas);
+        }
+
+        /** The plain background's average color (its opaque part). */
+        private int average(int w, int h) {
+            return average(w, h, android.graphics.Bitmap.createBitmap(24, 24,
+                    android.graphics.Bitmap.Config.ARGB_8888));
+        }
+
+        /** The same; small: a clear 24 x 24 picture, the background is drawn into it. */
+        private int average(int w, int h, android.graphics.Bitmap small) {
+            android.graphics.drawable.Drawable plain = plain();
+            if (plain == null || w <= 0 || h <= 0) {
+                return 0xff808080;
+            }
+            Canvas canvas = new Canvas(small);
+            canvas.scale(24f / w, 24f / h);
+            drawPlain(canvas, plain, w, h);
+            int[] pixels = new int[24 * 24];
+            small.getPixels(pixels, 0, 24, 0, 0, 24, 24);
+            long r = 0, g = 0, b = 0, a = 0;
+            for (int p : pixels) {
+                int alpha = p >>> 24;
+                a += alpha;
+                r += ((p >> 16) & 255) * alpha;
+                g += ((p >> 8) & 255) * alpha;
+                b += (p & 255) * alpha;
+            }
+            if (a == 0) {
+                return 0xff808080;
+            }
+            return 0xff000000 | (int) (r / a) << 16 | (int) (g / a) << 8 | (int) (b / a);
+        }
+
+        /** The side's color, once per size and finish: the card's own colors, each place of the edge as the face beside it. */
+        private void tone() {
+            int w = card.getWidth(), h = card.getHeight();
+            if (slab == null || w <= 0 || h <= 0 || (w == toneW && h == toneH && style == toneStyle)) {
+                return;
+            }
+            toneW = w;
+            toneH = h;
+            toneStyle = style;
+            android.graphics.Bitmap small = android.graphics.Bitmap.createBitmap(24, 24,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            int color = average(w, h, small);
+            // the clear corners round the rounded background
+            new Canvas(small).drawColor(color, android.graphics.PorterDuff.Mode.DST_OVER);
+            slab.setSkin(small);
+        }
+
+        /**
+         * The light's maps for this size, made once (not per frame): the plain background at half size, and the relief:
+         * the words blurred (red, their walls), sharp (green, the ink) and their size (blue, green * size / 64 dp).
+         * False while the brushed sheet is not there.
+         */
+        private boolean maps(int w, int h) {
+            if (!mapsDirty && mapsW == w && mapsH == h) {
+                return true;
+            }
+            make(w, h);
+            if (sheet == null) {
+                return false;
+            }
+            float density = card.getResources().getDisplayMetrics().density;
+            android.graphics.Bitmap base = android.graphics.Bitmap.createBitmap(Math.max(1, w / 2), Math.max(1, h / 2),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(base);
+            canvas.drawColor(average(w, h));  // the corners round the rounded background
+            android.graphics.drawable.Drawable plain = plain();
+            if (plain != null) {
+                canvas.scale(base.getWidth() / (float) w, base.getHeight() / (float) h);
+                drawPlain(canvas, plain, w, h);
+            }
+            android.graphics.Bitmap relief = android.graphics.Bitmap.createBitmap(w, h,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            canvas = new Canvas(relief);
+            canvas.drawColor(0xff000000);
+            boolean ready = true;
+            inkBoxes.clear();
+            if (card instanceof android.view.ViewGroup) {
+                android.graphics.PorterDuffXfermode add = new android.graphics.PorterDuffXfermode(
+                        android.graphics.PorterDuff.Mode.ADD);
+                for (android.widget.TextView text : words) {
+                    if (text.getVisibility() != View.VISIBLE || text.getWidth() <= 0) {
+                        continue;
+                    }
+                    if (text.getLayout() == null) {
+                        ready = false;  // laid out later: made again then
+                        continue;
+                    }
+                    android.graphics.Rect box = new android.graphics.Rect(0, 0, text.getWidth(), text.getHeight());
+                    ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(text, box);
+                    inkBoxes.add(box);
+                    // a soft edge as deep as the letters are thick (the old path's shift)
+                    float size = text.getTextSize();
+                    float blur = Math.max(0.5f * density, Math.min(1.4f * density, size * 0.045f));
+                    glyphs(canvas, text, 0xffff0000, 0, 0, add, new android.graphics.BlurMaskFilter(blur,
+                            android.graphics.BlurMaskFilter.Blur.NORMAL));
+                    int big = Math.max(1, Math.min(255, Math.round(size / (64 * density) * 255)));
+                    glyphs(canvas, text, 0xff00ff00 | big, 0, 0, add, null);
+                }
+            }
+            light.maps(base, sheet, relief, w, h);
+            mapsW = w;
+            mapsH = h;
+            mapsDirty = !ready;
+            return true;
+        }
+
+        /**
+         * One pass of the metal's light shader; false: draw the old way. An error turns the shader off for good, or,
+         * while drawing the picture to share, for that picture only.
+         */
+        private boolean lightDraw(Canvas canvas, int w, int h, boolean below) {
+            if (light == null || CardLight.broken || (snapshotting && snapFailed) || (!below && !lit)) {
+                return false;
+            }
+            try {
+                if (below && !maps(w, h)) {
+                    return false;
+                }
+                View picture = cover();
+                boolean on = picture != null && card instanceof android.view.ViewGroup && picture.getWidth() > 0;
+                if (on) {
+                    coverBox.set(0, 0, picture.getWidth(), picture.getHeight());
+                    ((android.view.ViewGroup) card).offsetDescendantRectToMyCoords(picture, coverBox);
+                }
+                light.frame(card, w, h, strength, coverBox, on);
+                if (!canvas.isHardwareAccelerated()) {
+                    canvas.drawBitmap(light.picture(below, inkBoxes), 0, 0, null);
+                } else if (below) {
+                    light.drawUnder(canvas);
+                } else {
+                    light.drawOver(canvas, inkBoxes);
+                }
+                return true;
+            } catch (Throwable t) {
+                if (snapshotting) {
+                    snapFailed = true;
+                } else {
+                    CardLight.fail(t);
+                }
+                return false;
+            }
         }
 
         private android.animation.ValueAnimator riser;
@@ -565,16 +821,17 @@ public final class Tilt {
 
         /**
          * Words pressed into the metal (BroNik 2026-12-15), from the letters' own shapes, so any font works, square or
-         * round: inside each letter a shade along the edge toward the light (the rim's shadow) and a glint along the
-         * far edge (the lit wall), both soft, as a groove with a rounded floor. Each is the letters less the letters
-         * moved a little: toward the light's opposite for the shade, toward the light for the glint.
+         * round: inside each letter a shade along its top edges (the rim's shadow) and a glint along its bottom edges
+         * (the lit wall), as a groove with a rounded floor. Each is the letters less the letters moved a little, always
+         * straight down the card or up (P-197: moved with the light, the shapes slid over the card, worst on dark ink);
+         * only their strength follows the light's height, by at most a quarter. The old path, without the shader.
          */
         private void drawPressedWords(Canvas canvas, int w, int h) {
             if (words.isEmpty() || !(card instanceof android.view.ViewGroup)) {
                 return;
             }
             float density = card.getResources().getDisplayMetrics().density;
-            float[] l = lightFrom();
+            float lift = 1f + 0.25f * Math.max(-1f, Math.min(1f, 1f - 2f * (y / Math.max(1, h))));
             android.graphics.PorterDuffXfermode cutter = new android.graphics.PorterDuffXfermode(
                     android.graphics.PorterDuff.Mode.DST_OUT);
             // the layers only as big as the words; no blur: a blurred mask on text is drawn as paths every frame (it
@@ -599,15 +856,14 @@ public final class Tilt {
                     // as deep as the letters are thick: small words got a rim wider than their strokes, washed out
                     float size = text.getTextSize();
                     float shift = Math.max(0.5f * density, Math.min(1.4f * density, size * 0.045f));
-                    float dx = (shade ? -l[0] : l[0]) * shift, dy = (shade ? -l[1] : l[1]) * shift;
+                    float dy = shade ? shift : -shift;  // shade: the top edges; glint: the bottom ones
                     float weight = Math.min(1f, size / (30f * density));  // small words: a lighter touch
-                    boolean darkInk = android.graphics.Color.luminance(text.getCurrentTextColor() | 0xff000000) < 0.4f;
-                    // a dark shade shows on light letters, a glint on dark ones; each still a little on the other
-                    int alpha = shade ? (darkInk ? 0x55 : 0xa6) : (darkInk ? 0x80 : 0x38);
-                    alpha = (int) (alpha * (0.55f + 0.45f * weight));
+                    // the same for dark and light ink; the glint stays under 0x38 (white on dark ink is strong)
+                    int alpha = (int) ((shade ? 0xa0 : 0x2c) * (0.55f + 0.45f * weight) * lift);
+                    alpha = Math.min(shade ? 255 : 0x38, alpha);
                     glyphs(canvas, text, alpha << 24 | (shade ? 0x000000 : 0xffffff), 0, 0, null, null);
-                    glyphs(canvas, text, 0x80000000, dx * 0.5f, dy * 0.5f, cutter, null);
-                    glyphs(canvas, text, 0xff000000, dx, dy, cutter, null);
+                    glyphs(canvas, text, 0x80000000, 0, dy * 0.5f, cutter, null);
+                    glyphs(canvas, text, 0xff000000, 0, dy, cutter, null);
                 }
                 canvas.restoreToCount(layer);
             }
@@ -822,8 +1078,13 @@ public final class Tilt {
             int w = card.getWidth(), h = card.getHeight();
             float u = x / w, v = y / h;
             reset();
+            lit = false;
             if (style == METAL) {
-                drawMetal(canvas, w, h, u);
+                lit = lightDraw(canvas, w, h, true);
+                if (!lit) {
+                    drawMetal(canvas, w, h, u);
+                }
+                reset();
                 drawCoverGlow(canvas);
             } else if (style == HOLO) {
                 drawHolo(canvas, w, h, u, v);
@@ -843,6 +1104,9 @@ public final class Tilt {
             int w = card.getWidth(), h = card.getHeight();
             float u = x / w, v = y / h;
             reset();
+            if (style == METAL && lightDraw(canvas, w, h, false)) {
+                return;  // the relief and the light on the words and the cover, all in the shader
+            }
             if (style == GLOSS) {
                 drawGloss(canvas, w, h, u, v);
             } else if (style == GLASS) {
