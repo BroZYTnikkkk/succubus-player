@@ -81,6 +81,11 @@ def identity(title, artist):
     return "%s\n%s" % (artist, title) if title and artist else None
 
 
+@functools.lru_cache(maxsize=4096)
+def _artists(text):
+    return tuple(split_artists(text))
+
+
 def day_key(stamp):
     return time.strftime("%Y-%m-%d", time.localtime(stamp))
 
@@ -90,7 +95,8 @@ def month_key(stamp):
 
 
 def midnight(date):
-    return int(time.mktime(date.timetuple()))
+    # (not date.timetuple(): it imports "time" again each call, 0.1 ms through Chaquopy's importer)
+    return int(time.mktime((date.year, date.month, date.day, 0, 0, 0, 0, 0, -1)))
 
 
 def _signed(color):
@@ -231,6 +237,7 @@ class StatsStore:
         self.recount = False
         self.broken = False  # the kept file could not be read: it is never written over
         self.version = 0  # grows with every change: a screen that sent older data sends it again
+        self.strip = None  # (version, day, what the chart shows) as strip_data() last added it up
         self._first = {}  # shown song -> the first day any of its copies was heard
         self._canon = []  # song -> the song it is shown as (identity); rebuilt when songs are added
         self._canon_of = 0
@@ -603,7 +610,7 @@ class StatsStore:
         out = {}
         for number, amount in seconds.items():
             artist = self.songs[number][2]
-            for name in split_artists(artist) if artist else []:
+            for name in _artists(artist) if artist else ():
                 out[name] = out.get(name, 0.0) + amount
         return out
 
@@ -862,6 +869,65 @@ def range_name(start, end):
     return "%s – %s" % (_format("d MMM", start), _format("d MMM", end - 1))
 
 
+def strip_data(store):
+    """Every day from the first heard to today, every week and month, each with its time and its main song's color;
+    the songs' names and colors for the stretches. Off the UI thread: 40 ms and more. Kept in store.strip."""
+    today = datetime.date.today()
+    if store.songs:
+        store.canon(0)  # which songs are the same: the rows under the chart ask for it
+    version = store.version
+    with store.lock:
+        first = store.first_day()
+        songs = [(s[1], s[5]) for s in store.songs]
+    first = min(first, today - datetime.timedelta(days=today.weekday()))
+    first = min(first - datetime.timedelta(days=first.weekday()), first.replace(day=1))  # whole weeks and months
+    days = []
+    day = first
+    while day <= today:
+        days.append(day)
+        day += datetime.timedelta(days=1)
+
+    def units(groups):
+        starts, ends, seconds, colors = [], [], [], []
+        for start, end, keys in groups:
+            with store.lock:
+                per, _ = store.summary(keys)
+            starts.append(midnight(start))
+            ends.append(midnight(end))
+            seconds.append(float(sum(per.values())))
+            colors.append(store.color(max(per, key=per.get)) if per else 0)
+        return jarray(jlong)(starts), jarray(jlong)(ends), jarray(jfloat)(seconds), jarray(jint)(colors)
+
+    strip = []
+    one = datetime.timedelta(days=1)
+    groups = [(d, d + one, [d.isoformat()]) for d in days]
+    strip.append(units(groups))
+    weeks = {}
+    for d in days:
+        weeks.setdefault(d - datetime.timedelta(days=d.weekday()), []).append(d.isoformat())
+    groups = [(monday, monday + datetime.timedelta(days=7), keys) for monday, keys in sorted(weeks.items())]
+    strip.append(units(groups))
+    months = {}
+    for d in days:
+        months.setdefault((d.year, d.month), []).append(d.isoformat())
+    groups = []
+    for (year, month), keys in sorted(months.items()):
+        start = datetime.date(year, month, 1)
+        end = datetime.date(year + month // 12, month % 12 + 1, 1)
+        groups.append((start, end, keys))
+    strip.append(units(groups))
+    names = (jarray(jclass("java.lang.String"))([title or tr("Без названия") for title, _ in songs]),
+             jarray(jint)([_signed(color or 0) for _, color in songs]))
+    store.strip = (version, today, (strip, names))
+    return store.strip[2]
+
+
+def strip_ahead(store):
+    """The statistics are a tap away (the library is open): what the screen would add up is added up before it."""
+    if store.strip is None or store.strip[:2] != (store.version, datetime.date.today()):
+        run_on_work(lambda: strip_data(store))
+
+
 class StatsScreen(Screen):
     """The strip of time and, under it, everything about what is picked or in sight."""
 
@@ -945,7 +1011,11 @@ class StatsScreen(Screen):
         self.call("show", jlong(self.view_range[0]), jlong(self.view_range[1]), False)
         self.range_label.setText(range_name(*self.view_range))
         self.kept = len(self.keep)  # the listeners beyond this are the rows' below, which come and go
-        self.fill_below()
+        if self.store.strip is not None:
+            # a frame later than the page itself (30 ms of work); with nothing added up yet the rows come with the
+            # chart's data (send_data)
+            run_on_ui_thread(lambda: self.events.screen is not None and not self.order
+                             and self.guarded(self.fill_below), 1)
         if not self.store.cleaned:
             run_on_work(self.clean_skips)
 
@@ -1244,49 +1314,37 @@ class StatsScreen(Screen):
             self.row_methods["recolor"].invoke(None, self.below)
 
     def send_data(self):
-        """Every day from the first heard to today, every week and month, each with its time and its main song's
-        color; the songs' names and colors for the stretches."""
+        """The chart's data (strip_data), added up on the work thread; what was added up before is shown meanwhile."""
         store = self.store
         self.sent_version = store.version
-        first = store.first_day()
-        today = datetime.date.today()
-        first = min(first, today - datetime.timedelta(days=today.weekday()))
-        first = min(first - datetime.timedelta(days=first.weekday()), first.replace(day=1))  # whole weeks and months
-        days = []
-        day = first
-        while day <= today:
-            days.append(day)
-            day += datetime.timedelta(days=1)
+        kept = store.strip
+        if kept is not None and kept[1] == datetime.date.today():
+            self.give_data(kept[2])
+            if kept[0] == store.version:
+                return
 
-        def units(groups):
-            starts, ends, seconds, colors = [], [], [], []
-            for start, end, keys in groups:
-                per, _ = store.summary(keys)
-                starts.append(midnight(start))
-                ends.append(midnight(end))
-                seconds.append(float(sum(per.values())))
-                colors.append(store.color(max(per, key=per.get)) if per else 0)
-            return jarray(jlong)(starts), jarray(jlong)(ends), jarray(jfloat)(seconds), jarray(jint)(colors)
+        def work():
+            try:
+                data = strip_data(store)
+            except Exception as e:
+                self.owner.plugin.report("stats", e)
+                data = None  # no strip, but the rows still come
 
-        one = datetime.timedelta(days=1)
-        groups = [(d, d + one, [d.isoformat()]) for d in days]
-        self.call("units", jint(0), *units(groups))
-        weeks = {}
-        for d in days:
-            weeks.setdefault(d - datetime.timedelta(days=d.weekday()), []).append(d.isoformat())
-        groups = [(monday, monday + datetime.timedelta(days=7), keys) for monday, keys in sorted(weeks.items())]
-        self.call("units", jint(1), *units(groups))
-        months = {}
-        for d in days:
-            months.setdefault((d.year, d.month), []).append(d.isoformat())
-        groups = []
-        for (year, month), keys in sorted(months.items()):
-            start = datetime.date(year, month, 1)
-            end = datetime.date(year + month // 12, month % 12 + 1, 1)
-            groups.append((start, end, keys))
-        self.call("units", jint(2), *units(groups))
-        self.call("songs", jarray(jclass("java.lang.String"))([s[1] or tr("Без названия") for s in store.songs]),
-                  jarray(jint)([_signed(s[5] or 0) for s in store.songs]))
+            def give():
+                if self.events.screen is None:
+                    return
+                if data is not None:
+                    self.give_data(data)
+                if not self.order:
+                    self.guarded(self.fill_below)
+            on_ui(give)
+        run_on_work(work)
+
+    def give_data(self, data):
+        units, songs = data
+        for kind, arrays in enumerate(units):
+            self.call("units", jint(kind), *arrays)
+        self.call("songs", *songs)
 
     def send_month(self, key):
         """A month's stretches (key = year * 100 + month), read on the work thread."""

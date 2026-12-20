@@ -3439,6 +3439,8 @@ class LibraryView:
     def shown(self):
         self.data.scan()
         self.data_changed()
+        from .stats import strip_ahead
+        run_on_ui_thread(lambda: self.visible and strip_ahead(self.plugin.stats), 1200)
 
     def hide(self):
         self.visible = False

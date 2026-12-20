@@ -162,8 +162,8 @@ def _m3e_recolor_sliders(screen, pal, flat):
             pass
 
 
-def _paint_m3e_groups(screen, force_segmented=False):
-    """Applies M3E segmented card backgrounds (20/4dp corners, 2dp gap, zero outlines) to screen._m3e_groups."""
+def _paint_m3e_groups(screen, force_segmented=False, last=False):
+    """last: only the group just added. Applies M3E segmented card backgrounds (20/4dp corners, 2dp gap, zero outlines) to screen._m3e_groups."""
     look = getattr(screen, "look", None)
     if getattr(look, "key", None) != "m3e":
         return
@@ -173,7 +173,7 @@ def _paint_m3e_groups(screen, force_segmented=False):
     groups = getattr(screen, "_m3e_groups", None)
     if groups:
         from .kit import apply_segmented_group
-        for group in groups:
+        for group in groups[-1:] if last else groups:
             apply_segmented_group(group, look, colors, compact=True, flat=flat)
     _m3e_recolor_sliders(screen, m3e.tonal_palette(colors), flat)
 
@@ -398,9 +398,7 @@ class SettingsRoot(Screen):
         parts = ((("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
                  (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings, "library."),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power, "power."))
-        for heading, name, entries, columns in ((tr("Большой плеер"), "looks", looks, 3),
-                                                (tr("Маленькие плееры"), "small", small, 2),
-                                                (tr("Музыка и система"), "parts", parts, 3)):
+        def places(heading, name, entries, columns):
             self.section_title(column, heading, name)
             if self.look.settings_tiles:
                 self.nav_tiles(column, entries, columns)
@@ -409,8 +407,32 @@ class SettingsRoot(Screen):
                 for icons, title, action, link in entries:
                     self.nav_row(target, icons, title, action, link)
                 pad_group(target)
+            _paint_m3e_groups(self, last=True)
+
+        # the sections under the first come a frame later each, while the tab still fades in: all at once held the UI
+        # thread for 0.12 s
+        places(tr("Большой плеер"), "looks", looks, 3)
+        self.complete = False
+        self.builds = builds = getattr(self, "builds", 0) + 1
+        steps = [lambda: places(tr("Маленькие плееры"), "small", small, 2),
+                 lambda: places(tr("Музыка и система"), "parts", parts, 3),
+                 lambda: self.build_more(make_group, pad_group), lambda: self.build_about(make_group, pad_group)]
+
+        def next_step():
+            if builds != self.builds or not self.alive_screen():
+                return  # the list was built again, or the screen is gone
+            steps.pop(0)()
+            if steps:
+                run_on_ui_thread(lambda: self.guarded(next_step), 1)
+                return
+            self.complete = True
+            self.show_counts()
+        run_on_ui_thread(lambda: self.guarded(next_step), 1)
+
+    def build_more(self, make_group, pad_group):
         # the rare things one row deeper (BroNik 2026-12-15: the screen was too long): where the player opens,
         # Mornye's services, the preset and the backup each have a screen of their own
+        column, owner = self.column, self.owner
         self.section_title(column, tr("Ещё"), "more")
         more_box = make_group()
         self.modules_count = self.nav_row(more_box, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules,
@@ -421,6 +443,10 @@ class SettingsRoot(Screen):
         self.nav_row(more_box, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset,
                      "preset.")
         pad_group(more_box)
+        _paint_m3e_groups(self, last=True)
+
+    def build_about(self, make_group, pad_group):
+        column, owner = self.column, self.owner
         self.section_title(column, tr("О плеере"), "about")
         about_box = make_group()
         self.updates_count = self.nav_row(about_box, ("msg_retry", "msg_download"), tr("Обновления"), owner.open_updates,
@@ -436,9 +462,7 @@ class SettingsRoot(Screen):
         self.dev_count = self.nav_row(about_box, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev,
                                       "dev.")
         pad_group(about_box)
-        if is_m3e:
-            _paint_m3e_groups(self)
-        self.show_counts()
+        _paint_m3e_groups(self, last=True)
 
     def refresh(self):
         """Back from a screen: the counts again; the module mornye_search came or went, the list again; the design
@@ -486,6 +510,8 @@ class SettingsRoot(Screen):
         _paint_m3e_groups(self)
 
     def show_counts(self):
+        if not self.complete:
+            return  # the rows with counts are not there yet: build() asks again at its end
         from . import updater
         from .common import VERSION
         host = self.plugin.modules

@@ -443,11 +443,14 @@ def sculpt_method(class_name, name):
     cls = sculpt_class(class_name)
     if cls is None:
         return None
-    for candidate in cls.getMethods():
-        # static only: a class that is a View also has the inherited method of that name (Fence.scrollTo)
-        if candidate.getName() == name and candidate.getModifiers() & 8:
-            _dex["methods"][key] = candidate
-            return candidate
+    # its own methods, all kept at once: with the inherited ones a class that is a View has some 350, and going through
+    # them for each name cost 5-20 ms. Public static only (1 + 8): Fence also has the inherited scrollTo
+    for candidate in cls.getDeclaredMethods():
+        if candidate.getModifiers() & 9 == 9:
+            _dex["methods"].setdefault((class_name, str(candidate.getName())), candidate)
+    method = _dex["methods"].get(key)
+    if method is not None:
+        return method
     # a name the DEX does not have (a typo, a method that is not public static): only this one is missing, the rest
     # of the DEX keeps working (one such lookup used to switch the whole DEX off until the app restarted)
     _log("sculpt.dex: %s.%s not found" % (class_name, name))
