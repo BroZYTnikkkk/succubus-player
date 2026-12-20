@@ -75,9 +75,10 @@ public final class Tilt {
             if (on) {
                 words.add(text);
             }
-            // a faint glow of the ink round the letters: their edges were hard (BroNik 2026-12-15)
-            int glowColor = (ink & 0x00ffffff) | 0x40000000;
-            text.setShadowLayer(on ? 2.2f * density : 0, 0, 0, on ? glowColor : 0);
+            // a very faint glow of the ink round the letters: their edges were hard (BroNik 2026-12-15), but a
+            // stronger one looked like a lit sticker (2026-12-20)
+            int glowColor = (ink & 0x00ffffff) | 0x18000000;
+            text.setShadowLayer(on ? 1.2f * density : 0, 0, 0, on ? glowColor : 0);
             text.getPaint().setShader(null);
             // a hair heavier on metal, to read through the inset (BroNik 2026-12-15)
             text.getPaint().setStyle(on ? Paint.Style.FILL_AND_STROKE : Paint.Style.FILL);
@@ -695,6 +696,8 @@ public final class Tilt {
                     glyphs(canvas, text, 0xff00ff00 | big, 0, 0, add, null);
                 }
             }
+            light.pale = !words.isEmpty()
+                    && android.graphics.Color.luminance(words.get(0).getCurrentTextColor() | 0xff000000) > 0.4f;
             light.maps(base, sheet, relief, w, h);
             mapsW = w;
             mapsH = h;
@@ -971,7 +974,7 @@ public final class Tilt {
             float grow = coverBox.width() * 12f / 40f;
             paint.setShader(null);
             paint.setXfermode(screen);
-            paint.setAlpha((int) (150 + 60 * strength));
+            paint.setAlpha((int) (64 + 30 * strength));  // at 150 the cover seemed to float over the card
             canvas.drawBitmap(glow, null, new android.graphics.RectF(coverBox.left - grow, coverBox.top - grow,
                     coverBox.right + grow, coverBox.bottom + grow), paint);
             paint.setXfermode(null);

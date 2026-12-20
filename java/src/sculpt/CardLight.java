@@ -96,6 +96,7 @@ public final class CardLight {
             + "uniform float3 uRoom0;\n"      // card space to the room: the rows
             + "uniform float3 uRoom1;\n"
             + "uniform float3 uRoom2;\n"
+            + "uniform float uPale;\n"       // 1: light words on the card
             + "float streak(float2 p) {\n"
             + "  float4 s = float4(sheetMap.eval(p));\n"
             + "  return 2.0 * s.r - s.a;\n"
@@ -113,6 +114,9 @@ public final class CardLight {
             + "  base = mix(base, float3(dot(base, float3(0.2126, 0.7152, 0.0722))), 0.1);\n"  // anodized: a touch greyed
             // a light card leaves room above it for the highlight: at full brightness it washed out to white
             + "  base *= mix(1.0, 0.64, smoothstep(0.35, 0.85, dot(base, float3(0.2126, 0.7152, 0.0722))));\n"
+            // under light words a middle-toned card shines less: they were lost in the band of light
+            + "  float calm = 1.0 - 0.6 * uPale * smoothstep(0.06, 0.25, dot(base, float3(0.2126, 0.7152, 0.0722)));\n"
+            + "  base *= 1.0 - 0.45 * (1.0 - calm);\n"
             + "  float line = streak(p);\n"
             + "  base *= 1.0 + 1.9 * line;\n"
             + "  float tiltY = (streak(p + float2(0.0, 1.0)) - streak(p - float2(0.0, 1.0))) * 1.1;\n"
@@ -126,7 +130,7 @@ public final class CardLight {
             + "  float3 f0 = mix(float3(0.04), base, 0.85);\n"
             // the highlight is the sheet's own color, a little brighter: a pale one greyed the dark cards (BroNik)
             + "  float3 shine = f0 * 1.25 + 0.025;\n"
-            + "  float3 col = (1.35 + 6.0 * line) * uPower * aniso(n, t, b, v, normalize(uKey - pos), shine, 0.165, 0.6);\n"
+            + "  float3 col = (1.35 + 6.0 * line) * calm * uPower * aniso(n, t, b, v, normalize(uKey - pos), shine, 0.165, 0.6);\n"
             + "  col += 0.18 * aniso(n, t, b, v, normalize(uFill - pos), shine, 0.22, 0.55);\n"
             + "  col += 0.2 * uPower * aniso(n, t, b, v, normalize(uKey - pos), float3(0.04), 0.25, 0.25);\n"
             + "  float nv = max(dot(n, v), 0.001);\n"
@@ -149,6 +153,7 @@ public final class CardLight {
 
     private static final String OVER = COMMON
             + "uniform shader baseMap;\n"
+            + "uniform shader sheetMap;\n"
             + "uniform float2 uToLight;\n"
             + "uniform float uWall;\n"
             + "half4 main(float2 p) {\n"
@@ -165,6 +170,9 @@ public final class CardLight {
             + "  float c = cos(clamp(-k.w / (6.0 * uDp), 0.0, 1.0) * PI * 0.5);\n"
             + "  glint += 0.14 * smoothstep(0.0, 1.0, face) * (k.w < 0.0 ? c * c : 0.0) * uWall;\n"
             + "  shade += 0.22 * (1.0 - smoothstep(0.0, uDp, abs(k.w))) * uCoverOn;\n"  // the mouth: a fine dark cut
+            // the bottom lip of the recess faces the light: a fine bright line outside, on the far sides only (all round,
+            // it read as a raised frame)
+            + "  glint += 0.2 * smoothstep(0.2, 1.0, face) * (1.0 - smoothstep(0.3 * uDp, uDp, abs(k.w - 0.6 * uDp))) * uCoverOn;\n"
             // a quarter of the highlight on the ink and the picture (no streaks there)
             + "  float inside = max(w.z, uCoverOn * (1.0 - smoothstep(-1.0, 1.0, k.w)));\n"
             + "  float3 bc = float3(baseMap.eval(p).rgb);\n"
@@ -173,25 +181,33 @@ public final class CardLight {
             + "  float3 spec = uPower * aniso(float3(0.0, 0.0, 1.0), float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), uEye,\n"
             + "      normalize(uKey - pos), f0, 0.22, 0.55);\n"
             + "  glint += 0.25 * 0.6 * sqrt(dot(spec, float3(0.2126, 0.7152, 0.0722))) * inside;\n"
-            // the cover is a lacquered print: a window's soft strip reflected in it, with a thin one beside it, runs across
-            // the picture with any lean (the metal's own highlight mostly passes by it); turned from the light it dims
+            // the ink is printed on the metal (BroNik: pure white cannot be on such a sheet): the sheet's color and its
+            // streaks show through, and out of the band of light it is darker, as the metal round it
+            + "  float4 s = float4(sheetMap.eval(p));\n"
+            + "  float wear = clamp(0.1 + 1.8 * (2.0 * s.r - s.a) * (0.3 + 0.7 * min(1.0, w.w * 64.0 / 30.0)), 0.03, 0.26) * w.z;\n"
+            + "  float3 v = normalize(uEye * uSize.x * 2.4 - pos);\n"
+            + "  float off = normalize(normalize(uKey - pos) + v).x / 0.17;\n"
+            + "  shade += (0.03 + 0.07 * (1.0 - exp(-off * off))) * w.z;\n"
+            // the cover is a lacquered print: a window's wide faint reflection runs across the picture with any lean
+            // (the metal's own highlight mostly passes by it); turned from the light it dims
             + "  float on = uCoverOn * (1.0 - smoothstep(-1.0, 1.0, k.w));\n"
             + "  float2 side = max(uCover.zw - uCover.xy, float2(1.0));\n"
             + "  float2 slant = float2(0.88, 0.47);\n"
             + "  float at = dot((p - (uCover.xy + uCover.zw) * 0.5) / side, slant) + 0.3 - 2.6 * dot(uEye.xy, slant);\n"
-            + "  float wide = at / 0.24;\n"
-            + "  float thin = (at - 0.46) / 0.07;\n"
-            + "  glint += (0.28 * exp(-wide * wide) + 0.1 * exp(-thin * thin)) * on;\n"
-            + "  shade += 0.9 * clamp(dot(uEye.xy, uToLight), 0.0, 0.28) * on;\n"
+            + "  float wide = at / 0.4;\n"
+            + "  glint += 0.12 * exp(-wide * wide) * on;\n"
+            + "  shade += 0.6 * clamp(dot(uEye.xy, uToLight), 0.0, 0.28) * on;\n"
             + "  glint = clamp(glint, 0.0, 1.0);\n"
             + "  shade = clamp(shade, 0.0, 0.85);\n"
-            + "  return half4(half3(glint), glint + shade * (1.0 - glint));\n"
+            + "  float dim = (1.0 - shade) * (1.0 - glint);\n"
+            + "  return half4(half3(bc * wear * dim + glint), 1.0 - (1.0 - wear) * dim);\n"
             + "}\n";
 
     private Object under, over;  // RuntimeShader
     private BitmapShader baseMap, sheetMap, heightMap;
     private final Paint paint = new Paint();
     private float w, h, density, power, wall, coverOn;
+    boolean pale;  // the card's words are light
     private final float[] key = new float[3], fill = new float[3], eye = new float[3], room = new float[9];
     private final float[] cover = new float[4];
 
@@ -326,6 +342,7 @@ public final class CardLight {
         common(shader);
         shader.setInputShader("baseMap", baseMap);
         shader.setInputShader("sheetMap", sheetMap);
+        shader.setFloatUniform("uPale", pale ? 1f : 0f);
         shader.setFloatUniform("uFill", fill[0], fill[1], fill[2]);
         shader.setFloatUniform("uRoom0", room[0], room[1], room[2]);
         shader.setFloatUniform("uRoom1", room[3], room[4], room[5]);
@@ -343,6 +360,7 @@ public final class CardLight {
         RuntimeShader shader = (RuntimeShader) over;
         common(shader);
         shader.setInputShader("baseMap", baseMap);
+        shader.setInputShader("sheetMap", sheetMap);
         shader.setFloatUniform("uToLight", WALL_X, WALL_Y);
         shader.setFloatUniform("uWall", wall);
         paint.setShader(shader);

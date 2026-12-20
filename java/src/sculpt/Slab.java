@@ -20,14 +20,15 @@ import android.widget.FrameLayout;
 public final class Slab extends View {
     /** A bank card (ISO/IEC 7810 ID-1) is 0.76 mm thick for 53.98 mm of width: the depth, in card widths. */
     static final float THICK = 0.76f / 53.98f;
-    /** Thicker than true for the eye: at the full lean the true edge is 1-2 px, nobody sees it on a phone. */
-    static final float DEPTH_SCALE = 2.1f;
+    /** A little thicker than true for the eye (BroNik: 2.1 was too much). */
+    static final float DEPTH_SCALE = 1.4f;
     /** Points round each corner and along each side between two corners. */
     private static final int CORNER = 9, SIDE = 5, POINTS = 4 * (CORNER + SIDE);
-    /** Rings of the mesh: under the face's edge, the worn edge's end, the back, a soft px past it. */
-    private static final int RINGS = 4;
-    /** Where each ring is in the depth, and how bright. */
-    private static final float[] DEPTH = {0f, 0.2f, 1f, 1f}, BRIGHT = {1.5f, 1f, 0.8f, 0.8f};
+    /** Rings of the mesh: under the face's edge, the worn edge's end, the wall's start there, the back, a soft px. */
+    private static final int RINGS = 5;
+    /** Where each ring is in the depth, and how bright: two flat tones with a short step (a long ramp looked
+     * rounded, none at all was a staircase). */
+    private static final float[] DEPTH = {0f, 0.1f, 0.3f, 1f, 1f}, BRIGHT = {1.3f, 1.3f, 0.75f, 0.75f, 0.75f};
     private static final float AMBIENT = 0.48f, DIFFUSE = 0.8f;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -224,7 +225,7 @@ public final class Slab extends View {
             float light = AMBIENT + DIFFUSE * Math.max(0f, nx[i] * toX + ny[i] * toY);
             for (int ring = 0; ring < RINGS; ring++) {
                 int at = ring * POINTS + i;
-                float out = ring == 0 ? -3f : ring == RINGS - 1 ? 1.2f : 0f;
+                float out = ring == 0 ? -3f : ring == RINGS - 1 ? 0f : -1f;  // the face's own edge is 1 px in
                 spots[at * 2] = px[i] + dx * DEPTH[ring] + nx[i] * out;
                 spots[at * 2 + 1] = py[i] + dy * DEPTH[ring] + ny[i] * out;
                 colors[at] = (ring == RINGS - 1 ? 0 : 0xff000000) | lit(base[i], light * BRIGHT[ring]);
