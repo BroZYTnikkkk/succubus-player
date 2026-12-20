@@ -17,8 +17,8 @@ from java import jclass
 
 from .common import MEDIA_CONTROLLER, _log
 
-PRESETS = (15, 30, 45, 60, 90, 120)  # minutes
-SONG_PRESETS = (1, 2, 3, 5, 10, 20)
+PRESETS = (5, 15, 30, 45, 60, 90, 120, 180)  # minutes; the slider's own scale, its ends are the first and the last
+SONG_PRESETS = (2, 3, 5, 10, 20)
 CUSTOM_MAX = 720  # minutes: twelve hours
 SONGS_MAX = 99
 STEP_MS = 60000

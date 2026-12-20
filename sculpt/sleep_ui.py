@@ -4,7 +4,7 @@
 
 On top, three ways to stop as icons with words, no buttons: after some time, after some songs, after this song.
 Under them a large readout between "-" and "+" (a tap on it types the number), what it means ("stops at 23:47"),
-a slider with tappable presets under it, then "Finish the song" (time only) and "Fade out". Every choice is kept
+a slider whose scale is the presets themselves, each under its own place and tappable, then "Finish the song" (time only) and "Fade out". Every choice is kept
 for the next time (settings sleep_*)."""
 
 import time
@@ -16,9 +16,8 @@ from .common import _dp
 from .i18n import plural, tr
 from .sleep_timer import CUSTOM_MAX, PRESETS, SONG_PRESETS, SONGS, SONGS_MAX, TIME, song_seconds_left
 
-SLIDER_MINUTES = 180  # the slider's end; more is typed
-SLIDER_SONGS = 20
-STEP = 5  # minutes for - and +
+STEP = 5  # minutes for -, + and the slider; any other number is typed
+PLACES = 60  # the slider's places between two marks
 MODE_TIME, MODE_SONGS, MODE_SONG = "time", "songs", "song"
 MENU_SWAP_MS = 180
 
@@ -26,6 +25,23 @@ MENU_SWAP_MS = 180
 def clock(minutes):
     """0:30, 1:05, 12:00."""
     return "%d:%02d" % divmod(int(minutes), 60)
+
+
+def to_place(marks, number):
+    """Where a number stands on a slider whose marks are evenly apart, 0 .. PLACES * (len(marks) - 1)."""
+    if number <= marks[0]:
+        return 0.0
+    for k in range(1, len(marks)):
+        if number <= marks[k]:
+            return PLACES * (k - 1 + (number - marks[k - 1]) / float(marks[k] - marks[k - 1]))
+    return float(PLACES * (len(marks) - 1))
+
+
+def from_place(marks, place, step):
+    """The number at a place of the slider, whole steps."""
+    k = max(0, min(len(marks) - 2, int(place // PLACES)))
+    number = marks[k] + (marks[k + 1] - marks[k]) * (place / float(PLACES) - k)
+    return max(marks[0], min(marks[-1], int(number / step + 0.5) * step))
 
 
 def songs_word(count):
@@ -120,6 +136,7 @@ def open_sheet(player, say=None):
     colors = sheet.colors
     LinearLayout = jclass("android.widget.LinearLayout")
     ImageView = jclass("android.widget.ImageView")
+    View = jclass("android.view.View")
     Params = jclass("android.widget.LinearLayout$LayoutParams")
     TruncateAt = jclass("android.text.TextUtils$TruncateAt")
     Filter = jclass("android.graphics.PorterDuffColorFilter")
@@ -199,32 +216,64 @@ def open_sheet(player, say=None):
     status.setEllipsize(TruncateAt.END)
     sheet.view(status, top=2)
 
-    # DESIGN: one slider per way (minutes, songs), the presets under it as plain words to tap
-    def slider_box(high, first, presets, label):
+    # DESIGN: one slider per way (minutes, songs); the presets are its scale: evenly apart, each with a tick under the very
+    # place the handle takes for it (BroNik 2026-12-20: words spread evenly under a plain slider read as a wrong scale)
+    def slider_box(presets, step, first, label):
         box = LinearLayout(context)
         box.setOrientation(1)
-        slider, setter = _make_slider(context, colors, 1.0, float(high), 1.0, float(max(1, min(high, first))),
-                                      lambda v: on_slider(v), lambda v: on_slider(v), cleanup)
+        slider, setter = _make_slider(context, colors, 0.0, float(PLACES * (len(presets) - 1)), 1.0, to_place(presets, first),
+                                      lambda v: on_slider(from_place(presets, v, step)),
+                                      lambda v: on_slider(from_place(presets, v, step), True), cleanup)
         box.addView(slider, Params(-1, _dp(42)))
-        marks = LinearLayout(context)
-        marks.setOrientation(0)
+        try:
+            inset = int(slider.getTrackSidePadding())
+        except Exception:
+            inset = _dp(16)
+        cell = min(2 * inset, _dp(34))
+
+        def scale(height, top, make):
+            """A row of cells, the first one's middle at the track's start and the last one's at its end."""
+            row = LinearLayout(context)
+            row.setOrientation(0)
+            row.setPadding(inset - cell // 2, 0, inset - cell // 2, 0)
+            for k, number in enumerate(presets):
+                if k:
+                    row.addView(View(context), Params(0, 1, 1.0))
+                row.addView(make(number), Params(cell, _dp(height)))
+            at = Params(-1, -2)
+            at.topMargin = _dp(top)
+            box.addView(row, at)
+
+        def tick(number):
+            holder = LinearLayout(context)
+            holder.setGravity(17)
+            line = View(context)
+            line.setBackgroundColor(with_alpha(colors.text, 90))
+            holder.addView(line, Params(max(2, _dp(1.5)), _dp(6)))
+            return holder
+
         views = []
-        for number in presets:
+
+        def word(number):
             mark = sheet.label(13, colors.gray, bold=True, center=True)
             mark.setText(label(number))
-            mark.setSingleLine(True)
+            mark.setMaxLines(1)
+            mark.setAutoSizeTextTypeUniformWithConfiguration(8, 13, 1, 1)  # dp; "3 год" in a narrow card
             mark.setGravity(17)
+            mark.setPadding(0, 0, 0, 0)
             pressable(mark, 0, _dp(12), with_alpha(colors.text, 34))
-            sheet.click(mark, lambda number=number: pick(number))
-            marks.addView(mark, Params(0, _dp(32), 1.0))
+            sheet.click(mark, lambda: pick(number))
             views.append((mark, number))
-        box.addView(marks, Params(-1, -2))
+            return mark
+
+        scale(6, -6, tick)
+        scale(32, 0, word)
         sheet.view(box, top=8)
-        return box, setter, views
+        return box, lambda number: setter(to_place(presets, number)), views
 
     time_box, set_time_slider, time_marks = slider_box(
-        SLIDER_MINUTES, state["minutes"], PRESETS, lambda m: str(m) if m < 120 else tr("%d ч") % (m // 60))
-    songs_box, set_songs_slider, songs_marks = slider_box(SLIDER_SONGS, state["songs"], SONG_PRESETS[1:], str)
+        PRESETS, STEP, state["minutes"], lambda m: str(m) if m < 120 else tr("%d ч") % (m // 60))
+    songs_box, set_songs_slider, songs_marks = slider_box(SONG_PRESETS, 1, state["songs"], str)
 
     # DESIGN: the two choices as rows with the app's switch; the whole row toggles it
     owner = _SwitchOwner(context, colors, player)
@@ -309,14 +358,14 @@ def open_sheet(player, say=None):
                 at = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60))
                 status.setText((tr("около %s, когда кончится песня") if state["finish"] else tr("остановится в %s")) % at)
                 if update_slider:
-                    set_time_slider(float(min(SLIDER_MINUTES, minutes)))
+                    set_time_slider(minutes)
                 marks, current = time_marks, minutes
             elif mode == MODE_SONGS:
                 count = state["songs"]
                 value.setText(str(count))
                 status.setText(tr("%d %s, эта — первая") % (count, songs_word(count)))
                 if update_slider:
-                    set_songs_slider(float(min(SLIDER_SONGS, count)))
+                    set_songs_slider(count)
                 marks, current = songs_marks, count
             else:
                 playing = controller.getPlayingMessageObject()
@@ -340,16 +389,13 @@ def open_sheet(player, say=None):
         paint_modes()
         refresh(update_slider=True)
 
-    def on_slider(raw):
+    def on_slider(number, done=False):
         if state["syncing"]:
             return
-        number = max(1, int(round(float(raw))))
         key = "minutes" if state["mode"] == MODE_TIME else "songs"
-        if key == "songs":
-            number = max(2, number)
-        if number != state[key]:
+        if number != state[key] or done:
             state[key] = number
-            refresh()
+            refresh(update_slider=done)  # let go: the handle goes to the number's own place
 
     def nudge(direction):
         if state["mode"] == MODE_TIME:
