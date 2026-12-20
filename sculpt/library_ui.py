@@ -349,6 +349,9 @@ class Screen:
         self.backs = []
         self.lines = []
         self._m3e_icon_plates = []
+        if self.morphs:
+            from .playlist_looks import release
+            release(self)
         p138_back = getattr(self, "_m3e_p138_back", None)
         if p138_back is not None:
             _m3e_release_control("releasePressMorph", p138_back[0])
@@ -371,8 +374,13 @@ class Screen:
         self.owner.tint(view, self.owner.color(role))
         return view
 
+    morphs = ()  # plates with springs, made by playlist_looks
+
     def retint(self):
         owner = self.owner
+        if self.morphs:
+            from .playlist_looks import retint
+            retint(self)
         for is_text, view, role in self.tints:
             if is_text:
                 view.setTextColor(owner.color(role))

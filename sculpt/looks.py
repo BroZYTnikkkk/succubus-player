@@ -60,6 +60,7 @@ class Look:
     section_gap = 8  # over the head of each row of covers
     previews = "carousel"  # recent songs: "carousel" or "grid" (two columns)
     mix_style = "art"  # Home's mixes: "art" squares of covers (mix_art.py), "banner" Mornye's tall cards (mix_banner.py)
+    playlists = ""  # mixes and playlists as the design's own app has them (playlist_looks.py); "": our own pictures
     grid_max = 4
     # fields and buttons
     field_h = 48
@@ -116,6 +117,7 @@ class ExpressiveLook(Look):
     and M3E morphing loader."""
 
     key = "m3e"
+    playlists = "m3e"
     preview_sp = 22.0
     card_head_sp = 22.0
     big_sp = 32.0
@@ -239,6 +241,7 @@ class MornyeLook(MornyeWebLook):
     tile_title_bold = False
     tile_sub_sp = 13.0
     mix_style = "banner"
+    playlists = "mornye"
     row_cover = 52
     row_radius = 6  # radiusThumb
     row_pad = 16  # rowPaddingH
@@ -283,6 +286,7 @@ class SpotifyLook(Look):
     round play-shaped button. The player's own accent instead of the brand green."""
 
     key = "spotify"
+    playlists = "spotify"
     preview_sp = 22.0
     preview_heavy = True
     card_head_sp = 22.0
@@ -330,6 +334,7 @@ class YouTubeMusicLook(Look):
     button filled with the text's color, chosen chips inverted."""
 
     key = "ytmusic"
+    playlists = "ytmusic"
     preview_sp = 22.0
     preview_heavy = True
     card_head_sp = 22.0
@@ -372,6 +377,7 @@ class AppleMusicLook(Look):
     list with chevrons, recent albums in a grid, the segmented control, a wide shuffle button."""
 
     key = "apple"
+    playlists = "apple"
     preview_sp = 22.0
     preview_heavy = True
     card_head_sp = 22.0

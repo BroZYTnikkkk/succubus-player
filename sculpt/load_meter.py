@@ -2,21 +2,24 @@
 
 """The load on the phone (BroNik 2026-12-16: "профайлер, чтобы проверять как сильно плеер нагружает телефон"):
 frames of the player's window from Android's FrameMetrics (sculpt.Prof), the CPU of the app, of its UI thread and
-of its RenderThread from /proc, the memory; once a second, on a thread of its own. A plate over the player shows the
-numbers while the player is used; "Check the effects" turns each effect off for a few seconds and measures what
-it saves, so a slow phone knows what to switch off (Settings -> Graphics -> Own).
+of its RenderThread from /proc, the memory; once a second, on a thread of its own. A plate over the player
+(sculpt.ProfView) shows the last frames as a chart and the numbers while the player is used. A frame the eye sees is
+kept as a hitch: when, how long, in which tab, what held it (P-193). "Check the effects" turns each effect off for a
+few seconds and measures what it saves, so a slow phone knows what to switch off (Settings -> Graphics -> Own).
 
 It runs only while its screen is open, its plate is on or a check runs."""
 
 import os
+import sys
 import threading
 import time
 
-from android_utils import run_on_ui_thread
-from java import jclass
+from android_utils import copy_to_clipboard, run_on_ui_thread
+from java import dynamic_proxy, jclass
+from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
-from .common import PANEL_ACTIVE, _dp, _log, sculpt_method
+from .common import PANEL_ACTIVE, PANEL_TABS, _dp, _log, sculpt_method
 from .rows import RemoteRows
 
 TICK = 1.0  # seconds between readings
@@ -24,6 +27,33 @@ KEEP = 30  # readings kept
 SETTLE = 2  # readings left out after an effect is switched (the player rebuilding what changed)
 MEASURE = 4  # readings each step of the check measures
 SKIP_IN_CHECK = ("cut_tab_glow",)  # moves only under an open tab, which the check does not show
+REPEAT = 3  # effects between two measures of "everything on": the phone warms up and the song changes meanwhile
+HITCHES = 60  # kept for the screen and the report
+SHOWN = 8  # of them on the screen
+FRESH = 6.0  # seconds the plate speaks about a hitch
+
+PHASES = {"wait": "главный поток занят", "touch": "касания", "anim": "анимация", "layout": "раскладка",
+          "draw": "рисование", "gpu": "отрисовка"}  # sculpt.Prof's names
+
+
+class Namer(dynamic_proxy(jclass("java.util.concurrent.Callable"))):
+    """The Python line the UI thread is in, for a hitch: sculpt.Prof's watcher asks while that thread is silent."""
+
+    def __init__(self, ident):
+        super().__init__()
+        self.ident = ident
+
+    def call(self):
+        frame = sys._current_frames().get(self.ident)
+        while frame is not None:
+            path = frame.f_code.co_filename
+            if "/plugins/" in path and "/load_meter.py" not in path:
+                module = os.path.splitext(os.path.basename(path))[0]
+                if module == "__init__":
+                    module = os.path.basename(os.path.dirname(path))
+                return "%s.%s:%d" % (module, frame.f_code.co_name, frame.f_lineno)
+            frame = frame.f_back
+        return ""
 
 
 def _ticks(path):
@@ -64,8 +94,9 @@ class Profiler:
         self.running = False
         self.frames = False
         self.window = None
-        self.hud = None
+        self.hud = False  # the plate is on the player's window
         self.render_tid = None
+        self.clear()
         self.check = None  # the effects check while it runs: {"steps", "at", "seen", "sums", "results"}
         self.results = None  # the last check: [(flag, cpu saved, ms saved)]
         self.clock = 100
@@ -73,6 +104,11 @@ class Profiler:
             self.clock = int(os.sysconf("SC_CLK_TCK")) or 100
         except Exception:
             pass
+
+    def clear(self):
+        """Forgets what was counted: the frames, the late ones and the hitches (newest last)."""
+        self.frames_seen = self.frames_late = self.hitch_count = 0
+        self.hitches = []  # {"at", "ms", "phase", "part", "who", "tab"}
 
     # -- on and off
 
@@ -112,6 +148,9 @@ class Profiler:
             budget = sculpt_method("sculpt.Prof", "budget")
             if budget is not None:
                 budget.invoke(None, jclass("java.lang.Long")(int(1e9 / max(30.0, rate))))
+            namer = sculpt_method("sculpt.Prof", "python")
+            if frames and namer is not None:
+                run_on_ui_thread(lambda: self.running and namer.invoke(None, Namer(threading.get_ident())))
         self.frames = frames
         self.running = True
         self.readings = []
@@ -139,12 +178,13 @@ class Profiler:
             self.plugin.power.test_cut = None
             self.plugin.power.refresh(notify=False)
         self.stop()
-        self.hud = None
+        self.drop_hud("forget")
 
     # -- readings
 
     def loop(self):
         take = sculpt_method("sculpt.Prof", "take")
+        bumps = sculpt_method("sculpt.Prof", "hitches")
         last = None
         while self.running:
             started = time.time()
@@ -154,6 +194,7 @@ class Profiler:
             if take is not None and self.frames:
                 try:
                     line = str(take.invoke(None))
+                    self.note_hitches(str(bumps.invoke(None)) if bumps is not None else "")
                 except Exception:
                     line = None
             if last is not None:
@@ -162,6 +203,16 @@ class Profiler:
                     run_on_ui_thread(lambda r=reading: self.running and self.publish(r))
             last = now
             time.sleep(max(0.2, TICK - (time.time() - started)))
+
+    def note_hitches(self, text):
+        player = self.plugin.player
+        tab = getattr(player, "active_tab", None)
+        for line in text.split("\n") if text else ():
+            at, ms, phase, part, who = line.split("|", 4)
+            self.hitches.append({"at": int(at) / 1000.0, "ms": int(ms), "phase": phase, "part": int(part), "who": who,
+                                 "tab": PANEL_TABS[tab][0] if tab is not None and 0 <= tab < len(PANEL_TABS) else ""})
+            self.hitch_count += 1
+        del self.hitches[:-HITCHES]
 
     def render_ticks(self):
         if self.render_tid is None:
@@ -188,8 +239,10 @@ class Profiler:
 
         reading = {"cpu": share(1), "ui": share(2), "render": share(3)}
         if line:
-            frames, janky, total, worst, layout, draw, render, _inputs = [int(v) for v in line.split()]
+            frames, janky, total, worst, layout, draw, render, wait = [int(v) for v in line.split()]
             reading["fps"] = frames / span
+            self.frames_seen += frames
+            self.frames_late += janky
             if frames:
                 reading["frame"] = total / frames / 1e6
                 reading["janky"] = 100.0 * janky / frames
@@ -197,6 +250,7 @@ class Profiler:
                 reading["layout"] = layout / frames / 1e6
                 reading["draw"] = draw / frames / 1e6
                 reading["gpu"] = render / frames / 1e6
+                reading["wait"] = wait / frames / 1e6
         try:
             runtime = jclass("java.lang.Runtime").getRuntime()
             reading["heap"] = (int(runtime.totalMemory()) - int(runtime.freeMemory())) / 1048576.0
@@ -222,50 +276,73 @@ class Profiler:
     def place_hud(self):
         player = self.plugin.player
         if player is None or not self.running or not self.hud_wanted():
-            if self.hud is not None:
-                self.hud.setVisibility(8)
+            self.drop_hud()
             return
-        if self.hud is None or self.hud.getParent() is None:
-            try:
-                decor = player.sheet.getWindow().getDecorView()
-            except Exception as e:
-                _log("profiler: no window for the plate: %s" % e)
-                return
-            context = player.context
-            hud = jclass("android.widget.TextView")(context)
-            hud.setTextSize(1, 11.0)
-            hud.setTypeface(jclass("android.graphics.Typeface").MONOSPACE)
-            hud.setTextColor(-1)
-            hud.setGravity(17)
-            hud.setMaxLines(3)
-            plate = jclass("android.graphics.drawable.GradientDrawable")()
-            plate.setCornerRadius(_dp(12))
-            plate.setColors([-872415232, -872415232])  # 0xCC000000; setColors, not setColor (CLAUDE.md)
-            hud.setBackground(plate)
-            hud.setClickable(False)
-            hud.setFocusable(False)
-            # a fixed size: new words only redraw it, they do not lay out the window (CLAUDE.md)
-            params = jclass("android.widget.FrameLayout$LayoutParams")(_dp(300), _dp(54), 49)  # top | center
-            top = 0
-            try:
-                resources = context.getResources()
-                at = resources.getIdentifier("status_bar_height", "dimen", "android")
-                top = int(resources.getDimensionPixelSize(at)) if at else 0
-            except Exception:
-                pass
-            params.topMargin = top + _dp(4)
-            decor.addView(hud, params)
-            self.hud = hud
-        self.hud.setVisibility(0)
-        self.hud.bringToFront()
+        show = sculpt_method("sculpt.ProfView", "show")
+        if show is None:
+            return
+        try:
+            resources = player.context.getResources()
+            at = resources.getIdentifier("status_bar_height", "dimen", "android")
+            top = int(resources.getDimensionPixelSize(at)) if at else 0
+            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
+            accent = int(colors.accent) if colors is not None else -1
+            show.invoke(None, player.sheet.getWindow().getDecorView(), JInteger(top + _dp(4)), JInteger(accent))
+            self.hud = True
+        except Exception as e:
+            _log("profiler: no window for the plate: %s" % e)
+
+    def drop_hud(self, way="hide"):
+        hide = sculpt_method("sculpt.ProfView", way) if self.hud else None
+        self.hud = False
+        if hide is not None:
+            hide.invoke(None)
 
     def paint_hud(self, reading):
-        if self.hud is None or self.hud.getVisibility() != 0:
+        if not self.hud:
             return
-        lines = [summary_line(reading), cpu_line(reading)]
+        last = self.hitches[-1] if self.hitches else None
+        alarm = self.check is None and last is not None and time.time() - last["at"] < FRESH
         if self.check is not None:
-            lines.append(self.check_line())
-        self.hud.setText("\n".join(lines))
+            third = self.check_line()
+        elif alarm:
+            third = tr("Рывок %s") % hitch_line(last)
+        else:
+            third = tr("Рывков с начала замера: %d") % self.hitch_count
+        words = sculpt_method("sculpt.ProfView", "words")
+        if words is not None:
+            words.invoke(None, summary_line(reading), cpu_line(reading), third, JBoolean(bool(alarm)))
+
+    # -- the report
+
+    def report(self):
+        """What was measured as plain English text, like devmode's bug report: to paste into a message."""
+        from . import devmode, graphics
+        from .styles import design_of
+        lines = [devmode.info_text(self.plugin), "",
+                 "Design: %s" % design_of(self.plugin),
+                 "Graphics level: %s" % graphics.level(self.plugin),
+                 "Frames: %d, late %d (%.1f%%), hitches %d" % (self.frames_seen, self.frames_late, self.late_share(),
+                                                               self.hitch_count)]
+        for title, key, form in (("Frame, ms", "frame", "%.1f"), ("CPU, %", "cpu", "%.0f"), ("UI thread, %", "ui", "%.0f"),
+                                 ("RenderThread, %", "render", "%.0f")):
+            values = [r[key] for r in self.readings if r.get(key) is not None]
+            if values:
+                lines.append("%s: %s on average, %s at most (last %d s)" % (
+                    title, form % (sum(values) / len(values)), form % max(values), len(values)))
+        if self.hitches:
+            lines += ["", "Hitches (time, ms, what held the frame, where):"]
+            for h in reversed(self.hitches):
+                lines.append("%s  %d  %s %d ms  %s  %s" % (time.strftime("%H:%M:%S", time.localtime(h["at"])), h["ms"],
+                                                          h["phase"], h["part"], h["tab"], h["who"]))
+        if self.results:
+            lines += ["", "Effects (CPU of one core saved without it):"]
+            lines += ["%s  %.1f%%%s" % (flag[4:], cpu, "" if sure else "  (within the error)")
+                      for flag, cpu, _ms, sure in self.results]
+        return "\n".join(lines)
+
+    def late_share(self):
+        return 100.0 * self.frames_late / self.frames_seen if self.frames_seen else 0.0
 
     # -- the effects check
 
@@ -285,11 +362,14 @@ class Profiler:
                           if flag not in SKIP_IN_CHECK and not getattr(power, flag, False)]
         if len(steps) == 1:
             return tr("Все эффекты уже выключены уровнем графики: проверять нечего.")
+        flags, steps = steps[1:], [None]
+        for i in range(0, len(flags), REPEAT):
+            steps += flags[i:i + REPEAT] + [None]
         self.check = {"steps": steps, "at": 0, "seen": 0, "sums": {}, "results": []}
         player.show_tab(PANEL_ACTIVE)
         self.update()
         self.switch_effect(None)
-        _log("profiler: check of %d effects" % (len(steps) - 1))
+        _log("profiler: check of %d effects" % len(flags))
         return None
 
     def switch_effect(self, flag):
@@ -327,14 +407,9 @@ class Profiler:
         check, self.check = self.check, None
         self.switch_effect(None)
         if problem is None and check is not None and check["results"]:
-            base = check["results"][0]
-            results = []
-            for flag, cpu, frame in check["results"][1:]:
-                saved_ms = (base[2] - frame) if base[2] is not None and frame is not None else None
-                results.append((flag, base[1] - cpu, saved_ms))
-            results.sort(key=lambda item: -item[1])
+            results = savings(check["results"])
             self.results = results
-            _log("profiler: check: %s" % ", ".join("%s %.1f%%" % (flag[4:], cpu) for flag, cpu, _ in results))
+            _log("profiler: check: %s" % ", ".join("%s %.1f%%" % (flag[4:], cpu) for flag, cpu, _ms, _sure in results))
         player = self.plugin.player
         if player is not None:
             self.plugin.bulletin(player.sheet, "info", problem or tr("Проверка окончена: результат в «Нагрузке на телефон»."))
@@ -349,11 +424,53 @@ class Profiler:
         return tr("Проверка %d/%d: %s") % (check["at"] + 1, len(check["steps"]), name)
 
 
+def savings(measures):
+    """[(flag or None for everything on, cpu, frame ms)] in the order measured -> [(flag, cpu saved, ms saved, sure)],
+    the largest first. An effect is compared with "everything on" of its own moment, between the two measures around
+    it; sure: it saves more than those measures differ from each other."""
+    bases = [i for i, m in enumerate(measures) if m[0] is None]
+    error = max([abs(measures[a][1] - measures[b][1]) / 2.0 for a, b in zip(bases, bases[1:])] + [0.5])
+    results = []
+    for i, (flag, cpu, frame) in enumerate(measures):
+        if flag is None:
+            continue
+        before = max(b for b in bases if b < i)
+        after = min([b for b in bases if b > i] or [before])
+        part = (i - before) / float(after - before) if after != before else 0.0
+
+        def base(k):
+            a, b = measures[before][k], measures[after][k]
+            return None if a is None or b is None else a + (b - a) * part
+
+        ms = base(2)
+        saved = base(1) - cpu
+        results.append((flag, saved, ms - frame if ms is not None and frame is not None else None, saved > error))
+    results.sort(key=lambda item: -item[1])
+    return results
+
+
+def hitch_line(hitch):
+    """One hitch for people: how long and what held it."""
+    line = tr("%d мс: %s") % (hitch["ms"], tr(PHASES.get(hitch["phase"], hitch["phase"])))
+    return "%s · %s" % (line, hitch["who"]) if hitch["who"] else line
+
+
+def verdict(profiler_):
+    """The whole measure in one word and the numbers behind it."""
+    if profiler_.frames_seen < 30:
+        return tr("Пока мало кадров"), tr("Включи плашку и попользуйся плеером.")
+    late = profiler_.late_share()
+    bumps = 60.0 * profiler_.hitch_count / max(profiler_.frames_seen, 1)  # hitches for a second of movement at 60
+    word = tr("Плавно") if late < 5 and bumps < 0.2 else tr("Иногда дёргается") if late < 20 and bumps < 1 \
+        else tr("Тормозит")
+    return word, tr("Опоздало %s%% кадров, рывков: %d") % (("%.1f" % late).replace(".", ","), profiler_.hitch_count)
+
+
 def summary_line(reading):
     if reading.get("frame") is None:
         return tr("кадров нет: на экране ничего не меняется")
-    return tr("%d к/с · кадр %.1f мс · рывки %d%%") % (round(reading.get("fps", 0)), reading["frame"],
-                                                      round(reading.get("janky", 0)))
+    return tr("%d к/с · кадр %d мс · худший %d мс") % (round(reading.get("fps", 0)), round(reading["frame"]),
+                                                      round(reading.get("worst", 0)))
 
 
 def cpu_line(reading):
@@ -387,16 +504,18 @@ def player_closed(plugin):
 class ProfilerScreen(RemoteRows):
     """Settings -> Graphics -> Load on the phone: the numbers now, the plate over the player, the effects check."""
 
-    ROWS = (("fps", "Кадров в секунду"), ("frame", "Время кадра"), ("janky", "Опоздавших кадров"),
-            ("layout", "Раскладка"), ("draw", "Рисование"), ("gpu", "Отрисовка (RenderThread)"),
-            ("cpu", "Процессор, всё приложение"), ("ui", "Главный поток"), ("render", "Поток отрисовки"),
-            ("memory", "Память"))
+    ROWS = (("fps", "Кадров в секунду"), ("frame", "Время кадра"), ("worst", "Самый долгий кадр"),
+            ("janky", "Опоздавших кадров"), ("cpu", "Процессор, всё приложение"), ("memory", "Память"))
+    PARTS = (("wait", "Главный поток до раскладки"), ("layout", "Раскладка"), ("draw", "Рисование"),
+             ("gpu", "Отрисовка (RenderThread)"), ("ui", "Процессор: главный поток"),
+             ("render", "Процессор: поток отрисовки"))
 
     def __init__(self, owner):
         super().__init__(owner, tr("Нагрузка на телефон"))
         self.plugin = owner.plugin
         self.profiler = profiler(self.plugin)
         self.values = {}
+        self.word = self.why = None  # the verdict's two lines
         self.shown = None
         self.page()
         self.start_body()
@@ -409,14 +528,7 @@ class ProfilerScreen(RemoteRows):
         from . import graphics
         self.clear_body()
         self.values = {}
-        self.section(self.body, tr("Сейчас"))
-        plate = self.card(self.body)
-        for key, title in self.ROWS:
-            _row, _title, value = self.item_row(plate, tr(title), "…")
-            self.values[key] = value
-        self.note(self.body, tr("У плавного экрана кадр короче %s мс. Процессор — в процентах одного ядра. Числа общие "
-                                "для всего приложения: другие плагины тоже рисуют. Этот экран сам закрывает плеер — "
-                                "плеер видно по плашке поверх него.") % "16,7")
+        meter = self.profiler
         switch = self.switch(bool(self.plugin.get_setting("prof_hud", False)), self.hud_switched,
                              tr("Показывать поверх плеера"))
         hud_host = self.body
@@ -427,7 +539,37 @@ class ProfilerScreen(RemoteRows):
                 hlp.topMargin = _dp(8)
                 hud_host.setLayoutParams(hlp)
         self.item_row(hud_host, tr("Показывать поверх плеера"),
-                      tr("Плашка с числами сверху, пока открыт плеер. Нажатия проходят сквозь неё."), trailing=switch)
+                      tr("График кадров и числа сверху, пока открыт плеер. Нажатия проходят сквозь плашку."),
+                      trailing=switch)
+
+        self.section(self.body, tr("Итог замера"))
+        plate = self.card(self.body)
+        word, why = verdict(meter)
+        _row, self.word, self.why = self.item_row(plate, word, why)
+        for hitch in reversed(meter.hitches[-SHOWN:]):
+            where = [time.strftime("%H:%M:%S", time.localtime(hitch["at"]))] + [hitch["tab"]] * bool(hitch["tab"])
+            self.item_row(plate, tr("Рывок %s") % tr("%d мс: %s") % (
+                hitch["ms"], tr(PHASES.get(hitch["phase"], hitch["phase"]))),
+                " · ".join(where + [hitch["who"]] * bool(hitch["who"])))
+        self.note(self.body, tr("Рывок — кадр, который видно глазом. Рядом — что его задержало и в какой вкладке. "
+                                "Считается, пока включена плашка или открыт этот экран."))
+        row = jclass("android.widget.LinearLayout")(self.owner.context)
+        row.addView(self.pill(tr("Скопировать отчёт"), True, self.copy_report))
+        gap = jclass("android.widget.LinearLayout$LayoutParams")(-2, -2)
+        gap.setMarginStart(_dp(8))
+        row.addView(self.pill(tr("Начать заново"), False, self.start_over), gap)
+        place = jclass("android.widget.LinearLayout$LayoutParams")(-1, -2)
+        place.setMargins(_dp(20), _dp(12), _dp(20), _dp(4))
+        self.body.addView(row, place)
+
+        for title, rows in ((tr("Сейчас"), self.ROWS), (tr("Из чего складывается кадр"), self.PARTS)):
+            self.section(self.body, title)
+            plate = self.card(self.body)
+            for key, name in rows:
+                _row, _title, value = self.item_row(plate, tr(name), "…")
+                self.values[key] = value
+        self.note(self.body, tr("Процессор — в процентах одного ядра. Числа общие для всего приложения: другие плагины "
+                                "тоже рисуют. Здесь видно сам этот экран, а плеер — по плашке поверх него."))
 
         self.section(self.body, tr("Что нагружает"))
         self.note(self.body, tr("Плеер откроется, и эффекты по очереди выключатся, примерно на 6 секунд каждый. Музыка "
@@ -440,9 +582,9 @@ class ProfilerScreen(RemoteRows):
         if results:
             titles = dict((flag, title) for flag, title, _ in graphics.EFFECTS)
             plate = self.card(self.body, tr("Последняя проверка"))
-            for flag, cpu, ms in results:
-                words = [tr("−%d%% процессора") % round(cpu) if cpu >= 0.5 else tr("почти ничего")]
-                if ms is not None and ms >= 0.1:
+            for flag, cpu, ms, sure in results:
+                words = [tr("−%d%% процессора") % round(cpu) if sure else tr("почти ничего")]
+                if sure and ms is not None and ms >= 0.1:
                     words.append(tr("−%.1f мс на кадр") % ms)
                 self.item_row(plate, tr(titles.get(flag, flag)), ", ".join(words))
             self.note(self.body, tr("Выключить эффект: Графика и заряд → Уровень графики → «Своя» (шестерёнка справа)."))
@@ -457,13 +599,25 @@ class ProfilerScreen(RemoteRows):
 
         none = tr("нет данных")
         put("fps", "%d" % round(reading["fps"]) if "fps" in reading else none)
-        for key in ("frame", "layout", "draw", "gpu"):
+        if self.word is not None:
+            word, why = verdict(self.profiler)
+            self.word.setText(word)
+            self.why.setText(why)
+        for key in ("frame", "worst", "wait", "layout", "draw", "gpu"):
             put(key, tr("%.1f мс") % reading[key] if reading.get(key) is not None else none)
         put("janky", "%d%%" % round(reading["janky"]) if reading.get("janky") is not None else none)
         for key in ("cpu", "ui", "render"):
             put(key, "%d%%" % round(reading[key]) if reading.get(key) is not None else none)
         if "heap" in reading:
             put("memory", tr("Java %d МБ, нативная %d МБ") % (round(reading["heap"]), round(reading.get("native", 0))))
+
+    def copy_report(self):
+        copy_to_clipboard(self.profiler.report())
+        self.say(tr("Отчёт скопирован: вставь его в сообщение авторам."), "info")
+
+    def start_over(self):
+        self.profiler.clear()
+        self.show()
 
     def hud_switched(self, on):
         self.plugin.set_setting("prof_hud", bool(on))

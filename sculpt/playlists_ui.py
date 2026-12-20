@@ -64,6 +64,10 @@ class PlaylistsRoot(ExtScreen):
         if not store.items:
             self.empty_state()
             return
+        if self.look.playlists:
+            from .playlist_looks import playlist_list
+            playlist_list(self, [(item, store.tracks(item["id"])) for item in store.items], self.owner.open_playlist)
+            return
         cards = []  # the songs from chats are in the library now (P-129), under its switch
         for item in store.items:
             cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))

@@ -59,8 +59,27 @@ class MixScreen(SongsScreen):
     """A mix's songs. Nothing over the list: the header has play and shuffle, and under the play button a loupe;
     the search field grows out of the loupe to its left, see-through (BroNik 2026-12-09)."""
 
+    name_up = False  # the name is in the top line: the header with it is scrolled away
+
     def toolbar(self):
         return None
+
+    def styled(self):
+        """The design has its own page for these (playlist_looks.py, Mornye: mornye_mix_header)."""
+        return bool(self.look.playlists)
+
+    def header(self, large=False, trailing=None):
+        if not self.styled():
+            return super().header(large, trailing)
+        from .playlist_looks import bar
+        return bar(self, trailing)
+
+    def list_scrolled(self, first, visible, total):
+        super().list_scrolled(first, visible, total)
+        away = first > 0
+        if away != self.name_up and self.styled():
+            self.name_up = away
+            self.title_view.animate().alpha(1.0 if away else 0.0).setDuration(160).start()
 
     def build(self, trailing=None, empty_text=""):
         super().build(trailing, empty_text)
@@ -136,6 +155,8 @@ class MixScreen(SongsScreen):
         if query == self.filter_query:
             return
         self.filter_query = query
+        if self.look.playlists == "apple":  # no loupe there: the cross is only for words
+            self.filter_clear.setVisibility(0 if query else 8)
         self.refresh()
         field = self.filter_field
         if not field.hasFocus():
@@ -149,6 +170,10 @@ class MixScreen(SongsScreen):
 
     def close_search(self):
         self.close_keyboard()
+        if self.look.playlists == "apple":  # its field stays under the buttons; only the cross goes
+            self.filter_clear.setVisibility(8)
+            self.filter_field.clearFocus()
+            return
         self.filter_pill.animate().cancel()
         self.filter_pill.setVisibility(8)
 
@@ -178,6 +203,9 @@ def mix_header(screen, mix, play_action):
     long it plays, shuffle and play in the cover's color and the loupe (BroNik 2026-12-09)."""
     if screen.look.mix_style == "banner":
         return mornye_mix_header(screen, mix, play_action)
+    if screen.look.playlists:
+        from .playlist_looks import header
+        return header(screen, mix, play_action)
     from .mix_art import MixArt, _alpha, _blend, BLACK, WHITE
     owner = screen.owner
     context = owner.context
@@ -742,6 +770,7 @@ class HomeScreen(Screen):
         made = 0
         budget = 0 if self.mixes_later else 1 if done else MIXES_AT_ONCE  # one batch a frame, later ones smaller
         banner = self.look.mix_style == "banner"
+        own = not banner and bool(self.look.playlists)
         if banner:
             from . import mix_banner
             palettes = mix_banner.seeds([mix_banner.key_of(m) for m in shelf])
@@ -758,7 +787,11 @@ class HomeScreen(Screen):
                         later_batch(self.owner, self.fill_mixes_rest)
                     break
                 made += 1
-                self.mix_cards.append(self.banner_card() if banner else self.mix_card(index))
+                if own:
+                    from .playlist_looks import mix_card
+                    self.mix_cards.append(mix_card(self, self.open_mix, self.play_mix))
+                else:
+                    self.mix_cards.append(self.banner_card() if banner else self.mix_card(index))
             if banner:
                 self.bind_banner(self.mix_cards[index], mix, palettes[index])
             else:
@@ -830,7 +863,10 @@ class HomeScreen(Screen):
     def bind_mix(self, card, mix):
         card["mix"] = mix
         try:
-            card["art"].draw(mix)
+            if "bind" in card:
+                card["bind"](mix)
+            else:
+                card["art"].draw(mix)
         except Exception as e:
             self.owner.plugin.report("mix card", e)
         card["view"].setContentDescription("%s. %s" % (mix["title"], mix["subtitle"]))
