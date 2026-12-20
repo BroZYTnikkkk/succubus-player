@@ -1810,7 +1810,7 @@ class StatsScreen(Screen):
             _signed(0xffffffff), middle)
         ink = _signed(0xff1e1a1c) if light else _signed(0xffffffff)
         # quieter, but opaque: through see-through letters the metal's streaks lay over them (BroNik 2026-12-20)
-        muted = _alpha_of(ColorUtils.blendARGB(middle, ink, 0.8), 255)
+        muted = _alpha_of(ColorUtils.blendARGB(middle, ink, 0.8 if light else 0.87), 255)
         hsl = jarray(jfloat)([0.0, 0.0, 0.0])
         ColorUtils.colorToHSL(middle, hsl)
         if hsl[1] < 0.12:

@@ -155,6 +155,38 @@ public final class CardLight {
             + "uniform shader baseMap;\n"
             + "uniform float2 uToLight;\n"
             + "uniform float uWall;\n"
+            + "uniform float uPale;\n"
+            // printed ink / enamel on metal (P-197-ink): tuned in sRGB, isotropic, fixed to the card
+            + "const float INK_SHEET = 0.075;\n"        // sheet color pickup through the ink film
+            + "const float INK_PIGMENT = 0.095;\n"      // warm off-white pigment body on light ink
+            + "const float INK_DARK_PIGMENT = 0.045;\n" // warm matte body on dark ink
+            + "const float3 INK_WARM = float3(0.86, 0.82, 0.75);\n"       // warm titanium white pigment
+            + "const float3 INK_WARM_DARK = float3(0.24, 0.22, 0.20);\n"  // warm matte charcoal pigment
+            + "const float INK_BASE_SHADE = 0.045;\n"   // matte ink stays below emissive #fff even in the light
+            + "const float INK_FALLOFF = 0.075;\n"      // extra dimming out of the band of light
+            + "const float INK_BAND_WIDTH = 0.28;\n"    // broad room-light falloff across the ink
+            + "const float INK_CLOUD_DP = 9.0;\n"      // large soft cloudy spots, dp
+            + "const float INK_MOTTLE_DP = 2.6;\n"      // finer cloudy variation, dp
+            + "const float INK_CLOUD_BLEED = 0.14;\n"  // cloudy thickness variation (sheet show-through)
+            + "const float INK_DARK_BLEED = 2.4;\n"     // dark ink shows its texture by the sheet only: that much more
+            + "const float INK_CLOUD_SHADE = 0.24;\n"  // cloudy pigment density variation
+            + "const float INK_GRAIN_DP = 0.65;\n"      // matte micro-grain cell size, dp
+            + "const float INK_GRAIN = 0.095;\n"        // matte micro-grain amplitude
+            + "const float INK_EDGE = 0.07;\n"         // slight wear/thinning toward a stroke's edge
+            + "const float INK_TEX_SMALL_DP = 10.0;\n"  // least texture at this text size, dp
+            + "const float INK_TEX_BIG_DP = 44.0;\n"    // full texture amplitude from this size up, dp
+            + "float inkHash(float2 cell) {\n"
+            + "  float3 p3 = fract(float3(cell.xyx) * 0.1031);\n"
+            + "  p3 += dot(p3, p3.yzx + 33.33);\n"
+            + "  return fract((p3.x + p3.y) * p3.z);\n"
+            + "}\n"
+            + "float inkNoise(float2 q) {\n"
+            + "  float2 i = floor(q);\n"
+            + "  float2 f = fract(q);\n"
+            + "  float2 u = f * f * (3.0 - 2.0 * f);\n"
+            + "  return mix(mix(inkHash(i), inkHash(i + float2(1.0, 0.0)), u.x),\n"
+            + "             mix(inkHash(i + float2(0.0, 1.0)), inkHash(i + float2(1.0, 1.0)), u.x), u.y);\n"
+            + "}\n"
             + "half4 main(float2 p) {\n"
             + "  float4 w = words(p);\n"
             // the same for dark and light ink: a glint on the wall toward the light, a shade on the one away
@@ -180,12 +212,33 @@ public final class CardLight {
             + "  float3 spec = uPower * aniso(float3(0.0, 0.0, 1.0), float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), uEye,\n"
             + "      normalize(uKey - pos), f0, 0.22, 0.55);\n"
             + "  glint += 0.25 * 0.6 * sqrt(dot(spec, float3(0.2126, 0.7152, 0.0722))) * inside;\n"
-            // the ink is printed on the metal (BroNik: pure white cannot be on such a sheet): a little of the sheet's color
-            // in it, darker out of the band of light, as the metal round it. No streaks: they read as scratches over it
-            + "  float wear = 0.12 * w.z;\n"
-            + "  float3 v = normalize(uEye * uSize.x * 2.4 - pos);\n"
-            + "  float off = normalize(normalize(uKey - pos) + v).x / 0.17;\n"
-            + "  shade += (0.03 + 0.07 * (1.0 - exp(-off * off))) * w.z;\n"
+            // the ink is printed on the metal (P-197-ink): warm matte pigment, sheet color pickup, isotropic cloudy
+            // density + micro-grain + edge wear (stronger on big digits, crisp on small text), broad room-light falloff
+            + "  float inkMix = 0.0;\n"
+            + "  float3 inkTint = float3(0.0);\n"
+            + "  if (w.z > 0.004) {\n"
+            + "    float2 dpPos = p / max(uDp, 0.5);\n"
+            + "    float2 rotDp = float2(0.8 * dpPos.x - 0.6 * dpPos.y, 0.6 * dpPos.x + 0.8 * dpPos.y);\n"
+            + "    float cloud = (inkNoise(dpPos / INK_CLOUD_DP) * 0.65\n"
+            + "        + inkNoise(rotDp / INK_MOTTLE_DP + float2(17.3, 29.7)) * 0.35) - 0.5;\n"
+            + "    float grain = inkHash(floor(dpPos / INK_GRAIN_DP)) - 0.5;\n"
+            + "    float size = smoothstep(INK_TEX_SMALL_DP, INK_TEX_BIG_DP, w.w * 64.0);\n"
+            + "    float texScale = mix(0.4, 1.0, size);\n"   // a little of the texture on the small words too
+            + "    float tone = mix(0.6, 1.0, size);\n"       // which lose less to the sheet and the dark: to be read
+            + "    float edge = smoothstep(0.15, 0.85, length(w.xy));\n"
+            + "    float bleed = clamp(INK_SHEET * tone\n"
+            + "        + ((-cloud * INK_CLOUD_BLEED + grain * INK_GRAIN * 0.6) * mix(INK_DARK_BLEED, 1.0, uPale) + edge * INK_EDGE) * texScale, 0.0, 0.30) * w.z;\n"
+            + "    float pigAmt = mix(INK_DARK_PIGMENT, INK_PIGMENT, uPale) * w.z;\n"
+            + "    float3 pigCol = mix(INK_WARM_DARK, INK_WARM, uPale);\n"
+            + "    inkMix = bleed + pigAmt;\n"
+            + "    inkTint = bc * bleed + pigCol * pigAmt;\n"
+            + "    float3 v = normalize(uEye * uSize.x * 2.4 - pos);\n"
+            + "    float off = normalize(normalize(uKey - pos) + v).x / INK_BAND_WIDTH;\n"
+            + "    float band = exp(-off * off);\n"
+            + "    float inkShade = max(0.0, INK_BASE_SHADE + INK_FALLOFF * tone * (1.0 - band)\n"
+            + "        + (-cloud * INK_CLOUD_SHADE + grain * INK_GRAIN) * texScale);\n"
+            + "    shade += inkShade * w.z;\n"
+            + "  }\n"
             // the cover is a lacquered print: a window's wide faint reflection runs across the picture with any lean
             // (the metal's own highlight mostly passes by it); turned from the light it dims
             + "  float on = uCoverOn * (1.0 - smoothstep(-1.0, 1.0, k.w));\n"
@@ -198,7 +251,7 @@ public final class CardLight {
             + "  glint = clamp(glint, 0.0, 1.0);\n"
             + "  shade = clamp(shade, 0.0, 0.85);\n"
             + "  float dim = (1.0 - shade) * (1.0 - glint);\n"
-            + "  return half4(half3(bc * wear * dim + glint), 1.0 - (1.0 - wear) * dim);\n"
+            + "  return half4(half3(inkTint * dim + glint), 1.0 - (1.0 - inkMix) * dim);\n"
             + "}\n";
 
     private Object under, over;  // RuntimeShader
@@ -360,6 +413,7 @@ public final class CardLight {
         shader.setInputShader("baseMap", baseMap);
         shader.setFloatUniform("uToLight", WALL_X, WALL_Y);
         shader.setFloatUniform("uWall", wall);
+        shader.setFloatUniform("uPale", pale ? 1f : 0f);
         paint.setShader(shader);
         for (int i = 0; i < words.size(); i++) {
             canvas.drawRect(words.get(i), paint);
