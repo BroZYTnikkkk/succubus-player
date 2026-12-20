@@ -1965,6 +1965,8 @@ class SettingLinkHook(_Hook):
     """PluginsController.openPluginSettings(pluginId, alias): exteraGram opens a t.me/exteraSettings?p=..&s=.. link
     here. A link to this plugin (ext_ui.setting_link) opens the player on that setting instead of the SDK page."""
 
+    PAGE = ("", "open", "modules", "source")  # rows of the SDK page itself (plugin.create_settings): left to it
+
     def before_hooked_method(self, param):
         try:
             args = param.args
@@ -1974,8 +1976,8 @@ class SettingLinkHook(_Hook):
             if str(args[0]) != PLUGIN_ID:
                 return
             alias = str(args[1])
-            if "." not in alias:
-                return  # not one of ours: the SDK page handles it
+            if alias in self.PAGE:
+                return
             param.setResult(None)
             from android_utils import run_on_ui_thread
             run_on_ui_thread(lambda: self.plugin.open_setting_link(alias))

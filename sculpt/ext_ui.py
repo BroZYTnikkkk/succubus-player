@@ -716,9 +716,10 @@ SECTION_MARK = "~"  # a link to a section heading: <screen>.~<key>
 
 def setting_link(alias):
     """t.me/exteraSettings?p=<plugin>&s=<alias>: exteraGram hands such a link to PluginsController.openPluginSettings,
-    which the plugin answers itself (SettingLinkHook -> plugin.open_setting_link)."""
+    which the plugin answers itself (SettingLinkHook -> plugin.open_setting_link). A whole screen ("popup.") goes
+    without its dot: Telegram leaves a dot at the end out of the link, and the plugin's page opened instead."""
     from .common import PLUGIN_ID
-    return "https://t.me/exteraSettings?p=%s&s=%s" % (PLUGIN_ID, alias)
+    return "https://t.me/exteraSettings?p=%s&s=%s" % (PLUGIN_ID, alias.rstrip("."))
 
 
 def _is_m3e_owner(owner):

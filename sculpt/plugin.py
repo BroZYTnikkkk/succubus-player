@@ -370,8 +370,10 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("restore speed hook: %s" % type(e).__name__)
             run_on_ui_thread(self.speed.sync_playing, 1500)
             try:
-                self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.plugins.PluginsController"),
-                                                    "openPluginSettings", SettingLinkHook(self, "settingLink")))
+                # the static method only calls the Companion's, short enough for ART to put it into its caller: both
+                for owner in ("PluginsController", "PluginsController$Companion"):
+                    self.remember(self.hook_all_methods(_java_class("com.exteragram.messenger.plugins." + owner),
+                                                        "openPluginSettings", SettingLinkHook(self, "settingLink")))
             except Exception as e:
                 _log("setting links: %s" % type(e).__name__)  # links to settings then open the SDK page
             try:
