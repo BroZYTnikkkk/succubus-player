@@ -83,6 +83,7 @@ class Row:
         return self.chosen_as
 
 
+NEAR = (12, 24)  # songs before and after the current one that are shown while a long queue is read
 READ_ASIDE = 60  # songs: a longer queue is read on a thread when its tab opens before it was made ready
 
 
@@ -118,6 +119,7 @@ class QueueScreen:
         self.refresh_posted = False
         self.reading = 0  # the last reading aside (read_aside): an older one that ends later is dropped
         self.reader = None  # (queue, reading) while one runs
+        self.near = None  # (queue, its rows shown, where they start in it) until the whole queue is in the list
         self.asked = self.opened = False  # asked for again meanwhile; the tab waits for it
         self.clicks = []
         self.events = Events(self)
@@ -311,7 +313,7 @@ class QueueScreen:
     # QueueList's static entry points: Python holds only the FrameLayout the list lives in (see QueueList.attach)
     STATIC = {"setRows": "rows", "setCurrent": "current", "setCover": "cover", "setDragEnabled": "drag",
               "setColors": "colors", "setIcons": "icons", "scrollTo": "scroll", "setLook": "look",
-              "setChosen": "chosen", "setCheck": "check", "setHere": "here", "reveal": "reveal"}
+              "setChosen": "chosen", "setCheck": "check", "setHere": "here", "reveal": "reveal", "grow": "grow"}
 
     def call(self, name, *args):
         if self.list is not None:
@@ -428,8 +430,11 @@ class QueueScreen:
         """The rows read and packed for the list on a thread; opened: for the tab on the screen, not ahead of it. Asked
         again meanwhile, the reading that runs does for both, and the list is checked once more after it."""
         key = self.shown_key
-        if opened and (self.filled_key != key or self.sent is None):
-            self.list.setVisibility(4)  # another queue's rows are neither seen nor pressed under this one's name
+        if opened and (self.filled_key != key or self.sent is None) and (self.near is None or self.near[0] != key):
+            self.near = None
+            self.guarded(self.show_near)
+            if self.near is None:
+                self.list.setVisibility(4)  # another queue's rows are neither seen nor pressed under this one's name
         if self.reader == (key, self.reading):
             self.asked, self.opened = True, self.opened or opened
             return
@@ -447,6 +452,75 @@ class QueueScreen:
             run_on_ui_thread(lambda: self.guarded(self.prepared, key, rows, pack, turn))
 
         threading.Thread(target=work, name="succubus-queue", daemon=True).start()
+
+    def show_near(self):
+        """The songs around the current one, at once: on a busy phone a long queue takes seconds to read, and the tab
+        stood empty (BroNik 2026-12-20). The whole queue grows around them (show_rows)."""
+        if self.query:
+            return
+        found = self.near_rows()
+        if found is None or not found[0]:
+            return
+        rows, start, current, count = found
+        sent, texts, messages = self.pack(rows)
+        self.near = (self.shown_key, rows, start)
+        self.sent = None
+        self.mark_here()
+        at = current - start if current >= 0 else -1
+        self.call("setRows", *texts, JInteger(at), messages)
+        self.call("setDragEnabled", JBoolean(False))
+        self.call("scrollTo", JInteger(max(at, 0)), JInteger(_dp(120) if at >= 0 else 0))
+        self.list.setVisibility(0)
+        self.empty.setVisibility(8)
+        self.play_button.setVisibility(0)
+        place = "%d / %d" % (current + 1, count)
+        self.position_text.setText(place)
+        self.length_text.setText("")
+        self.m3e_meta.setText(place)
+        missing = [r.path for r, s in zip(rows, sent) if r.path and s[5] is None]
+        if missing:
+            self.music.covers.warm(list(reversed(missing)), first=True)
+
+    def near_rows(self):
+        """(rows, where they start in the queue, the current song's place or -1, how many songs there are): the same
+        rows as build_rows(), only NEAR of them. None: the queue has to be read whole."""
+        entry = self.shown_entry()
+
+        def part(count, current):
+            start = max(0, min(max(current, 0) - NEAR[0], count - sum(NEAR)))
+            return start, range(start, min(count, start + sum(NEAR)))
+
+        if entry is None or self.is_active():
+            playlist, backwards = self.active_list()
+            count, controller = playlist.size(), self.controller()
+            playing = controller.getPlayingMessageObject()
+            current = -1
+            if playing is not None:
+                at = self.plugin.media_fields.int(controller, "currentPlaylistNum")
+                if not (0 <= at < count and playlist.get(at).getId() == playing.getId()):
+                    at = playlist.indexOf(playing)
+                if at >= 0:
+                    current = count - 1 - at if backwards else at
+            start, places = part(count, current)
+            return [self.message_row(playlist.get(count - 1 - i if backwards else i)) for i in places], start, current, count
+        if entry["kind"] != "library":
+            return None
+        by_path = self.music.by_path
+        paths = [p for p in self.store.play_order(entry) or entry["paths"] if p in by_path]
+        current = paths.index(entry.get("current")) if entry.get("current") in paths else -1
+        start, places = part(len(paths), current)
+        tracks = [by_path[paths[i]] for i in places]
+        return [Row(t.get("title") or "", t.get("artist") or "", t.get("album") or "", t.get("duration") or 0, t["path"])
+                for t in tracks], start, current, len(paths)
+
+    def near_shift(self, rows):
+        """How many of rows (the whole queue's) stand above the first of those shown now; None: it is gone."""
+        _, near, start = self.near
+        first = near[0].key()
+        for i in sorted(range(len(rows)), key=lambda i: abs(i - start)):
+            if rows[i].key() == first:
+                return i
+        return None
 
     def prepared(self, key, rows, pack, turn):
         if self.player.queue_screen is not self or turn != self.reading:
@@ -486,6 +560,7 @@ class QueueScreen:
 
     def hide(self):
         self.visible = False
+        self.near = None
         self.root.animate().cancel()
         reset = sculpt_method("sculpt.M3eControls", "resetTreePressMorph")
         if reset is not None:
@@ -990,7 +1065,13 @@ class QueueScreen:
             return
         self.sent, texts, messages = pack
         cover_paths = [s[5] for s in self.sent]
-        self.call("setRows", *texts, JInteger(shown_current), messages)
+        shift = self.near_shift(rows) if self.near is not None and self.near[0] == self.shown_key and not self.query else None
+        self.near = None
+        if shift is None:
+            self.call("setRows", *texts, JInteger(shown_current), messages)
+        else:
+            self.call("grow", *texts, JInteger(shown_current), messages, JInteger(shift))
+            scroll = False  # the songs on the screen, and the finger on them, stay where they are
         self.call("setDragEnabled", JBoolean(not self.query))
         # the rows around the one on the screen first, ahead of the whole library a scan asks for
         middle = max(shown_current, 0)
@@ -1003,8 +1084,8 @@ class QueueScreen:
         if not rows:
             self.empty.setText(tr("Ничего не нашлось по запросу «%s».") % self.query if self.query else tr("Очередь пуста. Включите песню в Медиатеке или в чате."))
         self.empty.setVisibility(0 if not rows else 8)
-        if scroll and shown_current >= 0:
-            self.call("scrollTo", JInteger(shown_current), JInteger(_dp(120)))
+        if scroll:  # a queue with no current song opens at its top, not where the last one stood
+            self.call("scrollTo", JInteger(max(shown_current, 0)), JInteger(_dp(120) if shown_current >= 0 else 0))
 
     def cover_ready(self, path):
         """A cover read from its file: the row showing it gets it."""
@@ -1012,6 +1093,11 @@ class QueueScreen:
             return
         if self.dragging:
             self.late = True
+            return
+        if self.near is not None:
+            for position, row in enumerate(self.near[1]):
+                if row.path == path:
+                    self.call("setCover", JInteger(position), self.music.covers.cached(path)[1])
             return
         for position, index in enumerate(self.order):
             if self.rows[index].path == path:
@@ -1027,6 +1113,8 @@ class QueueScreen:
             self.shown_key = self.store.active
             self.renew(scroll=True)
             return
+        if self.near is not None:
+            return  # the whole queue is on its way, with its current song
         current = self.current_index()
         if current < 0 and self.rows:
             self.renew()  # another list began: MediaController's queue changed under it
@@ -1040,6 +1128,8 @@ class QueueScreen:
         query = text.strip()
         if query == self.query:
             return
+        if self.near is not None:
+            self.refresh()  # the search needs the whole queue now
         self.query = query
         self.search_clear.setVisibility(0 if query else 8)
         self.apply_filter()
@@ -1065,6 +1155,18 @@ class QueueScreen:
     # -- list events -------------------------------------------------------------------------
 
     def event(self, what, first, second, view):
+        if self.near is not None and what in (ROW, HELD, MENU):
+            shift = None
+            try:
+                rows = self.build_rows()
+                shift = self.near_shift(rows)
+            except Exception as e:
+                self.plugin.report("queue tab", e)
+            if shift is None:
+                return
+            self.rows = rows
+            self.apply_filter()
+            first += shift
         if what == DRAG:
             self.dragging = bool(first)
             if not self.dragging and self.late:
@@ -1102,6 +1204,8 @@ class QueueScreen:
 
     def selection_changed(self):
         if self.list is None or not self.visible or self.dragging:
+            return
+        if self.near is not None:
             return
         selection = self.player.selection
         some = selection.active()

@@ -203,6 +203,25 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** The rows around those shown, shift of them above: what is on the screen stays where it is. */
+    public static void grow(ViewGroup holder, String[] titles, String[] artists, String[] albums, String[] times, String[] covers, int current, Object[] messages, int shift) {
+        QueueList list = in(holder);
+        if (list == null) {
+            return;
+        }
+        android.view.View top = list.getChildCount() > 0 ? list.getChildAt(0) : null;
+        int at = top == null ? -1 : list.getChildAdapterPosition(top);
+        int offset = 0;
+        if (top != null) {
+            int margin = ((ViewGroup.MarginLayoutParams) top.getLayoutParams()).topMargin;
+            offset = top.getTop() - margin - list.getPaddingTop();
+        }
+        list.setRows(titles, artists, albums, times, covers, current, messages);
+        if (at >= 0) {
+            list.scrollTo(at + shift, offset);
+        }
+    }
+
     public static void chosen(ViewGroup holder, boolean[] marks) {
         QueueList list = in(holder);
         if (list != null && !java.util.Arrays.equals(list.chosen, marks)) {
