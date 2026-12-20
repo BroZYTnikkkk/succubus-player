@@ -5,14 +5,18 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * Is a moving picture the song's own cover? Small copies of both are compared by color correlation (one mean per
- * channel, one common spread), so brightness and compression do not matter. Called from a background thread only.
- * The limits come from 70 real videos of a phone's cache (2026-12-18): the same cover 0.77-0.98 as a Canvas and
- * 0.80-0.98 as an animated cover, another picture under 0.65 and under 0.33.
+ * Is a moving picture the song's own cover? Two looks at small copies of both. The drawing: the frame's middle square in
+ * blocks, each compared with the cover on its own, so big soft spots alike (clouds, a dark scene) do not count and a title
+ * over the picture spoils only its own blocks. The colors: one correlation over the whole, for pictures with little drawing.
+ * Called from a background thread only. The limits come from 70 real videos of a phone's cache, each also compared with
+ * every other song's cover (P-184).
  */
 public final class Likeness {
     private Likeness() {
@@ -20,8 +24,14 @@ public final class Likeness {
 
     static final int W = 32;  // the width a video's frame is compared at
     static final int FRAMES = 4;
-    static final float CANVAS_BEST = 0.76f, CANVAS_MOST = 0.66f;  // the best frame; the second worst one
-    static final float PICTURE = 0.60f;
+    // each the best frame, the second worst one
+    static final float DRAWN_BEST = 0.70f, DRAWN_MOST = 0.60f;
+    static final float COLOR_BEST = 0.92f, COLOR_MOST = 0.85f;
+    static final float PICTURE = 0.68f, PICTURE_COLOR = 0.68f;  // an animated cover; a still one by its colors: COLOR_BEST
+
+    static final int D = 48, BLOCK = 8, ACROSS = D / BLOCK;  // the middle square the drawing is compared at, its blocks
+    static final float FLAT = 0.02f;  // a block with less contrast has no drawing
+    static final int ENOUGH = 18, BLANK = 8;  // blocks with a drawing: to be sure; under this the frame says nothing
 
     /** The picture's pixels averaged down (or stretched up) to w x h, as r, g, b floats. */
     static float[] shrink(int[] argb, int width, int height, int w, int h) {
@@ -117,11 +127,190 @@ public final class Likeness {
         return best;
     }
 
-    /** The frames' matches, the worst first: the same cover in motion? */
-    static boolean canvasSame(float[] found) {
+    // -- the drawing
+
+    static float[] gray(float[] rgb) {
+        float[] out = new float[rgb.length / 3];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = 0.3f * rgb[3 * i] + 0.59f * rgb[3 * i + 1] + 0.11f * rgb[3 * i + 2];
+        }
+        return out;
+    }
+
+    /** A picture's middle square, gray, side x side. */
+    static float[] drawing(int[] argb, int width, int height, int side) {
+        int own = Math.min(width, height);
+        return gray(shrink(square(argb, width, height), own, own, side, side));
+    }
+
+    /** The cover at every size it may have behind the frame's middle square. */
+    static float[][] drawings(int[] cover, int width, int height) {
+        int side = Math.min(width, height), last = Math.round(2.3f * D);
+        int[] own = square(cover, width, height);
+        float[][] out = new float[last + 1][];
+        for (int s = Math.round(0.8f * D); s <= last; s = Math.max(s + 1, Math.round(s * 1.06f))) {
+            out[s] = gray(shrink(own, side, side, s, s));
+        }
+        return out;
+    }
+
+    /** How alike one block of the frame and the cover under it are; x, y: the cover's corner in the frame. */
+    private static float block(float[] frame, int bx, int by, double sum, double spread, float[] cover, int side, int x, int y) {
+        int cx = bx - x, cy = by - y;
+        if (cx < 0 || cy < 0 || cx + BLOCK > side || cy + BLOCK > side) {
+            return 0f;
+        }
+        double sb = 0, bb = 0, ab = 0;
+        for (int j = 0; j < BLOCK; j++) {
+            int f = (by + j) * D + bx, c = (cy + j) * side + cx;
+            for (int i = 0; i < BLOCK; i++) {
+                double b = cover[c + i];
+                sb += b;
+                bb += b * b;
+                ab += frame[f + i] * b;
+            }
+        }
+        int n = BLOCK * BLOCK;
+        bb -= sb * sb / n;
+        return bb / n < FLAT * FLAT / 4 ? 0f : (float) Math.max(0, (ab - sum * sb / n) / Math.sqrt(spread * bb));
+    }
+
+    /** The share of the frame's drawing that is the cover's, 0..1; -1 for a blank frame. */
+    static float drawn(float[] frame, float[][] covers) {
+        int blocks = ACROSS * ACROSS, live = 0;
+        double[] sum = new double[blocks], spread = new double[blocks];
+        float[] weight = new float[blocks];
+        float all = 0f;
+        for (int k = 0; k < blocks; k++) {
+            double q = 0;
+            for (int j = 0; j < BLOCK; j++) {
+                for (int i = 0; i < BLOCK; i++) {
+                    double a = frame[(k / ACROSS * BLOCK + j) * D + k % ACROSS * BLOCK + i];
+                    sum[k] += a;
+                    q += a * a;
+                }
+            }
+            spread[k] = Math.max(0, q - sum[k] * sum[k] / (BLOCK * BLOCK));
+            double contrast = Math.sqrt(spread[k] / (BLOCK * BLOCK));
+            if (contrast >= FLAT) {
+                weight[k] = (float) Math.min(contrast, 0.12);
+                all += weight[k];
+                live++;
+            }
+        }
+        if (live < BLANK) {
+            return -1f;
+        }
+        int loose = D / 5, side = 0, left = 0, top = 0;
+        float best = 0f;
+        for (int s = 0; s < covers.length; s++) {
+            if (covers[s] == null) {
+                continue;
+            }
+            int middle = (D - s) / 2;
+            for (int y = middle - loose; y <= middle + loose; y++) {
+                for (int x = middle - loose; x <= middle + loose; x++) {
+                    float found = 0f;
+                    for (int k = 0; k < blocks; k++) {
+                        if (weight[k] > 0f) {
+                            found += weight[k] * block(frame, k % ACROSS * BLOCK, k / ACROSS * BLOCK, sum[k], spread[k], covers[s], s, x, y);
+                        }
+                    }
+                    if (found > best) {
+                        best = found;
+                        side = s;
+                        left = x;
+                        top = y;
+                    }
+                }
+            }
+        }
+        if (best == 0f) {
+            return 0f;
+        }
+        float found = 0f;  // in motion a block may stand a little off its place
+        for (int k = 0; k < blocks; k++) {
+            float own = 0f;
+            for (int d = 0; weight[k] > 0f && d < 25; d++) {
+                own = Math.max(own, block(frame, k % ACROSS * BLOCK, k / ACROSS * BLOCK, sum[k], spread[k], covers[side], side,
+                        left + d % 5 - 2, top + d / 5 - 2));
+            }
+            found += weight[k] * own;
+        }
+        return found / all * Math.min(1f, live / (float) ENOUGH);
+    }
+
+    /** The frames' matches: is the best of them, and nearly every other one, good enough? */
+    static boolean most(float[] found, float best, float rest) {
         float[] sorted = found.clone();
         Arrays.sort(sorted);
-        return sorted.length >= 3 && sorted[sorted.length - 1] >= CANVAS_BEST && sorted[1] >= CANVAS_MOST;
+        return sorted.length >= 2 && sorted[sorted.length - 1] >= best && sorted[sorted.length > 2 ? 1 : 0] >= rest;
+    }
+
+    /** What is known of a cover, made once for all the frames compared with it. */
+    static final class Cover {
+        final int[] argb;
+        final int width, height;
+        final float[][] drawings;
+        private float[][] colors;
+        private int tall;
+
+        Cover(int[] argb, int width, int height) {
+            this.argb = argb;
+            this.width = width;
+            this.height = height;
+            drawings = drawings(argb, width, height);
+        }
+
+        float drawn(int[] frame, int w, int h) {
+            return Likeness.drawn(drawing(frame, w, h, D), drawings);
+        }
+
+        float colored(int[] frame, int w, int h) {
+            int now = Math.round((float) W * h / w);
+            if (colors == null || now != tall) {
+                tall = now;
+                colors = sizes(argb, width, height, tall);
+            }
+            return inFrame(shrink(frame, w, h, W, tall), tall, colors);
+        }
+    }
+
+    /** The frames of a video (every one w x h) against a cover: "1 ..." or "0 ...", the matches of the frames that are not
+     *  blank, then "/" and their colors where those were looked at. */
+    static String judge(List<int[]> frames, int w, int h, Cover cover, boolean canvas) {
+        float[] drawn = new float[frames.size()];
+        int count = 0;
+        int[][] kept = new int[frames.size()][];
+        for (int k = 0; k < drawn.length; k++) {
+            int[] frame = frames.get(k);
+            float f = count > 0 && Arrays.equals(frame, kept[count - 1]) ? drawn[count - 1] : cover.drawn(frame, w, h);
+            if (f >= 0f) {
+                kept[count] = frame;
+                drawn[count++] = f;
+            }
+        }
+        drawn = Arrays.copyOf(drawn, count);
+        StringBuilder out = new StringBuilder();
+        for (float f : drawn) {
+            out.append(String.format(Locale.US, " %.2f", f));
+        }
+        float best = 0f;
+        for (float f : drawn) {
+            best = Math.max(best, f);
+        }
+        if (canvas ? most(drawn, DRAWN_BEST, DRAWN_MOST) : best >= PICTURE) {
+            return "1" + out;
+        }
+        float[] colored = new float[frames.size()];
+        out.append(" /");
+        best = 0f;
+        for (int k = 0; k < colored.length; k++) {
+            colored[k] = k > 0 && Arrays.equals(frames.get(k), frames.get(k - 1)) ? colored[k - 1] : cover.colored(frames.get(k), w, h);
+            best = Math.max(best, colored[k]);
+            out.append(String.format(Locale.US, " %.2f", colored[k]));
+        }
+        return (canvas ? most(colored, COLOR_BEST, COLOR_MOST) : best >= (colored.length > 1 ? PICTURE_COLOR : COLOR_BEST)) ? "1" + out : "0" + out;
     }
 
     // -- on the phone
@@ -147,47 +336,43 @@ public final class Likeness {
         return BitmapFactory.decodeFile(path, options);
     }
 
-    /** "1 0.96 0.91 ..." when the video is this cover in motion, "0 ..." when not, "" when the video cannot be read.
-     *  canvas: the tall Spotify video, the cover looked for in its middle; else an animated cover, maybe a closer crop of it. */
+    /** "1 ..." when the video is this cover in motion, "0 ..." when not (see judge), "" when the video cannot be read.
+     *  canvas: the tall Spotify video, the cover looked for in its middle; else an animated cover. */
     public static String video(String path, Bitmap cover, boolean canvas) {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
             retriever.setDataSource(path);
             String length = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             long us = length == null ? 0 : Long.parseLong(length) * 1000;
-            int[] own = pixels(cover);
-            float[][] covers = null;
-            int tall = 0;
-            float[] found = new float[FRAMES];
-            int count = 0;
+            Cover own = new Cover(pixels(cover), cover.getWidth(), cover.getHeight());
+            List<int[]> frames = new ArrayList<>();
+            int w = 0, h = 0;
+            boolean moved = false;
             for (int k = 0; k < FRAMES; k++) {
-                // whole frames of the video's own (50-100 ms each); any other is decoded from the one before it, up to 3 s
-                // with only one such frame in it, the last look is a little into the video
-                boolean still = canvas && k == FRAMES - 1 && count == k && found[0] >= CANVAS_MOST - 0.1f && found[0] == found[k - 1];
-                Bitmap frame = retriever.getScaledFrameAtTime((long) (us * (still ? 0.7f : k + 0.1f) / FRAMES),
-                        still ? MediaMetadataRetriever.OPTION_CLOSEST : MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 180, 320);
+                // whole frames of the video's own (50-100 ms each); any other is decoded from the one before it, up to 3 s.
+                // With only one such frame in it, the last look is inside the video: when the first one is the cover's, or blank
+                boolean inside = k == FRAMES - 1 && !moved && frames.size() == k;
+                if (inside) {
+                    float first = own.drawn(frames.get(0), w, h);
+                    inside = first < 0f || canvas && first >= DRAWN_MOST - 0.15f;
+                }
+                Bitmap frame = retriever.getScaledFrameAtTime((long) (us * (inside ? 0.6f : k + 0.1f) / (inside ? 1 : FRAMES)),
+                        inside ? MediaMetadataRetriever.OPTION_CLOSEST : MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 180, 320);
                 if (frame == null) {
                     continue;
                 }
-                int w = frame.getWidth(), h = frame.getHeight();
-                if (covers == null) {
-                    tall = Math.round((float) W * h / w);
-                    covers = sizes(own, cover.getWidth(), cover.getHeight(), tall);
+                int[] argb = pixels(frame);
+                if (frames.isEmpty()) {
+                    w = frame.getWidth();
+                    h = frame.getHeight();
                 }
-                found[count++] = inFrame(shrink(pixels(frame), w, h, W, tall), tall, covers);
+                if (argb.length == w * h) {
+                    moved = moved || !frames.isEmpty() && !Arrays.equals(argb, frames.get(0));
+                    frames.add(argb);
+                }
                 frame.recycle();
             }
-            if (count == 0) {
-                return "";
-            }
-            found = Arrays.copyOf(found, count);
-            float best = 0f;
-            StringBuilder out = new StringBuilder();
-            for (float f : found) {
-                best = Math.max(best, f);
-                out.append(String.format(Locale.US, " %.2f", f));
-            }
-            return (canvas ? canvasSame(found) : best >= PICTURE) ? "1" + out : "0" + out;
+            return frames.isEmpty() ? "" : judge(frames, w, h, own, canvas);
         } catch (Throwable t) {
             return "";
         } finally {
@@ -198,14 +383,10 @@ public final class Likeness {
         }
     }
 
-    static float[] middle(int[] argb, int width, int height) {
-        int side = Math.min(width, height);
-        return shrink(square(argb, width, height), side, side, W, W);
-    }
-
     /** The same for two pictures. */
     public static String picture(Bitmap a, Bitmap b) {
-        float f = inFrame(middle(pixels(a), a.getWidth(), a.getHeight()), W, sizes(pixels(b), b.getWidth(), b.getHeight(), W));
-        return (f >= PICTURE ? "1" : "0") + String.format(Locale.US, " %.2f", f);
+        int side = Math.min(a.getWidth(), a.getHeight());
+        return judge(Collections.singletonList(square(pixels(a), a.getWidth(), a.getHeight())), side, side,
+                new Cover(pixels(b), b.getWidth(), b.getHeight()), false);
     }
 }

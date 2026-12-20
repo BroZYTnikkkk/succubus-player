@@ -29,9 +29,9 @@ SMART, OWN_PHONE, OWN_CHAT = "smart_canvas", "own_cover_phone", "own_cover_chat"
 MOTION = "com.exteragram.messenger.player.motion."
 CURRENT = 1
 KEPT = 1500  # answers of each sort
+WAY = 2  # raise when sculpt.Likeness judges in another way
 BACK, COVER, WAIT = "back", "cover", "wait"
 LATER = object()  # the song has its own cover, but it is not on the phone yet
-
 
 class SmartCanvas:
     def __init__(self, plugin):
@@ -49,8 +49,10 @@ class SmartCanvas:
         self.options = self.read_options()
         try:
             with open(self.file, encoding="utf-8") as f:
-                for name, values in json.load(f).items():
-                    if name in self.kept and isinstance(values, dict):
+                saved = json.load(f)
+                for name, values in saved.items():
+                    # answers of an older comparison are asked for again
+                    if name in self.kept and isinstance(values, dict) and (name == "apple" or saved.get("way") == WAY):
                         self.kept[name] = values
         except (OSError, ValueError):
             pass
@@ -383,8 +385,8 @@ class SmartCanvas:
         values[name] = value
         while len(values) > KEPT:
             values.pop(next(iter(values)))
-        text = json.dumps({s: {k: v for k, v in d.items() if not (isinstance(v, list) and v[0] == "?")}
-                           for s, d in self.kept.items()}, ensure_ascii=False)
+        text = json.dumps({"way": WAY, **{s: {k: v for k, v in d.items() if not (isinstance(v, list) and v[0] == "?")}
+                                         for s, d in self.kept.items()}}, ensure_ascii=False)
 
         def write():
             try:
