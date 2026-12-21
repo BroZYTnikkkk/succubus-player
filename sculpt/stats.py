@@ -976,9 +976,18 @@ class StatsScreen(Screen):
         root.addView(page, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
         self.view = root
 
+        range_row = LinearLayout(context)
+        range_row.setOrientation(0)
+        range_row.setGravity(16)
         self.range_label = self.label(15, "textSecondary", True)
         self.range_label.setPadding(0, _dp(2), 0, 0)
-        self.body.addView(self.range_label)
+        range_row.addView(self.range_label, Params(0, -2, 1.0))
+        prev_btn = self.icon_button(("ic_ab_back",), tr("Предыдущий период"), lambda: self.shift_range(-1))
+        next_btn = self.icon_button(("ic_ab_back",), tr("Следующий период"), lambda: self.shift_range(1))
+        next_btn.setRotation(180.0)
+        range_row.addView(prev_btn, Params(_dp(34), _dp(34)))
+        range_row.addView(next_btn, Params(_dp(34), _dp(34)))
+        self.body.addView(range_row, Params(-1, -2))
         holder = FrameLayout(context)
         holder.setTag(DRAG_TAG)  # its sideways drags move through time: the player does not page the tabs with them
         self.methods = methods_of("sculpt.StatsChart")
@@ -1020,6 +1029,30 @@ class StatsScreen(Screen):
             run_on_work(self.clean_skips)
 
     # -- the chart
+
+    def shift_range(self, direction):
+        """Step the chart backward or forward by one calendar week (aligned to Monday)."""
+        start, end = self.view_range
+        span = max(DAY, end - start)
+        if span >= 6 * DAY and span <= 8 * DAY:
+            first = datetime.date.fromtimestamp(start)
+            monday = first - datetime.timedelta(days=first.weekday()) + datetime.timedelta(days=7 * direction)
+            new_start = midnight(monday)
+            new_end = midnight(monday + datetime.timedelta(days=7))
+        else:
+            new_start = start + direction * span
+            new_end = end + direction * span
+        today = datetime.date.today()
+        max_end = midnight(today - datetime.timedelta(days=today.weekday()) + datetime.timedelta(days=7))
+        if new_end > max_end and direction > 0:
+            return
+        self.picked = None
+        self.view_range = (new_start, new_end)
+        self.call("show", jlong(new_start), jlong(new_end), True)
+        self.range_label.setText(range_name(new_start, new_end))
+        self.range_label.setContentDescription(range_name(new_start, new_end))
+        self.played_all = False
+        self.fill_below()
 
     def clean_skips(self):
         version = self.store.version
@@ -1554,8 +1587,10 @@ class StatsScreen(Screen):
             return steps
         # BroNik 2026-12-15, variant A: the plays first and big, the songs and the time beside them
         heard = sum(plays.values())
+        # Count distinct songs with at least one completed play when plays > 0 so songs never exceed plays (B37).
+        songs_count = len([n for n, c in plays.items() if c > 0]) if heard else len(seconds)
         tiles = (str(heard), plural(heard, tr("прослушивание"), tr("прослушивания"), tr("прослушиваний")),
-                 str(len(seconds)), plural(len(seconds), tr("песня"), tr("песни"), tr("песен")),
+                 str(songs_count), plural(songs_count, tr("песня"), tr("песни"), tr("песен")),
                  duration_text(total), tr("музыки"))
         steps.append((("tiles",), lambda: self.row("tiles", *tiles),
                        lambda view: self.row_methods["setTiles"].invoke(None, view, *tiles)))

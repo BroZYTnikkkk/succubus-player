@@ -1300,6 +1300,13 @@ class SculptPlayerPlugin(BasePlugin):
         self.sheet_fields.get(sheet, "headerTitle").setText(tr(entry["title"]) if mixed else self.music.queue_title or tr("Медиатека"))
         subtitle = self.sheet_fields.get(sheet, "headerSubtitle")
         playlist = controller.getPlaylist()
+        shuffled = False
+        config = jclass("org.telegram.messenger.SharedConfig")
+        if config.shuffleMusic:
+            alt = self.media_fields.get(controller, "shuffledPlaylist")
+            if alt is not None and not alt.isEmpty():
+                playlist = alt
+                shuffled = True
         index = playlist.indexOf(message)
         size = playlist.size()
         # the rest of a long queue is still being added: count the whole list from the start
@@ -1307,11 +1314,13 @@ class SculptPlayerPlugin(BasePlugin):
         if index < 0 or total <= 1:
             subtitle.setVisibility(8)
             return
-        # the same count as Telegram's own header for a queue that is not a profile playlist
-        if jclass("org.telegram.messenger.SharedConfig").playOrderReversed:
-            position = total - size + index + 1
-        else:
+        # Match QueueScreen.active_list(): backwards means walking towards index 0 (size - index).
+        from .common import profile_order
+        backwards = shuffled or (config.playOrderReversed == profile_order(controller))
+        if backwards:
             position = size - index
+        else:
+            position = total - size + index + 1
         text = jclass("org.telegram.messenger.LocaleController").formatString(
             jclass("org.telegram.messenger.R$string").PlayerTrackOf, JInteger(position), JInteger(total))
         subtitle.setText(text)

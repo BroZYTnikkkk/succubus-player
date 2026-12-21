@@ -2294,9 +2294,14 @@ class RootScreen(Screen):
         at = Params(-1, -2)
         at.topMargin = _dp(4)
         box.addView(days, at)
+        empty = self.label(13, "textSecondary")
+        empty.setText(tr("За эту неделю пока нет прослушиваний."))
+        empty.setPadding(0, _dp(6), 0, _dp(4))
+        empty.setVisibility(8)
+        box.addView(empty, Params(-1, -2))
         self.click(box, owner.open_stats)
         self.content.addView(box, Params(-1, -2))
-        return {"row": box, "picture": picture, "values": [0.0] * 7, "today": 0, "drawn": None}
+        return {"row": box, "picture": picture, "days": days, "empty": empty, "values": [0.0] * 7, "today": 0, "drawn": None}
 
     def fill_week(self):
         import datetime
@@ -2312,7 +2317,14 @@ class RootScreen(Screen):
         total = sum(values)
         from .stats import duration_text
         self.counts["stats"].setText(duration_text(total) if total else "")
-        self.paint_week()
+        has_data = total > 0
+        self.week["picture"].setVisibility(0 if has_data else 8)
+        if self.week.get("days") is not None:
+            self.week["days"].setVisibility(0 if has_data else 8)
+        if self.week.get("empty") is not None:
+            self.week["empty"].setVisibility(8 if has_data else 0)
+        if has_data:
+            self.paint_week()
 
     def paint_week(self):
         week = getattr(self, "week", None)
