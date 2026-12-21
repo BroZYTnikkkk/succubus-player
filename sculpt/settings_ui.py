@@ -1123,7 +1123,7 @@ class CoverColorsScreen(LookScreen):
                 for area, _, _ in self.AREAS:
                     key = "cover_col_" + area
                     if get(key, None) is None:
-                        self.plugin.set_setting(key, master)
+                        self.plugin.set_setting(key, True if area == "backdrop" else master)
             self.plugin.set_setting(theme_colors.CUSTOM_KEY, on)
             self.plugin.settings_changed()
             run_on_ui_thread(lambda: self.alive and self.show())
@@ -1137,14 +1137,14 @@ class CoverColorsScreen(LookScreen):
         )
         self.linked(row, theme_colors.CUSTOM_KEY)
         if not custom:
-            self.note(self.body, tr("Пока выключено, все места следуют главному переключателю «Цвета обложки в плеере»."))
+            self.note(self.body, tr("Пока выключено, всё следует главному переключателю, а размытый фон за обложкой остаётся включённым."))
             _segment_m3e_body(self)
             return
         self.note(self.body, tr("Фон плеера и визуализатор читают обложку напрямую. Чтобы кнопки и вкладки тоже брали цвета обложки, главный переключатель должен быть включён."))
         self.section(self.body, tr("Где брать цвета обложки"))
         for area, title, hint in self.AREAS:
             key = "cover_col_" + area
-            self.toggle(key, tr(title), tr(hint), default=master)
+            self.toggle(key, tr(title), tr(hint), default=(True if area == "backdrop" else master))
         _segment_m3e_body(self)
 
 

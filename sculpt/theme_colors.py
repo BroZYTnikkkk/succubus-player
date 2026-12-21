@@ -77,15 +77,20 @@ def cover_colors_on():
 
 
 def use_cover(plugin=None, area=None):
-    """True when the given area should take colors from the current song cover."""
+    """True when the given area should take colors from the current song cover.
+
+    By default, the blurred backdrop stays on even when master cover colors are off; turning on
+    cover_colors_custom via the gear lets the user disable or enable it independently.
+    """
     master = cover_colors_on()
+    default = True if area == "backdrop" else master
     p = _plugin(plugin)
     if p is None or area not in AREAS:
-        return master
+        return default
     if not bool(p.get_setting(CUSTOM_KEY, False)):
-        return master
+        return default
     value = p.get_setting("cover_col_" + area, None)
-    return master if value is None else bool(value)
+    return default if value is None else bool(value)
 
 
 def _tg_color(key_name):
