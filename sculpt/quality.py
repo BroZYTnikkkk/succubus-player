@@ -265,14 +265,17 @@ class QualityPill:
             self.plate.setColor(self._cu.setAlphaComponent(0xFF000000 - 0x100000000, 120))
             self.view.setTextColor(0xFFFFFFFF - 0x100000000)
         else:
-            key = (False, int(colors.text), int(colors.textSecondary))
+            from . import theme_colors
+            pill = theme_colors.pill_bg(colors)
+            sub = theme_colors.text_secondary(colors)
+            key = (False, int(pill), int(sub))
             if self._last_colors == key:
                 return
             self._last_colors = key
             if self._cu is None:
                 self._cu = jclass("androidx.core.graphics.ColorUtils")
-            self.plate.setColor(self._cu.setAlphaComponent(key[1], 30))
-            self.view.setTextColor(key[2])
+            self.plate.setColor(int(pill))
+            self.view.setTextColor(int(sub))
 
     def update(self):
         """The song changed, or its file was probed: the pill says what is known now."""

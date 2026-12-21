@@ -106,7 +106,8 @@ class Backdrop:
         return self.kind_value
 
     def is_dark(self, colors):
-        background = int(colors.background)
+        from . import theme_colors
+        background = theme_colors.background(colors)
         if self.dark_of != background:
             self.dark_of = background
             self.dark = jclass("androidx.core.graphics.ColorUtils").calculateLuminance(background) < 0.5
@@ -229,7 +230,8 @@ class Backdrop:
         paint = self.panel_paint
         if paint is None:
             paint = self.panel_paint = jclass("android.graphics.Paint")()
-        background = int(colors.background)
+        from . import theme_colors
+        background = theme_colors.background(colors)
         if background != self.panel_color:
             self.panel_color = background
             paint.setColor(jint(background))  # a bare int goes to setColor(long), which is another thing

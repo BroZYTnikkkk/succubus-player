@@ -2904,7 +2904,12 @@ class LibraryView:
                 }
                 value = int(m3e_map[role]) if role in m3e_map else getattr(self.colors, role)
             else:
-                value = self.brighter(role) if role in BRIGHTER else getattr(self.colors, role)
+                from . import theme_colors
+                tg = theme_colors.palette(self.colors)
+                if tg is not None and role in tg:
+                    value = int(tg[role])
+                else:
+                    value = self.brighter(role) if role in BRIGHTER else getattr(self.colors, role)
             self.color_cache[role] = value
         return value
 

@@ -1628,7 +1628,8 @@ class Player:
             pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
             self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
         if self.search_shape is not None and self.main_tab is not None:
-            accent = int(colors.accent)
+            from . import theme_colors
+            accent = int(theme_colors.accent(colors))
             if self._search_accent != accent:
                 self._search_accent = accent
                 self.search_shape.setColor(accent)
@@ -2682,7 +2683,9 @@ class Player:
             return  # the big player is under a tab: its views get the final colors when the fade ends
         if getattr(self, "quality", None) is not None:
             self.quality.colors(colors)
-        sec = int(colors.textSecondary)
+        from . import theme_colors
+        tg = theme_colors.palette(colors)
+        sec = int(tg["textSecondary"]) if tg is not None else int(colors.textSecondary)
         if self._album_color != sec:
             self._album_color = sec
             self.album.setTextColor(sec)
@@ -2703,7 +2706,7 @@ class Player:
                 self._add_ring_color = icon_c
                 self.add_ring.setStroke(_dp(1.5), icon_c)
         if self.divider is not None and not moving:
-            div_key = (int(colors.text), int(colors.accent))
+            div_key = (int(colors.text), int(tg["accent"]) if tg is not None else int(colors.accent))
             if self._divider_colors != div_key:
                 self._divider_colors = div_key
                 self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))

@@ -872,15 +872,22 @@ class MiniPlayer(SongCover):
         ColorUtils = getattr(self, "_cu", None)
         if ColorUtils is None:
             ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
+        from . import theme_colors
         from .library_ui import shaped
-        try:
-            surface = int(colors.surfaceContainer)
-        except Exception:
-            surface = int(ColorUtils.blendARGB(colors.background, colors.tonal, 0.5))
+        pal_tg = theme_colors.palette(colors)
+        if pal_tg is not None:
+            surface = int(pal_tg["surfaceContainer"])
+            sec_c = int(pal_tg["textSecondary"])
+            accent_c = int(pal_tg["accent"])
+        else:
+            try:
+                surface = int(colors.surfaceContainer)
+            except Exception:
+                surface = int(ColorUtils.blendARGB(colors.background, colors.tonal, 0.5))
+            sec_c = int(colors.textSecondary)
+            accent_c = int(colors.accent)
         text_c = int(colors.text)
-        sec_c = int(colors.textSecondary)
         icon_c = int(colors.icon)
-        accent_c = int(colors.accent)
         radius = int(shaped(_dp(10)))
         plate_r = float(shaped(_dp(18)))
         key = (surface, text_c, sec_c, icon_c, accent_c, radius, plate_r)

@@ -428,15 +428,26 @@ def tonal_palette(colors):
 
     Never reads PlayerColors.glow or invents hues; enforces WCAG contrast >= 4.5:1 for text on containers
     and >= 3.0:1 for primary accents in both dark and light themes."""
-    bg = _read_color(colors, ("background",), 0xFF181A10)
-    accent = _read_color(colors, ("accent",), 0xFFD9D07E)
+    from . import theme_colors
+    tg = theme_colors.palette(colors)
+    if tg is not None:
+        bg = int(tg["background"]) & 0xFFFFFFFF
+        accent = int(tg["accent"]) & 0xFFFFFFFF
+        sub = int(tg["textSecondary"]) & 0xFFFFFFFF
+        surf_c = int(tg["surfaceContainer"]) & 0xFFFFFFFF
+        tonal = int(tg["tonal"]) & 0xFFFFFFFF
+        on_tonal = int(tg["onTonal"]) & 0xFFFFFFFF
+        on_accent = int(tg["onAccent"]) & 0xFFFFFFFF
+    else:
+        bg = _read_color(colors, ("background",), 0xFF181A10)
+        accent = _read_color(colors, ("accent",), 0xFFD9D07E)
+        sub = _read_color(colors, ("textSecondary", "sub"), _blend(_read_color(colors, ("text",), 0xFFECEBD8), bg, 0.28))
+        surf_c = _read_color(colors, ("surfaceContainer",), None)
+        tonal = _read_color(colors, ("tonal",), None)
+        on_tonal = _read_color(colors, ("onTonal",), None)
+        on_accent = _read_color(colors, ("onAccent",), None)
     dark = _luminance(bg) < 0.5
     text = _read_color(colors, ("text",), 0xFFECEBD8 if dark else 0xFF1C1D14)
-    sub = _read_color(colors, ("textSecondary", "sub"), _blend(text, bg, 0.28))
-    surf_c = _read_color(colors, ("surfaceContainer",), None)
-    tonal = _read_color(colors, ("tonal",), None)
-    on_tonal = _read_color(colors, ("onTonal",), None)
-    on_accent = _read_color(colors, ("onAccent",), None)
 
     cache_key = (bg, accent, text, sub, surf_c, tonal, on_tonal, on_accent)
     if _palette_cache["key"] == cache_key and _palette_cache["value"] is not None:
