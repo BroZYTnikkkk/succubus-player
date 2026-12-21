@@ -1558,7 +1558,8 @@ class ExpressiveStyle(_BaseStartStyle):
         quality.pin(1, mid_x)  # Words.ANCHOR_CENTER
 
     def _sync_frame_surface(self, pal):
-        glow = self.m3e_cover_glow()
+        from . import theme_colors
+        glow = self.m3e_cover_glow() and theme_colors.use_cover(self.p.plugin, "backdrop")
         mode = 2 if glow else 1  # Frame.M3E_SURFACE_GLOW : Frame.M3E_SURFACE_FLAT
         glow_c = int(pal["cover_glow"]) if glow else 0
         state = (mode, glow_c)
@@ -2343,9 +2344,10 @@ class SuccubusStyle(MornyeWebStyle):
     def lyrics_background(self, colors):
         """A soft halo in the accent (the icon's color when open) behind the lyrics button, fading to nothing at its
         edge: it shows while the lyrics are open, under the usual ripple. Not the M3E grey disc."""
+        from . import theme_colors
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         p = self.p
-        accent = int(colors.accent)
+        accent = int(theme_colors.accent(colors, plugin=p.plugin, area="controls"))
         text_c = int(colors.text)
         layers = getattr(self, "_lyrics_layers", None)
         if layers is not None and getattr(self, "_ripple_text", None) == text_c:
@@ -2409,13 +2411,20 @@ class SuccubusStyle(MornyeWebStyle):
 
     def controls_colors(self, args, colors):
         """The play is a circle in the accent with its icon in the color made for it; the skips are bare."""
+        from . import theme_colors
         icon = int(args[1])
         args[0] = JInteger(0)
-        args[2] = JInteger(int(colors.accent) if colors is not None else icon)
-        args[3] = JInteger(int(colors.onAccent) if colors is not None else 0)
+        if colors is not None:
+            tg = theme_colors.palette(colors, plugin=self.p.plugin, area="controls")
+            args[2] = JInteger(int(tg["accent"]) if tg is not None else int(colors.accent))
+            args[3] = JInteger(int(tg["onAccent"]) if tg is not None else int(colors.onAccent))
+        else:
+            args[2] = JInteger(icon)
+            args[3] = JInteger(0)
 
     def halo_color(self, colors):
-        return int(colors.accent)
+        from . import theme_colors
+        return int(theme_colors.accent(colors, plugin=self.p.plugin, area="controls"))
 
     def decorate(self, colors):
         MornyeWebStyle.decorate(self, colors)

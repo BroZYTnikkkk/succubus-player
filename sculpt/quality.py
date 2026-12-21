@@ -266,8 +266,8 @@ class QualityPill:
             self.view.setTextColor(0xFFFFFFFF - 0x100000000)
         else:
             from . import theme_colors
-            pill = theme_colors.pill_bg(colors)
-            sub = theme_colors.text_secondary(colors)
+            pill = theme_colors.pill_bg(colors, plugin=self.plugin, area="controls")
+            sub = theme_colors.text_secondary(colors, plugin=self.plugin, area="controls")
             key = (False, int(pill), int(sub))
             if self._last_colors == key:
                 return

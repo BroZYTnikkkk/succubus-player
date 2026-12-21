@@ -429,7 +429,7 @@ def tonal_palette(colors):
     Never reads PlayerColors.glow or invents hues; enforces WCAG contrast >= 4.5:1 for text on containers
     and >= 3.0:1 for primary accents in both dark and light themes."""
     from . import theme_colors
-    tg = theme_colors.palette(colors)
+    tg = theme_colors.palette(colors, area="tabs")
     if tg is not None:
         bg = int(tg["background"]) & 0xFFFFFFFF
         accent = int(tg["accent"]) & 0xFFFFFFFF

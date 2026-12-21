@@ -2905,7 +2905,7 @@ class LibraryView:
                 value = int(m3e_map[role]) if role in m3e_map else getattr(self.colors, role)
             else:
                 from . import theme_colors
-                tg = theme_colors.palette(self.colors)
+                tg = theme_colors.palette(self.colors, plugin=self.plugin, area="tabs")
                 if tg is not None and role in tg:
                     value = int(tg[role])
                 else:

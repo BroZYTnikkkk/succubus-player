@@ -2,16 +2,30 @@
 
 """Derives a cohesive, vivid palette from the user's Telegram theme when cover colors are off (or at startup).
 
-When ExteraConfig.getPlayerCoverColors() is on, every helper passes PlayerColors through unchanged.
-Monochrome/neutral themes (low saturation) stay cleanly neutral without inventing hues.
+By default, all areas follow ExteraConfig.getPlayerCoverColors(). When cover_colors_custom is turned on via the
+gear next to that switch, each area (backdrop, controls, tabs, mini, vis) chooses independently between the
+song cover and the user's Telegram theme. Monochrome/neutral themes stay cleanly neutral without inventing hues.
 """
 
 from java import jarray, jclass, jfloat
 
 from .common import CONFIG
 
+CUSTOM_KEY = "cover_colors_custom"
+AREAS = ("backdrop", "controls", "tabs", "mini", "vis")
+
 _cache = {"key": None, "value": None}
 _refs = {}
+_plugin_ref = {"plugin": None}
+
+
+def bind(plugin):
+    """Stores the active plugin so helpers without a plugin argument can read per-area preferences."""
+    _plugin_ref["plugin"] = plugin
+
+
+def _plugin(plugin=None):
+    return plugin if plugin is not None else _plugin_ref["plugin"]
 
 
 def _signed(color):
@@ -55,11 +69,23 @@ def _contrast(a, b):
 
 
 def cover_colors_on():
-    """True when the player derives colors from the current song cover."""
+    """Master switch: ExteraConfig.getPlayerCoverColors()."""
     try:
         return bool(jclass(CONFIG).getPlayerCoverColors())
     except Exception:
         return True
+
+
+def use_cover(plugin=None, area=None):
+    """True when the given area should take colors from the current song cover."""
+    master = cover_colors_on()
+    p = _plugin(plugin)
+    if p is None or area not in AREAS:
+        return master
+    if not bool(p.get_setting(CUSTOM_KEY, False)):
+        return master
+    value = p.get_setting("cover_col_" + area, None)
+    return master if value is None else bool(value)
 
 
 def _tg_color(key_name):
@@ -86,7 +112,6 @@ def _pick_accent(base_accent, tg_keys, bg):
         _, s, l = _hsl(cand)
         if s >= 0.22 and 0.25 <= l <= 0.85 and s > best_s + 0.05:
             best, best_s = cand, s
-    # Keep a minimum readable contrast against the background without killing vibrant hues.
     dark = _lum(bg) < 0.5
     h, s, l = _hsl(best)
     if s >= 0.16:
@@ -99,9 +124,9 @@ def _pick_accent(base_accent, tg_keys, bg):
     return best
 
 
-def palette(colors):
-    """Returns a dict of enriched ARGB ints from Telegram's theme, or None when cover colors are enabled."""
-    if colors is None or cover_colors_on():
+def palette(colors, plugin=None, area=None):
+    """Returns enriched Telegram-theme ARGB ints for area, or None when cover colors apply to it."""
+    if colors is None or use_cover(plugin, area):
         return None
     try:
         bg_in = _opaque(colors.background)
@@ -126,10 +151,9 @@ def palette(colors):
 
     dark = _lum(bg_in) < 0.5
     accent = _pick_accent(acc_in, (tg_acc1, tg_acc2, tg_acc3, tg_bubble), bg_in)
-    ah, asat, _ = _hsl(accent)
+    _, asat, _ = _hsl(accent)
     chromatic = asat >= 0.16
 
-    # Pick the richest theme surface (inappPlayerBackground / actionBarDefault) for dark themes.
     surface_ref = None
     if dark:
         for cand in (tg_bar, tg_header, tg_bubble):
@@ -199,9 +223,8 @@ def palette(colors):
     return result
 
 
-def role(colors, name, fallback=None):
-    """Returns the enriched signed ARGB int for name, or falls back to PlayerColors.<name>."""
-    pal = palette(colors)
+def role(colors, name, fallback=None, plugin=None, area=None):
+    pal = palette(colors, plugin=plugin, area=area)
     if pal is not None and name in pal:
         return pal[name]
     if fallback is not None:
@@ -209,28 +232,28 @@ def role(colors, name, fallback=None):
     return int(getattr(colors, name))
 
 
-def background(colors):
-    return role(colors, "background")
+def background(colors, plugin=None, area=None):
+    return role(colors, "background", plugin=plugin, area=area)
 
 
-def surface_container(colors):
-    return role(colors, "surfaceContainer")
+def surface_container(colors, plugin=None, area=None):
+    return role(colors, "surfaceContainer", plugin=plugin, area=area)
 
 
-def tonal(colors):
-    return role(colors, "tonal")
+def tonal(colors, plugin=None, area=None):
+    return role(colors, "tonal", plugin=plugin, area=area)
 
 
-def accent(colors):
-    return role(colors, "accent")
+def accent(colors, plugin=None, area=None):
+    return role(colors, "accent", plugin=plugin, area=area)
 
 
-def text_secondary(colors):
-    return role(colors, "textSecondary")
+def text_secondary(colors, plugin=None, area=None):
+    return role(colors, "textSecondary", plugin=plugin, area=area)
 
 
-def pill_bg(colors):
-    pal = palette(colors)
+def pill_bg(colors, plugin=None, area=None):
+    pal = palette(colors, plugin=plugin, area=area)
     if pal is not None:
         return pal["pill"]
     return int(_cu().setAlphaComponent(_signed(int(colors.text)), 30))

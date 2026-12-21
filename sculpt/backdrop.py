@@ -99,6 +99,10 @@ class Backdrop:
             self.log_glass_later()
 
     def kind(self):
+        from . import theme_colors
+        if not theme_colors.use_cover(self.plugin, "backdrop"):
+            self.strength = 0.0
+            return BACKDROP_GLOW
         if self.kind_value is None:
             value = kind_of(self.plugin, self.player.style.backdrop)
             self.kind_value = value
@@ -107,7 +111,7 @@ class Backdrop:
 
     def is_dark(self, colors):
         from . import theme_colors
-        background = theme_colors.background(colors)
+        background = theme_colors.background(colors, plugin=self.plugin, area="backdrop")
         if self.dark_of != background:
             self.dark_of = background
             self.dark = jclass("androidx.core.graphics.ColorUtils").calculateLuminance(background) < 0.5
@@ -231,7 +235,7 @@ class Backdrop:
         if paint is None:
             paint = self.panel_paint = jclass("android.graphics.Paint")()
         from . import theme_colors
-        background = theme_colors.background(colors)
+        background = theme_colors.background(colors, plugin=self.plugin, area="backdrop")
         if background != self.panel_color:
             self.panel_color = background
             paint.setColor(jint(background))  # a bare int goes to setColor(long), which is another thing

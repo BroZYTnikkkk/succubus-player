@@ -605,7 +605,7 @@ def advanced(plugin):
 def tab_scrim(colors):
     """The background of a tab: the player's own color, see-through enough for the glow under it."""
     from . import theme_colors
-    bg = theme_colors.background(colors)
+    bg = theme_colors.background(colors, area="tabs")
     return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(bg, TAB_SCRIM)
 
 

@@ -1555,6 +1555,11 @@ class Player:
             overshoot = _player_refs.get("overshoot")
             if overshoot is None:
                 overshoot = _player_refs["overshoot"] = jclass("android.view.animation.OvershootInterpolator")(1.6)
+        from . import theme_colors
+        tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
+        tab_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
+        tab_tonal = int(tg_tabs["tonal"]) if tg_tabs is not None else int(colors.tonal)
+        tab_on_tonal = int(tg_tabs["onTonal"]) if tg_tabs is not None else int(colors.onTonal)
         for index, tab in enumerate(self.tabs):
             active = index == self.active_tab
             main = index == self.main_tab
@@ -1576,7 +1581,7 @@ class Player:
                         motion.scaleX(grow).scaleY(grow)
                     motion.start()
             if index < len(self.labels):
-                lcolor = int(colors.accent if active and marker == "line" else
+                lcolor = int(tab_accent if active and marker == "line" else
                              colors.text if active else colors.textSecondary)
                 if self._tab_label_colors.get(index) != lcolor:
                     self._tab_label_colors[index] = lcolor
@@ -1584,14 +1589,14 @@ class Player:
             if main:
                 continue
             if pill_mode:
-                color = colors.onTonal if active else colors.icon
+                color = tab_on_tonal if active else colors.icon
             elif marker in ("none", "floor"):
                 color = colors.text if active else colors.textSecondary  # the open tab is just the brighter one
             else:
-                color = colors.accent if active else colors.icon
+                color = tab_accent if active else colors.icon
             self._tint(("tab", index), tab, color)
             if pill_mode and active:
-                bg = self.tab_pill(colors.tonal)
+                bg = self.tab_pill(tab_tonal)
                 if self._tab_bg_owner != index:
                     self._tab_bg_owner = index
                     tab.setBackground(bg)
@@ -1602,7 +1607,7 @@ class Player:
         holder = getattr(self, "light_holder", None)
         if holder is not None and moving:
             if floor:
-                self.light_color = int(colors.accent)
+                self.light_color = tab_accent
                 slot = float(getattr(self, "light_slot", None) or self.slot_size())
                 if self._floor_style != (self.light_color, slot):
                     self._floor_style = (self.light_color, slot)
@@ -1616,7 +1621,7 @@ class Player:
                     self._floor_attached = True
                     self.floor_light("attach", holder)
                 slot = float(self.slot_size())
-                self.light_color = int(colors.accent)
+                self.light_color = tab_accent
                 self.light_slot = slot
                 if self._floor_style != (self.light_color, slot):
                     self._floor_style = (self.light_color, slot)
@@ -1628,8 +1633,7 @@ class Player:
             pill.setLayerSize(0, _dp(58 if floor else 52), _dp(40 if floor else 36))
             self.search_shape.setCornerRadius(float(_dp(20 if floor else 18)))
         if self.search_shape is not None and self.main_tab is not None:
-            from . import theme_colors
-            accent = int(theme_colors.accent(colors))
+            accent = tab_accent
             if self._search_accent != accent:
                 self._search_accent = accent
                 self.search_shape.setColor(accent)
@@ -2096,7 +2100,11 @@ class Player:
             if self.plugin.get_setting("play_beat", True) and not power.cut_vis:
                 options |= PLAY_BEATS
         if colors is not None:
-            state = (look, int(colors.accent), int(colors.onAccent), int(colors.text), options)
+            from . import theme_colors
+            tg_ctl = theme_colors.palette(colors, plugin=self.plugin, area="controls")
+            play_accent = int(tg_ctl["accent"]) if tg_ctl is not None else int(colors.accent)
+            play_on_accent = int(tg_ctl["onAccent"]) if tg_ctl is not None else int(colors.onAccent)
+            state = (look, play_accent, play_on_accent, int(colors.text), options)
         else:
             state = (look, -1, -1, -1, options)
         self.apply_halo(colors)
@@ -2139,9 +2147,11 @@ class Player:
                                           bool(self.plugin.get_setting("play_glow", False)),
                                           int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN)))
             beat, glow, look = self._play_beat_cached
+            from . import theme_colors
             own = int(self.style.halo_color(colors)) if look == PLAY_BY_DESIGN else 0
             # a look of ours glows in its own shape (PlayLook, PLAY_GLOW): the round halo only under the design's play
-            halo_color = 0 if power.cut_glow or look >= 2 else own or (int(colors.accent) if glow else 0)
+            halo_accent = int(theme_colors.accent(colors, plugin=self.plugin, area="controls"))
+            halo_color = 0 if power.cut_glow or look >= 2 else own or (halo_accent if glow else 0)
             halo_beat = beat and not power.cut_vis and not power.cut_glow and not power.cut_beats
             # Material 3 Expressive's play is a wide rounded shape: it glows in that shape, a round halo is not its own
             m3e_glow = 0
@@ -2684,7 +2694,7 @@ class Player:
         if getattr(self, "quality", None) is not None:
             self.quality.colors(colors)
         from . import theme_colors
-        tg = theme_colors.palette(colors)
+        tg = theme_colors.palette(colors, plugin=self.plugin, area="controls")
         sec = int(tg["textSecondary"]) if tg is not None else int(colors.textSecondary)
         if self._album_color != sec:
             self._album_color = sec
@@ -2706,7 +2716,9 @@ class Player:
                 self._add_ring_color = icon_c
                 self.add_ring.setStroke(_dp(1.5), icon_c)
         if self.divider is not None and not moving:
-            div_key = (int(colors.text), int(tg["accent"]) if tg is not None else int(colors.accent))
+            tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
+            div_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
+            div_key = (int(colors.text), div_accent)
             if self._divider_colors != div_key:
                 self._divider_colors = div_key
                 self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))

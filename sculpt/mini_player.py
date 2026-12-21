@@ -874,7 +874,7 @@ class MiniPlayer(SongCover):
             ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
         from . import theme_colors
         from .library_ui import shaped
-        pal_tg = theme_colors.palette(colors)
+        pal_tg = theme_colors.palette(colors, plugin=self.plugin, area="mini")
         if pal_tg is not None:
             surface = int(pal_tg["surfaceContainer"])
             sec_c = int(pal_tg["textSecondary"])
@@ -958,7 +958,12 @@ class MiniPlayer(SongCover):
             count = int(get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1])
             color_mode = int(get("vis_color_mode", 0))
             classic = int(get("mini_viz_color", VIZ_COVER)) == VIZ_CLASSIC
-            parts = self.parts or self.player_parts()
+            from . import theme_colors
+            use_cover_mini = theme_colors.use_cover(self.plugin, "mini")
+            acc = int(self.accent) if getattr(self, "accent", None) is not None else -1
+            parts = (self.parts or self.player_parts()) if use_cover_mini else (acc, acc, acc)
+            if not use_cover_mini:
+                color_mode = 2
             if classic:
                 # one color, the title's, in three depths: quiet beside the cover instead of its bright colors
                 text = getattr(self, "text_color", None)

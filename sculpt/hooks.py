@@ -99,7 +99,9 @@ class ModeSegmentColorsHook(_Hook):
             if method and method.invoke(None, view, background, colors):
                 param.setResult(None)
                 return
-            tint = jclass("androidx.core.graphics.ColorUtils").blendARGB(colors.icon, colors.accent, background.getSelectProgress())
+            from . import theme_colors
+            acc = int(theme_colors.accent(colors, plugin=self.plugin, area="controls"))
+            tint = jclass("androidx.core.graphics.ColorUtils").blendARGB(colors.icon, acc, background.getSelectProgress())
             view.setColorFilter(jclass("android.graphics.PorterDuffColorFilter")(tint, jclass("android.graphics.PorterDuff$Mode").SRC_IN))
             background.setColors(tint, 0).setSelectedContainerColor(0)
             param.setResult(None)
@@ -199,8 +201,10 @@ class ControlsColorsHook(_Hook):
             player.style.controls_colors(param.args, colors)
             if colors is not None and int(self.plugin.get_setting("play_style", 0)) == 1:
                 # "Как в exteraGram": the client's own pill in the accent over any design
-                param.args[2] = JInteger(int(colors.accent))
-                param.args[3] = JInteger(int(colors.onAccent))
+                from . import theme_colors
+                tg = theme_colors.palette(colors, plugin=self.plugin, area="controls")
+                param.args[2] = JInteger(int(tg["accent"]) if tg is not None else int(colors.accent))
+                param.args[3] = JInteger(int(tg["onAccent"]) if tg is not None else int(colors.onAccent))
         except Exception as e:
             self.fail(e)
 

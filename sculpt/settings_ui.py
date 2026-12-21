@@ -834,18 +834,37 @@ class LookScreen(ExtScreen):
             return
         raise RuntimeError("no %s in the player's settings delegate" % "/".join(names))
 
-    def native(self, getter, setter, title, hint, event, rebuild=False):
-        """rebuild: other rows depend on it, the screen is built again after the switch's own callback."""
+    def native(self, getter, setter, title, hint, event, rebuild=False, gear=None, after=None):
+        """rebuild: other rows depend on it, the screen is built again after the switch's own callback.
+        gear: (description, action) of a gear icon placed beside the switch.
+        after: optional callback invoked right after notifying the player sheet."""
         config = jclass(CONFIG)
 
         def changed(on):
             getattr(config, setter)(bool(on))
             self.notify(event)
+            if after is not None:
+                after()
             if rebuild:
                 run_on_ui_thread(lambda: self.alive and self.show())
 
         switch = self.switch(bool(getattr(config, getter)()), changed, title)
-        self.item_row(self.body, title, hint, trailing=switch, link=getter[3:])  # getPlayerParticles: PlayerParticles
+        trailing = switch
+        if gear is not None:
+            LinearLayout = jclass("android.widget.LinearLayout")
+            Params = jclass("android.widget.LinearLayout$LayoutParams")
+            box = LinearLayout(self.owner.context)
+            box.setOrientation(0)
+            box.setGravity(16)
+            button = self.icon_button(("msg_settings",), gear[0], gear[1])
+            gparams = Params(_dp(40), _dp(40))
+            gparams.setMarginEnd(_dp(4))
+            box.addView(button, gparams)
+            own = switch.getLayoutParams()
+            sparams = Params(own.width, own.height) if own is not None else Params(-2, -2)
+            box.addView(switch, sparams)
+            trailing = box
+        self.item_row(self.body, title, hint, trailing=trailing, link=getter[3:])  # getPlayerParticles: PlayerParticles
 
     def lyrics_progress(self):
         config = jclass(CONFIG)
@@ -970,7 +989,9 @@ class LookScreen(ExtScreen):
         self.note(self.body, tr("Стекло лежит под нижней панелью, размытая обложка — за всем плеером. Жидкому "
                                 "стеклу нужен Android 13, на старых телефонах оно выглядит обычным."))
         self.native("getPlayerCoverColors", "setPlayerCoverColors", tr("Цвета обложки в плеере"),
-                    tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged")
+                    tr("Плеер окрашивается в цвета обложки."), "onCoverColorsChanged",
+                    gear=(tr("Где использовать цвета обложки"), self.owner.open_cover_colors),
+                    after=self.plugin.settings_changed)
         self.native("getPlayerMiniCoverColors", "setPlayerMiniCoverColors", tr("Цвета обложки над чатами"),
                     tr("Полоска с песней над чатами красится в цвета обложки."), "onCoverColorsChanged")
         self.native("getPlayerRhythmBackground", "setPlayerRhythmBackground", tr("Фон в такт музыке"),
@@ -1071,6 +1092,60 @@ class LookScreen(ExtScreen):
                 player.apply_cover_alpha()  # the cover takes it at once
             except Exception as e:
                 self.plugin.report("applyTransitions", e)
+
+
+class CoverColorsScreen(LookScreen):
+    """Per-area override between song cover colors and the user's Telegram theme."""
+
+    TITLE = "Цвета обложки"
+    LINK = "cover_colors"
+    AREAS = (
+        ("backdrop", "Фон плеера", "Размытая обложка и свечение за плеером."),
+        ("controls", "Кнопки и полоска", "Кнопка воспроизведения, её свечение, плашка качества и альбом."),
+        ("tabs", "Вкладки", "Фон вкладок, активная иконка и кнопка поиска."),
+        ("mini", "Мини-плеер", "Фон, полоска прогресса и визуализатор мини-плеера."),
+        ("vis", "Визуализатор", "Столбики вокруг обложки."),
+    )
+    KEYS = ("cover_colors_custom",) + tuple("cover_col_" + a[0] for a in AREAS)
+
+    def show(self):
+        from . import theme_colors
+        from .looks import current as look_now
+        self.look = look_now()
+        self.clear_body()
+        get = self.plugin.get_setting
+        custom = bool(get(theme_colors.CUSTOM_KEY, False))
+        master = theme_colors.cover_colors_on()
+
+        def set_custom(on):
+            on = bool(on)
+            if on:
+                for area, _, _ in self.AREAS:
+                    key = "cover_col_" + area
+                    if get(key, None) is None:
+                        self.plugin.set_setting(key, master)
+            self.plugin.set_setting(theme_colors.CUSTOM_KEY, on)
+            self.plugin.settings_changed()
+            run_on_ui_thread(lambda: self.alive and self.show())
+
+        switch = self.switch(custom, set_custom, tr("Свои настройки по местам"))
+        row, _, _ = self.item_row(
+            self.body,
+            tr("Свои настройки по местам"),
+            tr("Выбирать отдельно, где брать цвета с обложки, а где из темы Telegram."),
+            trailing=switch,
+        )
+        self.linked(row, theme_colors.CUSTOM_KEY)
+        if not custom:
+            self.note(self.body, tr("Пока выключено, все места следуют главному переключателю «Цвета обложки в плеере»."))
+            _segment_m3e_body(self)
+            return
+        self.note(self.body, tr("Фон плеера и визуализатор читают обложку напрямую. Чтобы кнопки и вкладки тоже брали цвета обложки, главный переключатель должен быть включён."))
+        self.section(self.body, tr("Где брать цвета обложки"))
+        for area, title, hint in self.AREAS:
+            key = "cover_col_" + area
+            self.toggle(key, tr(title), tr(hint), default=master)
+        _segment_m3e_body(self)
 
 
 class CoverScreen(LookScreen):
@@ -2806,6 +2881,9 @@ class SettingsView(MornyeView):
     def open_m3e(self):
         self.push(M3eSettingsScreen(self))
 
+    def open_cover_colors(self):
+        self.push(CoverColorsScreen(self))
+
     def open_cover(self):
         self.push(CoverScreen(self))
 
@@ -2911,6 +2989,7 @@ class SettingsView(MornyeView):
                 run_on_ui_thread(lambda: top.highlight(key), 380)
             return
         opener = {"settings": lambda: None, "cover": self.open_cover, "vis": self.open_vis, "canvas": self.open_canvas,
+                  "cover_colors": lambda: (self.open_look(), self.open_cover_colors()),
                   "m3e": lambda: (self.open_look(), self.open_m3e()),
                   "dev": self.open_dev, "mornye": self.open_about, "lyrics": self.open_lyrics_settings, "mini": self.open_mini,
                   "popup": self.open_popup, "popup_look": lambda: (self.open_popup(), self.open_popup_look()),

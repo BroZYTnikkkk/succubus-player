@@ -249,15 +249,24 @@ class Visualizer:
     def _sync_colors(self, force=False):
         if not self._java_full or self.colors is None:
             return
-        glow = self.colors.glow
-        glow0 = int(glow[0]) if glow is not None and len(glow) else int(self.colors.accent)
-        pair = (int(self.colors.accent), glow0)
+        from . import theme_colors
+        tg_vis = theme_colors.palette(self.colors, plugin=self.player.plugin, area="vis")
+        if tg_vis is not None:
+            acc = int(tg_vis["accent"])
+            pair = (acc, acc)
+        else:
+            glow = self.colors.glow
+            glow0 = int(glow[0]) if glow is not None and len(glow) else int(self.colors.accent)
+            pair = (int(self.colors.accent), glow0)
         if force or pair != self._sent_colors:
             self._sent_colors = pair
             self._col_m.invoke(None, JInteger(pair[0]), JInteger(pair[1]))
 
     def _sync_config(self):
         show_top, show_bottom, count, color_mode, height_dp, style, cover_radius = self._config(time.monotonic())
+        from . import theme_colors
+        if not theme_colors.use_cover(self.player.plugin, "vis"):
+            color_mode = 2  # single color using Telegram theme accent (no cover pixel extraction)
         self._config_dirty = False
         if not self._java_full:
             return
@@ -376,6 +385,12 @@ class Visualizer:
         colors = self.colors
         Gradient = jclass("android.graphics.LinearGradient")
         clamp = jclass("android.graphics.Shader$TileMode").CLAMP
+        from . import theme_colors
+        tg_vis = theme_colors.palette(colors, plugin=self.player.plugin, area="vis")
+        if tg_vis is not None:
+            acc = int(tg_vis["accent"])
+            self.paint.setShader(Gradient(float(left), 0.0, float(left + size), 0.0, jarray(jint)([acc, acc]), None, clamp))
+            return
         base, middle, tip = vivid_parts(self.palette or [colors.glow[0]])
         span = height_top + size + height_bottom
         if mode == 2 or span <= 0:
@@ -399,6 +414,10 @@ class Visualizer:
     def _check_cover(self, now):
         """exteraGram fills its own glow colors with shifted hues when a cover has few of them or is not read yet,
         so the palette comes from the bitmap on screen, read once per bitmap."""
+        from . import theme_colors
+        if not theme_colors.use_cover(self.player.plugin, "vis"):
+            self.palette = None
+            return
         if now - self.cover_checked < VIS_COVER_CHECK:
             return
         self.cover_checked = now

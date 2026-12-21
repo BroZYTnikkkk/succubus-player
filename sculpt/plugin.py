@@ -132,6 +132,8 @@ class SculptPlayerPlugin(BasePlugin):
 
     def on_plugin_load(self):
         self.adopt_old_settings()
+        from . import theme_colors
+        theme_colors.bind(self)
         self.power.start()
         from . import profiler
         profiler.configure(self)
@@ -1560,6 +1562,10 @@ class SculptPlayerPlugin(BasePlugin):
         player.visualizer.settings = None
         if self.power.cut_vis:
             player.visualizer.clear()
+        if getattr(player, "backdrop", None) is not None:
+            player.backdrop.settings_changed()
+        if getattr(self, "frame", None) is not None:
+            self.frame.soon()
         if player.effects is not None:
             player.effects.align()
             player.effects.last = None
