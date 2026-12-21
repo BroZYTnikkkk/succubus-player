@@ -386,16 +386,16 @@ class SettingsRoot(Screen):
         # (BroNik 2026-12-18: the screen mixed the looks, the parts and the battery)
         looks = ((("msg_palette", "msg_theme", "msg_photo_settings"), tr("Дизайн и фон"), owner.open_look, "look."),
                  (("msg_photos", "msg_gallery", "msg_media"), tr("Обложка"), owner.open_cover, "cover."),
-                 (("msg_message", "msg_text_outline"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
-                 (("su_visualizer", "msg_stats"), tr("Визуализатор"), owner.open_vis, "vis."),
-                 (("msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."),
-                 (("msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."))
+                 (("su_lyrics", "sculpt_lyrics", "msg_message"), tr("Текст песни"), owner.open_lyrics_settings, "lyrics."),
+                 (("su_visualizer", "sculpt_vis", "msg_stats"), tr("Визуализатор"), owner.open_vis, "vis."),
+                 (("sculpt_video", "msg_video", "msg_media"), tr("Видео Canvas"), owner.open_canvas, "canvas."),
+                 (("sculpt_tabs", "msg_reorder", "msg_list"), tr("Вкладки плеера"), owner.open_dock, "dock."))
         if is_m3e:
             looks = (looks[0],
                      (("msg_customize", "msg_palette", "msg_theme"), "Material 3 Expressive", owner.open_m3e, "m3e.")) + looks[1:]
-        small = ((("msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
+        small = ((("sculpt_mini", "msg_media", "msg_photo_settings"), tr("Мини-плеер"), owner.open_mini, "mini."),
                  (("msg_openin", "msg_media"), tr("Попап-плеер"), owner.open_popup, "popup."))
-        parts = ((("msg_music", "msg_voice_unmuted", "msg_media"), tr("Звук и переходы"), owner.open_sound, "sound."),
+        parts = ((("sculpt_sound", "msg_music", "msg_voice_unmuted"), tr("Звук и переходы"), owner.open_sound, "sound."),
                  (PANEL_TABS[PANEL_LIBRARY][1], tr("Медиатека"), owner.open_library_settings, "library."),
                  (("msg2_battery", "msg_battery", "msg_settings"), tr("Графика и заряд"), owner.open_power, "power."))
         def places(heading, name, entries, columns):
@@ -1973,9 +1973,10 @@ class DockScreen(LookScreen):
             if index not in PANEL_REQUIRED:
                 row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
             else:
-                # Keep the up/down arrows lined up with the rows that have a toggle.
+                # Keep the up/down arrows lined up with the rows that have a toggle (52 dp in M3E, 46 dp otherwise).
                 spacer = jclass("android.view.View")(self.owner.context)
-                row.addView(spacer, self.owner.params(52, 1))
+                width = 52 if getattr(self.look, "key", None) == "m3e" else 46
+                row.addView(spacer, self.owner.params(width, 1))
             self.item_row(self.body, title, None, icons=icons, trailing=row, link="tab_%d" % index)
         from .common import PANEL_MORNYE, tab_available
         hidden = [index for index in range(len(PANEL_TABS)) if index not in order
@@ -2785,6 +2786,16 @@ class M3eSettingsScreen(ExtScreen):
 
 class SettingsView(MornyeView):
     """The settings tab: Mornye's own screens (downloads, extensions, about) under one root with the player's."""
+
+    def show(self):
+        # Keep the user on "Design and backdrop" when returning to Settings after switching designs (B41).
+        from .looks import current as look_now
+        reopen_look = (bool(self.stack)
+                       and getattr(self.stack[0], "look", None) is not look_now()
+                       and getattr(self.stack[-1], "LINK", None) == "look")
+        MornyeView.show(self)
+        if reopen_look and len(self.stack) == 1:
+            self.open_look()
 
     def first_screen(self):
         return SettingsRoot(self)

@@ -2150,6 +2150,7 @@ class MornyeStyle(MornyeWebStyle):
     (mornye_player_bottom_bar.dart). Add, speed and the equalizer moved into the ⋯ (PlayerSongMenu)."""
     look = MornyeLook
 
+    tab_marker = "none"  # avoid a second pill alongside the centered main button
     margin = 28.0
     title_sp = 20.0
     artist_sp = 18.0

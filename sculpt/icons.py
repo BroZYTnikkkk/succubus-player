@@ -107,7 +107,34 @@ def use_player_icon(index):
 
 
 THIN = 1.75  # the stroke on the 24 unit grid: Tabler draws 2, the design's set is a little finer
+# Tabler glyphs shared across every design where a client's fallback drawable is misleading (e.g. AyuGram 13.1.1).
+SHARED = {
+    "sculpt_lyrics": "quote",
+    "sculpt_vis": "waveform",
+    "sculpt_video": "movie",
+    "sculpt_tabs": "menu-order",
+    "sculpt_mini": "picture-in-picture",
+    "sculpt_sound": "music",
+}
 _svg = {}
+
+
+def _shared_path(name):
+    icon = SHARED.get(name)
+    if icon is None:
+        return None
+    from .icon_paths import PATHS as SVG
+    data = SVG.get(icon)
+    if data is None:
+        return None
+    path = _svg.get(icon)
+    if path is None:
+        from .common import sculpt_method
+        parse = sculpt_method("sculpt.SvgPath", "parse")
+        if parse is None:
+            return None
+        path = _svg[icon] = parse.invoke(None, data)
+    return path
 
 
 def _own_path(name):
@@ -137,7 +164,7 @@ def drawn(name):
     entry = PATHS.get(name)
     if entry is None:
         try:
-            path = _own_path(name)
+            path = _shared_path(name) or _own_path(name)
         except Exception:
             path = None
         if path is None:
