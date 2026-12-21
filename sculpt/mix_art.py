@@ -305,17 +305,18 @@ class MixArt:
             left = width * 0.44
             self.ops.append((self.xform, "block", pick_covers(tracks, 20), 3, 4, cell,
                              left + (3 * step - 6) / 2.0, height / 2.0, True))
-            self.ops.append((self.xform, "side", width * 0.34, width * 0.6))
-            self.text(mix["title"], 16, 12, y=12, width=int(width * 0.58) - 12, lines=3)
-            self.text(mix["subtitle"], 11, 12, bottom=10, width=int(width * 0.5), lines=2, bold=False, tone="soft")
+            self.ops.append((self.xform, "side", width * 0.44, width * 0.80))
+            self.text(mix["title"], 16, 12, y=12, width=int(width * 0.58) - 12, lines=3, shadow=True)
+            self.text(mix["subtitle"], 11, 12, bottom=10, width=int(width * 0.5), lines=2, bold=False, tone="soft",
+                      shadow=True)
             return
         if kind in ("genre", "year"):
             self.grid(pick_covers(tracks, 20))  # the covers bare (BroNik: no color over them)
             big = mix["title"] if kind == "genre" else mix.get("key") or mix["title"]
             big = big.upper() if kind == "genre" else big
             long_ = len(big) > 7
-            self.fade(True, 80 if long_ else 60)  # just a little color under the texts (BroNik)
-            self.fade(False, 44)
+            self.fade(True, 84 if long_ else 64)  # readable scrim under titles over bright covers
+            self.fade(False, 64)
             self.text(big, 26 if long_ else 34, 10, y=9, width=size - 20, lines=2 if long_ else 1, tone="white",
                       shadow=True)
             if self.bare:
@@ -757,7 +758,7 @@ def render(job):
             top, tall = args
             span = tall * d
             y0 = 0.0 if top else area_h * d - span
-            first, last = (_alpha(base, 120), _alpha(base, 0)) if top else (_alpha(base, 0), _alpha(base, 120))
+            first, last = (_alpha(base, 175), _alpha(base, 0)) if top else (_alpha(base, 0), _alpha(base, 175))
             fill.setShader(jclass("android.graphics.LinearGradient")(0.0, y0, 0.0, y0 + span, jint(first), jint(last),
                                                                     jclass("android.graphics.Shader$TileMode").CLAMP))
             canvas.drawRect(0.0, y0, area_w * d, y0 + span, fill)

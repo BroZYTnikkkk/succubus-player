@@ -228,6 +228,15 @@ class ClassicStyle:
                 labels[name] = label
                 self._tool_text_color = None
             label.setText(tr(text))
+            target = getattr(p, name, None)
+            if target is not None:
+                from android_utils import OnClickListener
+                def _tap_tool(_v, n=name):
+                    btn = getattr(p, n, None)
+                    if btn is not None and btn.getVisibility() == 0:
+                        btn.performClick()
+                label.setClickable(True)
+                label.setOnClickListener(OnClickListener(_tap_tool))
         for name, label in labels.items():
             label.setVisibility(0 if name in wanted else 8)
         colors = p.plugin.sheet_fields.get(p.sheet, "colors")
@@ -2277,7 +2286,7 @@ class SuccubusStyle(MornyeWebStyle):
     def geometry(self, height):
         p = self.p
         # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
-        toolbar_top = p.page_floor - _dp(6) - (_dp(self.NAME_H) - _dp(6)) - _dp(BUTTON)
+        toolbar_top = p.page_floor - _dp(6) - _dp(self.NAME_H) - _dp(BUTTON)
         transport_top = toolbar_top - _dp(10) - _dp(TRANSPORT_H)
         times_top = transport_top - _dp(8) - _dp(18)
         line_center = times_top - _dp(12)
@@ -2469,7 +2478,7 @@ class SuccubusStyle(MornyeWebStyle):
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         show_tool_labels = not (p.landscape and p.land is not None and not p.land["show_tool_labels"])
-        top = toolbar_top + size - _dp(6)
+        top = toolbar_top + size - _dp(2)
         for name, label in labels.items():
             if show_tool_labels and name in row:
                 center = self.row_x(row.index(name)) + size // 2

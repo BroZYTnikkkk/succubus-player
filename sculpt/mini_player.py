@@ -888,7 +888,7 @@ class MiniPlayer(SongCover):
             prev = getattr(self, "_last_color_key", None)
             self._last_color_key = key
             if prev is None or prev[0] != surface:
-                self.plate.setColor(ColorUtils.setAlphaComponent(surface, 245))
+                self.plate.setColor(ColorUtils.setAlphaComponent(surface, 255))
             if prev is None or prev[6] != plate_r:
                 self.plate.setCornerRadius(plate_r)
             if prev is None or prev[1] != text_c:

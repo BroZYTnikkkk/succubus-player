@@ -360,6 +360,8 @@ public class QueueList extends RecyclerView {
         setItemAnimator(null);
         setAdapter(adapter);
         setClipToPadding(false);
+        setVerticalFadingEdgeEnabled(true);
+        setFadingEdgeLength(dp(18));
         dragger = new ItemTouchHelper(new Drag());
         dragger.attachToRecyclerView(this);
         addItemDecoration(new Lines());

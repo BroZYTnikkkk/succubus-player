@@ -218,6 +218,30 @@ class QueueScreen:
         self.divider = jclass("android.view.View")(context)
         column.addView(self.divider, LinearLayout.LayoutParams(-1, max(1, _dp(1) // 2)))
 
+        # search at the top under the queue bar, matching Home and Library (clear of the floating mini player)
+        search = LinearLayout(context)
+        search.setOrientation(0)
+        search.setGravity(16)
+        search.setPadding(_dp(MARGIN), 0, _dp(MARGIN), 0)
+        self.search_icon = self.icon(("outline_search_1_24", "msg_search"), tr("Поиск"), None)
+        search.addView(self.search_icon, LinearLayout.LayoutParams(_dp(32), _dp(32)))
+        self.search = jclass("android.widget.EditText")(context)
+        self.search.setHint(tr("Искать в этой очереди…"))
+        self.search.setTextSize(2, 16.0)
+        self.search.setSingleLine(True)
+        self.search.setBackground(None)
+        self.search.setPadding(_dp(12), 0, 0, 0)
+        self.watcher = Watcher(self.searched)
+        self.search.addTextChangedListener(self.watcher)
+        search.addView(self.search, LinearLayout.LayoutParams(0, -1, 1.0))
+        self.search_clear = self.icon(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_search)
+        self.search_clear.setVisibility(8)
+        search.addView(self.search_clear, LinearLayout.LayoutParams(_dp(36), _dp(36)))
+        self.search_line = jclass("android.view.View")(context)  # kept for the colors; the plate needs no line
+        self.search_line.setVisibility(8)
+        self.search_row = search
+        column.addView(search, LinearLayout.LayoutParams(-1, _dp(48)))
+
         # the songs: this plugin's own RecyclerView, or a note when its Java code is not there
         holder = FrameLayout(context)
         self.holder = holder
@@ -242,30 +266,6 @@ class QueueScreen:
                 _log("queue list: %s" % e)
                 self.list = None
         column.addView(holder, LinearLayout.LayoutParams(-1, 0, 1.0))
-
-        # search at the bottom, above the tabs
-        search = LinearLayout(context)
-        search.setOrientation(0)
-        search.setGravity(16)
-        search.setPadding(_dp(MARGIN), 0, _dp(MARGIN), 0)
-        self.search_icon = self.icon(("outline_search_1_24", "msg_search"), tr("Поиск"), None)
-        search.addView(self.search_icon, LinearLayout.LayoutParams(_dp(32), _dp(32)))
-        self.search = jclass("android.widget.EditText")(context)
-        self.search.setHint(tr("Искать в этой очереди…"))
-        self.search.setTextSize(2, 16.0)
-        self.search.setSingleLine(True)
-        self.search.setBackground(None)
-        self.search.setPadding(_dp(12), 0, 0, 0)
-        self.watcher = Watcher(self.searched)
-        self.search.addTextChangedListener(self.watcher)
-        search.addView(self.search, LinearLayout.LayoutParams(0, -1, 1.0))
-        self.search_clear = self.icon(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_search)
-        self.search_clear.setVisibility(8)
-        search.addView(self.search_clear, LinearLayout.LayoutParams(_dp(36), _dp(36)))
-        self.search_line = jclass("android.view.View")(context)  # kept for the colors; the plate needs no line
-        self.search_line.setVisibility(8)
-        self.search_row = search
-        column.addView(search, LinearLayout.LayoutParams(-1, _dp(48)))  # at the bottom, under the songs, above the tabs
 
         add_own_view(player.layout, self.root)
 
