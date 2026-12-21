@@ -172,7 +172,8 @@ class CoverSwipes:
 
     def finish(self):
         if self.kind == ALPHA:
-            self.plugin.set_setting("canvas_cover_alpha", int(round(self.value * 100)))
+            from .styles import theme_set
+            theme_set(self.plugin, "canvas_cover_alpha", int(round(self.value * 100)))
             self.plugin.canvas_alpha_live = None
             self.plugin._canvas_cover_alpha = None
             self.plugin.sync_canvas_alpha()

@@ -227,7 +227,7 @@ class FrameLink:
             self.method("attach").invoke(None, player.layout, player.sheet, player.coverView,
                                          vis.paint if vis is not None else None,
                                          peeks.text if peeks is not None else None)
-            self.sent = self.sent_box = self.sent_peek = self.sent_pane = self.sent_swipe = self.sent2 = None
+            self.sent = self.sent_box = self.sent_peek = self.sent_pane = self.sent_swipe = self.sent2 = self.sent_pause_scale = None
             if self.follow is None:
                 self.follow = Follow(self)
             self.method("attachViews").invoke(None, player.titleView, player.artistView, player.profileButton, self.follow)
@@ -408,6 +408,12 @@ class FrameLink:
         from .speed import TOGGLE_DOT_DP
         state = (bits, int(getattr(plugin, "canvas_blur_mode", 0)), float(plugin.canvas_cover_alpha()),
                  float(plugin.dp14_jfloat().floatValue()), float(TOGGLE_DOT_DP))
+        pause_scale = float(getattr(style, "pause_scale", 0.0) or 0.0)
+        if pause_scale != self.sent_pause_scale:
+            self.sent_pause_scale = pause_scale
+            pause_fn = self.method("setStylePauseScale")
+            if pause_fn is not None:
+                pause_fn.invoke(None, JFloat(pause_scale))
         if state != self.sent2:
             big = self.sent2 is None or (self.sent2[0] ^ bits) & BIG_TRANSPORT
             self.sent2 = state

@@ -6,7 +6,7 @@ from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .common import JINTS, PANEL_H, _dp, _log, sculpt_method
-from .styles import STYLES, design_of, BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
+from .styles import STYLES, design_of, theme_get, BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
     BACKDROP_STYLE
 
 PLATES = (BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS)  # kinds with a glass plate under the tab bar
@@ -17,7 +17,7 @@ TAB_GLASS = "tabbar"  # the live glass under the tab bar (sculpt.Glass); more su
 def kind_of(plugin, own=None):
     """The backdrop drawn now: picked in the settings, or the design's (own; None: asked of the design)."""
     try:
-        value = int(plugin.get_setting("backdrop", BACKDROP_STYLE))
+        value = int(theme_get(plugin, "backdrop", BACKDROP_STYLE))
     except Exception:
         value = BACKDROP_STYLE
     if value == BACKDROP_STYLE:
@@ -106,7 +106,7 @@ class Backdrop:
         if self.kind_value is None:
             value = kind_of(self.plugin, self.player.style.backdrop)
             self.kind_value = value
-            self.strength = max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
+            self.strength = max(0.0, min(100.0, float(theme_get(self.plugin, "blur_strength", 50)))) / 100.0
         return self.kind_value
 
     def is_dark(self, colors):

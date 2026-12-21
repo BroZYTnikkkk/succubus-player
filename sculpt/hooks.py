@@ -4,7 +4,7 @@ import os
 import time
 
 from base_plugin import MethodHook
-from java import cast, dynamic_proxy, jclass, jint, jlong
+from java import cast, dynamic_proxy, jarray, jclass, jint, jlong
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import language, tr
@@ -185,7 +185,25 @@ class SpeedColorsHook(_Hook):
             self.fail(e)
 
 
-class ControlsColorsHook(_Hook):
+class _AreaColorsHook(_Hook):
+    """Tells Java which PlayerColors to use for an area instead of the sheet's own (None: the sheet's)."""
+
+    sent = None  # what Java was last given, in a tuple
+
+    def send(self, name, own):
+        if self.sent is not None and self.sent[0] is own:
+            return
+        self.sent = (own,)
+        try:
+            method = sculpt_method("sculpt.Frame", name)
+            if method is not None:
+                # in an array: a bare None would mean "no arguments" to invoke
+                method.invoke(None, jarray(jclass("java.lang.Object"))([own]))
+        except Exception as e:
+            self.fail(e)
+
+
+class ControlsColorsHook(_AreaColorsHook):
     """PlayerControlsView.setColors(tonal, onTonal, accent, onAccent): no containers, only the icons."""
 
     def before_hooked_method(self, param):
@@ -197,14 +215,82 @@ class ControlsColorsHook(_Hook):
                 param.args[2] = JInteger(0)
                 param.args[3] = JInteger(icon)
                 return
-            colors = self.plugin.sheet_fields.get(player.sheet, "colors")
+            from . import theme_colors
+            given = self.plugin.sheet_fields.get(player.sheet, "colors")
+            colors = theme_colors.source(given, self.plugin, "controls")
+            if colors is not given:
+                for i, name in enumerate(("tonal", "onTonal", "accent", "onAccent")):
+                    param.args[i] = JInteger(int(getattr(colors, name)))
+            # the lyrics, queue and speed buttons are painted in Java right after this
+            self.send("controlColors", None if colors is given else colors)
             player.style.controls_colors(param.args, colors)
-            if colors is not None and int(self.plugin.get_setting("play_style", 0)) == 1:
+            from .styles import theme_get
+            if colors is not None and int(theme_get(self.plugin, "play_style", 0)) == 1:
                 # "Как в exteraGram": the client's own pill in the accent over any design
-                from . import theme_colors
                 tg = theme_colors.palette(colors, plugin=self.plugin, area="controls")
                 param.args[2] = JInteger(int(tg["accent"]) if tg is not None else int(colors.accent))
                 param.args[3] = JInteger(int(tg["onAccent"]) if tg is not None else int(colors.onAccent))
+        except Exception as e:
+            self.fail(e)
+
+
+class SeekColorsHook(_Hook):
+    """WavySeekBar.setColors(wave, track, buffer, bubble, bubble's text): the theme's when the buttons and the seek bar
+    do not take the cover's colors (theme_colors.source)."""
+
+    def before_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is None or param.thisObject != player.seekBar:
+                return
+            from . import theme_colors
+            given = self.plugin.sheet_fields.get(player.sheet, "colors")
+            colors = theme_colors.source(given, self.plugin, "controls")
+            if colors is given:
+                return
+            for i, name in enumerate(("wave", "track", "buffer")):
+                param.args[i] = JInteger(int(getattr(colors, name)))
+        except Exception as e:
+            self.fail(e)
+
+
+class GlowColorsHook(_AreaColorsHook):
+    """RhythmBackground.setColors(glow, background, dark): the theme's when the backdrop does not take the cover's."""
+
+    def before_hooked_method(self, param):
+        try:
+            player = self.plugin.player
+            if player is None:
+                return
+            from . import theme_colors
+            given = self.plugin.sheet_fields.get(player.sheet, "colors")
+            colors = theme_colors.source(given, self.plugin, "backdrop")
+            if param.thisObject != self.plugin.sheet_fields.get(player.sheet, "rhythmBackground"):
+                return
+            self.send("backdropColors", None if colors is given else colors)
+            if colors is given:
+                return
+            param.args[0] = colors.glow
+            param.args[1] = JInteger(int(colors.background))
+        except Exception as e:
+            self.fail(e)
+
+
+class ToggleSourceHook(_Hook):
+    """The sheet's own buttons (shuffle, repeat, lyrics, queue, speed) take a PlayerColors: the theme's when the buttons
+    do not take the cover's."""
+
+    def __init__(self, plugin, name, index):
+        super().__init__(plugin, name)
+        self.index = index
+
+    def before_hooked_method(self, param):
+        try:
+            from . import theme_colors
+            given = param.args[self.index]
+            colors = theme_colors.source(given, self.plugin, "controls")
+            if colors is not given:
+                param.args[self.index] = colors
         except Exception as e:
             self.fail(e)
 
@@ -612,6 +698,10 @@ class CoverSwapHook(_Hook):
 
     def after_hooked_method(self, param):
         try:
+            player = self.plugin.player
+            cover = param.thisObject
+            if player is not None and player._is_m3e():
+                player._check_m3e_song_changed(force=True)
             if not self.swapped:
                 return
             self.swapped = False
@@ -721,17 +811,19 @@ class SwipeHook(_Hook):
             return
         delegate, player, direction, song, _ = self.waiting
         self.waiting = None
-        player.landing = 0
         self.hurry(player.coverView, 1.0)
         self.through = True
         try:
             if self.song() == song:
                 self.method.invoke(delegate, JInteger(direction))
+                if player._is_m3e():
+                    player._check_m3e_song_changed(force=True)
             else:
                 player.coverView.cancelPendingSwipe()  # the song ended or a button changed it meanwhile
         except Exception as e:
             self.fail(e)
         finally:
+            player.landing = 0
             self.through = False
 
 
@@ -927,8 +1019,9 @@ class RhythmHook(_Hook):
             sheet = param.thisObject
             power = self.plugin.power
             background = self.plugin.sheet_fields.get(sheet, "rhythmBackground")
+            from .styles import theme_get
             covered = player.library_visible() or player.queue_visible()
-            if covered and (power.cut_tab_glow or not self.plugin.get_setting("glow_under_tabs", True)):
+            if covered and (power.cut_tab_glow or not theme_get(self.plugin, "glow_under_tabs", True)):
                 jclass(RHYTHM_TAP).setEnabled(False)
                 if background is not None:
                     background.setAnimating(False)
@@ -940,7 +1033,7 @@ class RhythmHook(_Hook):
                 background.setParticlesEnabled(False)
             elif power.cut_particles and background is not None:
                 background.setParticlesEnabled(False)
-            vis_on = not power.cut_vis and (self.plugin.get_setting("vis_top", True) or self.plugin.get_setting("vis_bottom", True))
+            vis_on = not power.cut_vis and (theme_get(self.plugin, "vis_top", True) or theme_get(self.plugin, "vis_bottom", True))
             if vis_on:
                 shown = sheet.isShowing() and not sheet.isDismissed() and player.layout.getWindowVisibility() == 0
                 jclass(RHYTHM_TAP).setEnabled(bool(shown))
@@ -1036,6 +1129,7 @@ class BindHook(_Hook):
                 if player._is_m3e():
                     player.style.m3e_apply_tray()
                     player.style.m3e_update_top_right()
+                    player._check_m3e_song_changed(force=not self.same)
                 recheck_colors(self.plugin)
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
@@ -1798,9 +1892,12 @@ class OrderButtonsHook(_Hook):
             if smart is not None:
                 smart.order_buttons(param.thisObject)
             player = self.plugin.player
-            if player is not None and player.sheet == param.thisObject and player._is_m3e():
-                player.style.m3e_apply_tray()
-                player.style.m3e_update_top_right()
+            if player is not None and player.sheet == param.thisObject:
+                if player._is_m3e():
+                    player.style.m3e_apply_tray()
+                    player.style.m3e_update_top_right()
+                if player.queue_screen is not None and player.queue_visible():
+                    player.queue_screen.sync_order_pills()
         except Exception as e:
             self.fail(e)
 

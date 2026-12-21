@@ -94,6 +94,8 @@ def _m3e_peek_touch(player, direction):
                         return False
                     action = event.getActionMasked()
                     if action == 0:  # ACTION_DOWN
+                        if float(view.getAlpha()) < 0.1 or (p.coverView is not None and abs(float(p.coverView.getPageOffset())) > 2.0):
+                            return False
                         self.start_x = float(event.getRawX())
                         self.start_y = float(event.getRawY())
                         self.slop = float(jclass("android.view.ViewConfiguration").get(view.getContext()).getScaledTouchSlop())
@@ -431,6 +433,7 @@ class Player:
         self.setup_speed()
         self.build_panel(context)
         self.style.apply()
+        self.update_remote_button()
         try:
             self.refresh_icons()  # the client's lyrics and ⋯ buttons, in a design with its own icons
         except Exception as e:
@@ -675,8 +678,10 @@ class Player:
                     badge.setBackground(self.rounded_plate(int(pal["primary"]), _dp(8)))
                     badge.setTextColor(int(pal["on_primary"]))
                 else:
-                    badge.setBackground(self.rounded_plate(colors.accent, _dp(8)))
-                    badge.setTextColor(colors.onAccent)
+                    from . import theme_colors
+                    own = theme_colors.source(colors, self.plugin, "tabs")
+                    badge.setBackground(self.rounded_plate(own.accent, _dp(8)))
+                    badge.setTextColor(own.onAccent)
             badge.setText(str(count) if count < 100 else "99+")
             badge.setVisibility(0)
         self.layout.requestLayout()
@@ -1246,7 +1251,8 @@ class Player:
         """Where the Canvas video stands (setting canvas_size): between the header and the tab bar, its blurred copy past
         them, or over the whole player (CanvasFx.setBand). Only the Java frame draws the band."""
         try:
-            on = int(self.plugin.get_setting("canvas_size", 1)) == 1 and not self.landscape
+            from .styles import theme_get
+            on = int(theme_get(self.plugin, "canvas_size", 1)) == 1 and not self.landscape
             top = self.plugin.layout_fields.int(self.layout, "headerBottom")
             state = (on, int(top), int(self.panel_top))
             if state == self._canvas_band_sent:
@@ -1556,6 +1562,7 @@ class Player:
             if overshoot is None:
                 overshoot = _player_refs["overshoot"] = jclass("android.view.animation.OvershootInterpolator")(1.6)
         from . import theme_colors
+        colors = theme_colors.source(colors, self.plugin, "tabs")
         tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
         tab_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
         tab_tonal = int(tg_tabs["tonal"]) if tg_tabs is not None else int(colors.tonal)
@@ -1747,6 +1754,8 @@ class Player:
                 pass
             return
         # A song from a chat cannot be marked: the heart stays visible, dimmed, and says why when pressed.
+        from . import theme_colors
+        colors = theme_colors.source(colors, self.plugin, "controls")
         color = colors.accent if favorite else colors.icon
         if path is None:
             color = _color_utils().setAlphaComponent(colors.icon, 90)
@@ -2070,7 +2079,8 @@ class Player:
         if colors is None:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         from .common import PLAY_BEATS, PLAY_GLOW, PLAY_MOTION
-        look = int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN))
+        from .styles import theme_get
+        look = int(theme_get(self.plugin, "play_style", PLAY_BY_DESIGN))
         if self._is_m3e():
             if look == PLAY_BY_DESIGN:
                 try:
@@ -2093,11 +2103,11 @@ class Player:
                 self.style._m3e_transport_state = None
         power = self.plugin.power
         options = 0
-        if look >= 2 and self.plugin.get_setting("play_glow", False) and not power.cut_glow:
+        if look >= 2 and theme_get(self.plugin, "play_glow", False) and not power.cut_glow:
             options |= PLAY_GLOW  # our looks glow in their own shape (PlayLook); the design's play keeps PlayHalo
-        if self.plugin.get_setting("play_motion", True) and not power.cut_beats:
+        if theme_get(self.plugin, "play_motion", True) and not power.cut_beats:
             options |= PLAY_MOTION
-            if self.plugin.get_setting("play_beat", True) and not power.cut_vis:
+            if theme_get(self.plugin, "play_beat", True) and not power.cut_vis:
                 options |= PLAY_BEATS
         if colors is not None:
             from . import theme_colors
@@ -2141,11 +2151,12 @@ class Player:
             return
         try:
             from .common import PLAY_BY_DESIGN
+            from .styles import theme_get
             power = self.plugin.power
             if not moving or self._play_beat_cached is None:
-                self._play_beat_cached = (bool(self.plugin.get_setting("play_beat", True)),
-                                          bool(self.plugin.get_setting("play_glow", False)),
-                                          int(self.plugin.get_setting("play_style", PLAY_BY_DESIGN)))
+                self._play_beat_cached = (bool(theme_get(self.plugin, "play_beat", True)),
+                                          bool(theme_get(self.plugin, "play_glow", False)),
+                                          int(theme_get(self.plugin, "play_style", PLAY_BY_DESIGN)))
             beat, glow, look = self._play_beat_cached
             from . import theme_colors
             own = int(self.style.halo_color(colors)) if look == PLAY_BY_DESIGN else 0
@@ -2170,21 +2181,22 @@ class Player:
     def apply_wave(self):
         """The progress line: exteraGram's own (a wave or flat) or one of sculpt.SeekLine's drawn over it."""
         from .common import ONE_UI_LATEST, SEEK_BY_DESIGN, SEEK_OLD_ONE_UI, SEEK_ONE_UI
-        chosen = int(self.plugin.get_setting("seek_style", SEEK_BY_DESIGN))
+        from .styles import theme_get, theme_set
+        chosen = int(theme_get(self.plugin, "seek_style", SEEK_BY_DESIGN))
         if chosen in SEEK_OLD_ONE_UI:
-            self.plugin.set_setting("oneui_wave", SEEK_OLD_ONE_UI[chosen])
-            self.plugin.set_setting("seek_style", SEEK_ONE_UI)
+            theme_set(self.plugin, "oneui_wave", SEEK_OLD_ONE_UI[chosen])
+            theme_set(self.plugin, "seek_style", SEEK_ONE_UI)
             chosen = SEEK_ONE_UI
         if chosen == SEEK_BY_DESIGN:
             chosen = self.style.seek
         drawn = False
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
-            beats.invoke(None, JBoolean(bool(self.plugin.get_setting("seek_beat", True)) and not self.plugin.power.cut_vis
+            beats.invoke(None, JBoolean(bool(theme_get(self.plugin, "seek_beat", True)) and not self.plugin.power.cut_vis
                                         and not self.plugin.power.cut_beats))
         one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
         if one_ui is not None:
-            one_ui.invoke(None, JInteger(int(self.plugin.get_setting("oneui_wave", ONE_UI_LATEST))))
+            one_ui.invoke(None, JInteger(int(theme_get(self.plugin, "oneui_wave", ONE_UI_LATEST))))
         attach = sculpt_method("sculpt.SeekLine", "attach")
         if attach is not None:
             try:
@@ -2200,7 +2212,7 @@ class Player:
         else:
             wave = self.style.wave
             if wave is None:
-                wave = not self.plugin.get_setting("flat_seek", True)
+                wave = not theme_get(self.plugin, "flat_seek", True)
         amplitude = 3.0 if wave else 0.0
         self.seekBar.setWaveStyle(4.0, amplitude, 40.0, 24.0, 4.0, 18.0)
 
@@ -2488,11 +2500,13 @@ class Player:
         self.apply_time_left()
 
     def time_left_on(self):
-        """Until it is chosen, the design says (Mornye shows the time left)."""
-        return bool(self.plugin.get_setting("time_left", bool(getattr(self.style, "time_left", False))))
+        """Until it is chosen for this design, the design says (Mornye shows the time left)."""
+        from .styles import theme_get
+        return bool(theme_get(self.plugin, "time_left", bool(getattr(self.style, "time_left", False))))
 
     def toggle_time_left(self):
-        self.plugin.set_setting("time_left", not self.time_left_on())
+        from .styles import theme_set
+        theme_set(self.plugin, "time_left", not self.time_left_on())
         self.apply_time_left()
 
     def apply_time_left(self):
@@ -2672,11 +2686,24 @@ class Player:
         from . import words
         words.finish()  # the player is only coming into view: its words are the new song's at once
 
+    def paint_backdrop_color(self, colors):
+        """The sheet's own background: the client has just painted it with the cover's color; the backdrop's area may
+        want the theme's (theme_colors.source)."""
+        from . import theme_colors
+        own = theme_colors.source(colors, self.plugin, "backdrop")
+        if own is colors:
+            return
+        try:
+            self.sheet.setBackgroundColor(int(own.background))
+        except Exception as e:
+            self.plugin.report("backdrop color", e)
+
     def apply_colors(self, colors, moving=False):
         """moving: a step on the way to the new colors, with more to come: only what shows, and cheaply."""
         if self.album is None or colors is None:
             return
         covered = self.active_tab != PANEL_ACTIVE
+        self.paint_backdrop_color(colors)
         self.paint_tabs(colors, moving)
         if self.mini is not None:
             self.mini.colors(colors, moving)
@@ -2699,7 +2726,7 @@ class Player:
         if self._album_color != sec:
             self._album_color = sec
             self.album.setTextColor(sec)
-        icon_c = int(colors.icon)
+        icon_c = int(theme_colors.source(colors, self.plugin, "controls").icon)
         if not self.style.containers:
             self._tint("volume", self.volume, icon_c)
             self._tint("equalizer", self.equalizer, icon_c)
@@ -2718,7 +2745,7 @@ class Player:
         if self.divider is not None and not moving:
             tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
             div_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
-            div_key = (int(colors.text), div_accent)
+            div_key = (int(theme_colors.source(colors, self.plugin, "tabs").text), div_accent)
             if self._divider_colors != div_key:
                 self._divider_colors = div_key
                 self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))
@@ -2810,6 +2837,7 @@ class Player:
                 view.setVisibility(0)
         self.style = make_style(self)
         self.style.apply()
+        self.update_remote_button()
         self.apply_time_left()  # the design's own default, until it is chosen
         self.plugin.sync_canvas_fx()
         self._lyrics_at_zero = False
@@ -3150,25 +3178,38 @@ class Player:
                     self.plugin.report("mornye tabs", e)
 
     def update_remote_button(self):
-        """Only with a computer to steer."""
+        """Shown with a paired computer, or always when the active design includes it (Mornye)."""
         if getattr(self, "remote_button", None) is not None:
-            self.remote_button.setVisibility(0 if self.link_remote() is not None else 8)
+            show = self.link_remote() is not None or bool(getattr(getattr(self, "style", None), "always_remote", False))
+            self.remote_button.setVisibility(0 if show else 8)
 
     def open_link_remote(self):
         found = self.link_remote()
-        if found is None:
+        if found is not None:
+            opener, saved = found
+            index = self.modules_tab()
+            self.show_tab(index)
+            dict(self.stacks())[index].open_link_remote(opener, saved)
             return
-        opener, saved = found
-        index = self.modules_tab()
-        self.show_tab(index)
-        dict(self.stacks())[index].open_link_remote(opener, saved)
+        modules = getattr(self.plugin, "modules", None)
+        opener = modules.get("link_screen") if modules is not None else None
+        if opener is not None:
+            index = self.modules_tab()
+            self.show_tab(index)
+            stack = dict(self.stacks())[index]
+            stack.to_root()
+            stack.push(opener(stack))
+        else:
+            self.plugin.open_setting_link("module.mornye_link")
 
     def step(self):
         return self.style.step()
 
     def bars_under_lyrics(self):
         """The visualizer's bars stand at the bottom of the lyrics screen (Settings -> Lyrics), not at its top."""
-        return getattr(self, "visualizer", None) is not None and int(self.plugin.get_setting("lyrics_vis", 0)) == 0
+        from .styles import theme_get
+        design = getattr(getattr(self, "style", None), "key", None)
+        return getattr(self, "visualizer", None) is not None and int(theme_get(self.plugin, "lyrics_vis", 0, design=design)) == 0
 
     def lyrics_floor(self):
         """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
@@ -3292,16 +3333,19 @@ class Player:
         if is_m3e:
             self._place_m3e_carousel(put)
         elif getattr(self, "quality", None) is not None:
-            over = None
-            if self.landscape:
-                start, end, _ = self.style.edges()
-                over = (start if self.style.centered else self.style.text_start(), end, self.style.centered)
-            self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
-                               f.int(lay, "titleTop"), over=over)
-            pill = self.quality.view
-            if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
-                put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too
-                self.quality.pin(0, self.style.text_start())  # Words.ANCHOR_START
+            if getattr(self.style, "inline_quality_pill", False):
+                self.style.place_inline_quality_pill(put)
+            else:
+                over = None
+                if self.landscape:
+                    start, end, _ = self.style.edges()
+                    over = (start if self.style.centered else self.style.text_start(), end, self.style.centered)
+                self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
+                                   f.int(lay, "titleTop"), over=over)
+                pill = self.quality.view
+                if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
+                    put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too
+                    self.quality.pin(0, self.style.text_start())  # Words.ANCHOR_START
         tab_left = self.tab_frame()[0]
         for _, stack in self.stacks():
             if stack is not None:
@@ -3999,6 +4043,21 @@ class Player:
             except Exception:
                 pass
         self.m3e_carousel_box = box
+        self._m3e_carousel_frame_box = None
+        self._sync_m3e_carousel_frame()
+
+    def _sync_m3e_carousel_frame(self):
+        box = getattr(self, "m3e_carousel_box", None)
+        if getattr(self, "_m3e_carousel_frame_box", None) is box:
+            return
+        fn = sculpt_method("sculpt.Frame", "setM3eCarousel")
+        if fn is None:
+            return
+        try:
+            fn.invoke(None, box, getattr(self, "m3e_peek_prev", None), getattr(self, "m3e_peek_next", None))
+            self._m3e_carousel_frame_box = box
+        except Exception:
+            pass
 
     def _paint_m3e_carousel(self, colors=None):
         if self.m3e_carousel_box is None:
@@ -4046,7 +4105,10 @@ class Player:
         p_id = (playing.getDialogId(), playing.getId()) if playing is not None else None
         delegate = None
         try:
-            delegate = self.plugin.cover_fields.get(self.coverView, "delegate")
+            raw_delegate = self.plugin.cover_fields.get(self.coverView, "delegate")
+            if raw_delegate is not None:
+                from java import cast
+                delegate = cast(jclass("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), raw_delegate)
         except Exception:
             delegate = None
         prev_msg = delegate.getNeighbor(-1) if delegate is not None and playing is not None else None
@@ -4113,6 +4175,7 @@ class Player:
                 self.m3e_carousel_box.setVisibility(4)
             return
         self._ensure_m3e_carousel()
+        self._sync_m3e_carousel_frame()
         box = self.m3e_carousel_box
         if box is None:
             return
@@ -4176,6 +4239,13 @@ class Player:
             self.m3e_carousel_box.setVisibility(4)
 
     def _release_m3e_carousel(self):
+        fn = sculpt_method("sculpt.Frame", "setM3eCarousel")
+        if fn is not None:
+            try:
+                fn.invoke(None, None, None, None)
+            except Exception:
+                pass
+        self._m3e_carousel_frame_box = None
         for wrap, _ in self._m3e_peek_listeners:
             try:
                 wrap.setOnTouchListener(None)
@@ -4349,9 +4419,10 @@ class Player:
         top_y = safe_top + _dp(12)
         extra_top = 0
         try:
+            from .styles import theme_get
             if (not self.plugin.power.cut_vis
-                    and (bool(self.plugin.get_setting("vis_top", True)) or bool(self.plugin.get_setting("vis_bottom", True)))
-                    and int(self.plugin.get_setting("lyrics_vis", 0)) == 1):
+                    and (bool(theme_get(self.plugin, "vis_top", True)) or bool(theme_get(self.plugin, "vis_bottom", True)))
+                    and int(theme_get(self.plugin, "lyrics_vis", 0)) == 1):
                 extra_top = _dp(38)
         except Exception:
             extra_top = 0

@@ -156,7 +156,8 @@ class QualityPill:
         if self.player._is_m3e():
             from . import m3e
             return UNDER if m3e.get(self.plugin, "m3e_quality_pill") else OFF
-        return int(self.plugin.get_setting("quality_pill", UNDER))
+        from .styles import theme_get
+        return int(theme_get(self.plugin, "quality_pill", UNDER))
 
     def cornered(self):
         """In the cover's corner: chosen so, or the player lies down on a screen too low for it over the title."""

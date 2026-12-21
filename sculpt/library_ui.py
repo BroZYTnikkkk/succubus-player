@@ -3441,7 +3441,8 @@ class LibraryView:
                 gone.dispose()
         if not self.stack:
             if self.colors is None:
-                self.colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
+                from . import theme_colors
+                self.colors = theme_colors.source(self.plugin.sheet_fields.get(self.player.sheet, "colors"), self.plugin, "tabs")
                 self.color_cache = {}
             self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.is_m3e(self.plugin) else tab_scrim(self.colors))
             self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
@@ -3488,7 +3489,8 @@ class LibraryView:
             screen.guarded(screen.refresh)
 
     def set_colors(self, colors):
-        self.colors = colors
+        from . import theme_colors
+        self.colors = theme_colors.source(colors, self.plugin, "tabs")
         self.color_cache = {}
         if not self.stack:
             return

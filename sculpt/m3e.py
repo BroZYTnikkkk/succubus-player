@@ -420,24 +420,24 @@ def is_dark(colors):
     return _luminance(bg) < 0.5
 
 
-_palette_cache = {"key": None, "value": None}
+_palette_cache = {}  # the inputs -> the palette: the areas of the player may have palettes of their own
 
 
-def tonal_palette(colors):
+def tonal_palette(colors, area="tabs"):
     """Derives the 16 M3 Expressive tonal surface and container ARGB ints strictly from real cover colors.
 
     Never reads PlayerColors.glow or invents hues; enforces WCAG contrast >= 4.5:1 for text on containers
     and >= 3.0:1 for primary accents in both dark and light themes."""
     from . import theme_colors
-    tg = theme_colors.palette(colors, area="tabs")
+    tg = theme_colors.palette(colors, area=area)
     if tg is not None:
-        bg = int(tg["background"]) & 0xFFFFFFFF
-        accent = int(tg["accent"]) & 0xFFFFFFFF
-        sub = int(tg["textSecondary"]) & 0xFFFFFFFF
-        surf_c = int(tg["surfaceContainer"]) & 0xFFFFFFFF
-        tonal = int(tg["tonal"]) & 0xFFFFFFFF
-        on_tonal = int(tg["onTonal"]) & 0xFFFFFFFF
-        on_accent = int(tg["onAccent"]) & 0xFFFFFFFF
+        bg = _opaque(int(tg["background"]))
+        accent = _opaque(int(tg["accent"]))
+        sub = _opaque(int(tg["textSecondary"]))
+        surf_c = _opaque(int(tg["surfaceContainer"]))
+        tonal = _opaque(int(tg["tonal"]))
+        on_tonal = _opaque(int(tg["onTonal"]))
+        on_accent = _opaque(int(tg["onAccent"]))
     else:
         bg = _read_color(colors, ("background",), 0xFF181A10)
         accent = _read_color(colors, ("accent",), 0xFFD9D07E)
@@ -447,11 +447,12 @@ def tonal_palette(colors):
         on_tonal = _read_color(colors, ("onTonal",), None)
         on_accent = _read_color(colors, ("onAccent",), None)
     dark = _luminance(bg) < 0.5
-    text = _read_color(colors, ("text",), 0xFFECEBD8 if dark else 0xFF1C1D14)
+    text = _opaque(int(tg["text"])) if tg is not None else _read_color(colors, ("text",), 0xFFECEBD8 if dark else 0xFF1C1D14)
 
     cache_key = (bg, accent, text, sub, surf_c, tonal, on_tonal, on_accent)
-    if _palette_cache["key"] == cache_key and _palette_cache["value"] is not None:
-        return dict(_palette_cache["value"])
+    known = _palette_cache.get(cache_key)
+    if known is not None:
+        return dict(known)
 
     surface = bg
     bg_lum = _luminance(surface)
@@ -537,8 +538,9 @@ def tonal_palette(colors):
         "cover_glow": cover_glow,
         "scrim": scrim,
     }
-    _palette_cache["key"] = cache_key
-    _palette_cache["value"] = palette
+    if len(_palette_cache) >= 4:
+        _palette_cache.clear()  # a change of colors passes through many
+    _palette_cache[cache_key] = palette
     return dict(palette)
 
 

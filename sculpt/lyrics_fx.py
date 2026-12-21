@@ -122,7 +122,7 @@ class LyricsEffects:
                     colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
                 except Exception:
                     colors = None
-            pal = m3e.tonal_palette(colors) if colors is not None else None
+            pal = m3e.tonal_palette(colors, area="controls") if colors is not None else None
             primary = int(pal["primary"]) if pal is not None else 0
             on_surface = int(pal["on_surface"]) if pal is not None else 0
             on_surface_var = int(pal["on_surface_var"]) if pal is not None else 0
@@ -272,7 +272,8 @@ class LyricsEffects:
     def _align_mode(self):
         if m3e.is_m3e(self.plugin):
             return 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
-        mode = int(self.plugin.get_setting("lyrics_align", 0))
+        from .styles import theme_get
+        mode = int(theme_get(self.plugin, "lyrics_align", 0))
         return mode if 0 <= mode < len(ALIGN_LABELS) else 0
 
     def align(self, view=None):
@@ -408,7 +409,7 @@ class LyricsEffects:
                 colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
             except Exception:
                 colors = None
-            pal = m3e.tonal_palette(colors) if colors is not None else None
+            pal = m3e.tonal_palette(colors, area="controls") if colors is not None else None
             if pal is not None:
                 from .common import jint
                 bg_c = int(pal["secondary_container"])

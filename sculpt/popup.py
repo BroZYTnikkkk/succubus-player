@@ -288,18 +288,20 @@ class Popup(SongCover):
         from .styles import DESIGN_M3E, STYLES, design_of
         get, power = self.plugin.get_setting, self.plugin.power
         like = follows(get)
+        from .styles import BACKDROP_STYLE, design_of, STYLES, theme_get
         design = design_of(self.plugin)
         style = STYLES[design]
+        pget = lambda k, d=None: theme_get(self.plugin, k, d, design=design)
 
         def own(key, born, players):
             return players if like else get(key, born)
 
         back = int(get("popup_back", BACK_COLOR))
         if like:
-            back = int(get("backdrop", 0)) or int(style.backdrop or 1)
+            back = int(pget("backdrop", BACKDROP_STYLE)) or int(style.backdrop or 1)
             back = BACK_NEAREST.get(back, back)
         _option("back", back)
-        _option("back_blur", own("popup_blur", 50, get("blur_strength", 50)))
+        _option("back_blur", own("popup_blur", 50, pget("blur_strength", 50)))
         _option("back_dim", own("popup_dim", dim_born(back), dim_born(back)))
         _option("back_alpha", get("popup_alpha", 100))
         _option("round", get("popup_round", 0))
@@ -307,7 +309,7 @@ class Popup(SongCover):
 
         seek = int(get("popup_seek", SEEK_BORN))
         if like:
-            seek = int(get("seek_style", SEEK_BY_DESIGN))
+            seek = int(pget("seek_style", SEEK_BY_DESIGN))
             if seek == SEEK_BY_DESIGN:
                 seek = style.seek if style.seek is not None else 0
         if seek == 0 or seek in SEEK_OLD_ONE_UI:
@@ -318,22 +320,22 @@ class Popup(SongCover):
         _option("rest_moves", not power.cut_motion)
         one_ui = sculpt_method("sculpt.SeekLine", "oneUi")
         if one_ui is not None:
-            one_ui.invoke(None, JInteger(int(get("oneui_wave", ONE_UI_LATEST))))
+            one_ui.invoke(None, JInteger(int(pget("oneui_wave", ONE_UI_LATEST))))
         beats = sculpt_method("sculpt.SeekLine", "beats")
         if beats is not None:
-            beats.invoke(None, JBoolean(bool(get("seek_beat", True)) and not power.cut_vis and not power.cut_beats))
-        _option("time_left", bool(own("popup_time_left", False, get("time_left", bool(style.time_left)))))
+            beats.invoke(None, JBoolean(bool(pget("seek_beat", True)) and not power.cut_vis and not power.cut_beats))
+        _option("time_left", bool(own("popup_time_left", False, pget("time_left", bool(style.time_left)))))
 
         play = int(get("popup_play", PLAY_BORN))
         if like:
-            play = int(get("play_style", PLAY_BY_DESIGN))
+            play = int(pget("play_style", PLAY_BY_DESIGN))
         if play in (0, 1):
             play = 2 if style.round_play else 5 if play == 1 or design == DESIGN_M3E else 10
         _option("play", play)
-        moves = bool(own("popup_motion", True, get("play_motion", True))) and not power.cut_beats
-        options = (PLAY_MOTION if moves else 0) | (PLAY_BEATS if moves and get("play_beat", True) and not power.cut_vis
+        moves = bool(own("popup_motion", True, pget("play_motion", True))) and not power.cut_beats
+        options = (PLAY_MOTION if moves else 0) | (PLAY_BEATS if moves and pget("play_beat", True) and not power.cut_vis
                                                    else 0)
-        if own("popup_glow", False, get("play_glow", False)) and not power.cut_glow:
+        if own("popup_glow", False, pget("play_glow", False)) and not power.cut_glow:
             options |= PLAY_GLOW
         _option("play_options", options)
 
@@ -351,7 +353,7 @@ class Popup(SongCover):
         _option("skips", get("popup_skips", SKIPS_ALWAYS))
         _option("lyric_motion", bool(get("popup_lyric_motion", True)) and not power.cut_motion)
         _option("lyric_rows", get("popup_rows", 0))
-        align = get("lyrics_align", 0)
+        align = pget("lyrics_align", 0)
         if design == DESIGN_M3E:  # its lyrics screen has a choice of its own (lyrics_fx.py)
             from . import m3e
             align = int(int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER)

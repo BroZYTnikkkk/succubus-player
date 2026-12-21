@@ -1036,7 +1036,8 @@ class StatsScreen(Screen):
         span = max(DAY, end - start)
         if span >= 6 * DAY and span <= 8 * DAY:
             first = datetime.date.fromtimestamp(start)
-            monday = first - datetime.timedelta(days=first.weekday()) + datetime.timedelta(days=7 * direction)
+            weeks = direction if direction > 0 or first.weekday() == 0 else 0  # from the middle of a week: its start first
+            monday = first - datetime.timedelta(days=first.weekday()) + datetime.timedelta(days=7 * weeks)
             new_start = midnight(monday)
             new_end = midnight(monday + datetime.timedelta(days=7))
         else:

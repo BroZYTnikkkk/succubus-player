@@ -145,7 +145,8 @@ def apply(preset):
     import plugin_settings
     mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
     merged = {k: v for k, v in mine.items() if not portable(k, v)}
-    merged.update(_sanitize_player(preset["player"]))
+    from .styles import adopt_common
+    merged.update(adopt_common(_sanitize_player(preset["player"])))  # one made before the look was kept per design
     plugin_settings.set_all_settings(PLUGIN_ID, merged)
     m3e.reset_java_cache()
     for module_id, values in preset["modules"].items():

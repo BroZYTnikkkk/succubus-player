@@ -86,7 +86,8 @@ class SmartCanvas:
         plugin.install(plugin.cover_fields.cls, "setMotionCover", (message, _java_class("java.lang.String")), MotionHook(self))
 
     def read_options(self):
-        get = self.plugin.get_setting
+        from .styles import theme_get
+        get = lambda k, d=None: theme_get(self.plugin, k, d)
         return (bool(get(SMART, True)) and int(get("canvas_place", 0)) != 1, bool(get(OWN_PHONE, True)), bool(get(OWN_CHAT, True)))
 
     def prefers_own(self, message):

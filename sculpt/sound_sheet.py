@@ -21,6 +21,9 @@ def keep(plugin, key, value):
         transitions.plan = None
         transitions.plan_asked = None
         transitions.song_started()
+    player = getattr(plugin, "player", None)
+    if player is not None and getattr(player, "queue_screen", None) is not None:
+        player.queue_screen.sync_order_pills()
 
 
 def open_menu(player, anchor):

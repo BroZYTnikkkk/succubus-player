@@ -971,7 +971,7 @@ class LookScreen(ExtScreen):
         self.look = look_now()
         release_sliders(self)
         self.clear_body()
-        get = self.plugin.get_setting
+        get = self.get
         design = design_of(self.plugin)
         m3e_gear = (tr("Настройки Material 3 Expressive"), self.owner.open_m3e) if design == DESIGN_M3E else None
         self.choice("player_design", tr("Дизайн"), [tr(label) for _, label in DESIGN_CHOICES], DESIGN_SCULPT,
@@ -1008,14 +1008,14 @@ class LookScreen(ExtScreen):
                     values=SEEK_VALUES)
         seek = int(get("seek_style", SEEK_BY_DESIGN))
         if seek == SEEK_BY_DESIGN:
-            seek = getattr(getattr(self.plugin.player, "style", None), "seek", None)
+            seek = getattr(STYLES[design], "seek", None)
         if seek == SEEK_ONE_UI or seek in SEEK_OLD_ONE_UI:  # the version only means something for that wave
             self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
                                 "линия."))
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни. Нажатие на время тоже переключает."),
-                    default=bool(getattr(getattr(self.plugin.player, "style", None), "time_left", False)))
+                    default=bool(STYLES[design].time_left))
         self.section(self.body, tr("Кнопка плея"))
         from .common import PLAY_BY_DESIGN, PLAY_STYLES
         self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
@@ -1038,8 +1038,12 @@ class LookScreen(ExtScreen):
                     tr("Ореол вокруг кнопки дышит под музыку, а сама она подпрыгивает на ударах."))
         _segment_m3e_body(self)
 
+    def get(self, key, default=None):
+        from .styles import theme_get
+        return theme_get(self.plugin, key, default)
+
     def toggle(self, key, title, hint, default=True):
-        switch = self.switch(self.plugin.get_setting(key, default), lambda on: self.save(key, on), title)
+        switch = self.switch(self.get(key, default), lambda on: self.save(key, on), title)
         row, _, _ = self.item_row(self.body, title, hint, trailing=switch)
         self.linked(row, key)
 
@@ -1047,7 +1051,7 @@ class LookScreen(ExtScreen):
         """A setting picked from a menu. values: what each label saves, when it is not the label's place in the list.
         gear: (description, action) of a gear at the row's end, for a choice that has its own settings (P-112)."""
         values = list(values) if values is not None else list(range(len(labels)))
-        value = int(self.plugin.get_setting(key, default)) if current is None else int(current)
+        value = int(self.get(key, default)) if current is None else int(current)
         index = values.index(value) if value in values else values.index(default) if default in values else 0
         trailing = None
         if gear is not None:
@@ -1077,13 +1081,22 @@ class LookScreen(ExtScreen):
             from .vibes import set_mix_mode
             set_mix_mode(self.plugin, value)
         else:
-            self.plugin.set_setting(key, value)
-            if key == "lyrics_align":
-                self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER if int(value) == 1 else m3e.ALIGN_LEFT)
+            from .styles import DESIGN_M3E, THEMED_KEYS, design_of, theme_set
+            if key in THEMED_KEYS:
+                design = design_of(self.plugin)
+                theme_set(self.plugin, key, value, design=design)
+                if design == DESIGN_M3E:
+                    if key == "lyrics_align":
+                        self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER if int(value) == 1 else m3e.ALIGN_LEFT)
+                    elif key == "cover_radius_dp":
+                        self.plugin.set_setting("m3e_cover_radius", max(12, min(36, int(value))))
+            else:
+                self.plugin.set_setting(key, value)
         self.plugin.settings_changed()
 
     def canvas_alpha(self, value):
-        self.plugin.set_setting("canvas_cover_alpha", value)
+        from .styles import theme_set
+        theme_set(self.plugin, "canvas_cover_alpha", value)
         self.plugin._canvas_cover_alpha = None
         self.plugin.sync_canvas_alpha()
         player = self.plugin.player
@@ -1113,7 +1126,8 @@ class CoverColorsScreen(LookScreen):
         from .looks import current as look_now
         self.look = look_now()
         self.clear_body()
-        get = self.plugin.get_setting
+        from .styles import theme_set
+        get = self.get
         custom = bool(get(theme_colors.CUSTOM_KEY, False))
         master = theme_colors.cover_colors_on()
 
@@ -1123,8 +1137,8 @@ class CoverColorsScreen(LookScreen):
                 for area, _, _ in self.AREAS:
                     key = "cover_col_" + area
                     if get(key, None) is None:
-                        self.plugin.set_setting(key, True if area == "backdrop" else master)
-            self.plugin.set_setting(theme_colors.CUSTOM_KEY, on)
+                        theme_set(self.plugin, key, True if area == "backdrop" else master)
+            theme_set(self.plugin, theme_colors.CUSTOM_KEY, on)
             self.plugin.settings_changed()
             run_on_ui_thread(lambda: self.alive and self.show())
 
@@ -1153,32 +1167,27 @@ class CoverScreen(LookScreen):
 
     TITLE = "Обложка"
     LINK = "cover"
-    KEYS = ("cover_tap", "quality_pill", "own_cover_phone", "own_cover_chat", "cover_online", "crop_bars", "cover_radius_all", "cover_radius_dp",
+    KEYS = ("cover_tap", "quality_pill", "own_cover_phone", "own_cover_chat", "cover_online", "crop_bars", "cover_radius_dp",
             "PlayerMotionCovers")
 
     def show(self):
         from .kit import slider_row, release_sliders
         from .common import RADIUS_VALUES
-        from .styles import DESIGN_SCULPT, design_of
+        from .styles import DESIGN_M3E, DESIGN_SCULPT, design_of, theme_has
         from .player_taps import COVER_ACTIONS, COVER_DEFAULT
         release_sliders(self)
         self.clear_body()
-        get = self.plugin.get_setting
+        get = self.get
+        design = design_of(self.plugin)
         radius = get("cover_radius_dp", None)
-        if radius is None:
+        if design == DESIGN_M3E and not theme_has(self.plugin, "cover_radius_dp", DESIGN_M3E):
+            radius = int(m3e.get(self.plugin, "m3e_cover_radius"))
+        elif radius is None:
             radius = RADIUS_VALUES[min(3, max(0, int(get("cover_radius", 1))))]
         slider_row(self, self.body, tr("Скругление углов"), 0, 40, 2, float(radius),
                    lambda v: tr("Нет") if v == 0 else "%d dp" % v, lambda v: self.save("cover_radius_dp", int(v)), link="cover_radius_dp")
-        if design_of(self.plugin) != DESIGN_SCULPT:
-            # the other designs draw their own corners: the slider takes them over only on the person's word
-            def every(on):
-                self.save("cover_radius_all", bool(on))
-                run_on_ui_thread(lambda: self.alive and self.show())
-            switch = self.switch(bool(get("cover_radius_all", False)), every, tr("Во всех дизайнах"))
-            row, _, _ = self.item_row(self.body, tr("Во всех дизайнах"),
-                                      tr("Ползунок меняет углы и в этом дизайне. Выключено — у дизайна свои."),
-                                      trailing=switch)
-            self.linked(row, "cover_radius_all")
+        if design != DESIGN_SCULPT:
+            self.note(self.body, tr("У каждого дизайна своё скругление обложки — ползунок меняет его только для текущего дизайна."))
         self.choice("cover_tap", tr("Нажатие на обложку"), list(COVER_ACTIONS), COVER_DEFAULT)
         self.choice("quality_pill", tr("Качество песни"), [tr("Не показывать"), tr("Под обложкой"), tr("В углу обложки")], 1)
         self.native("getPlayerMotionCovers", "setPlayerMotionCovers", tr("Живые обложки"),
@@ -1207,7 +1216,7 @@ class VisScreen(LookScreen):
         from .common import VIS_BARS, VIS_HEIGHT_DP
         release_sliders(self)
         self.clear_body()
-        get = self.plugin.get_setting
+        get = self.get
         self.toggle("vis_top", tr("Над обложкой"), tr("Столбики растут вверх от края обложки."))
         self.toggle("vis_bottom", tr("Под обложкой"), tr("Столбики растут вниз от края обложки."))
         self.choice("vis_style", tr("Форма столбиков"), VIS_STYLES, 0)
@@ -1223,7 +1232,8 @@ class VisScreen(LookScreen):
 
     def save(self, key, value):
         if key in ("vis_height_dp", "vis_bars") and float(getattr(self.plugin.player, "cover_shrink", 1.0)) < 1.0:
-            self.plugin.set_setting("vis_exact", True)  # set by hand with the gallery open: no scaling any more
+            from .styles import theme_set
+            theme_set(self.plugin, "vis_exact", True)  # set by hand with the gallery open: no scaling any more
         LookScreen.save(self, key, value)
 
 
@@ -1239,7 +1249,8 @@ class CanvasScreen(LookScreen):
         from .kit import slider_row, release_sliders
         release_sliders(self)
         self.clear_body()
-        get = self.plugin.get_setting
+        from .styles import theme_set
+        get = self.get
         self.note(self.body, tr("Короткое видео вместо обложки. Откуда его брать и вход — внизу, в «Источниках»."), top=4)
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
         self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
@@ -1249,7 +1260,7 @@ class CanvasScreen(LookScreen):
                     tr("Видео с той же обложкой играет на её месте, любое другое — за плеером."))
         old = 2 if get("canvas_blur_always", False) else 0
         if get("canvas_blur_mode", None) is None and old:
-            self.plugin.set_setting("canvas_blur_mode", old)
+            theme_set(self.plugin, "canvas_blur_mode", old)
         self.choice("canvas_blur_mode", tr("Размытие видео"),
                     [tr("Только под вкладками"), tr("Только за обложкой"), tr("Везде")], 0)
         self.note(self.body, tr("«Только за обложкой»: видео размыто под обложкой, вокруг чёткое. «Везде»: размыт "
@@ -2693,11 +2704,14 @@ class M3eSettingsScreen(ExtScreen):
 
     def save_m3e(self, key, value):
         from .common import NO_PLAYER_TAB
+        from .styles import DESIGN_M3E, theme_set
         self.plugin.set_setting(key, value)
         if key == "m3e_cover_style":
-            self.plugin.set_setting("vis_exact", False)  # another cover: the bars are scaled to it again
+            theme_set(self.plugin, "vis_exact", False, DESIGN_M3E)  # another cover: the bars are scaled to it again
+        if key == "m3e_cover_radius":
+            theme_set(self.plugin, "cover_radius_dp", int(value), DESIGN_M3E)
         if key == "m3e_lyrics_align":
-            self.plugin.set_setting("lyrics_align", 1 if int(value) == m3e.ALIGN_CENTER else 0)
+            theme_set(self.plugin, "lyrics_align", 1 if int(value) == m3e.ALIGN_CENTER else 0, DESIGN_M3E)
             link = self.plugin.modules.get("lyrics_pane") if self.plugin.modules is not None else None
             changed = getattr(link, "settings_changed", None)
             if changed is not None:

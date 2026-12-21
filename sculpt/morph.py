@@ -127,13 +127,13 @@ class Morph:
     def backdrop(self):
         """What lies behind the player: Backdrop.kind (and Morph.SHADE, when the design darkens it), without a player to ask."""
         from .backdrop import kind_of
-        from .styles import BACKDROP_GLOW, STYLES, design_of
+        from .styles import BACKDROP_GLOW, STYLES, design_of, theme_get
         kind = kind_of(self.plugin)
         if kind <= BACKDROP_GLOW:
             kind = 0
         elif STYLES[design_of(self.plugin)].shade:
             kind |= 64
-        return kind, max(0.0, min(100.0, float(self.plugin.get_setting("blur_strength", 50)))) / 100.0
+        return kind, max(0.0, min(100.0, float(theme_get(self.plugin, "blur_strength", 50)))) / 100.0
 
     @staticmethod
     def bar_color():
@@ -153,18 +153,22 @@ class Morph:
         return repr(song).replace("\n", " ")
 
     def player_colors(self, player):
-        colors = self.plugin.sheet_fields.get(player.sheet, "colors")
-        return int(colors.background), int(colors.accent)
+        return self.area_colors(self.plugin.sheet_fields.get(player.sheet, "colors"))
 
-    @staticmethod
-    def seeded(message):
+    def area_colors(self, colors):
+        """The background and the accent the player shows with these colors: an area may take the theme's instead."""
+        from . import theme_colors
+        return (int(theme_colors.source(colors, self.plugin, "backdrop").background),
+                int(theme_colors.source(colors, self.plugin, "controls").accent))
+
+    def seeded(self, message):
         """The player's colors for a song it has not been open with, when the client has read the cover already."""
         try:
             package = "com.exteragram.messenger.player."
             seed = jclass(package + "CoverColorExtractor").getCachedSeed(message)
             if seed:
                 colors = jclass(package + "PlayerColors").fromSeed(int(seed), True)
-                return int(colors.background), int(colors.accent)
+                return self.area_colors(colors)
         except Exception as e:
             _log("morph: no color: %s" % e)
         return 0, 0

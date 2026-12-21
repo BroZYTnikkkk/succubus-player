@@ -125,7 +125,14 @@ def _valid_setting(key, value):
 
 
 def is_look_key(key):
-    return key in LOOK_KEYS
+    if key in LOOK_KEYS:
+        return True
+    if isinstance(key, str) and key.startswith("d") and "_" in key:
+        prefix, _, base = key.partition("_")
+        if prefix[1:].isdigit():
+            from .styles import THEMED_KEYS
+            return base in THEMED_KEYS
+    return False
 
 
 def is_player_setting_key(key):
@@ -807,7 +814,8 @@ def _restore_v1(archive, names, selected, plugin):
         mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
         merged = {k: v for k, v in mine.items() if not is_look_key(k)}
         merged.update(clean)
-        plugin_settings.set_all_settings(PLUGIN_ID, merged)
+        from .styles import adopt_common
+        plugin_settings.set_all_settings(PLUGIN_ID, adopt_common(merged))  # a copy from before the look was per design
         restored.append(PART_LOOK)
         settings_changed = True
 
@@ -818,7 +826,8 @@ def _restore_v1(archive, names, selected, plugin):
         mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
         merged = {k: v for k, v in mine.items() if not is_player_setting_key(k)}
         merged.update(clean)
-        plugin_settings.set_all_settings(PLUGIN_ID, merged)
+        from .styles import adopt_common
+        plugin_settings.set_all_settings(PLUGIN_ID, adopt_common(merged))  # beta.7 kept the cover colors' areas here
         restored.append(PART_PLAYER)
         settings_changed = True
 

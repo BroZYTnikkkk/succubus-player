@@ -328,7 +328,10 @@ class Visualizer:
     def _config(self, now):
         """Cached settings; invalidated by settings_changed() / power_changed() setting self.settings = None."""
         if self.settings is None:
-            get = self.plugin.get_setting
+            from .styles import design_of, theme_get
+            style = getattr(self.player, "style", None)
+            design = style.key if style is not None else design_of(self.plugin)
+            get = lambda key, default=None: theme_get(self.plugin, key, default, design=design)
             density, height = get("vis_density", 1), get("vis_height", 1)
             # the sliders' values; before them, a choice of three
             bars = get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1]
@@ -337,7 +340,6 @@ class Visualizer:
             # the cover's corners as this player's design draws them: plugin.cover_radius() gives the slider's value
             # while the player is still being built (plugin.player not set yet), and a hole cut with that radius
             # left the bars square-cut around a rounder cover over Canvas (BroNik 2026-12-15)
-            style = getattr(self.player, "style", None)
             radius = self.plugin.design_cover_radius(style) if style is not None else None
             settings = (False if cut else get("vis_top", True), False if cut else get("vis_bottom", True),
                         int(bars), get("vis_color_mode", 0), float(height_dp), get("vis_style", 0),
@@ -652,7 +654,10 @@ class Visualizer:
         """Whether the bars stay over a Spotify Canvas video (setting vis_over_canvas, on by default); cached until
         settings_changed()."""
         if refresh or not hasattr(self, "over"):
-            self.over = bool(self.plugin.get_setting("vis_over_canvas", True))
+            from .styles import design_of, theme_get
+            style = getattr(self.player, "style", None)
+            design = style.key if style is not None else design_of(self.plugin)
+            self.over = bool(theme_get(self.plugin, "vis_over_canvas", True, design=design))
         return self.over
 
     def video(self):

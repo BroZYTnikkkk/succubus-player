@@ -186,6 +186,55 @@ class QueueScreen:
         self._m3e_morph_attached = False
         column.addView(m3e_title_box, LinearLayout.LayoutParams(-1, -2))
 
+        # Mornye Queue order pills: Shuffle, Repeat, Endless, AutoMix (hidden in other looks).
+        order_row = LinearLayout(context)
+        order_row.setOrientation(0)
+        order_row.setGravity(16)
+        order_row.setPadding(_dp(16), _dp(4), _dp(16), _dp(6))
+        order_row.setTag("succubus_field")
+        order_row.setVisibility(8)
+        self.order_long_listeners = []
+
+        def make_pill(names, desc, tap, held, last=False):
+            pill = FrameLayout(context)
+            ic = self.icon(names, desc, None)
+            pill.addView(ic, FrameLayout.LayoutParams(_dp(22), _dp(22), 17))
+            self.on_click(pill, tap)
+            if held is not None:
+                from .library_ui import LongClick
+                lc = LongClick(held)
+                pill.setOnLongClickListener(lc)
+                self.order_long_listeners.append((pill, lc))
+            lp = LinearLayout.LayoutParams(0, _dp(38), 1.0)
+            if not last:
+                lp.setMarginEnd(_dp(8))
+            order_row.addView(pill, lp)
+            return pill, ic
+
+        has_endless = getattr(self.plugin, "endless", None) is not None
+        self.order_shuffle, self.order_shuffle_icon = make_pill(
+            ("player_new_shuffle", "msg_shuffle"), tr("Перемешать"),
+            self.toggle_shuffle_order, lambda: self.player.shuffle_menu(self.order_shuffle))
+        self.order_repeat, self.order_repeat_icon = make_pill(
+            ("player_new_repeatall", "msg_repeat"), tr("Повтор"),
+            self.cycle_repeat_order, lambda: self.player.repeat_menu(self.order_repeat))
+        if has_endless:
+            self.order_endless, self.order_endless_icon = make_pill(
+                ("player_new_repeatall", "msg_repeat"), tr("Бесконечный плейлист"),
+                self.toggle_endless_order, lambda: self.player.repeat_menu(self.order_endless))
+            icon_draw = self.plugin.endless._icon()
+            if icon_draw is not None:
+                self.order_endless_icon.setImageDrawable(icon_draw)
+        else:
+            self.order_endless = self.order_endless_icon = None
+        self.order_automix, self.order_automix_icon = make_pill(
+            ("sculpt_automix", "msg_shuffle"), "AutoMix",
+            self.toggle_automix_order, self.open_automix_menu,
+            last=True)
+        self.order_row = order_row
+        self._order_header_mode = None
+        column.addView(order_row, LinearLayout.LayoutParams(-1, -2))
+
         # ≡   position / count, length   ⋯ (to a playlist is in it)
         bar = LinearLayout(context)
         bar.setOrientation(0)
@@ -580,16 +629,23 @@ class QueueScreen:
         if self._is_m3e():
             if self.m3e_title_box.getVisibility() != shown:
                 self.m3e_title_box.setVisibility(shown)
+        want_order = bool(getattr(self.look, "queue_order_pills", False)) and not self._is_m3e() and not cramped
+        order_vis = 0 if want_order else 8
+        if self.order_row.getVisibility() != order_vis:
+            self.order_row.setVisibility(order_vis)
 
     def _sync_m3e_header(self, is_m3e):
-        """Switches Queue top bar cleanly between M3E Headline Large + compact picker pill and classic 2-row header."""
-        if self._m3e_header_mode == bool(is_m3e):
+        """Switches Queue top bar cleanly between M3E, Mornye order-pill header, and classic 2-row header."""
+        mornye = (not is_m3e) and bool(getattr(self.look, "queue_order_pills", False))
+        mode = "m3e" if is_m3e else ("mornye" if mornye else "classic")
+        if self._m3e_header_mode == mode:
             return
-        self._m3e_header_mode = bool(is_m3e)
+        self._m3e_header_mode = mode
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         self.head.removeAllViews()
         self.bar.removeAllViews()
         if is_m3e:
+            self.order_row.setVisibility(8)
             # Top action row: bare collapse left, compact 40dp actions right.
             self.head.setPadding(_dp(8), _dp(6), _dp(8), 0)
             self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
@@ -611,9 +667,35 @@ class QueueScreen:
             self.chevron.setLayoutParams(chev_lp)
             self.bar.addView(self.picker, Params(-2, _dp(44)))
             self.holder.setPadding(0, _dp(2), 0, _dp(10))
+        elif mornye:
+            self._release_m3e_morphs()
+            self.m3e_title_box.setVisibility(8)
+            self.order_row.setVisibility(0)
+            self.head.setPadding(_dp(8), _dp(8), _dp(4), _dp(4))
+            self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
+            self.picker_text.setLayoutParams(Params(0, -2, 1.0))
+            self.chevron.setLayoutParams(Params(_dp(28), _dp(28)))
+            p_lp = Params(0, _dp(48), 1.0)
+            p_lp.setMarginStart(_dp(4))
+            self.head.addView(self.picker, p_lp)
+            self.head.addView(self.close, Params(_dp(48), _dp(48)))
+            self.bar.setPadding(_dp(16), _dp(2), _dp(8), _dp(2))
+            bar_lp = self.bar.getLayoutParams()
+            if bar_lp is not None:
+                bar_lp.height = -2  # WRAP_CONTENT
+                self.bar.setLayoutParams(bar_lp)
+            self.counts_box.setGravity(8388627)  # START | CENTER_VERTICAL
+            self.position_text.setGravity(8388611)  # START
+            self.length_text.setGravity(8388611)
+            self.bar.addView(self.counts_box, Params(0, -2, 1.0))
+            self.bar.addView(self.play_button, Params(_dp(40), _dp(40)))
+            self.bar.addView(self.sort_button, Params(_dp(40), _dp(40)))
+            self.bar.addView(self.more_button, Params(_dp(40), _dp(40)))
+            self.holder.setPadding(0, 0, 0, 0)
         else:
             self._release_m3e_morphs()
             self.m3e_title_box.setVisibility(8)
+            self.order_row.setVisibility(8)
             self.head.setPadding(_dp(8), _dp(8), _dp(4), _dp(4))
             self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
             self.picker_text.setLayoutParams(Params(0, -2, 1.0))
@@ -627,6 +709,9 @@ class QueueScreen:
             if bar_lp is not None:
                 bar_lp.height = _dp(60)
                 self.bar.setLayoutParams(bar_lp)
+            self.counts_box.setGravity(17)  # CENTER
+            self.position_text.setGravity(17)
+            self.length_text.setGravity(17)
             self.bar.addView(self.sort_button, Params(_dp(48), _dp(48)))
             self.bar.addView(self.play_button, Params(_dp(48), _dp(48)))
             self.bar.addView(self.counts_box, Params(0, -2, 1.0))
@@ -661,7 +746,8 @@ class QueueScreen:
     def set_colors(self, colors):
         if colors is None:
             return
-        self.colors = colors
+        from . import theme_colors
+        colors = self.colors = theme_colors.source(colors, self.plugin, "tabs")
         from .looks import current
         self.look = current()
         PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
@@ -741,6 +827,96 @@ class QueueScreen:
         self.call("setCheck", JInteger(check or 0), JInteger(colors.onAccent), JInteger(colors.background))
         self.paint_look(colors)
         self._sync_segmented(colors)
+        self.sync_order_pills()
+
+    def toggle_shuffle_order(self):
+        config = self.config()
+        on = not bool(config.shuffleMusic)
+        self.controller().setPlaybackOrderType(2 if on else 0)
+        if on and getattr(self.plugin, "smart", None) is not None:
+            self.plugin.smart.arrange()
+        self.player.update_order()
+        self.sync_order_pills()
+
+    def cycle_repeat_order(self):
+        config = self.config()
+        endless = getattr(self.plugin, "endless", None)
+        mode = int(config.repeatMode)
+        if endless is not None and endless.on():
+            endless.set_on(False)
+        config.setRepeatMode((mode + 1) % 3)
+        self.player.update_order()
+        self.sync_order_pills()
+
+    def toggle_endless_order(self):
+        endless = getattr(self.plugin, "endless", None)
+        if endless is None:
+            return
+        config = self.config()
+        on = endless.on() and int(config.repeatMode) == 0
+        config.setRepeatMode(0)
+        endless.set_on(not on)
+        if not on:
+            endless.extended_for = None
+            endless.song_started()
+        self.player.update_order()
+        self.sync_order_pills()
+
+    def toggle_automix_order(self):
+        from .sound_sheet import keep
+        from .transitions import MIX_AUTOMIX, MIX_OFF
+        current = int(self.plugin.get_setting("mix_mode", MIX_OFF))
+        keep(self.plugin, "mix_mode", MIX_OFF if current == MIX_AUTOMIX else MIX_AUTOMIX)
+        self.sync_order_pills()
+
+    def open_automix_menu(self):
+        from .sound_sheet import open_menu
+        open_menu(self.player, self.order_automix)
+
+    def sync_order_pills(self):
+        if self._is_m3e() or not getattr(self.look, "queue_order_pills", False):
+            return
+        colors = self.colors
+        if colors is None:
+            return
+        from .transitions import MIX_AUTOMIX, MIX_OFF
+        config = self.config()
+        endless = getattr(self.plugin, "endless", None)
+        shuffle_on = bool(config.shuffleMusic)
+        repeat_mode = int(config.repeatMode)
+        endless_on = endless is not None and endless.on() and repeat_mode == 0
+        automix_on = int(self.plugin.get_setting("mix_mode", MIX_OFF)) == MIX_AUTOMIX
+        rep_name = ("player_new_repeatone", "msg_repeat1") if repeat_mode == 2 else ("player_new_repeatall", "msg_repeat")
+        for name in rep_name:
+            res = self.resource(name)
+            if res:
+                self.order_repeat_icon.setImageResource(res)
+                break
+        if self.order_endless_icon is not None and endless is not None:
+            icon_draw = endless._icon()
+            if icon_draw is not None:
+                self.order_endless_icon.setImageDrawable(icon_draw)
+        utils = jclass("androidx.core.graphics.ColorUtils")
+        PorterDuffColorFilter = jclass("android.graphics.PorterDuffColorFilter")
+        mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
+        GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
+        off_bg = int(utils.setAlphaComponent(colors.text, 24))
+        on_bg = int(colors.accent)
+        off_fg = int(colors.icon)
+        on_fg = int(colors.onAccent)
+        radius = float(_dp(19))
+        for pill, icon_view, active in ((self.order_shuffle, self.order_shuffle_icon, shuffle_on),
+                                        (self.order_repeat, self.order_repeat_icon, repeat_mode != 0),
+                                        (self.order_endless, self.order_endless_icon, endless_on),
+                                        (self.order_automix, self.order_automix_icon, automix_on)):
+            if pill is None or icon_view is None:
+                continue
+            bg = GradientDrawable()
+            bg.setShape(0)
+            bg.setCornerRadius(radius)
+            bg.setColor(on_bg if active else off_bg)
+            pill.setBackground(bg)
+            icon_view.setColorFilter(PorterDuffColorFilter(on_fg if active else off_fg, mode))
 
     def paint_picker(self, colors):
         """Which queue, as the design draws a title you can open: outlined, plain, on a plate or a chip."""
@@ -807,7 +983,7 @@ class QueueScreen:
         self.picker_text.setTextSize(2, size)
         self.picker_text.setTypeface(face(size >= 24 or bool(look.big_heavy)))
         params = self.picker.getLayoutParams()
-        height = _dp(44 if mode == "chip" else 56)
+        height = _dp(44 if mode == "chip" else (48 if look.queue_order_pills else 56))
         if params is not None and int(params.height) != height:
             params.height = height
             self.picker.setLayoutParams(params)
@@ -1518,4 +1694,11 @@ class QueueScreen:
             except Exception:
                 pass
         self.clicks = []
+        for view, lc in getattr(self, "order_long_listeners", ()):
+            lc.action = None
+            try:
+                view.setOnLongClickListener(None)
+            except Exception:
+                pass
+        self.order_long_listeners = []
         self.rows = []

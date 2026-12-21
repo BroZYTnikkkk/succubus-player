@@ -371,8 +371,9 @@ class M3eLyricsController:
 
         # Preserve pre-existing user centering preference if m3e_lyrics_align was never explicitly saved
         try:
+            from .styles import DESIGN_M3E, theme_get
             if self.plugin.get_setting("m3e_lyrics_align", None) is None:
-                if int(self.plugin.get_setting("lyrics_align", 0)) == 1:
+                if int(theme_get(self.plugin, "lyrics_align", 0, design=DESIGN_M3E)) == 1:
                     self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER)
             self._last_m3e_align = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         except Exception:
@@ -474,7 +475,7 @@ class M3eLyricsController:
         """Applies M3E tonal surface palette derived strictly from real cover pixels."""
         if not self.attached or self.disposed or colors is None:
             return
-        pal = m3e.tonal_palette(colors)
+        pal = m3e.tonal_palette(colors, area="controls")
         self._palette = pal
         glow = bool(m3e.get(self.plugin, "m3e_cover_glow"))
         self._cover_glow = glow
@@ -711,9 +712,11 @@ class M3eLyricsController:
         prog_h = _dp(18)
         extra_top = 0
         try:
+            from .styles import DESIGN_M3E, theme_get
             if (not self.plugin.power.cut_vis
-                    and (bool(self.plugin.get_setting("vis_top", True)) or bool(self.plugin.get_setting("vis_bottom", True)))
-                    and int(self.plugin.get_setting("lyrics_vis", 0)) == 1):
+                    and (bool(theme_get(self.plugin, "vis_top", True, design=DESIGN_M3E))
+                         or bool(theme_get(self.plugin, "vis_bottom", True, design=DESIGN_M3E)))
+                    and int(theme_get(self.plugin, "lyrics_vis", 0, design=DESIGN_M3E)) == 1):
                 extra_top = _dp(38)
         except Exception:
             extra_top = 0
@@ -1647,11 +1650,12 @@ class M3eLyricsController:
         self._sync_menu_badges()
 
     def _on_menu_align(self):
+        from .styles import DESIGN_M3E, theme_set
         cur = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         nxt = m3e.ALIGN_LEFT if cur == m3e.ALIGN_CENTER else m3e.ALIGN_CENTER
         self._last_m3e_align = int(nxt)
         self.plugin.set_setting("m3e_lyrics_align", int(nxt))
-        self.plugin.set_setting("lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0)
+        theme_set(self.plugin, "lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0, design=DESIGN_M3E)
         self._sync_menu_badges()
         effects = getattr(self.player, "effects", None)
         if effects is not None:
@@ -1699,10 +1703,11 @@ class M3eLyricsController:
 
     def _sync_align_to_pane(self, force=False):
         try:
+            from .styles import DESIGN_M3E, theme_get, theme_set
             want = 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
-            cur = int(self.plugin.get_setting("lyrics_align", 0))
+            cur = int(theme_get(self.plugin, "lyrics_align", 0, design=DESIGN_M3E))
             if force or cur != want:
-                self.plugin.set_setting("lyrics_align", want)
+                theme_set(self.plugin, "lyrics_align", want, design=DESIGN_M3E)
                 self._notify_lyrics_pane_align()
         except Exception as e:
             _log("m3e align sync: %s" % e)
@@ -2543,7 +2548,7 @@ class M3eLyricsController:
             try:
                 colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
                 if colors is not None:
-                    pal = m3e.tonal_palette(colors)
+                    pal = m3e.tonal_palette(colors, area="controls")
                     self._palette = pal
             except Exception:
                 pal = None

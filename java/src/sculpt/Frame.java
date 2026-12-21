@@ -144,8 +144,8 @@ public final class Frame {
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
             PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12,
-            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15, CONTROLS_TOUCH = 16;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[17];
+            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15, CONTROLS_TOUCH = 16, COVER_TOUCH = 17;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[18];
 
     // M3E surface backdrop modes (0 = off / non-M3E, 1 = flat tonal surface, 2 = real-cover radial glow).
     public static final int M3E_SURFACE_OFF = 0;
@@ -155,12 +155,26 @@ public final class Frame {
     private static volatile int m3eSurfaceMode = M3E_SURFACE_OFF;
     private static volatile int m3eGlowColor = 0;
     private static volatile float m3ePauseScale = 0f;
+    private static volatile float stylePauseScale = 0f;
     private static final Paint M3E_GLOW_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static RadialGradient m3eGlowShader;
     private static int m3eGlowShaderColor;
     private static int m3eGlowShaderW;
     private static int m3eGlowShaderH;
     private static boolean bgRectBroken;
+
+    // M3E cover carousel side peeks (updated in Java on cover swipe / crossfade, zero Python per frame).
+    private static final float M3E_PEEK_ALPHA = 0.52f;
+    private static final float M3E_SETTLE_MS = 60f;
+    private static final float M3E_REVEAL_MS = 160f;
+    private static WeakReference<View> m3eCarouselBoxRef = new WeakReference<>(null);
+    private static WeakReference<View> m3eCarouselPrevRef = new WeakReference<>(null);
+    private static WeakReference<View> m3eCarouselNextRef = new WeakReference<>(null);
+    private static boolean m3eCarouselMoving;
+    private static boolean m3eCoverDragging;
+    private static float m3eCoverDownX;
+    private static long m3eRevealStartMs;
+    private static boolean coverTouchTried;
 
     // Reactive transport touch tracking (zero allocations per event).
     private static boolean controlsTouchTried;
@@ -196,6 +210,9 @@ public final class Frame {
             if (which == PLAY && target != null && HOOKS[CONTROLS_TOUCH] == null && !controlsTouchTried) {
                 hookControlsTouch(target.getDeclaringClass());
             }
+            if (which == COVER_DRAW && target != null && HOOKS[COVER_TOUCH] == null && !coverTouchTried) {
+                hookCoverTouch(target.getDeclaringClass());
+            }
             return "";
         } catch (Throwable e) {
             return String.valueOf(e);
@@ -222,12 +239,35 @@ public final class Frame {
         }
     }
 
+    /** Hooks PlayerCoverView.onTouchEvent once so M3E side peeks hide before the very first drag frame. */
+    private static void hookCoverTouch(Class<?> coverCls) {
+        if (coverTouchTried || coverCls == null || coverCls == View.class) {
+            return;
+        }
+        coverTouchTried = true;
+        for (Class<?> c = coverCls; c != null && c != View.class; c = c.getSuperclass()) {
+            try {
+                Method onTouch = c.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+                onTouch.setAccessible(true);
+                hook(COVER_TOUCH, onTouch);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable e) {
+                Log.w(TAG, "frame: cover touch hook: " + e);
+                return;
+            }
+        }
+    }
+
     private static void before(int which, XC_MethodHook.MethodHookParam param) {
         switch (which) {
             case VISIBLE:
                 if (!glowVisible()) {
                     param.setResult(Boolean.FALSE);
                 }
+                break;
+            case DRAW:
+                ownBackground(param.thisObject);
                 break;
             case COVER_DRAW:
                 coverDrawBefore(param.thisObject);
@@ -278,6 +318,9 @@ public final class Frame {
             case CONTROLS_TOUCH:
                 controlsTouch(param);
                 break;
+            case COVER_TOUCH:
+                coverTouchBefore(param);
+                break;
             case MODE_SEGMENT:
                 modeSegment(param);
                 break;
@@ -301,7 +344,11 @@ public final class Frame {
     private static void after(int which, XC_MethodHook.MethodHookParam param) {
         switch (which) {
             case DRAW:
-                draw(param.thisObject, (Canvas) param.args[0]);
+                try {
+                    draw(param.thisObject, (Canvas) param.args[0]);
+                } finally {
+                    sheetBackground();
+                }
                 break;
             case POSITION:
                 position(param.thisObject);
@@ -357,10 +404,14 @@ public final class Frame {
         }
         callback = null;
         controlsTouchTried = false;
+        coverTouchTried = false;
+        m3eCoverDragging = false;
         transportTouchBtn = M3eControls.BTN_NONE;
         m3eSurfaceMode = M3E_SURFACE_OFF;
         m3ePauseScale = 0f;
+        stylePauseScale = 0f;
         m3eGlowShader = null;
+        setM3eCarousel(null, null, null);
     }
 
     public static boolean drawing() {
@@ -451,7 +502,9 @@ public final class Frame {
         M3eControls.resetTransport();
         m3eSurfaceMode = M3E_SURFACE_OFF;
         m3ePauseScale = 0f;
+        stylePauseScale = 0f;
         m3eGlowShader = null;
+        setM3eCarousel(null, null, null);
     }
 
     /** Configures M3E surface mode: 0 = off (non-M3E), 1 = flat tonal surface, 2 = real-cover radial glow. */
@@ -465,6 +518,15 @@ public final class Frame {
         }
     }
 
+    /** Overrides the paused cover scale for non-M3E styles (0f = use DEEP_PAUSE / client default). */
+    public static void setStylePauseScale(float target) {
+        boolean changed = Math.abs(stylePauseScale - target) > 0.001f;
+        stylePauseScale = target;
+        if (changed && cover != null) {
+            MAIN.post(() -> pauseDepth(cover, true));
+        }
+    }
+
     /** Overrides the paused cover scale for M3E (0.92f on, 1.0f off, 0f = non-M3E default). */
     public static void setM3ePauseScale(float target) {
         boolean changed = Math.abs(m3ePauseScale - target) > 0.001f;
@@ -472,6 +534,16 @@ public final class Frame {
         if (changed && cover != null) {
             MAIN.post(() -> pauseDepth(cover, true));
         }
+    }
+
+    /** Registers M3E side-peek views so cover swipes and crossfades fade/shift them without neighbor cloning. */
+    public static void setM3eCarousel(View box, View prev, View next) {
+        m3eCarouselBoxRef = new WeakReference<>(box);
+        m3eCarouselPrevRef = new WeakReference<>(prev);
+        m3eCarouselNextRef = new WeakReference<>(next);
+        m3eCarouselMoving = false;
+        m3eCoverDragging = false;
+        m3eRevealStartMs = 0L;
     }
 
     public static void state(int bits, int backdropKind, float backdropStrength, float coverRadius, float screenDensity,
@@ -580,6 +652,9 @@ public final class Frame {
             return;
         }
         int f = flags;
+        if ((f & (VIEWER | COVERED)) == 0) {
+            syncM3eCarousel(layout, cover, false);
+        }
         if ((f & (VIEWER | OFF)) != 0) {
             return;  // LyricFy's full-screen viewer stands over the player: nothing here shows
         }
@@ -955,7 +1030,8 @@ public final class Frame {
             if (field(owner, "playing").getBoolean(owner)) {
                 return;
             }
-            float target = m3ePauseScale > 0f ? m3ePauseScale : ((flags2 & DEEP_PAUSE) != 0 ? DEEP_PAUSED : PAUSED);
+            float target = m3ePauseScale > 0f ? m3ePauseScale
+                    : (stylePauseScale > 0f ? stylePauseScale : ((flags2 & DEEP_PAUSE) != 0 ? DEEP_PAUSED : PAUSED));
             Field scale = field(owner, "pauseScale");
             Object spring = field(owner, "pauseSpring").get(owner);
             View view = (View) owner;
@@ -1038,11 +1114,151 @@ public final class Frame {
         }
     }
 
+    private static boolean isCoverSwapping(View coverView) {
+        try {
+            boolean crossfade = field(coverView, "crossfade").getBoolean(coverView);
+            int outgoing = field(coverView, "outgoing").getInt(coverView);
+            if (crossfade && outgoing >= 0) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (field(coverView, "awaitingDirection").getInt(coverView) != 0) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return (flags & LANDING) != 0;
+    }
+
+    private static void setM3ePeek(View view, float alpha, float tx) {
+        if (view == null) {
+            return;
+        }
+        if (Math.abs(view.getTranslationX() - tx) > 0.25f) {
+            view.setTranslationX(tx);
+        }
+        if (Math.abs(view.getAlpha() - alpha) > 0.005f) {
+            view.setAlpha(alpha);
+        }
+    }
+
+    private static void coverTouchBefore(XC_MethodHook.MethodHookParam param) {
+        if (param.thisObject != cover || param.args == null || param.args.length == 0
+                || !(param.args[0] instanceof MotionEvent)) {
+            return;
+        }
+        View box = m3eCarouselBoxRef.get();
+        if (box == null || box.getVisibility() != 0) {
+            m3eCoverDragging = false;
+            return;
+        }
+        MotionEvent ev = (MotionEvent) param.args[0];
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            m3eCoverDownX = ev.getRawX();
+            return;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            float d = density > 0f ? density : 1f;
+            if (!m3eCoverDragging && Math.abs(ev.getRawX() - m3eCoverDownX) > 3f * d) {
+                m3eCoverDragging = true;
+                m3eCarouselMoving = true;
+                m3eRevealStartMs = 0L;
+                setM3ePeek(m3eCarouselPrevRef.get(), 0f, 0f);
+                setM3ePeek(m3eCarouselNextRef.get(), 0f, 0f);
+                box.invalidate();
+                View layout = layoutRef.get();
+                if (layout != null) {
+                    layout.invalidate();
+                }
+            }
+            return;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (m3eCoverDragging) {
+                m3eCoverDragging = false;
+                m3eCarouselMoving = true;
+                m3eRevealStartMs = 0L;
+                View layout = layoutRef.get();
+                if (layout != null) {
+                    layout.postInvalidateOnAnimation();
+                }
+            }
+        }
+    }
+
+    /** Hides M3E side-peek ImageViews completely whenever PlayerCoverView drags, springs, or crossfades covers. */
+    private static boolean syncM3eCarousel(View layout, View coverView, boolean requestParentFrame) {
+        View box = m3eCarouselBoxRef.get();
+        View prev = m3eCarouselPrevRef.get();
+        View next = m3eCarouselNextRef.get();
+        if (box == null || coverView == null || (prev == null && next == null) || box.getVisibility() != 0) {
+            m3eCarouselMoving = false;
+            m3eCoverDragging = false;
+            m3eRevealStartMs = 0L;
+            return false;
+        }
+        float offset = 0f;
+        try {
+            Object offVal = method(coverView, "getPageOffset").invoke(coverView);
+            if (offVal instanceof Number) {
+                offset = ((Number) offVal).floatValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean moving = m3eCoverDragging || isCoverSwapping(coverView) || Math.abs(offset) > 0.05f;
+        if (moving) {
+            m3eCarouselMoving = true;
+            m3eRevealStartMs = 0L;
+            setM3ePeek(prev, 0f, 0f);
+            setM3ePeek(next, 0f, 0f);
+            if (requestParentFrame && layout != null) {
+                layout.postInvalidateOnAnimation();
+            }
+            return true;
+        }
+        if (m3eCarouselMoving) {
+            long now = SystemClock.uptimeMillis();
+            if (m3eRevealStartMs == 0L) {
+                m3eRevealStartMs = now;
+            }
+            float elapsed = (float) (now - m3eRevealStartMs) - M3E_SETTLE_MS;
+            if (elapsed <= 0f) {
+                setM3ePeek(prev, 0f, 0f);
+                setM3ePeek(next, 0f, 0f);
+                if (requestParentFrame && layout != null) {
+                    layout.postInvalidateOnAnimation();
+                }
+                return true;
+            }
+            float t = Math.min(1f, elapsed / M3E_REVEAL_MS);
+            float eased = 1f - (1f - t) * (1f - t);
+            float a = M3E_PEEK_ALPHA * eased;
+            setM3ePeek(prev, a, 0f);
+            setM3ePeek(next, a, 0f);
+            if (t < 1f) {
+                if (requestParentFrame && layout != null) {
+                    layout.postInvalidateOnAnimation();
+                }
+                return true;
+            }
+            m3eCarouselMoving = false;
+            m3eRevealStartMs = 0L;
+            return true;
+        }
+        return false;
+    }
+
     private static void coverDrawBefore(Object owner) {
         View coverView = cover;
         View layout = layoutRef.get();
         if (owner != coverView || layout == null) {
             return;
+        }
+        if (syncM3eCarousel(layout, coverView, true)) {
+            layout.invalidate();
         }
         slowMotion(coverView);
         try {
@@ -1349,8 +1565,61 @@ public final class Frame {
         }
     }
 
+    private static volatile Object backdropColors;
+    private static Object sheetColors;  // the sheet's own, while its layout draws with backdropColors
+
+    /** The PlayerColors the player's background is drawn with when it does not take the cover's (theme_colors.source);
+     *  null: the sheet's own. */
+    public static void backdropColors(Object colors) {
+        backdropColors = colors;
+    }
+
+    /** PlayerLayout.onDraw and what is drawn along with it read the sheet's colors: for that time they are these. */
+    private static void ownBackground(Object owner) {
+        Object own = backdropColors;
+        if (own == null || sheetColors != null || sheet == null || owner != layoutRef.get()) {
+            return;
+        }
+        try {
+            Field field = field(sheet, "colors");
+            Object now = field.get(sheet);
+            if (now != null && now != own) {
+                field.set(sheet, own);
+                sheetColors = now;
+            }
+        } catch (Throwable e) {
+            backdropColors = null;
+            fail("backdropColors", e);
+        }
+    }
+
+    private static void sheetBackground() {
+        Object was = sheetColors;
+        if (was == null) {
+            return;
+        }
+        sheetColors = null;
+        try {
+            field(sheet, "colors").set(sheet, was);
+        } catch (Throwable e) {
+            fail("backdropColors", e);
+        }
+    }
+
+    private static volatile Object controlColors;
+
+    /** The PlayerColors of the lyrics, queue and speed buttons when they do not take the cover's (theme_colors.source);
+     *  null: the sheet's own. */
+    public static void controlColors(Object colors) {
+        controlColors = colors;
+    }
+
     /** applyModeSegment(ImageView, ExpressiveStateDrawable, PlayerColors): plain icon, accent when selected. */
     private static void modeSegment(XC_MethodHook.MethodHookParam param) {
+        Object own = controlColors;
+        if (own != null) {
+            param.args[2] = own;
+        }
         if ((flags2 & CONTAINERS) != 0 && attached()) {
             return;  // the design keeps the player's own toggle containers
         }
@@ -1365,6 +1634,10 @@ public final class Frame {
 
     /** applySpeedColors: a plain label like its neighbours, a dot under it for the song's own speed. */
     private static void speedColors(XC_MethodHook.MethodHookParam param) {
+        Object own = controlColors;
+        if (own != null) {
+            param.args[0] = own;
+        }
         int f2 = flags2;
         boolean clearOutline = !((f2 & CONTAINERS) != 0 && attached());
         try {

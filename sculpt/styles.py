@@ -104,6 +104,13 @@ class ClassicStyle:
     big_transport = False  # bare double-triangle skips and a larger play (Frame.BIG_TRANSPORT)
     shadow_pause = False  # the cover's shadow fades as the paused cover shrinks (Backdrop.SHADOW_PAUSE)
     more_disc = False  # the ⋯ in a faint round disc (AppleMusicStyle.decorate); else the client's own background
+    handle_only = False  # centered sheet drag pill instead of collapseButton / headerTitle / headerSubtitle
+    keep_collapse = False  # keeps top-left collapseButton visible alongside centered drag handle (MornyeStyle)
+    always_remote = False  # shows remote_button in bottom row even before Mornye Link pairing (MornyeStyle)
+    pause_scale = 0.0  # >0 overrides Frame paused cover scale (0 = DEEP_PAUSED if deep_pause else client 0.94)
+    inline_quality_pill = False  # QualityPill centered in timesTop between timeView and durationView
+    HANDLE_W = 36.0  # dp: centered top drag handle pill
+    HANDLE_H = 5.0
     # landscape.player_geometry flags: controls stay in the portrait order in the right pane
     land_tools_above_seek = True
     land_inline_times = True
@@ -139,11 +146,31 @@ class ClassicStyle:
         if quality is not None and quality.view is not None:
             quality.view.setTranslationX(0.0)
             quality.view.setTranslationY(0.0)
-        for view in (p.like, p.add, p.speedButton, p.volume, p.equalizer):
+        for view in (p.like, p.add, p.speedButton, p.volume, p.equalizer, p.shuffleButton, p.repeatButton):
             if view is not None:
                 view.setVisibility(0)  # MornyeStyle and SuccubusStyle hide them with the lyrics open
                 view.setTranslationY(0.0)
                 view.setAlpha(1.0)
+        if not self.handle_only or self.keep_collapse:
+            targets = (p.collapseButton,) if self.handle_only else (p.collapseButton, p.headerTitle)
+            for view in targets:
+                if view is not None:
+                    if view.getVisibility() != 0:
+                        view.setVisibility(0)
+                    view.setTranslationX(0.0)
+                    view.setTranslationY(0.0)
+                    view.setAlpha(1.0)
+                    view.requestLayout()
+        if not self.handle_only:
+            if p.headerSubtitle is not None:
+                p.headerSubtitle.setTranslationX(0.0)
+                p.headerSubtitle.setTranslationY(0.0)
+                p.headerSubtitle.setAlpha(1.0)
+                if p.headerSubtitle.getVisibility() != 0 and str(p.headerSubtitle.getText() or ""):
+                    p.headerSubtitle.setVisibility(0)
+                p.headerSubtitle.requestLayout()
+            if p.layout is not None:
+                p.layout.requestLayout()
         p.lyricsButton.setAlpha(1.0)  # YouTubeMusicStyle shows it only with the lyrics open
         p.lyricsButton.setEnabled(True)
         tool = getattr(p, "queue_tool", None)
@@ -162,6 +189,7 @@ class ClassicStyle:
             self.show_tool_names()
             self.show_text_tabs()
             self.show_volume_line()
+            self.show_drag_handle()
             self.dress_more()
             self.dress_header()
         except Exception as e:
@@ -262,11 +290,15 @@ class ClassicStyle:
                 return
             line = p.volume_line = jclass("android.view.View")(p.context)
             line.setContentDescription(tr("Громкость"))
+            line.setTag("succubus_drag")
+            line.setClickable(True)
             p.add_own(line)
         self._volume_color = None
         if not self.volume_slider:
             self.stow((line,))
             return
+        line.setTag("succubus_drag")
+        line.setClickable(True)
         line.setVisibility(0)
         colors = p.plugin.sheet_fields.get(p.sheet, "colors")
         if colors is not None:
@@ -275,7 +307,7 @@ class ClassicStyle:
     def color_volume_line(self, colors):
         line = getattr(self.p, "volume_line", None)
         text_c = int(colors.text)
-        if line is None or not self.volume_slider or getattr(self, "_volume_color", None) == text_c:
+        if getattr(self, "_volume_color", None) == text_c:
             return
         attach = sculpt_method("sculpt.VolumeLine", "attach")
         if attach is None:
@@ -285,6 +317,84 @@ class ClassicStyle:
             self._volume_color = text_c
         except Exception as e:
             self.p.plugin.report("volume line", e)
+
+    def show_drag_handle(self):
+        """Top sheet drag handle pill (handle_only), or restores and hides it for header styles."""
+        p = self.p
+        handle = getattr(p, "mornye_handle", None)
+        if handle is None:
+            if not self.handle_only:
+                return
+            handle = p.mornye_handle = jclass("android.view.View")(p.context)
+            handle.setContentDescription(tr("Закрыть плеер"))
+            pill = jclass("android.graphics.drawable.GradientDrawable")()
+            pill.setShape(0)
+            pill.setCornerRadius(float(_dp(self.HANDLE_H / 2.0)))
+            p.mornye_handle_pill = pill
+            handle.setBackground(jclass("android.graphics.drawable.InsetDrawable")(
+                pill, _dp(10), _dp(10), _dp(10), _dp(9)))
+            from android_utils import OnClickListener
+            handle.setOnClickListener(OnClickListener(
+                lambda _v: p.collapseButton.performClick() if getattr(p, "collapseButton", None) is not None else None))
+            p.listeners.append(handle)
+            p.add_own(handle)
+        self._handle_color = None
+        if not self.handle_only:
+            self.stow((handle,))
+            return
+        handle.setVisibility(0)
+        colors = p.plugin.sheet_fields.get(p.sheet, "colors")
+        if colors is not None:
+            self.color_drag_handle(colors)
+
+    def color_drag_handle(self, colors):
+        handle = getattr(self.p, "mornye_handle", None)
+        pill = getattr(self.p, "mornye_handle_pill", None)
+        text_c = int(colors.text)
+        if handle is None or pill is None or not self.handle_only or getattr(self, "_handle_color", None) == text_c:
+            return
+        self._handle_color = text_c
+        color = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 102))
+        pill.setColors(jarray(jint)([color, color]))
+
+    def _hide_header_views(self):
+        p = self.p
+        if self.keep_collapse:
+            self.stow((p.headerTitle, p.headerSubtitle))
+            if p.collapseButton is not None:
+                if p.collapseButton.getVisibility() != 0:
+                    p.collapseButton.setVisibility(0)
+                p.collapseButton.setAlpha(1.0)
+        else:
+            self.stow((p.collapseButton, p.headerTitle, p.headerSubtitle))
+
+    def place_inline_quality_pill(self, put):
+        """Centers the quality pill between timeView and durationView in the times row (or corner if chosen)."""
+        p = self.p
+        quality = getattr(p, "quality", None)
+        if quality is None or quality.view is None:
+            return
+        if quality.where() == 2:
+            f = p.plugin.layout_fields
+            lay = p.layout
+            quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
+                          f.int(lay, "titleTop"))
+            return
+        pill = quality.view
+        left, right, _ = self.edges()
+        times_top = p.plugin.layout_fields.int(p.layout, "timesTop")
+        avail = max(0, (right - left) - 2 * _dp(TIME_WIDTH + 6))
+        pill_w = pill.getMeasuredWidth()
+        pill_h = pill.getMeasuredHeight() or _dp(24)
+        if avail > 0 and pill_w > avail:
+            spec = jclass("android.view.View$MeasureSpec")
+            pill.measure(spec.makeMeasureSpec(avail, spec.AT_MOST), spec.makeMeasureSpec(pill_h, spec.EXACTLY))
+            pill_w = pill.getMeasuredWidth()
+        mid_x = (left + right) / 2.0
+        px = int(round(mid_x - pill_w / 2.0))
+        py = times_top + (_dp(18) - pill_h) // 2
+        put(pill, px, py)
+        quality.pin(1, mid_x)  # Words.ANCHOR_CENTER
 
     def dress_more(self):
         """The ⋯ gets the client's own background back from a design that put its disc there (more_disc)."""
@@ -383,6 +493,13 @@ class ClassicStyle:
         """The header's two lines: the client's own sizes, or small capitals over the list's name (now_playing).
         The client writes the header again, and HeaderHook hands it to header()."""
         p = self.p
+        if self.handle_only:
+            self._hide_header_views()
+            return
+        if p.collapseButton is not None and p.collapseButton.getVisibility() != 0:
+            p.collapseButton.setVisibility(0)
+        if p.headerTitle is not None and p.headerTitle.getVisibility() != 0:
+            p.headerTitle.setVisibility(0)
         caps = bool(self.now_playing)
         title, subtitle = p.headerTitle, p.headerSubtitle
         title.setTextSize(1, 12.0 if caps else 16.0)
@@ -398,6 +515,9 @@ class ClassicStyle:
 
     def header(self):
         """After the client's updateHeader (and the library's names, Plugin.library_header)."""
+        if self.handle_only:
+            self._hide_header_views()
+            return
         if not self.now_playing:
             return
         p = self.p
@@ -496,7 +616,7 @@ class ClassicStyle:
             tools_above_seek=self.land_tools_above_seek,
             inline_times=self.land_inline_times,
             has_tool_labels=self.land_tool_labels,
-            pill=quality is not None and quality.where() == 1,
+            pill=False if self.inline_quality_pill else (quality is not None and quality.where() == 1),
             bars=visualizer.wanted_rows() if visualizer is not None else (0, 0),
             dock_h=None if p.dock_side == "bottom" and not p.fold.on else 0,
             # beside a bar at a side the visualizer may use the strip of the system's gestures too
@@ -965,7 +1085,7 @@ class ExpressiveStyle(_BaseStartStyle):
                 colors = self.p.plugin.sheet_fields.get(self.p.sheet, "colors")
             except Exception:
                 colors = None
-        return m3e.tonal_palette(colors)
+        return m3e.tonal_palette(colors, area="controls")
 
     def _src_in_mode(self):
         mode = self._m3e_refs.get("src_in")
@@ -1729,20 +1849,33 @@ class ExpressiveStyle(_BaseStartStyle):
     def dress_header(self):
         """M3E top bar kicker ('Сейчас играет', 13 sp SemiBold) + queue subtitle (11 sp Regular), non-caps."""
         p = self.p
+        if p.collapseButton is not None and p.collapseButton.getVisibility() != 0:
+            p.collapseButton.setVisibility(0)
+            p.collapseButton.requestLayout()
         title, subtitle = p.headerTitle, p.headerSubtitle
         utilities = jclass("org.telegram.messenger.AndroidUtilities")
         if title is not None:
+            if title.getVisibility() != 0:
+                title.setVisibility(0)
             title.setTextSize(2, 13.0)
             title.setLetterSpacing(0.0)
             title.setAllCaps(False)
             title.setTypeface(utilities.bold())
             title.setAlpha(1.0)
         if subtitle is not None:
+            if subtitle.getVisibility() != 0 and str(subtitle.getText() or ""):
+                subtitle.setVisibility(0)
             subtitle.setTextSize(2, 11.0)
             subtitle.setTypeface(utilities.regular())
             subtitle.setAlpha(1.0)
         p.plugin.sheet_method("updateHeader").invoke(p.sheet)
         self.header()
+        if title is not None:
+            title.requestLayout()
+        if subtitle is not None:
+            subtitle.requestLayout()
+        if p.layout is not None:
+            p.layout.requestLayout()
 
     def geometry(self, height):
         p = self.p
@@ -1923,6 +2056,8 @@ class ExpressiveStyle(_BaseStartStyle):
         top_btn = getattr(p, "m3e_top_right_btn", None)
         flip_top = p.landscape and not self._is_p138()
         if p.collapseButton is not None:
+            if p.collapseButton.getVisibility() != 0:
+                p.collapseButton.setVisibility(0)
             cw = p.collapseButton.getMeasuredWidth() or size
             ch = p.collapseButton.getMeasuredHeight() or size
             cy = content_top + (header_h - ch) // 2
@@ -1943,10 +2078,12 @@ class ExpressiveStyle(_BaseStartStyle):
                 p.headerSubtitle.setVisibility(4)
                 p.headerSubtitle.layout(0, 0, 0, 0)
         else:
-            if p.headerTitle is not None and p.headerTitle.getVisibility() == 4:
+            if p.headerTitle is not None and p.headerTitle.getVisibility() != 0:
                 p.headerTitle.setVisibility(0)
-            if p.headerSubtitle is not None and p.headerSubtitle.getVisibility() == 4 and str(p.headerSubtitle.getText() or ""):
+                p.headerTitle.requestLayout()
+            if p.headerSubtitle is not None and p.headerSubtitle.getVisibility() != 0 and str(p.headerSubtitle.getText() or ""):
                 p.headerSubtitle.setVisibility(0)
+                p.headerSubtitle.requestLayout()
 
         # Metadata row: title & artist respect m3e_title_align; lyricsButton sits on the right (place_mode_buttons).
         centered = self.centered
@@ -2153,34 +2290,70 @@ class MornyeWebStyle(_BaseStartStyle):
 
 class MornyeStyle(MornyeWebStyle):
     """Mornye's player as the Flutter app draws it (mornye_player_layout.dart, player_playback_controls.dart; ID-16):
-    a 12 dp cover, the title (20 sp) and the author (18 sp) at the start with the heart and the ⋯ at the end of
-    their row, a thick line with no handle, bare glyphs for the transport (no plate under play), the time left at
-    the line's end, two muted tones of the cover behind (mornye_player_background.dart), a cover that shrinks
-    deep on pause, and three buttons at the bottom over 72% of the width: lyrics, sound output, queue
-    (mornye_player_bottom_bar.dart). Add, speed and the equalizer moved into the ⋯ (PlayerSongMenu)."""
+    a centered drag handle in the header, 12 dp cover with deep pause shrink, the title (20 sp) and the author
+    (18 sp) at the start with heart and ⋯ at the end of their row, a translucent white capsule seek bar with time
+    left and the quality pill centered between the times, large bare transport glyphs (shuffle/repeat moved to the
+    queue), a volume slider under the transport, and the bottom tools centered over 72-80% of the width."""
     look = MornyeLook
 
     tab_marker = "none"  # avoid a second pill alongside the centered main button
     margin = 28.0
     title_sp = 20.0
     artist_sp = 18.0
-    seek = 3  # "Капсула": a thick rounded line with no handle (mornye_player_slider.dart)
+    seek = SEEK_APPLE
     more_in_header = False
+    handle_only = True
+    keep_collapse = True
+    always_remote = True
+    inline_quality_pill = True
+    pill_in_lyrics = True
     backdrop = BACKDROP_MUTED
     deep_pause = True
+    pause_scale = 0.86
+    shadow_pause = True
     time_left = True
+    big_transport = True
+    volume_slider = True
     queue_tool = True
     strip_shift = 0.0  # the title stays with the lyrics open: they end over it
-    menu_tools = ("add", "speed", "equalizer")
+    menu_tools = ("add", "speed")
     ROW_SPAN = 0.72  # of the row's width, centered
+    ROW_SPAN_4 = 0.80  # when Mornye Link's remote button joins the bottom row
+    VOLUME_H = 36  # dp: the volume line's row
+
+    def geometry(self, height):
+        p = self.p
+        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
+        self.volume_top = toolbar_top - _dp(6) - _dp(self.VOLUME_H)
+        transport_top = self.volume_top - _dp(4) - _dp(TRANSPORT_H)
+        times_top = transport_top - _dp(10) - _dp(18)
+        line_center = times_top - _dp(12)
+        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
+        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(24))
+
+    def controls_width(self, full):
+        return full
+
+    def volume_box(self):
+        left, right, _ = self.edges()
+        return left - _dp(9), right + _dp(6)
+
+    def bottom_tools(self):
+        p = self.p
+        remote = getattr(p, "remote_button", None)
+        if remote is not None:
+            return ("lyricsButton", "equalizer", "remote_button", "queue_tool")
+        return ("lyricsButton", "equalizer", "queue_tool")
 
     def tools_x(self, index):
-        """The three bottom buttons over the middle ROW_SPAN of the width, the outer ones at its ends."""
+        """Centers the bottom action buttons over ROW_SPAN (or ROW_SPAN_4 with remote) of the width."""
         left, right, _ = self.edges()
         width = right - left
-        span = width * self.ROW_SPAN
+        tools = self.bottom_tools()
+        count = len(tools)
+        span = width * (self.ROW_SPAN_4 if count >= 4 else self.ROW_SPAN)
         start = left + (width - span) / 2.0
-        return int(round(start + index * (span - _dp(BUTTON)) / 2.0))
+        return int(round(start + index * (span - _dp(BUTTON)) / float(max(1, count - 1))))
 
     def lyrics_x(self):
         return self.tools_x(0)
@@ -2201,29 +2374,84 @@ class MornyeStyle(MornyeWebStyle):
         return 12.0
 
     def text_width(self, full):
-        return full - 2 * _dp(BUTTON) - _dp(8)
+        return full - 2 * (_dp(BUTTON) + _dp(4)) - _dp(4)
+
+    def decorate(self, colors):
+        MornyeWebStyle.decorate(self, colors)
+        self.color_volume_line(colors)
+        self.color_drag_handle(colors)
 
     def controls_colors(self, args, colors):
         ClassicStyle.controls_colors(self, args, colors)  # bare glyphs, play too
 
     def more_spot(self):
-        return MornyeWebStyle.like_spot(self)  # the row's end; the heart moves in front of it
+        return MornyeWebStyle.like_spot(self)  # at the row's end
 
     def like_spot(self):
-        x, top = MornyeWebStyle.like_spot(self)
-        return x - _dp(BUTTON), top
+        x, top = self.more_spot()
+        return x - _dp(BUTTON) - _dp(4), top
+
+    def measure_page(self, measure):
+        MornyeWebStyle.measure_page(self, measure)
+        line = getattr(self.p, "volume_line", None)
+        if line is not None:
+            start, end = self.volume_box()
+            measure(line, end - start, _dp(self.VOLUME_H))
+        handle = getattr(self.p, "mornye_handle", None)
+        if handle is not None:
+            measure(handle, _dp(self.HANDLE_W + 20), _dp(24))
 
     def place_page(self, put):
-        MornyeWebStyle.place_page(self, put)
         p = self.p
+        f = p.plugin.layout_fields
+        lay = p.layout
+        left, right, _ = self.edges()
+        title_top = f.int(lay, "titleTop")
+        toolbar_top = f.int(lay, "toolbarTop")
+        line_center = f.int(lay, "lineCenter")
+        times_top = f.int(lay, "timesTop")
+        transport_top = f.int(lay, "transportTop")
+        self._hide_header_views()
+        handle = getattr(p, "mornye_handle", None)
+        if handle is not None:
+            if handle.getVisibility() != 0:
+                handle.setVisibility(0)
+            c_left, c_w = p.content_span()
+            hx = c_left + (c_w - handle.getMeasuredWidth()) // 2
+            hy = f.int(lay, "contentTop") + _dp(8)
+            put(handle, hx, hy)
+        put(p.titleView, left, title_top)
+        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        p.album.layout(0, 0, 0, 0)
+        put(p.like, *self.like_spot())
         put(p.moreButton, *self.more_spot())
-        put(p.remote_button, *self.header_spot(0))
-        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
-        put(p.volume, self.tools_x(1), top)
-        if p.queue_tool is not None:
-            put(p.queue_tool, self.tools_x(2), top)
+        p.profileButton.layout(0, 0, 0, 0)
+        put(p.seekBar, left, line_center - _dp(SEEK_LINE))
+        put(p.timeView, left, times_top)
+        put(p.durationView, right - _dp(TIME_WIDTH), times_top)
+        put(p.controlsView, left, transport_top)
+        line = getattr(p, "volume_line", None)
+        if line is not None:
+            top = getattr(self, "volume_top", None)
+            if p.landscape or top is None:
+                self.stow((line,))
+            else:
+                if line.getVisibility() != 0:
+                    line.setVisibility(0)
+                put(line, self.volume_box()[0], top)
+        tools = self.bottom_tools()
+        for index, name in enumerate(tools):
+            if name != "lyricsButton":
+                view = getattr(p, name, None)
+                if view is not None:
+                    if name != "queue_tool" and view.getVisibility() != 0:
+                        view.setVisibility(0)
+                    put(view, self.tools_x(index), toolbar_top)
         self.stand("queue_tool", self.queue_shown())
-        self.stow((p.add, p.speedButton, p.equalizer))
+        self.place_mode_buttons()
+        if getattr(p, "remote_button", None) is not None and "remote_button" not in tools:
+            p.remote_button.layout(0, 0, 0, 0)
+        self.stow((p.add, p.speedButton, p.volume, p.shuffleButton, p.repeatButton))
 
 
 class SuccubusStyle(MornyeWebStyle):
@@ -2959,3 +3187,112 @@ def design_of(plugin):
 
 def make_style(player):
     return STYLES[design_of(player.plugin)](player)
+
+
+THEMED_KEYS = frozenset({
+    "backdrop", "blur_strength", "glow_under_tabs",
+    "seek_style", "oneui_wave", "flat_seek", "time_left",
+    "play_style", "play_glow", "play_motion", "seek_beat", "play_beat",
+    "cover_colors_custom", "cover_col_backdrop", "cover_col_controls",
+    "cover_col_tabs", "cover_col_mini", "cover_col_vis",
+    "cover_radius_dp", "cover_radius", "cover_radius_all", "quality_pill",
+    "vis_top", "vis_bottom", "vis_style", "vis_height_dp", "vis_height",
+    "vis_bars", "vis_density", "vis_color_mode", "vis_exact",
+    "lyrics_vis", "lyrics_align",
+})
+
+DESIGN_SETTING_DEFAULTS = {
+    DESIGN_SCULPT: {"cover_radius_dp": 8},
+    DESIGN_SUCCUBUS: {"cover_radius_dp": 22},
+    DESIGN_M3E: {"cover_radius_dp": 28},
+    DESIGN_MORNYE: {"cover_radius_dp": 12, "time_left": True},
+    DESIGN_SPOTIFY: {"cover_radius_dp": 8},
+    DESIGN_YTMUSIC: {"cover_radius_dp": 6},
+    DESIGN_APPLE: {"cover_radius_dp": 10, "time_left": True},
+}
+
+_SENTINEL = object()
+
+
+def theme_key(design, key):
+    """Per-design storage key for visual settings so each theme stays independent."""
+    if key in THEMED_KEYS:
+        return "d%d_%s" % (int(design), key)
+    return key
+
+
+def theme_default(design, key, fallback=None):
+    """Returns the design's own default for key before any per-theme user override."""
+    own = DESIGN_SETTING_DEFAULTS.get(design)
+    if own is not None and key in own:
+        return own[key]
+    if key == "time_left":
+        style_cls = STYLES.get(design)
+        if style_cls is not None:
+            return bool(style_cls.time_left)
+    return fallback
+
+
+def theme_has(plugin, key, design=None):
+    """True when the given design has an explicitly saved per-theme override for key."""
+    if plugin is None or key not in THEMED_KEYS:
+        return False
+    d = design_of(plugin) if design is None else int(design)
+    d = d if d in STYLES else DESIGN_SCULPT
+    return plugin.get_setting(theme_key(d, key), _SENTINEL) is not _SENTINEL
+
+
+def theme_get(plugin, key, default=None, design=None):
+    """Reads key scoped to the active (or specified) design, falling back to that design's default."""
+    d = design_of(plugin) if (design is None and plugin is not None) else int(design or DESIGN_SCULPT)
+    d = d if d in STYLES else DESIGN_SCULPT
+    if key not in THEMED_KEYS:
+        return default if plugin is None else plugin.get_setting(key, default)
+    fb = theme_default(d, key, default)
+    if plugin is None:
+        return fb
+    val = plugin.get_setting(theme_key(d, key), _SENTINEL)
+    return fb if val is _SENTINEL else val
+
+
+def theme_set(plugin, key, value, design=None):
+    """Writes key scoped to the active (or specified) design without altering other themes."""
+    if plugin is None:
+        return
+    d = design_of(plugin) if design is None else int(design)
+    d = d if d in STYLES else DESIGN_SCULPT
+    plugin.set_setting(theme_key(d, key), value)
+    if key == "lyrics_align":
+        mirror_align(plugin)
+
+
+def mirror_align(plugin):
+    """LyricFy up to 1.9.5 reads the alignment under its old common name: that name follows the design in use."""
+    value = int(theme_get(plugin, "lyrics_align", 0) or 0)
+    if plugin.get_setting("lyrics_align", None) != value:
+        plugin.set_setting("lyrics_align", value)
+
+
+THEMED_MARK = "adopted_themed"  # the common look settings already moved to the design's own (bookkeeping: "adopted_")
+
+
+def adopt_common(values):
+    """Up to 0.99.1-beta.7 the look settings were common to every design. values: all settings, as a dict. They become
+    the own settings of the design in use there, unless it has its own already; the other designs stay as they are
+    drawn. Returns a new dict without the common keys."""
+    kept = {k: v for k, v in values.items() if k not in THEMED_KEYS}
+    try:
+        design = int(values.get("player_design", DESIGN_SCULPT))
+    except (TypeError, ValueError):
+        design = DESIGN_SCULPT
+    if design not in STYLES:
+        design = DESIGN_SCULPT
+    # the corners' slider moved the other designs' covers only with "in every design" on
+    corners = design == DESIGN_SCULPT or bool(values.get("cover_radius_all", False))
+    for key in THEMED_KEYS:
+        if values.get(key) is None or key == "cover_radius_all" or (key in ("cover_radius_dp", "cover_radius") and not corners):
+            continue
+        kept.setdefault(theme_key(design, key), values[key])
+    if design == DESIGN_M3E and corners and values.get("cover_radius_dp") is not None:
+        kept.setdefault("m3e_cover_radius", max(12, min(36, int(values["cover_radius_dp"]))))
+    return kept

@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -118,6 +118,21 @@ class SculptPlayerPlugin(BasePlugin):
         except Exception as e:
             _log("settings: not taken over (%s: %s)" % (type(e).__name__, e))
 
+    def adopt_common_look(self):
+        """Once: the look settings common to every design become the own ones of the design in use (styles.adopt_common)."""
+        try:
+            import plugin_settings
+            from .styles import THEMED_MARK, adopt_common
+            mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
+            if mine.get(THEMED_MARK):
+                return
+            merged = adopt_common(mine)
+            merged[THEMED_MARK] = True
+            plugin_settings.set_all_settings(PLUGIN_ID, merged)
+            _log("settings: the look is kept per design now")
+        except Exception as e:
+            _log("settings: the look stays common (%s: %s)" % (type(e).__name__, e))
+
     def warn_old_plugin(self):
         """Two copies of the player hook the same sheet and fight over it: say so while the old one is still on."""
         try:
@@ -132,6 +147,12 @@ class SculptPlayerPlugin(BasePlugin):
 
     def on_plugin_load(self):
         self.adopt_old_settings()
+        self.adopt_common_look()
+        try:
+            from .styles import mirror_align
+            mirror_align(self)
+        except Exception as e:
+            _log("lyrics align: %s" % e)
         from . import theme_colors
         theme_colors.bind(self)
         self.power.start()
@@ -226,6 +247,17 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception as e:
                 _log("rhythm hook: %s" % type(e).__name__)  # the glow then goes on under a blurred backdrop
             self.install(controls, "setColors", (i, i, i, i), ControlsColorsHook(self, "setColors"))
+            # "Cover colors" by areas: what the client itself paints with the cover's colors (theme_colors.source)
+            for cls, name, types, hook in (
+                    (_java_class("com.exteragram.messenger.player.ui.WavySeekBar"), "setColors", (i, i, i, i, i),
+                     SeekColorsHook(self, "seekColors")),
+                    (_java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "setColors", (_java_class("[I"), i, b),
+                     GlowColorsHook(self, "glowColors")),
+                    (sheet, "applyToggle", (view, drawable, colors, b), ToggleSourceHook(self, "toggleSource", 2))):
+                try:
+                    self.install(cls, name, types, hook)
+                except Exception as e:
+                    _log("area colors %s: %s" % (name, type(e).__name__))  # it then keeps the cover's colors
             try:
                 self.frame.hook("play", controls, "drawPlay", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f),
                                 RoundPlayHook(self, "drawPlay"))
@@ -1344,19 +1376,20 @@ class SculptPlayerPlugin(BasePlugin):
         factory.createSimpleBulletin(resource, text, tr("Отменить"), run).setDuration(5000).show()
 
     def read_canvas_place(self):
-        self.canvas_in_cover = int(self.get_setting("canvas_place", 0)) == 1
-        self.canvas_grain = bool(self.get_setting("canvas_grain", True))
+        from .styles import theme_get
+        self.canvas_in_cover = int(theme_get(self, "canvas_place", 0)) == 1
+        self.canvas_grain = bool(theme_get(self, "canvas_grain", True))
         # the full-screen video stays blurred behind the cover, not only under the tabs (DrawHook)
         # 0: blurred only under the tabs, 1: only where the cover is (behind the see-through cover), 2: everywhere;
         # the switch of 0.54.0 ("canvas_blur_always") meant 2
-        self.canvas_blur_mode = int(self.get_setting("canvas_blur_mode", 2 if self.get_setting("canvas_blur_always", False) else 0))
+        self.canvas_blur_mode = int(theme_get(self, "canvas_blur_mode", 2 if theme_get(self, "canvas_blur_always", False) else 0))
         self._canvas_cover_alpha = None
         self.sync_canvas_fx()
         if self.player is not None:
             self.player.sync_canvas_band()
         if self.smart_canvas is not None:
             self.smart_canvas.options_changed()
-        pause = bool(self.get_setting("canvas_pause", True))
+        pause = bool(theme_get(self, "canvas_pause", True))
         if pause != self.canvas_pause:
             self.canvas_pause = pause
             self._canvas_video = (0, False)  # may stand still now: the next sync looks
@@ -1417,11 +1450,12 @@ class SculptPlayerPlugin(BasePlugin):
         if self.canvas_alpha_live is not None:
             return self.canvas_alpha_live
         if self._canvas_cover_alpha is None:
-            self._canvas_cover_alpha = max(0.0, min(100.0, float(self.get_setting("canvas_cover_alpha", 75)))) / 100.0
+            from .styles import theme_get
+            self._canvas_cover_alpha = max(0.0, min(100.0, float(theme_get(self, "canvas_cover_alpha", 75)))) / 100.0
         return self._canvas_cover_alpha
 
     def cover_radius(self):
-        """The big cover's corners in dp: the slider's, unless the design draws its own."""
+        """The big cover's corners in dp: per-design stored radius, or the design's own default."""
         if self._cover_radius is None:
             chosen = self.chosen_cover_radius()
             player = self.player
@@ -1432,12 +1466,11 @@ class SculptPlayerPlugin(BasePlugin):
         return self._cover_radius
 
     def design_cover_radius(self, style):
-        """The corners a design draws the cover with: its own, or the slider's in every design when the person
-        asked for that (setting cover_radius_all)."""
-        chosen = self.chosen_cover_radius()
-        if self.get_setting("cover_radius_all", False):
-            return float(chosen)
-        return float(style.cover_radius(chosen))
+        """The corners a design draws the cover with: per-design override when set, else the design's own."""
+        from .styles import DESIGN_M3E, theme_has
+        if style.key != DESIGN_M3E and theme_has(self, "cover_radius_dp", style.key):
+            return float(self.chosen_cover_radius(style.key))
+        return float(style.cover_radius(self.chosen_cover_radius(style.key)))
 
     def cover_radius_px(self):
         if self._cover_radius_px is None:
@@ -1449,11 +1482,12 @@ class SculptPlayerPlugin(BasePlugin):
             self._cover_radius_jfloat = JFloat(self.cover_radius_px())
         return self._cover_radius_jfloat
 
-    def chosen_cover_radius(self):
-        radius = self.get_setting("cover_radius_dp", None)
+    def chosen_cover_radius(self, design=None):
+        from .styles import theme_get
+        radius = theme_get(self, "cover_radius_dp", None, design=design)
         if radius is not None:
             return float(radius)
-        index = self.get_setting("cover_radius", 1)  # a choice of four, before the slider
+        index = theme_get(self, "cover_radius", 1, design=design)  # a choice of four, before the slider
         return RADIUS_VALUES[index if 0 <= index < len(RADIUS_VALUES) else 1]
 
     def open_player(self, sheet, context):
@@ -1471,6 +1505,7 @@ class SculptPlayerPlugin(BasePlugin):
         player = Player(self, sheet)
         player.build(context)
         self.player = player
+        self.read_canvas_place()
         grown = self.morph.arrive(player)
         if self.frame is not None:
             self.frame.attach(player)
@@ -1530,6 +1565,11 @@ class SculptPlayerPlugin(BasePlugin):
     def settings_changed(self):
         self.invalidate_visual_cache()
         self.read_canvas_place()
+        try:
+            from .styles import mirror_align
+            mirror_align(self)  # another design may have its own
+        except Exception as e:
+            self.report("lyrics align", e)
         if self.modules is not None:
             # a module that draws the lyrics follows the player's lyrics settings (the alignment)
             link = self.modules.get("lyrics_pane")

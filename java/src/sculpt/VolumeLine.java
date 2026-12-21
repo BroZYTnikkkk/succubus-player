@@ -17,6 +17,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewParent;
 
 /**
@@ -33,6 +34,7 @@ public final class VolumeLine extends Drawable implements View.OnTouchListener, 
 
     private final View view;
     private final float dp;
+    private final float slop;
     private final AudioManager audio;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -41,6 +43,7 @@ public final class VolumeLine extends Drawable implements View.OnTouchListener, 
     private float level = -1f;  // 0..1, the line drawn
     private float grab;  // 0..1, how much it is held
     private boolean held;
+    private boolean dragged;
     private float downX, downLevel;
     private long lastFrame;
     private BroadcastReceiver receiver;
@@ -48,6 +51,7 @@ public final class VolumeLine extends Drawable implements View.OnTouchListener, 
     private VolumeLine(View view) {
         this.view = view;
         this.dp = view.getResources().getDisplayMetrics().density;
+        this.slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
         this.audio = (AudioManager) view.getContext().getSystemService(Context.AUDIO_SERVICE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
@@ -161,31 +165,73 @@ public final class VolumeLine extends Drawable implements View.OnTouchListener, 
     public boolean onTouch(View v, MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
-                ViewParent parent = v.getParent();
-                if (parent != null) {
+                for (ViewParent parent = v.getParent(); parent != null; parent = parent.getParent()) {
                     parent.requestDisallowInterceptTouchEvent(true);  // not the sheet's drag, not the tabs' swipe
                 }
                 held = true;
+                dragged = false;
                 downX = event.getX();
                 downLevel = level < 0f ? actual() : level;
                 invalidateSelf();
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
-                float width = Math.max(1f, trackEnd() - trackStart());
-                level = Math.max(0f, Math.min(1f, downLevel + (event.getX() - downX) / width));
-                set(level);
+                float x = event.getX();
+                if (!dragged && Math.abs(x - downX) > slop) {
+                    dragged = true;
+                }
+                if (dragged) {
+                    float width = Math.max(1f, trackEnd() - trackStart());
+                    level = Math.max(0f, Math.min(1f, downLevel + (x - downX) / width));
+                    set(level);
+                    invalidateSelf();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                if (!dragged) {
+                    float x = event.getX();
+                    float start = trackStart();
+                    float end = trackEnd();
+                    if (x < start - 6f * dp) {
+                        step(-1);
+                    } else if (x > end + 6f * dp) {
+                        step(1);
+                    } else {
+                        float width = Math.max(1f, end - start);
+                        float share = Math.max(0f, Math.min(1f, (x - start) / width));
+                        level = share;
+                        set(share);
+                    }
+                }
+                held = false;
+                dragged = false;
+                level = actual();  // the line settles on the step the phone took
                 invalidateSelf();
                 return true;
             }
-            case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 held = false;
+                dragged = false;
                 level = actual();  // the line settles on the step the phone took
                 invalidateSelf();
                 return true;
             default:
                 return true;
+        }
+    }
+
+    private void step(int dir) {
+        try {
+            int max = audio.getStreamMaxVolume(STREAM);
+            int cur = audio.getStreamVolume(STREAM);
+            int delta = Math.max(1, max / 15) * dir;
+            int wanted = Math.max(0, Math.min(max, cur + delta));
+            if (wanted != cur) {
+                audio.setStreamVolume(STREAM, wanted, 0);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "volume line step: " + e);
         }
     }
 

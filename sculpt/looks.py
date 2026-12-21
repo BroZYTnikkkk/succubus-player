@@ -90,6 +90,7 @@ class Look:
     queue_picker = "frame"  # "frame" outlined, "plain" a big title, "tonal", "chip", "card"
     queue_picker_sp = 20.0
     queue_field = "line"  # the search under the queue: "line" over it, or "plate"
+    queue_order_pills = False  # Shuffle / Repeat / Endless pills at the top of Queue (MornyeLook)
     # Succubus (BroNik 2026-12-09): cards as dark glass with a hairline, search fields as one line with the loupe,
     # buttons as spaced capitals with a short mark under the main one, as under the chosen tab of the dock
     glass = False
@@ -262,6 +263,7 @@ class MornyeLook(MornyeWebLook):
     queue_current = "accent"
     queue_divider = True
     queue_bold = False
+    queue_order_pills = True
 
 
 class SuccubusLook(MornyeWebLook):

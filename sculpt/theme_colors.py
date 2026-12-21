@@ -9,12 +9,13 @@ song cover and the user's Telegram theme. Monochrome/neutral themes stay cleanly
 
 from java import jarray, jclass, jfloat
 
-from .common import CONFIG
+from .common import COLORS, CONFIG, _log
 
 CUSTOM_KEY = "cover_colors_custom"
 AREAS = ("backdrop", "controls", "tabs", "mini", "vis")
 
 _cache = {"key": None, "value": None}
+_theme = {"key": None, "value": None}  # theme_player_colors
 _refs = {}
 _plugin_ref = {"plugin": None}
 
@@ -87,9 +88,10 @@ def use_cover(plugin=None, area=None):
     p = _plugin(plugin)
     if p is None or area not in AREAS:
         return default
-    if not bool(p.get_setting(CUSTOM_KEY, False)):
+    from .styles import theme_get
+    if not bool(theme_get(p, CUSTOM_KEY, False)):
         return default
-    value = p.get_setting("cover_col_" + area, None)
+    value = theme_get(p, "cover_col_" + area, None)
     return default if value is None else bool(value)
 
 
@@ -105,6 +107,47 @@ def _tg_color(key_name):
         return _opaque(value) if ((value >> 24) & 0xFF) >= 32 else None
     except Exception:
         return None
+
+
+def theme_player_colors(colors, plugin=None):
+    """The client's own PlayerColors of the Telegram theme: what the sheet is painted with when the cover's colors are
+    off (MusicPlayerSheet.updateCoverColors), as dark as the player is now. None when the client has none."""
+    p = _plugin(plugin)
+    try:
+        base = None
+        player = getattr(p, "player", None)
+        if player is not None:
+            try:
+                base = p.sheet_fields.get(player.sheet, "themeColors")
+            except Exception:
+                base = None
+        cls = _refs.get("colors")
+        if cls is None:
+            cls = _refs["colors"] = jclass(COLORS)
+        if base is None:
+            base = cls.fromTheme(None)
+        dark = _lum(colors.background) < 0.5
+        key = (int(base.background), int(base.accent), int(base.text), dark)
+        if _theme["key"] != key or _theme["value"] is None:
+            if dark and not bool(base.dark):
+                made = cls.fromSeed(base.accent, True)  # a light theme under a dark player: the client does the same
+            else:
+                made = base.copy()
+            _theme["key"], _theme["value"] = key, made
+        return _theme["value"]
+    except Exception as e:
+        if not _refs.get("said"):
+            _refs["said"] = True
+            _log("theme colors: %s: %s" % (type(e).__name__, e))
+        return None
+
+
+def source(colors, plugin=None, area=None):
+    """The PlayerColors an area reads. The client gives colors from the cover while its main switch is on: an area
+    turned off by hand gets the theme's then. With the main switch off they are the theme's already."""
+    if colors is None or use_cover(plugin, area) or not cover_colors_on():
+        return colors
+    return theme_player_colors(colors, plugin) or colors
 
 
 def _pick_accent(base_accent, tg_keys, bg):
@@ -133,6 +176,7 @@ def palette(colors, plugin=None, area=None):
     """Returns enriched Telegram-theme ARGB ints for area, or None when cover colors apply to it."""
     if colors is None or use_cover(plugin, area):
         return None
+    colors = source(colors, plugin, area)
     try:
         bg_in = _opaque(colors.background)
         surf_in = _opaque(colors.surfaceContainer)
@@ -234,7 +278,7 @@ def role(colors, name, fallback=None, plugin=None, area=None):
         return pal[name]
     if fallback is not None:
         return int(fallback)
-    return int(getattr(colors, name))
+    return int(getattr(source(colors, plugin, area), name))
 
 
 def background(colors, plugin=None, area=None):

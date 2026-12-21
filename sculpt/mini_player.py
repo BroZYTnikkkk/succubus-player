@@ -799,7 +799,7 @@ class MiniPlayer(SongCover):
             self.plugin.report("mini player ring", e)
 
     def _paint_m3e(self, colors):
-        pal = m3e.tonal_palette(colors)
+        pal = m3e.tonal_palette(colors, area="mini")
         self._m3e_pal = pal
         glass_on = self._m3e_glass_wanted()
         bg_c = pal["glass_bg"] if glass_on else pal["surface_high"]
@@ -874,6 +874,7 @@ class MiniPlayer(SongCover):
             ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
         from . import theme_colors
         from .library_ui import shaped
+        colors = theme_colors.source(colors, self.plugin, "mini")
         pal_tg = theme_colors.palette(colors, plugin=self.plugin, area="mini")
         if pal_tg is not None:
             surface = int(pal_tg["surfaceContainer"])
@@ -953,11 +954,12 @@ class MiniPlayer(SongCover):
                 return
             from java import jarray, jfloat, jint
             from .common import VIS_BARS, VIS_LAYERS, BAR_RADIUS
-            get = self.plugin.get_setting
+            from .styles import theme_get
+            get = lambda k, d=None: theme_get(self.plugin, k, d)
             density = int(get("vis_density", 1))
             count = int(get("vis_bars", None) or VIS_BARS[density if 0 <= density < len(VIS_BARS) else 1])
             color_mode = int(get("vis_color_mode", 0))
-            classic = int(get("mini_viz_color", VIZ_COVER)) == VIZ_CLASSIC
+            classic = int(self.plugin.get_setting("mini_viz_color", VIZ_COVER)) == VIZ_CLASSIC
             from . import theme_colors
             use_cover_mini = theme_colors.use_cover(self.plugin, "mini")
             acc = int(self.accent) if getattr(self, "accent", None) is not None else -1

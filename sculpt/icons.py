@@ -57,8 +57,24 @@ def _turn(back):
     return path
 
 
+def _automix():
+    """AutoMix (Apple Music's queue capsule): two streams merging upward into an arrow."""
+    path = jclass("android.graphics.Path")()
+    path.moveTo(7.0, 19.5)
+    path.quadTo(7.0, 14.5, 12.0, 11.5)
+    path.moveTo(17.0, 19.5)
+    path.quadTo(17.0, 14.5, 12.0, 11.5)
+    path.moveTo(12.0, 11.5)
+    path.lineTo(12.0, 4.5)
+    path.moveTo(8.5, 8.0)
+    path.lineTo(12.0, 4.5)
+    path.lineTo(15.5, 8.0)
+    return path
+
+
 PATHS = {"sculpt_house": (_house, 1.9), "sculpt_loupe": (_loupe, 1.8),
          "sculpt_back10": (lambda: _turn(True), 1.8), "sculpt_ahead10": (lambda: _turn(False), 1.8),
+         "sculpt_automix": (_automix, 1.85),
          "sculpt_play": (_play, 2.2)}  # name -> (path in a 24 x 24 box, stroke width in that box)
 FILLED = {"sculpt_play"}  # drawn filled, with the stroke rounding the corners
 
