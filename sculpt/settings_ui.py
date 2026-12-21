@@ -717,7 +717,8 @@ class UpdatesScreen(ExtScreen):
         self.item_row(self.body, tr("Канал обновлений"), updater.CHANNELS[updater.channel(self.plugin)],
                       lambda: self.guarded(self.pick_channel), icons=("msg_channel", "msg_list"), link="update_channel")
         self.item_row(self.body, tr("Все версии"), tr("Список выпусков: поставить любую, в том числе старую."),
-                      lambda: self.guarded(self.owner.open_versions), icons=("msg_archive", "msg_list"), link="versions")
+                      lambda: self.guarded(self.owner.open_versions), icons=("msg_archive", "msg_list"),
+                      trailing=self._chevron(), link="versions")
         title = tr("Проверять при запуске")
         switch = self.switch(bool(self.plugin.get_setting("update_auto", True)),
                              lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
@@ -911,6 +912,7 @@ class LookScreen(ExtScreen):
         self.item_row(self.body, name, source["hint"], trailing=switch, link=source["getter"][3:])
         if logged:
             self.item_row(self.body, source["logout"], None, lambda: self.canvas_logout(source),
+                          icons=("msg_leave", "msg_logout", "msg_block"),
                           link=source["getter"][3:] + "_logout")
 
     def canvas_login(self, source):
@@ -1355,7 +1357,7 @@ class SoundScreen(LookScreen):
         if passports is None:
             return
         done, total = passports.counts()
-        why = {"charger": tr("ждёт зарядки"), "saver": tr("включена экономия батареи"), "hot": tr("телефон горячий"),
+        why = {"charger": tr("ждёт зарядки"), "saver": tr("включена системная экономия батареи"), "hot": tr("телефон горячий"),
                "low": tr("заряд ниже 40 %"), "falls": tr("заряд падал, пауза")}
         if total and done >= total:
             state = tr("вся медиатека посчитана")
@@ -1416,7 +1418,8 @@ class SoundScreen(LookScreen):
         self.note(self.body, tr("На паузе музыка плавно затихает, потом так же возвращается."))
         if devmode.is_on(self.plugin) and getattr(self.plugin, "transitions", None) is not None:
             self.item_row(self.body, tr("Скопировать отчёт о переходах"), tr("Последние 20 переходов: что было "
-                          "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report), link="mix_report")
+                          "задумано и как вышло."), lambda: self.guarded(self.copy_mix_report),
+                          icons=("msg_copy", "msg_list"), link="mix_report")
         self.passport_rows()
         # DESIGN: decide whether music-return and endless-queue settings stay in SoundScreen or move to a dedicated Queue screen
         self.section(self.body, tr("Возврат музыки"))
@@ -1514,7 +1517,7 @@ class MiniScreen(LookScreen):
         self.toggle("bar_skip", tr("Свайп вбок переключает песню"), tr("Влево — следующая, вправо — предыдущая."))
         if self.plugin.fab.ready:
             from .fab import LOOKS, PLACES, TAPS, UNDER
-            self.section(self.body, "FAB")
+            self.section(self.body, tr("Плавающая кнопка"))
             self.note(self.body, tr("Закрытый плеер прячется в кнопку на списке чатов, нажатие возвращает песню. Пока песня "
                                     "открыта, кнопки нет. Удержание — меню."), top=0)
             self.choice("chat_fab", tr("Место кнопки"), [tr(label) for label in PLACES], 0)
@@ -1756,7 +1759,7 @@ class PowerScreen(LookScreen):
     LINK = "power"
 
     def __init__(self, owner):
-        ExtScreen.__init__(self, owner, tr("Графика и энергосбережение"))
+        ExtScreen.__init__(self, owner, tr("Графика и заряд"))
         self.plugin = owner.plugin
         self.options = None
         self.page()
@@ -1969,6 +1972,10 @@ class DockScreen(LookScreen):
                 row.addView(button, self.owner.params(40, 40))
             if index not in PANEL_REQUIRED:
                 row.addView(self.switch(True, lambda on, i=index: self.shown(i, on), title))
+            else:
+                # Keep the up/down arrows lined up with the rows that have a toggle.
+                spacer = jclass("android.view.View")(self.owner.context)
+                row.addView(spacer, self.owner.params(52, 1))
             self.item_row(self.body, title, None, icons=icons, trailing=row, link="tab_%d" % index)
         from .common import PANEL_MORNYE, tab_available
         hidden = [index for index in range(len(PANEL_TABS)) if index not in order
@@ -2149,15 +2156,15 @@ class ServicesScreen(LookScreen):
         owner = self.owner
         if owner.mornye_search() is not None:
             self.item_row(self.body, tr("Скачивание"), None, owner.open_download_settings, icons=("msg_download",),
-                          link="download")
+                          trailing=self._chevron(), link="download")
             self.item_row(self.body, tr("Расширения"), None, owner.open_extensions, icons=("msg_plugins", "msg_bots"),
-                          link="extensions")
+                          trailing=self._chevron(), link="extensions")
         else:  # search through the services and downloads are the module mornye_search: its row in the catalog
             self.item_row(self.body, tr("Поиск и загрузки"), None,
                           lambda: self.plugin.open_setting_link("module.mornye_search"), icons=("msg_download",),
-                          link="download")
+                          trailing=self._chevron(), link="download")
         self.item_row(self.body, tr("Mornye Link (бета)"), None, owner.open_mornye_link,
-                      icons=("msg2_devices", "menu_devices", "msg_link"), link="mornye_link")
+                      icons=("msg2_devices", "menu_devices", "msg_link"), trailing=self._chevron(), link="mornye_link")
         _segment_m3e_body(self)
 
     def refresh(self):
@@ -2178,7 +2185,7 @@ class PresetScreen(LookScreen):
         self.item_row(self.body, tr("Вставить пресет из буфера"), None, lambda: self.guarded(self.paste_preset),
                       icons=("su_paste", "msg_customize", "msg_download"), link="paste")
         self.item_row(self.body, tr("Резервная копия"), None, self.owner.open_backup, icons=("msg_archive", "msg_download"),
-                      link="backup")
+                      trailing=self._chevron(), link="backup")
         _segment_m3e_body(self)
 
     # -- the preset (sculpt/presets.py)

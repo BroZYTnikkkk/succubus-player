@@ -557,6 +557,13 @@ class ExtScreen(Screen):
             self.linked(row, link)
         return row, name, second
 
+    def _chevron(self):
+        arrow = jclass("android.widget.ImageView")(self.owner.context)
+        self.owner.set_icon(arrow, ("msg_arrowright", "arrow_more"))
+        self.tint_icon(arrow, "textSecondary")
+        arrow.setLayoutParams(self.owner.params(20, 20))
+        return arrow
+
     def fold_header(self, container, icons, title, subtitle, action):
         """The head of a folding block, the way "Search the internet" looks: an icon, the name with a line under it,
         an arrow that turns when it opens. Returns (head, arrow)."""
