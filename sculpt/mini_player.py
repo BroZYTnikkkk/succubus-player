@@ -1147,6 +1147,12 @@ class MiniPlayer(SongCover):
             # another tab under the card: once laid out, the card steps off its search field or back home
             run_on_ui_thread(self.step_aside, 80)
 
+    def song_came(self):
+        """A song under an open tab. The player may have opened with none (the last one comes back a moment later, after
+        a start of the client): the card is hidden then, and nothing else would look again (P-216)."""
+        if not self.shown and not self.disposed and self.player.fold.target is None:  # a fold's end looks itself
+            self.tab_changed(self.player.active_tab)
+
     def over_queue(self, index):
         """Not over the Queue open whole without the Player button (fold.py), unless the design keeps it there."""
         return index != PANEL_QUEUE or not self.player.fold.on or bool(getattr(current_look(), "queue_mini", False))

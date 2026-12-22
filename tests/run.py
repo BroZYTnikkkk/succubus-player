@@ -521,6 +521,45 @@ def check_layers():
     return bad
 
 
+def check_song_came():
+    """A song that comes to a player open on a tab with none brings the mini player, where one may stand."""
+    from sculpt import hooks, mini_player
+    from sculpt.common import PANEL_ACTIVE, PANEL_QUEUE
+    bad = []
+
+    def card(tab, message="song", choosing=False, popup=None, target=None, shown=False, disposed=False):
+        mini = MagicMock()
+        mini.shown, mini.disposed, mini._m3e_active, mini.over_lyrics = shown, disposed, False, False
+        mini.player.active_tab, mini.player.fold.target, mini.player.fold.on = tab, target, True
+        mini.plugin.popup.cover = popup
+        mini.message = lambda: message
+        mini.choosing = lambda: choosing
+        mini.enabled = lambda: True
+        for name in ("song_came", "tab_changed", "over_queue"):
+            setattr(mini, name, types.MethodType(getattr(mini_player.MiniPlayer, name), mini))
+        mini.song_came()
+        return [call.args[0] for call in mini.show.call_args_list]
+
+    look = types.SimpleNamespace(queue_mini=False)
+    with patch.object(mini_player, "current_look", lambda: look), patch.object(mini_player, "run_on_ui_thread", lambda *a: None):
+        for name, got, want in (("over a tab", card(3), [True]), ("still no song", card(3, message=None), [False]),
+                                ("songs chosen", card(3, choosing=True), [False]), ("the popup", card(3, popup=1), [False]),
+                                ("over the whole Queue", card(PANEL_QUEUE), [False]), ("in a fold", card(3, target=1), []),
+                                ("there already", card(3, shown=True), []), ("let go", card(3, disposed=True), [])):
+            if got != want:
+                bad.append("%s: %s, not %s" % (name, got, want))
+    for tab, calls in ((3, 1), (PANEL_ACTIVE, 0)):
+        plugin = MagicMock()
+        plugin.player.active_tab = tab
+        with patch.object(hooks, "recheck_colors", lambda plugin: None), patch.object(hooks, "want_neighbor_covers", lambda *a: None):
+            hook = hooks.BindHook(plugin, "bindMessage")
+            hook.fail = lambda e: bad.append(repr(e))
+            hook.after_hooked_method(MagicMock())
+        if plugin.player.mini.song_came.call_count != calls:
+            bad.append("a song bound on tab %d: told %d times" % (tab, plugin.player.mini.song_came.call_count))
+    return bad
+
+
 def check_steady():
     """A pass over the player reads each of Material 3's settings once; the next one sees what changed between them."""
     from sculpt import m3e
@@ -555,7 +594,7 @@ def check_steady():
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_steady):
+                  check_layers, check_song_came, check_steady):
         try:
             bad = check()
         except Exception:

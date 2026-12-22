@@ -1078,6 +1078,8 @@ class BindHook(_Hook):
                         recheck_colors(self.plugin)
                         if player.queue_visible():
                             player.queue_screen.playing_changed()
+                    if player.mini is not None:
+                        player.mini.song_came()
                     return
                 if self.same and not player.bind_dirty:
                     # client bound the exact same song again (e.g. play/pause or duplicate notify): skip heavy refresh
