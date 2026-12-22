@@ -11,7 +11,7 @@ from . import chat_songs
 from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
 from .ext_ui import ExtScreen
 from .home_ui import MixScreen
-from .library_ui import LibraryView, SongsScreen, format_time, songs_label
+from .library_ui import Filter, LibraryView, SongsScreen, format_time, songs_label
 
 NAME_MAX = 100
 CARD_EDGE = 16  # dp from the screen's sides to the playlist cards
@@ -27,7 +27,10 @@ def ask_name(player, title, initial, done, button=tr("Сохранить")):
              max_length=NAME_MAX)
 
 
-class PlaylistsRoot(ExtScreen):
+class PlaylistsRoot(Filter, ExtScreen):
+    FILTER_FROM = 8
+    FILTER_WAIT_MS = 250
+
     def __init__(self, owner):
         super().__init__(owner, tr("Плейлисты"))
         LinearLayout = jclass("android.widget.LinearLayout")
@@ -35,6 +38,7 @@ class PlaylistsRoot(ExtScreen):
         page = LinearLayout(owner.context)
         page.setOrientation(1)
         page.addView(self.header(True, self.icon_button(("msg_add",), tr("Создать плейлист"), self.create)))
+        page.addView(self.filter_bar())
         scroll = jclass("android.widget.ScrollView")(owner.context)
         scroll.setVerticalScrollBarEnabled(False)
         scroll.setOverScrollMode(2)
@@ -61,15 +65,20 @@ class PlaylistsRoot(ExtScreen):
         self.clear_body()
         self.arts = []
         store = self.owner.plugin.playlists
+        self.filter_shown(len(store.items))
         if not store.items:
             self.empty_state()
             return
+        items = [item for item in store.items if self.matches_filter(item["name"])]
+        if not items:
+            self.note(self.body, tr("Ничего не нашлось по «%s» в этом списке.") % self.filter_query, top=8)
+            return
         if self.look.playlists:
             from .playlist_looks import playlist_list
-            playlist_list(self, [(item, store.tracks(item["id"])) for item in store.items], self.owner.open_playlist)
+            playlist_list(self, [(item, store.tracks(item["id"])) for item in items], self.owner.open_playlist)
             return
         cards = []  # the songs from chats are in the library now (P-129), under its switch
-        for item in store.items:
+        for item in items:
             cards.append(lambda w, h, item=item: self.card(item, store.tracks(item["id"]), w, h))
         metrics = self.owner.context.getResources().getDisplayMetrics()
         avail = self.owner.screen_width() / float(metrics.density)

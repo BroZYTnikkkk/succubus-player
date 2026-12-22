@@ -1,7 +1,9 @@
 """Checks that need no phone: python tests/run.py. Each design is laid out in the mode without the Player button (P-138)
 and in the usual one, upright and lying, and its buttons are looked over: none over another, none off the page, a way to
-the Queue in every one. The stubs (stubs.py) know no real sizes of text and no client: the phone is still the judge."""
+the Queue in every one. The rest: names one file takes from another that are not there, the panel of chosen songs, the
+search over a list, a closed player that lets go in parts. The stubs (stubs.py) know no real sizes of text and no client: the phone is still the judge."""
 
+import ast
 import os
 import sys
 import traceback
@@ -25,6 +27,8 @@ VIEWS = ("titleView", "artistView", "album", "moreButton", "like", "add", "speed
          "remote_button", "queue_tool", "lyricsButton", "queueButton", "profileButton", "collapseButton", "headerTitle",
          "headerSubtitle", "seekBar", "timeView", "durationView", "controlsView", "shuffleButton", "repeatButton",
          "lyricsView", "coverView")
+COLORS = dict(text=-1, background=-16777216, accent=-1000, onAccent=-16777216, icon=-1, textSecondary=-7829368,
+              surfaceContainer=-14540254)
 BUTTONS = ("moreButton", "like", "add", "speedButton", "volume", "equalizer", "remote_button", "queue_tool",
            "lyricsButton", "shuffleButton", "repeatButton", "collapseButton", "m3e_top_right_btn")
 
@@ -83,7 +87,7 @@ def page(design, width, height, fold, remote, lying=False, **settings):
               "keyboardLayout": False}
     if lying:
         layout.update(stageLeft=0, stageWidth=w // 2, paneLeft=w // 2, paneWidth=w - w // 2)
-    colors = types.SimpleNamespace(text=-1, background=-16777216, accent=-1000, icon=-1, textSecondary=-7829368)
+    colors = types.SimpleNamespace(**COLORS)
     plugin.layout_fields = Fields(layout)
     plugin.sheet_fields = Fields({"colors": colors, "modeProgress": 0.0})
     bar = 60 * D
@@ -198,9 +202,226 @@ def check_dock():
     return bad
 
 
+def defined(tree):
+    """The names a module has at its top, whatever block they stand in."""
+    found = set()
+
+    def walk(body):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                found.add(node.name)
+                continue
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.update((a.asname or a.name).split(".")[0] for a in node.names)
+            found.update(n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+            for part in ("body", "orelse", "finalbody"):
+                walk(getattr(node, part, None) or [])
+            for handler in getattr(node, "handlers", ()):
+                walk(handler.body)
+
+    walk(tree.body)
+    found.update(name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names)
+    return found
+
+
+def check_names():
+    """An import inside a function fails only when it runs: the panel of chosen songs took a number of the mini player
+    that was gone, and choosing songs did nothing in two betas (BroNik 2026-12-22)."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sculpt")
+    trees = {}
+    for name in os.listdir(root):
+        if name.endswith(".py"):
+            with open(os.path.join(root, name), encoding="utf-8") as file:
+                trees[name[:-3]] = ast.parse(file.read())
+    have = {name: defined(tree) for name, tree in trees.items()}
+    bad = []
+    for name, tree in trees.items():
+        modules = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.level != 1:
+                continue
+            for each in node.names:
+                if node.module is None and each.name in have:
+                    modules[each.asname or each.name] = each.name
+                elif node.module in have and each.name not in have[node.module]:
+                    bad.append("%s.py:%d: %s.py has no %s" % (name, node.lineno, node.module, each.name))
+        own = {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+        own |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in modules:
+                other = modules[node.value.id]
+                if node.value.id not in own and node.attr not in have[other] and not node.attr.startswith("__"):
+                    bad.append("%s.py:%d: %s.py has no %s" % (name, node.lineno, other, node.attr))
+    return bad
+
+
+def check_chosen():
+    """Songs are chosen: their panel is made, gets a size and a place, and goes with the last of them."""
+    from sculpt import selection
+    bad = []
+    for design in sorted(styles.STYLES):
+        for lying in (False, True):
+            where = "design %d %s" % (design, "lying" if lying else "upright")
+            player = page(design, *((780, 360) if lying else (360, 780)), fold=False, remote=False, lying=lying)
+            player.active_tab, player.mini = common.PANEL_LIBRARY, None
+            chosen = selection.Selection(player)
+            chosen.build(MagicMock())
+            marked = []
+            chosen.watch(types.SimpleNamespace(selection_changed=lambda: marked.append(len(chosen.items))))
+            chosen.toggle({"path": "/a.mp3", "title": "A", "artist": "B", "duration": 60})
+            size, place = [], []
+            width = player.content_span()[1]
+            chosen.measure(lambda view, w, h: size.append((int(w), int(h))), width)
+            chosen.place(lambda view, x, y: place.append((int(x), int(y))), 0, player.panel_top)
+            if marked != [1] or not chosen.panel or not chosen.panel.shown:
+                bad.append(where + ": no panel for a chosen song")
+                continue
+            if not size or not place or size[0][0] < 200 * D or size[0][1] < 108 * D:
+                bad.append("%s: the panel is %s at %s" % (where, size, place))
+            elif place[0][0] < 0 or place[0][0] + size[0][0] > width or place[0][1] + size[0][1] > player.panel_top:
+                bad.append("%s: the panel is off the page, %s at %s of %d" % (where, size, place, width))
+            chosen.toggle({"path": "/a.mp3"})
+            if chosen.panel.shown:
+                bad.append(where + ": the panel stayed with nothing chosen")
+    return bad
+
+
+def check_search():
+    """The search over a list: what it leaves, what it says, and that it goes away where there is nothing to look for."""
+    from sculpt import ext_ui, hidden_ui, library_ui, looks, playlists_ui, sources_ui
+    bad = []
+    # M3E puts rows together by the real classes of views: not here
+    ext_ui.ExtScreen._m3e_auto_segment_soon = ext_ui.ExtScreen.m3e_segment_body = lambda self, *a, **more: None
+
+    def want(what, got, right):
+        if got != right:
+            bad.append("%s: %r, not %r" % (what, got, right))
+
+    songs = [{"path": "/%d.mp3" % i, "title": "t%d" % i, "artist": "a"} for i in range(3)]
+    groups = {"artists": [dict(name=n, tracks=songs) for n in ("Molchat Doma", "Кино", "Ada")],
+              "albums": [dict(name=n, artist=a, tracks=songs) for n, a in (("Ночь", "Кино"), ("Kino Eye", "X"), ("Z", "Y"))],
+              "genres": [dict(name=n, tracks=songs) for n in ("Rock", "Post-rock", "Jazz")]}
+    many = [{"id": str(i), "name": "List %d" % i, "title": "Chat %d" % i, "artist": "", "path": "/%d" % i, "present": False,
+             "dialog": i} for i in range(9)]
+    for look in [page(design, 360, 780, False, False).style.look for design in sorted(styles.STYLES)]:
+        looks.use(look)
+        owner = MagicMock()
+        owner.look = look
+        owner.color = lambda role: -1
+        owner.text_view = lambda *a: FakeView()
+        owner.data.groups = lambda: groups
+        owner.plugin.get_setting = lambda key, default=None: default
+        owner.plugin.report = lambda where, e: bad.append("%s: %r" % (where, e)) if where != "mix picture" else None
+        owner.screen_width = lambda: 720
+        owner.context.getResources().getDisplayMetrics().density = 2.0
+        owner.colors = types.SimpleNamespace(**COLORS)
+        for kind, query, left in (("artists", " кин", ["Кино"]), ("albums", "КИН", ["Ночь"]), ("genres", "rock", ["Rock", "Post-rock"])):
+            screen = library_ui.GroupsScreen(owner, kind, kind)
+            want("all " + kind, screen.count(), 3)
+            screen.filter_changed(query)
+            want("%s for %r" % (kind, query), [item["name"] for item in screen.items], left)
+            opened = []
+            owner.open_group = lambda of, item: opened.append(item["name"])
+            owner.player.selection.active = lambda: False
+            screen.row_clicked(0, None)
+            want("opened from the search", opened, left[:1])
+            screen.filter_changed("zzz")
+            want("nothing found", (screen.count(), screen.empty.getVisibility(), "zzz" in screen.empty.getText()), (0, 0, True))
+            screen.filter_changed("")
+            want("the search cleared", (screen.count(), screen.empty.getText()), (3, screen.empty_text))
+            screen.colors_changed()
+            screen.dispose()
+            want("let go", screen.filter_watcher, None)
+        none = dict(groups, artists=[])
+        owner.data.groups = lambda: none
+        want("no search in an empty library", library_ui.GroupsScreen(owner, "artists", "").filter_box.getVisibility(), 8)
+        owner.plugin.playlists.items = many
+        drawn = []
+        owner.plugin.playlists.tracks = lambda key: drawn.append("List " + key) or []
+        owner.plugin.sources.items = many
+        owner.plugin.sources.total = lambda: 0
+        owner.plugin.music.hidden_entries = lambda: many
+        shown = playlists_ui.PlaylistsRoot(owner), sources_ui.SourcesScreen(owner), hidden_ui.HiddenSongsScreen(owner)
+        for screen in shown:
+            name = type(screen).__name__
+            want(name + " has a search", screen.filter_box.getVisibility(), 0)
+            drawn.clear()
+            if hasattr(screen, "item_row"):
+                screen.item_row = lambda body, title, *a, **more: drawn.append(title) if title.startswith("Chat") else None
+            screen.filter_query = " 7"
+            screen.filter_refresh()
+            found = [item["title"] for item in getattr(screen, "items", ())] or drawn
+            want(name, sorted(set(found)), ["List 7" if name == "PlaylistsRoot" else "Chat 7"])
+            screen.filter_query = "zzz"
+            screen.filter_refresh()
+            screen.dispose()
+        del many[7:]
+        for screen in (playlists_ui.PlaylistsRoot(owner), sources_ui.SourcesScreen(owner), hidden_ui.HiddenSongsScreen(owner)):
+            want(type(screen).__name__ + " is short", screen.filter_box.getVisibility(), 8)
+        many += [dict(many[0], id=str(i), name="List %d" % i, title="Chat %d" % i, dialog=i) for i in (7, 8)]
+    return bad
+
+
+def check_closed():
+    """A closed player lets go part by part: every part runs once, one that fails keeps none of the rest."""
+    from sculpt import player as player_module, plugin as plugin_module
+    bad = []
+
+    def closed():
+        player = MagicMock()
+        player.parting = None
+        player.STACK_KINDS = player_module.Player.STACK_KINDS
+        player.listeners = [MagicMock()]
+        gone = {name: getattr(player, name) for _, name, _ in player.STACK_KINDS}
+        gone.update((name, getattr(player, name)) for name in ("queue_screen", "peeks", "swipes", "quality", "effects", "immersive", "fold",
+                                                               "gestures", "mini", "selection", "backdrop"))
+        for name in ("_let_go_now", "_let_go_buttons", "_let_go_queue", "_let_go_stack", "_let_go_views", "_let_go_rest", "let_go", "dispose"):
+            setattr(player, name, types.MethodType(getattr(player_module.Player, name), player))
+        errors = []
+        player.plugin.report = lambda where, e: errors.append(repr(e))
+        return player, gone, errors
+
+    player, gone, errors = closed()
+    parts = 1
+    while player.let_go():
+        parts += 1
+    player.dispose()
+    late = [name for name, part in gone.items() if part.dispose.call_count != 1]
+    if late or errors or parts != 5 + len(player.STACK_KINDS):
+        bad.append("in %d parts, not let go once: %s, errors: %s" % (parts, late, errors))
+    player, gone, errors = closed()
+    player.let_go()
+    gone["library"].dispose.side_effect = ValueError("test")
+    player.dispose()
+    late = [name for name, part in gone.items() if part.dispose.call_count != 1]
+    if late or len(errors) != 1:
+        bad.append("after an error, not let go: %s, errors: %s" % (late, errors))
+    # the plugin's side: the sheet closes, and another one opens before the last parts are gone
+    player, gone, errors = closed()
+    plugin = types.SimpleNamespace(player=player, closed_player=None)
+    for name in ("close_player", "let_go", "finish_closing"):
+        setattr(plugin, name, types.MethodType(getattr(plugin_module.SculptPlayerPlugin, name), plugin))
+    layout = types.SimpleNamespace(hashCode=lambda: 5)
+    player.layout_id = 5
+    player.sheet.isDismissed = lambda: False
+    plugin.close_player(layout)
+    if plugin.player is not player:
+        bad.append("a sheet that is not closed lost its player")
+    player.sheet.isDismissed = lambda: True
+    plugin.close_player(layout)
+    if plugin.player is not None or plugin.closed_player is not player or gone["library"].dispose.call_count:
+        bad.append("the closing took all of it apart at once, or none")
+    plugin.finish_closing()
+    plugin.let_go(player)
+    late = [name for name, part in gone.items() if part.dispose.call_count != 1]
+    if late or plugin.closed_player is not None or errors:
+        bad.append("another player opened: not let go %s, errors %s" % (late, errors))
+    return bad
+
+
 def main():
     failed = 0
-    for check in (check_dock, check_buttons, check_queue_way, check_corner):
+    for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_search, check_closed):
         try:
             bad = check()
         except Exception:

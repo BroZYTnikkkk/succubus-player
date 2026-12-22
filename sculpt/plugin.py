@@ -36,6 +36,7 @@ class SculptPlayerPlugin(BasePlugin):
         super().__init__()
         self.hooks = []
         self.player = None
+        self.closed_player = None  # a player whose sheet is gone, while it lets go of its views
         self.sheet_fields = None
         self.layout_fields = None
         self.reported = set()
@@ -936,6 +937,8 @@ class SculptPlayerPlugin(BasePlugin):
             except Exception:
                 pass
         self.hooks = []
+        if self.closed_player is not None:
+            on_ui(self.finish_closing)
         if self.player is not None:
             player = self.player
 
@@ -1133,8 +1136,24 @@ class SculptPlayerPlugin(BasePlugin):
         player = self.player
         if player is None or layout.hashCode() != player.layout_id or not player.sheet.isDismissed():
             return
-        player.dispose()
         self.player = None
+        self.closed_player = player
+        player.let_go()
+        run_on_ui_thread(lambda: self.let_go(player), 300)
+
+    def let_go(self, player):
+        """The closed player goes part by part, with frames of the chat in between (Player.let_go)."""
+        if self.closed_player is player:
+            if player.let_go():
+                run_on_ui_thread(lambda: self.let_go(player), 30)
+            else:
+                self.closed_player = None
+
+    def finish_closing(self):
+        """The rest of it at once: its parts let go of what belongs to the whole DEX, not to one player."""
+        player, self.closed_player = self.closed_player, None
+        if player is not None:
+            player.dispose()
 
     def cover_extracted(self, path):
         """On the covers' thread: a cover read late is the playing song's one, so the open player redraws it.
@@ -1527,6 +1546,7 @@ class SculptPlayerPlugin(BasePlugin):
         if hide is not None:
             hide.invoke(None)
         self.power.refresh(notify=False)
+        self.finish_closing()
         if self.player is not None:
             try:
                 self.player.dispose()

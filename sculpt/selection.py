@@ -20,7 +20,7 @@ from .i18n import tr
 from .common import add_own_view, PANEL_ACTIVE, _dp
 from .music import format_time, songs_label
 
-SIDE = 20.0  # dp from the screen's sides, as the mini player
+SIDE = 20.0  # dp from the screen's sides
 GAP = 8.0  # dp between the panel and the tab bar
 CARD = 108.0  # dp, the panel itself
 LIST_MAX = 300.0  # dp the unfolded list of chosen songs may take
@@ -429,16 +429,14 @@ class Panel:
     def measure(self, measure, pane):
         if self.root is not None:
             from . import landscape
-            from .mini_player import SIDE as MINI_SIDE
-            _, width = landscape.float_span(0, pane, MINI_SIDE, self.player.landscape, dp=_dp)
+            _, width = landscape.float_span(0, pane, SIDE, self.player.landscape, dp=_dp)
             measure(self.root, width, self.height())
 
     def place(self, put, pane_left, panel_top):
         if self.root is not None:
             from . import landscape
-            from .mini_player import SIDE as MINI_SIDE
             _, content_width = self.player.content_span()
-            left, _ = landscape.float_span(pane_left, content_width, MINI_SIDE, self.player.landscape, dp=_dp)
+            left, _ = landscape.float_span(pane_left, content_width, SIDE, self.player.landscape, dp=_dp)
             put(self.root, left, panel_top - _dp(GAP) - self.height())
 
     # -- shown while songs are chosen, with every tab but the player

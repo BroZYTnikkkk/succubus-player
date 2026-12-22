@@ -258,6 +258,7 @@ class Player:
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None
+        self.parting = None  # what a closed player has not let go of yet (let_go)
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
         self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
@@ -1854,10 +1855,32 @@ class Player:
         layout.invalidate()
 
     def dispose(self):
-        self._cleanup_m3e(disposing=True)
-        notices.dispose_snackbar(self)
-        from . import words
-        words.release()
+        """All that is left at once: another player comes, or the plugin goes."""
+        while self.let_go():
+            pass
+
+    def let_go(self):
+        """The sheet is gone: one more part of the player lets go of its listeners. False: nothing is left.
+
+        Each listener's closure holds this player, and a cycle through Java and Python is never collected: without this
+        every opening of the player would stay in memory with all of its views. In parts (plugin.close_player), because
+        Android tells of the closing before it takes the window away: all of it done there kept the window, by then unseen,
+        over the chat, taking its touches."""
+        if self.parting is None:
+            self.parting = [self._let_go_now, self._let_go_buttons, self._let_go_queue]
+            self.parting += [lambda name=name: self._let_go_stack(name) for _, name, _ in self.STACK_KINDS]
+            self.parting += [self._let_go_views, self._let_go_rest]
+        if not self.parting:
+            return False
+        part = self.parting.pop(0)
+        try:
+            part()
+        except Exception as e:
+            self.plugin.report("closed player", e)
+        return bool(self.parting)
+
+    def _let_go_now(self):
+        """What the rest of the app would notice: the chat behind draws again, notices and a waiting song go elsewhere."""
         window = getattr(self, "tag_window", None)
         if window is not None:
             window.close()  # the tag editor's window would outlive the sheet it writes for
@@ -1875,11 +1898,19 @@ class Player:
         if getattr(self, "modules_listener", None) is not None and modules is not None and self.modules_listener in modules.listeners:
             modules.listeners.remove(self.modules_listener)
         self.modules_listener = None
-        """The sheet is gone: its buttons and the library let go of their listeners.
+        swipe = getattr(self.plugin, "swipe_hook", None)
+        if swipe is not None and swipe.waiting is not None and swipe.waiting[1] is self:
+            swipe.waiting = None
+        self.landing = 0
+        release = sculpt_method("sculpt.Behind", "release")
+        if release is not None:
+            release.invoke(None)
 
-        Each listener's closure holds this player, and a cycle through Java and Python is never collected:
-        without this every opening of the player would stay in memory with all of its views.
-        """
+    def _let_go_buttons(self):
+        self._cleanup_m3e(disposing=True)
+        notices.dispose_snackbar(self)
+        from . import words
+        words.release()
         for button in self.listeners:
             try:
                 button.setOnClickListener(None)
@@ -1910,14 +1941,19 @@ class Player:
             except Exception:
                 pass
             self.speed_long_listener = None
+
+    def _let_go_queue(self):
         if self.queue_screen is not None:
             self.queue_screen.dispose()
             self.queue_screen = None
-        for _, name, _ in self.STACK_KINDS:
-            stack = getattr(self, name)
-            if stack is not None:
-                stack.dispose()
-                setattr(self, name, None)
+
+    def _let_go_stack(self, name):
+        stack = getattr(self, name)
+        if stack is not None:
+            stack.dispose()
+            setattr(self, name, None)
+
+    def _let_go_views(self):
         if self.visualizer is not None:
             self.visualizer.reset()
         self.visualizer = None
@@ -1939,6 +1975,8 @@ class Player:
         if getattr(self, "immersive", None) is not None:
             self.immersive.dispose()
         self.immersive = None
+
+    def _let_go_rest(self):
         self.fold.dispose()
         if getattr(self, "gestures", None) is not None:
             self.gestures.dispose()
@@ -1952,15 +1990,10 @@ class Player:
         if getattr(self, "backdrop", None) is not None:
             self.backdrop.dispose()
             self.backdrop = None
-        swipe = getattr(self.plugin, "swipe_hook", None)
-        if swipe is not None and swipe.waiting is not None and swipe.waiting[1] is self:
-            swipe.waiting = None
-        self.landing = 0
         from .hooks import clear_full_cover
         clear_full_cover()
         for cls_name, method_name in (
             ("sculpt.CanvasFx", "release"),
-            ("sculpt.Behind", "release"),
             ("sculpt.Leave", "forget"),
             ("sculpt.TabLight", "release"),
             ("sculpt.Bars", "reset"),

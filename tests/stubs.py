@@ -124,10 +124,14 @@ class FakeView:
         tv.getPaint = lambda: types.SimpleNamespace(measureText=lambda s: 100.0)
         return tv
     def clearFocus(self): pass
+    def getMinimumHeight(self): return 0
+    def getPaddingLeft(self): return 0
+    getPaddingRight = getPaddingTop = getPaddingBottom = getPaddingLeft
+    def hashCode(self): return id(self) & 0x7fffffff
     def getContext(self): return MagicMock()
     def getPageOffset(self): return getattr(self, "_page_offset", 0.0)
     def __getattr__(self, name):
-        if name.startswith(("set", "add", "remove", "clear")):
+        if name.startswith(("set", "add", "remove", "clear", "bring")):
             return lambda *a, **kw: None
         raise AttributeError(name)
 
@@ -141,7 +145,7 @@ def install_mocks():
             if "LayoutParams" in self._n:
                 return types.SimpleNamespace(width=a[0] if a else -1, height=a[1] if len(a) > 1 else -2,
                                              leftMargin=0, topMargin=0, rightMargin=0, bottomMargin=0,
-                                             setMargins=lambda *x: None, setMarginStart=lambda *x: None, topMargin_val=0)
+                                             setMargins=lambda *x: None, setMarginStart=lambda *x: None, setMarginEnd=lambda *x: None, topMargin_val=0)
             if "View$MeasureSpec" in self._n:
                 return self
             if any(k in self._n for k in ("GradientDrawable", "ShapeDrawable", "PathShape", "Path", "Paint")):
@@ -222,10 +226,14 @@ def install_mocks():
     bul = types.ModuleType("ui.bulletin")
     bul.BulletinHelper = MagicMock()
     sys.modules["ui.bulletin"] = bul
+    settings = types.ModuleType("ui.settings")
+    settings.__getattr__ = lambda name: MagicMock()
+    sys.modules["ui.settings"] = settings
 
     bp = types.ModuleType("base_plugin")
     bp.BasePlugin = object
     bp.MethodHook = object
+    bp.MenuItemData = bp.MenuItemType = MagicMock()
     sys.modules["base_plugin"] = bp
 
     fu = types.ModuleType("file_utils")

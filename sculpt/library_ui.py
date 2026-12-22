@@ -1059,7 +1059,121 @@ def year_of(track):
         return None
 
 
-class SongsScreen(ListScreen):
+class Filter:
+    """A search over a list, which narrows it as one types: a screen puts filter_bar() (or filter_field_pill() in a row of
+    its own) over the list and asks matches_filter() in its refresh."""
+
+    FILTER_FROM = 1  # fewer rows than this need no search
+    FILTER_WAIT_MS = 0  # a pause in typing before the list follows, where every row is built anew
+    filter_query = ""
+    filter_field = filter_watcher = filter_clear = filter_pill = filter_box = None
+
+    def filter_field_pill(self):
+        owner = self.owner
+        pill = jclass("android.widget.LinearLayout")(owner.context)
+        pill.setOrientation(0)
+        pill.setGravity(16)
+        pill.setPadding(_dp(2 if self.look.field_line else 14), 0, _dp(4), 0)
+        icon = jclass("android.widget.ImageView")(owner.context)
+        owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
+        self.tint_icon(icon, "textSecondary")
+        pill.addView(icon, owner.params(20, 20))
+        field = jclass("android.widget.EditText")(owner.context)
+        field.setHint(tr("Искать в списке"))
+        field.setTextSize(2, 15.0)
+        field.setSingleLine(True)
+        field.setBackground(None)
+        field.setPadding(_dp(10), 0, _dp(4), 0)
+        field.setImeOptions(6)  # EditorInfo.IME_ACTION_DONE: the list narrows as one types
+        self.filter_field = field
+        self.paint_filter()
+        self.filter_watcher = TextChanged(lambda text: self.guarded(self.filter_changed, text))
+        field.addTextChangedListener(self.filter_watcher)
+        pill.addView(field, jclass("android.widget.LinearLayout$LayoutParams")(0, -1, 1.0))
+        self.filter_clear = self.icon_button(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_filter)
+        self.filter_clear.setVisibility(8)
+        pill.addView(self.filter_clear, owner.params(36, 36))
+        self.filter_pill = pill
+        return pill
+
+    def filter_bar(self):
+        """The field alone in a row, for a list with nothing beside it."""
+        box = jclass("android.widget.LinearLayout")(self.owner.context)
+        box.setOrientation(1)
+        box.setPadding(_dp(16), _dp(2), _dp(16), _dp(8))
+        height = 52 if _is_m3e_look(self.look) else min(44, self.look.field_h)
+        box.addView(self.filter_field_pill(), jclass("android.widget.LinearLayout$LayoutParams")(-1, _dp(height)))
+        self.paint_bar()
+        self.filter_box = box
+        return box
+
+    def matches_filter(self, *texts):
+        query = self.filter_query.casefold()
+        return not query or any(query in (text or "").casefold() for text in texts)
+
+    def filter_shown(self, total):
+        """total: rows without the search."""
+        if self.filter_box is not None:
+            self.filter_box.setVisibility(0 if total >= self.FILTER_FROM or self.filter_query else 8)
+
+    def paint_filter(self):
+        self.filter_field.setTextColor(self.owner.color("text"))
+        self.filter_field.setHintTextColor(self.owner.color("textSecondary"))
+
+    def paint_bar(self):
+        look = self.look
+        radius = _dp(26) if _is_m3e_look(look) else field_radius(look, min(44, look.field_h))
+        self.filter_pill.setBackground(field_plate(self.owner, look, radius))
+
+    def colors_changed(self):
+        super().colors_changed()
+        if self.filter_field is not None:
+            self.paint_filter()
+            self.paint_bar()
+
+    def filter_changed(self, text):
+        query = text.strip()
+        self.filter_clear.setVisibility(0 if text else 8)
+        if query == self.filter_query:
+            return
+        self.filter_query = query
+        if not self.FILTER_WAIT_MS:
+            self.filter_refresh()
+            return
+        run_on_ui_thread(lambda: self.guarded(self.filter_refresh)
+                         if self.filter_watcher is not None and self.filter_query == query else None, self.FILTER_WAIT_MS)
+
+    def filter_refresh(self):
+        self.refresh()
+        if getattr(self, "list", None) is not None:
+            self.list.setSelection(0)
+
+    def clear_filter(self):
+        if self.filter_field is not None:
+            self.filter_field.setText("")
+        self.close_keyboard()
+
+    def close_keyboard(self):
+        if self.filter_field is not None:
+            try:
+                jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.filter_field)
+                self.filter_field.clearFocus()
+            except Exception:
+                pass
+
+    def dispose(self):
+        if self.filter_watcher is not None:
+            self.close_keyboard()
+            self.filter_watcher.action = None
+            try:
+                self.filter_field.removeTextChangedListener(self.filter_watcher)
+            except Exception:
+                pass
+            self.filter_watcher = None
+        super().dispose()
+
+
+class SongsScreen(Filter, ListScreen):
     """A list of songs. Any of them starts the whole list from itself. Over the list: a search that narrows
     it and "Shuffle", which starts a random song of it."""
 
@@ -1067,11 +1181,6 @@ class SongsScreen(ListScreen):
 
     def __init__(self, owner, title, source, list_id=None, default_sort="title", empty_text="", list_header=None, fav_dates=False):
         super().__init__(owner, title, "", list_header)
-        self.filter_query = ""
-        self.filter_field = None
-        self.filter_watcher = None
-        self.filter_clear = None
-        self.filter_pill = None
         self.shuffle_pill = None
         self.empty_text = empty_text
         self.source = source
@@ -1104,30 +1213,7 @@ class SongsScreen(ListScreen):
         bar.setGravity(16)
         bar.setPadding(_dp(16), _dp(2), _dp(16), _dp(8))
 
-        pill = jclass("android.widget.LinearLayout")(owner.context)
-        pill.setOrientation(0)
-        pill.setGravity(16)
-        pill.setPadding(_dp(2 if self.look.field_line else 14), 0, _dp(4), 0)
-        icon = jclass("android.widget.ImageView")(owner.context)
-        owner.set_icon(icon, ("outline_search_1_24", "msg_search"))
-        self.tint_icon(icon, "textSecondary")
-        pill.addView(icon, owner.params(20, 20))
-        field = jclass("android.widget.EditText")(owner.context)
-        field.setHint(tr("Искать в списке"))
-        field.setTextSize(2, 15.0)
-        field.setSingleLine(True)
-        field.setBackground(None)
-        field.setPadding(_dp(10), 0, _dp(4), 0)
-        field.setImeOptions(6)  # EditorInfo.IME_ACTION_DONE: the list narrows as one types
-        self.filter_field = field
-        self.paint_filter()
-        self.filter_watcher = TextChanged(lambda text: self.guarded(self.filter_changed, text))
-        field.addTextChangedListener(self.filter_watcher)
-        pill.addView(field, Params(0, -1, 1.0))
-        self.filter_clear = self.icon_button(("msg_close", "ic_close_white"), tr("Очистить поиск"), self.clear_filter)
-        self.filter_clear.setVisibility(8)
-        pill.addView(self.filter_clear, owner.params(36, 36))
-        self.filter_pill = pill
+        pill = self.filter_field_pill()
         bar.addView(pill, Params(0, _dp(min(44, self.look.field_h)), 1.0))
 
         look = self.look
@@ -1209,16 +1295,12 @@ class SongsScreen(ListScreen):
         self.paint_bar()
         return bar
 
-    def paint_filter(self):
-        self.filter_field.setTextColor(self.owner.color("text"))
-        self.filter_field.setHintTextColor(self.owner.color("textSecondary"))
-
     def paint_bar(self):
+        super().paint_bar()
         owner = self.owner
         look = self.look
         if _is_m3e_look(look):
             pal = m3e.tonal_palette(owner.colors)
-            self.filter_pill.setBackground(field_plate(owner, look, _dp(26)))
             drop = getattr(self, "_m3e_split_drop", None)
             if drop is not None:
                 set_cols = sculpt_method("sculpt.M3eControls", "setSplitColors")
@@ -1229,7 +1311,6 @@ class SongsScreen(ListScreen):
                     except Exception:
                         pass
             return
-        self.filter_pill.setBackground(field_plate(owner, look, field_radius(look, min(44, look.field_h))))
         mode = look.shuffle
         if mode == "mark":
             self.shuffle_pill.setBackground(mark_plate(owner, True))
@@ -1245,32 +1326,8 @@ class SongsScreen(ListScreen):
         radius = _dp(24) if mode == "circle" else (_dp(22) if look.shuffle_radius >= 20 else _dp(look.shuffle_radius))
         self.shuffle_pill.setBackground(owner.rounded(color, radius))
 
-    def colors_changed(self):
-        super().colors_changed()
-        if self.filter_field is not None:
-            self.paint_filter()
-            self.paint_bar()
-
-    def filter_changed(self, text):
-        query = text.strip()
-        self.filter_clear.setVisibility(0 if text else 8)
-        if query == self.filter_query:
-            return
-        self.filter_query = query
-        self.refresh()
-        self.list.setSelection(0)
-
-    def clear_filter(self):
-        if self.filter_field is not None:
-            self.filter_field.setText("")
-        self.close_keyboard()
-
     def filtered(self, tracks):
-        query = self.filter_query.casefold()
-        if not query:
-            return tracks
-        return [t for t in tracks if query in t["title"].casefold() or query in t["artist"].casefold()
-                or query in (t.get("album") or "").casefold()]
+        return [t for t in tracks if self.matches_filter(t["title"], t["artist"], t.get("album"))]
 
     def shuffle_menu(self, anchor):
         """The other ways to play the list, on a long press (a split button in M3E)."""
@@ -1305,14 +1362,6 @@ class SongsScreen(ListScreen):
             return
         self.owner.play(self.tracks, index, self.title_text, source=self.queue_source)
 
-    def close_keyboard(self):
-        if self.filter_field is not None:
-            try:
-                jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.filter_field)
-                self.filter_field.clearFocus()
-            except Exception:
-                pass
-
     def dispose(self):
         self.owner.player.selection.unwatch(self)
         self.flash_token += 1
@@ -1320,14 +1369,6 @@ class SongsScreen(ListScreen):
         if getattr(self, "_m3e_split_drop", None) is not None:
             _m3e_release_control("releaseSplitButton", self._m3e_split_drop)
             self._m3e_split_drop = None
-        if self.filter_watcher is not None:
-            self.close_keyboard()
-            self.filter_watcher.action = None
-            try:
-                self.filter_field.removeTextChangedListener(self.filter_watcher)
-            except Exception:
-                pass
-            self.filter_watcher = None
         super().dispose()
 
     def read_sort(self):
@@ -1719,9 +1760,10 @@ class SongsScreen(ListScreen):
             run_on_ui_thread(lambda: self.guarded(self.flash_step, token), FLASH_STEP_MS)
 
 
-class GroupsScreen(ListScreen):
+class GroupsScreen(Filter, ListScreen):
     """Authors, albums or genres; a tap opens the songs of one. A long press chooses all its songs (selection.py),
-    and while songs are chosen a tap chooses or lets go of the whole group (BroNik 2026-12-11)."""
+    and while songs are chosen a tap chooses or lets go of the whole group (BroNik 2026-12-11). A search over them
+    (BroNik 2026-12-22) stays as it was left when a group is opened from it."""
 
     def __init__(self, owner, kind, title):
         super().__init__(owner, title)
@@ -1730,6 +1772,7 @@ class GroupsScreen(ListScreen):
         empty = {"artists": tr("Здесь появятся авторы твоих песен."),
                  "albums": tr("Здесь появятся альбомы. Песни без альбома в тегах сюда не попадают."),
                  "genres": tr("Здесь появятся жанры. Android знает их только из тегов файлов, а у этих песен жанр не указан.")}[kind]
+        self.empty_text = empty
         self.build(None, empty)
         owner.player.selection.watch(self)
 
@@ -1755,8 +1798,13 @@ class GroupsScreen(ListScreen):
         selection.choose(item["tracks"], not self.chosen(item))
 
     def refresh(self):
-        self.items = self.owner.data.groups()[self.kind]
-        self.set_subtitle(str(len(self.items)) if self.items else "")
+        everything = self.owner.data.groups()[self.kind]
+        self.items = [g for g in everything if self.matches_filter(g["name"], g.get("artist"))]
+        self.filter_shown(len(everything))
+        found = self.filter_query and everything
+        self.set_subtitle(tr("%d из %s") % (len(self.items), len(everything)) if found else str(len(everything)) if everything else "")
+        if self.empty is not None:
+            self.empty.setText(tr("Ничего не нашлось по «%s» в этом списке.") % self.filter_query if found else self.empty_text)
         self.data_refreshed()
 
     def count(self):
@@ -1812,13 +1860,18 @@ class GroupsScreen(ListScreen):
             owner.mark_row(convert, holder, chosen)
         return convert
 
+    def toolbar(self):
+        return self.filter_bar()
+
     def row_clicked(self, index, view):
+        self.close_keyboard()
         if self.owner.player.selection.active():
             self.toggle(index)
             return
         self.owner.open_group(self.kind, self.items[index])
 
     def row_long_clicked(self, index, view):
+        self.close_keyboard()
         self.toggle(index)
 
     def divider_start(self):

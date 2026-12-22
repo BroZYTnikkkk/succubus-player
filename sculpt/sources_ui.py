@@ -10,13 +10,14 @@ from java import jclass
 from . import chat_songs
 from .common import _dp
 from .i18n import tr
-from .library_ui import ListScreen, SongsScreen, songs_label
+from .library_ui import Filter, ListScreen, SongsScreen, songs_label
 
 ADD_ICONS = ("msg_add", "msg_addbot", "ic_ab_add")
 
 
-class SourcesScreen(ListScreen):
+class SourcesScreen(Filter, ListScreen):
     EMPTY_ICONS = ("msg_channel", "msg_groups")
+    FILTER_FROM = 8
 
     def __init__(self, owner):
         super().__init__(owner, tr("Каналы и чаты"))
@@ -25,15 +26,26 @@ class SourcesScreen(ListScreen):
         self.switches = []
         self._m3e_toolbar = None
         self.add_button = self.icon_button(ADD_ICONS, tr("Добавить канал или чат"), self.add_menu)
-        self.build(self.add_button, tr("Добавь канал или чат с музыкой: его песни можно сделать частью медиатеки "
-                                       "или подмешивать в бесконечный плейлист и миксы. Плеер ничего не скачивает, "
-                                       "песни играют прямо из Telegram."))
+        self.empty_text = tr("Добавь канал или чат с музыкой: его песни можно сделать частью медиатеки "
+                             "или подмешивать в бесконечный плейлист и миксы. Плеер ничего не скачивает, "
+                             "песни играют прямо из Telegram.")
+        self.build(self.add_button, self.empty_text)
         if self.sources is not None:
             self.sources.listeners.append(self.changed)
             from .tg_sources import OPEN_STALE_S
             self.sources.kick(OPEN_STALE_S)
 
     def toolbar(self):
+        mixing = self.mixing_rows()
+        if mixing is None:
+            return None
+        box = jclass("android.widget.LinearLayout")(self.owner.context)
+        box.setOrientation(1)
+        box.addView(mixing)
+        box.addView(self.filter_bar())
+        return box
+
+    def mixing_rows(self):
         """The switch "Mix in": off at first, the songs of the sources for mixing wait until it is on."""
         if self.sources is None:
             return None
@@ -172,7 +184,12 @@ class SourcesScreen(ListScreen):
             self.guarded(self.refresh)
 
     def refresh(self):
-        self.items = list(self.sources.items) if self.sources is not None else []
+        everything = list(self.sources.items) if self.sources is not None else []
+        self.items = [item for item in everything if self.matches_filter(item.get("title"))]
+        self.filter_shown(len(everything))
+        if self.empty is not None:
+            self.empty.setText(tr("Ничего не нашлось по «%s» в этом списке.") % self.filter_query
+                               if self.filter_query and everything else self.empty_text)
         total = self.sources.total() if self.sources is not None else 0
         self.set_subtitle(songs_label(total) if total else "")
         self.data_refreshed()
@@ -267,6 +284,7 @@ class SourcesScreen(ListScreen):
             image.setForUserOrChat(peer, jclass("org.telegram.ui.Components.AvatarDrawable")(peer))
 
     def row_clicked(self, index, view):
+        self.close_keyboard()
         self.owner.push(SourceSongsScreen(self.owner, self.items[index]["dialog"]))
 
     def row_long_clicked(self, index, view):
