@@ -37,6 +37,11 @@ class Leaving:
     def read(self):
         """The settings changed, or the sheet was just made: which way it comes in and closes by itself."""
         self.player.sheet.transitionFromRight(self.sideways())
+        # exteraGram's blurred cover is drawn wider than the sheet: moved aside, the sheet trailed a grey strip
+        provider = jclass("android.view.ViewOutlineProvider")
+        layout = self.player.layout
+        layout.setOutlineProvider(provider.BOUNDS if self.player.fold.on else provider.BACKGROUND)
+        layout.setClipToOutline(self.player.fold.on)
 
     def closing(self):
         """The sheet is being closed. Dragged down by a finger it goes on down."""

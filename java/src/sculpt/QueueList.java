@@ -371,6 +371,17 @@ public class QueueList extends RecyclerView {
         }
     }
 
+    /** The rows run on under the padding, so the fade stands at the view's edge, not above the padding across a row. */
+    @Override
+    protected boolean isPaddingOffsetRequired() {
+        return true;
+    }
+
+    @Override
+    protected int getBottomPaddingOffset() {
+        return getPaddingBottom();
+    }
+
     private void notifySegmentedChanged() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             adapter.notifyDataSetChanged();
