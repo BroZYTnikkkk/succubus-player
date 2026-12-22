@@ -2012,13 +2012,15 @@ class DockScreen(LookScreen):
         self.show()
 
     def show(self):
-        from .common import NO_PLAYER_TAB, PANEL_ACTIVE, PANEL_REQUIRED, PANEL_TABS, dock_order, main_tab, no_player_tab
+        from .common import (NO_PLAYER_TAB, NO_PLAYER_TAB_DEFAULT, PANEL_ACTIVE, PANEL_QUEUE, PANEL_REQUIRED, PANEL_TABS,
+                             dock_order, main_tab, no_player_tab)
         self.clear_body()
         folds = no_player_tab(self.plugin)
         self.toggle(NO_PLAYER_TAB, tr("Режим без кнопки плеера"),
                     tr("Плеер открывается с мини-плеера, нажатием или свайпом вверх, на весь экран и без вкладок. "
-                       "Свернуть — стрелка, свайп вниз или «Назад». Свайп вверх по плееру — очередь."),
-                    default=False)
+                       "Свернуть — стрелка, свайп вниз или «Назад». Очередь — кнопкой в плеере, свайпом вверх по нему "
+                       "или из меню мини-плеера."),
+                    default=NO_PLAYER_TAB_DEFAULT)
         main = main_tab(self.plugin)
         order = dock_order(self.plugin)
         movable = [index for index in order if index != main]
@@ -2066,7 +2068,8 @@ class DockScreen(LookScreen):
             self.item_row(self.body, title, None, icons=icons, trailing=row, link="tab_%d" % index)
         from .common import PANEL_MORNYE, tab_available
         hidden = [index for index in range(len(PANEL_TABS)) if index not in order
-                  and (tab_available(self.plugin, index) or index == PANEL_MORNYE) and not (folds and index == PANEL_ACTIVE)]
+                  and (tab_available(self.plugin, index) or index == PANEL_MORNYE) 
+                  and not (folds and index in (PANEL_ACTIVE, PANEL_QUEUE))]
         if hidden:
             self.section(self.body, tr("Скрыты"), link="hidden_tabs")
             for index in hidden:

@@ -160,7 +160,8 @@ class QueueScreen:
         place = LinearLayout.LayoutParams(0, _dp(56), 1.0)
         place.setMarginStart(_dp(4))
         head.addView(self.picker, place)
-        self.close = self.icon(("ic_close_white", "msg_close", "ic_ab_close"), tr("Убрать очередь"), self.remove_queue)
+        self.close = self.icon(("ic_close_white", "msg_close", "ic_ab_close"), tr("Убрать очередь"),
+                               lambda: None if self.player.fold.second_tap() else self.remove_queue())
         head.addView(self.close, LinearLayout.LayoutParams(_dp(48), _dp(48)))
         self.head = head
         column.addView(head, LinearLayout.LayoutParams(-1, -2))
@@ -426,6 +427,8 @@ class QueueScreen:
         self.root.setAlpha(0.0)
         self.root.animate().alpha(1.0).setDuration(150).start()
         self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
+        if self.player.fold.on:
+            self.pad(self.player.queue_room())
         if self.store.find(self.shown_key) is None or self.shown_key != self.store.active:
             self.shown_key = self.store.active
         from .looks import current
@@ -451,6 +454,13 @@ class QueueScreen:
             self.read_aside(True)
             return
         self.refresh(scroll=True)
+
+    def pad(self, room):
+        """The room under the last song, px: the mini player or the panel of chosen songs stands there."""
+        if self.list is not None:
+            pad = sculpt_method("sculpt.QueueList", "pad")
+            if pad is not None:
+                pad.invoke(None, self.list, JInteger(int(room)))
 
     def length(self):
         """How many songs the queue shown has; 0 when that is not known without reading it."""

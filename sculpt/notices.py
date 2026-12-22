@@ -264,13 +264,13 @@ class _M3eSnackbar:
             self.box.setVisibility(4)
 
     def _bottom_margin_px(self):
-        from .common import PANEL_ACTIVE, _dp
+        from .common import _dp
         player = self.player
         nav = int(player.nav_bottom())
         if getattr(player, "cramped", False):
             return _dp(12)
         fold = getattr(player, "fold", None)
-        p138_on_player = bool(fold is not None and fold.on and player.active_tab == PANEL_ACTIVE)
+        p138_on_player = bool(fold is not None and fold.alone(player.active_tab))
         dock_hidden = bool(
             getattr(player, "panel_hidden", False)
             or (fold is not None and fold.whole())

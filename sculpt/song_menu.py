@@ -11,7 +11,7 @@ from java import jarray, jclass
 from java.lang import Integer as JInteger
 
 from .i18n import plural, tr
-from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, _ctx, _dp, _java_class, _log
+from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, PANEL_QUEUE, _ctx, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
 
@@ -540,6 +540,8 @@ class PlayerSongMenu(SongMenu):
             # the menu of the add button, from the ⋯ once this menu has gone
             run_on_ui_thread(lambda: player.add_pressed(anchor), 120)
 
+        if "queue" in wanted:
+            menu.add(self.icon("player_new_queue", "msg_list"), tr("Очередь"), later(lambda: player.tab_pressed(PANEL_QUEUE)))
         if "add" in wanted:
             menu.add(self.icon("msg_add"), tr("Добавить"), later(add))
         if "speed" in wanted:
@@ -585,7 +587,8 @@ class PlayerSongMenu(SongMenu):
 
 
 class MiniSongMenu(PlayerSongMenu):
-    """A long press on the mini player: the song's name with the heart, to a playlist, the popup player."""
+    """A long press on the mini player: the song's name with the heart, the Queue when the tab bar has none (fold.py),
+    to a playlist, the popup player."""
 
     def __init__(self, player, message):
         super().__init__(player, message)
@@ -596,6 +599,9 @@ class MiniSongMenu(PlayerSongMenu):
         self.menu = menu
         later = self.player.start_menu()
         menu.addView(self.header())
+        fold = self.player.fold
+        if fold.on and self.player.active_tab != PANEL_QUEUE:
+            menu.add(self.icon("player_new_queue", "msg_list"), tr("Очередь"), later(fold.raise_queue))
         self.player.add_playlist_item(menu, self.row.path, self.row.message)
         self.popup_item(menu, later)
         mini = self.player.mini

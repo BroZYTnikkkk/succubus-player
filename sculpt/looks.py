@@ -91,6 +91,7 @@ class Look:
     queue_picker_sp = 20.0
     queue_field = "line"  # the search under the queue: "line" over it, or "plate"
     queue_order_pills = False  # Shuffle / Repeat / Endless pills at the top of Queue (MornyeLook)
+    queue_mini = False  # without the Player button: the mini player stays at the bottom of the Queue, open whole (fold.py)
     # Succubus (BroNik 2026-12-09): cards as dark glass with a hairline, search fields as one line with the loupe,
     # buttons as spaced capitals with a short mark under the main one, as under the chosen tab of the dock
     glass = False
@@ -288,6 +289,7 @@ class SpotifyLook(Look):
     round play-shaped button. The player's own accent instead of the brand green."""
 
     key = "spotify"
+    queue_mini = True
     playlists = "spotify"
     preview_sp = 22.0
     preview_heavy = True
@@ -379,6 +381,7 @@ class AppleMusicLook(Look):
     list with chevrons, recent albums in a grid, the segmented control, a wide shuffle button."""
 
     key = "apple"
+    queue_mini = True
     playlists = "apple"
     preview_sp = 22.0
     preview_heavy = True

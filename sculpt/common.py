@@ -97,6 +97,7 @@ DEFAULT_ORDER = (PANEL_QUEUE, PANEL_ACTIVE, PANEL_LIBRARY, PANEL_SEARCH, PANEL_P
                  PANEL_SETTINGS)
 DOCK_DOWNLOADS = "dock_downloads"  # set once the owner stored an order that knows the Downloads tab
 NO_PLAYER_TAB = "no_player_tab"
+NO_PLAYER_TAB_DEFAULT = False  # the one place that says what the mode is until the owner chose
 FOLD_MODULES = "fold_modules"  # without the Player button: the owner wants Modules in the panel beside Downloads too
 PANEL_REQUIRED = (PANEL_ACTIVE, PANEL_SETTINGS)  # the way back to the player and to this very choice stay in the panel
 
@@ -130,7 +131,7 @@ def modules_give_way(plugin):
 
 def no_player_tab(plugin):
     """The mode without the Player button (fold.py, P-138)."""
-    return bool(plugin.get_setting(NO_PLAYER_TAB, False))
+    return bool(plugin.get_setting(NO_PLAYER_TAB, NO_PLAYER_TAB_DEFAULT))
 
 
 def main_tab(plugin):
@@ -148,7 +149,8 @@ def main_tab(plugin):
 
 
 def dock_order(plugin, saved=False):
-    """The tabs the bottom panel shows, left to right (setting dock_tabs: "1,0,2"); hidden ones are left out.
+    """The tabs the bottom panel shows, left to right (setting dock_tabs: "1,0,2"); hidden ones are left out, and
+    without the Player button the player and the Queue too: they open across the whole screen (fold.py).
     The required ones come back if a saved order lost them, at their usual place; the main button (main_tab) is
     always shown and always in the middle, the others keep their order around it.
     saved: the order as stored, with the tabs of modules that are not there now (written back by the settings)."""
@@ -160,7 +162,7 @@ def dock_order(plugin, saved=False):
         return order
     rest = [index for index in order if tab_available(plugin, index) and index != main]
     if main is None:
-        return [index for index in rest if index != PANEL_ACTIVE]
+        return [index for index in rest if index not in (PANEL_ACTIVE, PANEL_QUEUE)]
     rest.insert((len(rest) + 1) // 2, main)
     return rest
 

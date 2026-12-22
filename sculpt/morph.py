@@ -12,7 +12,7 @@ from android_utils import run_on_ui_thread
 from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger, Long as JLong
 
 from . import storage
-from .common import CONFIG, Fields, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, sculpt_method
+from .common import CONFIG, Fields, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, no_player_tab, sculpt_method
 from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
@@ -54,13 +54,13 @@ class Morph:
     def file(self, mode=MODE_PLAYER):
         """One picture for each design, with and without the lyrics: a look at another one does not take this one's away."""
         return os.path.join(storage.cache_dir(), "morph_scene_%d_%d%s.png" % (
-            design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
+            design_of(self.plugin), no_player_tab(self.plugin),
             "_lyrics" if mode == MODE_LYRICS else ""))
 
     def look(self):
         """The kept picture is good only for the same design on the same screen."""
         size = jclass("org.telegram.messenger.AndroidUtilities").displaySize
-        return "3 %d %d %d %d" % (design_of(self.plugin), bool(self.plugin.get_setting("no_player_tab", False)),
+        return "3 %d %d %d %d" % (design_of(self.plugin), no_player_tab(self.plugin),
                                   int(size.x), int(size.y))
 
     def scene(self, file):
@@ -145,6 +145,8 @@ class Morph:
 
     def last_tab(self):
         """The tab a tap on Telegram's bar opens, when it is not the player's own (plugin.reopen_tab)."""
+        if no_player_tab(self.plugin):
+            return None  # there it opens the player, as the mini player over the tabs does
         last = getattr(self.plugin, "last_tab", None)
         return None if last is None or last == PANEL_ACTIVE else last
 

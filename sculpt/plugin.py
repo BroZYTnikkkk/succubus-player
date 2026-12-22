@@ -45,6 +45,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.queues = None
         self.media_marks = None  # media_marks.MediaMarks: a pause by hand clears the client's marks to play again
         self.resume = None  # resume.PlayerResume: brings back the last queue paused after a restart
+        self.home_first = False  # the sheet being made opens on Home (open_from_menu)
         self.playlists = None
         self.tg_library = None  # tg_library.TelegramLibrary: songs from chats kept in the library (P-129)
         self.sources = None  # tg_sources.Sources: channels and chats as a pool of songs (P-129)
@@ -969,8 +970,13 @@ class SculptPlayerPlugin(BasePlugin):
                 return
             if self.resume is not None:
                 self.resume.on_open()
-            launcher.create(activity, None).show()
-            if home or jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None:
+            nothing = jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject() is None
+            self.home_first = home or nothing
+            try:
+                launcher.create(activity, None).show()
+            finally:
+                self.home_first = False
+            if home or nothing:
                 run_on_ui_thread(self.open_home, 150)
             else:  # the pill shows the song: its player, whatever tab was open last
                 from .common import PANEL_ACTIVE
@@ -1011,8 +1017,13 @@ class SculptPlayerPlugin(BasePlugin):
 
     def reopen_tab(self, player):
         """A tap on the playing song opens the player on the tab that was open when it closed, not always on the
-        player tab (BroNik 2026-12-09). The menu and the pill still choose their own tab after this."""
+        player tab (BroNik 2026-12-09). The menu and the pill still choose their own tab after this. Without the
+        Player button it always opens the player (BroNik 2026-12-22)."""
         from .common import PANEL_ACTIVE, PANEL_QUEUE
+        if player.fold.on:
+            if self.home_first:  # Telegram's Music tab: Home at once, not the player first (open_from_menu)
+                run_on_ui_thread(lambda: self.player is player and self.open_home())
+            return
         last = getattr(self, "last_tab", None)
         if last is None or last == PANEL_ACTIVE:
             return

@@ -22,7 +22,8 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 
 from . import m3e
 from .i18n import tr
-from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, QUEUE_LIST_TAG, _dp, sculpt_method
+from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PANEL_QUEUE, QUEUE_LIST_TAG, _dp, sculpt_method
+from .looks import current as current_look
 from .music import local_path
 
 HEIGHT = 56.0  # dp, the card itself
@@ -1097,7 +1098,7 @@ class MiniPlayer(SongCover):
 
         self.root.animate().cancel()
         self.measure(sized, self.player.content_span()[1])
-        self.place(put, *self.stood)
+        self.place(put, self.stood[0], self.player.float_floor(self._m3e_active))  # the tab's, not the Queue's
         self.root.setAlpha(1.0)
         self.root.setTranslationY(-self.offset)
         return True
@@ -1108,7 +1109,7 @@ class MiniPlayer(SongCover):
         self.sync_m3e()
         # songs chosen (selection.py): their panel stands here instead
         on_lyrics = self._m3e_active and self.over_lyrics and index == PANEL_ACTIVE
-        shown = ((index != PANEL_ACTIVE or on_lyrics) and self.enabled() and self.message() is not None
+        shown = ((index != PANEL_ACTIVE or on_lyrics) and self.over_queue(index) and self.enabled() and self.message() is not None
                  and not self.choosing() and self.plugin.popup.cover is None)  # the popup player stands in for it
         was_shown = self.shown
         self.show(shown)
@@ -1121,6 +1122,10 @@ class MiniPlayer(SongCover):
                     self.plugin.report("mini player room", e)
             # another tab under the card: once laid out, the card steps off its search field or back home
             run_on_ui_thread(self.step_aside, 80)
+
+    def over_queue(self, index):
+        """Not over the Queue open whole without the Player button (fold.py), unless the design keeps it there."""
+        return index != PANEL_QUEUE or not self.player.fold.on or bool(getattr(current_look(), "queue_mini", False))
 
     def choosing(self):
         selection = getattr(self.player, "selection", None)
@@ -1235,7 +1240,7 @@ class MiniPlayer(SongCover):
             self.pad_tree(root, room)
         queue = getattr(self.player, "queue_screen", None)
         if queue is not None and queue.list is not None:
-            self.pad_tree(queue.list, room)  # the queue tab is not a stack: its list gets the room too
+            queue.pad(self.player.queue_room(room))  # the queue tab is not a stack: its list gets the room too
 
     @staticmethod
     def tag_of(view):

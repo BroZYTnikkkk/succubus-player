@@ -94,6 +94,7 @@ class ClassicStyle:
     lyrics_backdrop = True  # the lyrics draw the cover blurred behind them (lyrics_fx); False: the player's backdrop stays
     pill_in_lyrics = False  # the quality pill stays with the lyrics open (where the style puts it) instead of fading
     queue_tool = False  # the player's own Queue button in the bottom row; the other designs have it with no Player button
+    header_queue = False  # that button stands in the header's corner instead, Mornye Link's remote moves left of it
     TIGHT = 4.0  # dp between the bottom row's buttons: with less, the speed goes to the ⋯ when the Queue button comes
     menu_tools = ()  # tools that live in the ⋯ instead of the page (PlayerSongMenu.tool_items): "add", "speed", "equalizer"
     words_lit = False  # the lyrics are open: their word in text_tabs is brighter
@@ -214,6 +215,17 @@ class ClassicStyle:
     def queue_shown(self):
         p = self.p
         return getattr(p, "queue_tool", None) is not None and (self.queue_tool or (p.fold.on and not self.text_tabs_shown()))
+
+    def queue_in_header(self):
+        return self.header_queue and self.queue_shown()
+
+    def place_header_tools(self, put, first=0):
+        """The header's right end from its first free place on: the Queue where the design has it there, the remote."""
+        p = self.p
+        if self.queue_in_header():
+            put(p.queue_tool, *self.header_spot(first))
+            first += 1
+        put(p.remote_button, *self.header_spot(first))
 
     def stand(self, name, shown):
         """A button that the row has or not (the mode, the width): it comes up or goes away. place_page has put it in
@@ -776,12 +788,12 @@ class ClassicStyle:
             put(p.album, left + inset, title_top + _dp(ALBUM_OFFSET))
         put(p.moreButton, *self.more_spot())
         step = self.step()
-        put(p.remote_button, *self.header_spot(0))
+        self.place_header_tools(put)
         p.profileButton.layout(0, 0, 0, 0)  # the player's own heart adds to the profile: a line in the plus's menu here
         put(p.like, left, toolbar_top)
         put(p.add, left + step, toolbar_top)
         self.place_mode_buttons()
-        if self.queue_shown():
+        if self.queue_shown() and not self.header_queue:
             put(p.queue_tool, left + 3 * step, toolbar_top)
         self.stand("queue_tool", self.queue_shown())
         put(p.speedButton, right - size - 2 * step, toolbar_top)
@@ -855,7 +867,7 @@ class ClassicStyle:
         return (p.like, p.add, p.speedButton, p.repeatButton, p.shuffleButton) + self.queue_faded()
 
     def queue_faded(self):
-        return (self.p.queue_tool,) if self.queue_shown() else ()
+        return (self.p.queue_tool,) if self.queue_shown() and not self.header_queue else ()
 
     def lyrics_layout(self, progress):
         """With the lyrics open the icon row goes, the title drops into its place (lyrics_shift), and the lyrics
@@ -927,6 +939,7 @@ class SculptStyle(ClassicStyle):
     key = DESIGN_SCULPT
     title_sp = 22.0
     cover_shadow = True
+    header_queue = True
 
     def geometry(self, height):
         p = self.p
@@ -936,11 +949,8 @@ class SculptStyle(ClassicStyle):
         title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
         self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(16))
 
-    def row_x(self, index, count=None):
-        """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle; with the Queue
-        button in their middle, seven."""
-        if count is None:
-            count = 7 if self.queue_shown() else 6
+    def row_x(self, index, count=6):
+        """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle."""
         left, right, _ = self.edges()
         gap = (right - left - _dp(BUTTON)) / float(count - 1)
         return int(round(left + index * gap))
@@ -952,10 +962,7 @@ class SculptStyle(ClassicStyle):
         ClassicStyle.place_page(self, put)
         p = self.p
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
-        more = 1 if self.queue_shown() else 0
-        if more:
-            put(p.queue_tool, self.row_x(3), top)
-        for index, view in ((0, p.like), (1, p.add), (3 + more, p.speedButton), (4 + more, p.repeatButton), (5 + more, p.shuffleButton)):
+        for index, view in ((0, p.like), (1, p.add), (3, p.speedButton), (4, p.repeatButton), (5, p.shuffleButton)):
             put(view, self.row_x(index), top)
 
 
@@ -1064,7 +1071,15 @@ class ExpressiveStyle(_BaseStartStyle):
     wave = True
     land_tools_above_seek = False
     land_inline_times = False
-    menu_tools = ("add", "volume", "equalizer", "speed")
+    MENU_TOOLS = ("add", "volume", "equalizer", "speed")
+
+    @property
+    def menu_tools(self):
+        """With no Player button and another action in the header's corner, the Queue is in the ⋯."""
+        from . import m3e
+        if self.p.fold.on and self.m3e_top_right_action() != m3e.TOP_QUEUE:
+            return ("queue",) + self.MENU_TOOLS
+        return self.MENU_TOOLS
 
     LYRICS_BTN = 44.0  # dp: lyrics toggle on the right of the metadata row
     TITLE_CENTER_PAD = 52.0  # dp: symmetric horizontal padding when title is centered (clears 44 dp lyrics button)
@@ -2490,27 +2505,16 @@ class SuccubusStyle(MornyeWebStyle):
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
     lyrics_edges = (44.0, 56.0)  # the top one as tall as the lyrics' corner button: a line at rest stays clear of it
-    TOOLS = (("lyricsButton", "Текст"), ("queue_tool", "Очередь"), ("add", "Добавить"), ("speedButton", "Скорость"),
-             ("volume", "Громкость"), ("equalizer", "Звук"))
+    tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
+                  ("equalizer", "Звук"))
+    header_queue = True  # the row keeps its five names
+    menu_tools = ()
     NAME_W = 64.0
     SIDE_GAP = 4.0  # between the heart or the ⋯ and the text
 
-    @property
-    def tool_names(self):
-        return self.TOOLS if self.queue_shown() else self.TOOLS[:1] + self.TOOLS[2:]
-
     def tool_row(self):
-        """The bottom row, start to end: the Queue button makes it six, and where their names do not fit side by side
-        the speed goes to the ⋯."""
-        row = tuple(name for name, _ in self.tool_names)
-        left, right, _ = self.edges()
-        if "queue_tool" in row and 0 < (right - left) / float(len(row)) < _dp(self.NAME_W):
-            row = tuple(name for name in row if name != "speedButton")
-        return row
-
-    @property
-    def menu_tools(self):
-        return () if "speedButton" in self.tool_row() else ("speed",)
+        """The bottom row, start to end."""
+        return tuple(name for name, _ in self.tool_names)
 
     def geometry(self, height):
         p = self.p
@@ -2697,7 +2701,7 @@ class SuccubusStyle(MornyeWebStyle):
             p.album.layout(0, 0, 0, 0)
         else:
             put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
-        put(p.remote_button, *self.header_spot(0))
+        self.place_header_tools(put)
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
         put(p.timeView, left, times_top)
@@ -2711,7 +2715,6 @@ class SuccubusStyle(MornyeWebStyle):
             if name != "lyricsButton":
                 put(getattr(p, name), self.row_x(index), toolbar_top)
         self.stand("queue_tool", self.queue_shown())
-        self.stand("speedButton", "speedButton" in row)
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         show_tool_labels = not (p.landscape and p.land is not None and not p.land["show_tool_labels"])
@@ -2886,7 +2889,7 @@ class _StartRowStyle(_BaseStartStyle):
         for index, name in enumerate(self.title_row):
             put(getattr(p, name), *self.row_spot(index))
         put(p.moreButton, *self.header_spot(0))
-        put(p.remote_button, *self.header_spot(1))
+        self.place_header_tools(put, 1)
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
         put(p.timeView, left, times_top)
@@ -2955,6 +2958,7 @@ class YouTubeMusicStyle(_StartRowStyle):
     CHIP_H = 36
     spread_tools = False
     menu_tools = ("speed",)
+    header_queue = True  # lying down: standing, the words at the bottom open the Queue
     land_tools_above_seek = True
     land_inline_times = False
 
@@ -2962,7 +2966,7 @@ class YouTubeMusicStyle(_StartRowStyle):
     def tools(self):
         if not self.p.landscape:
             return self.CHIPS
-        return self.CHIPS + ("lyricsButton",) + (("queue_tool",) if self.queue_shown() else ())
+        return self.CHIPS + ("lyricsButton",)
 
     text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))
 

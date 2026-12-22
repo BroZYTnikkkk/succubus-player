@@ -278,6 +278,7 @@ class Player:
         self.dock_bar = (0, 0)  # at a side: (left, right) of the whole bar, out to the screen's edge
         self.dock_top = 0  # at a side: where the slots begin, under the status bar
         self.panel_top = 0
+        self.float_stood = None  # float_key() at the last layout
         self.page_floor = 0  # where the player's own page ends: at the tab bar, or lower with no bar under it (fold.py)
         self.divider = None
         self.indicator = None
@@ -702,9 +703,11 @@ class Player:
         return drawable
 
     def tab_pressed(self, index):
+        if index == PANEL_QUEUE and index != self.active_tab:
+            self.fold.queue_pressed()
         if index == self.active_tab:
             self.tab_again(index)
-        elif index == PANEL_QUEUE and self.fold.expanded():
+        elif index == PANEL_QUEUE and self.fold.on:
             self.fold.raise_queue()
         else:
             self.show_tab(index)
@@ -773,13 +776,16 @@ class Player:
         self.plugin.morph.soon(self)  # the player's picture, or where its mini player stands
         self.plugin.last_tab = index  # the next opening comes back here
         self.hide_panel()
-        if self.fold.on and self.dock_side != "bottom" and PANEL_ACTIVE in (was, index):
-            self.layout.requestLayout()  # the player alone takes the side bar's place too
+        if self.fold.on and self.dock_side != "bottom" and self.fold.alone(was) != self.fold.alone(index):
+            self.layout.requestLayout()  # the player and the Queue alone take the side bar's place too
         if self.mini is not None:
             self.mini.tab_changed(index)
             self.mini.raise_up()
         self.selection.tab_changed(index)
         self.selection.raise_up()
+        if self.fold.on and self.float_stood != self.float_key() and (
+                self.selection.active() or self.mini is not None and self.mini.shown):
+            self.layout.requestLayout()  # over the Queue they stand at the screen's bottom, over a tab on its bar
         self.paint_tabs(colors)
         self.place_indicator()
         if self._is_m3e():
@@ -939,6 +945,29 @@ class Player:
                 self.plugin.report("nav_bottom", e)
         return 0
 
+    def float_floor(self, m3e_mini=False):
+        """What the mini player and the panel of chosen songs stand on: the tab bar, or the screen's bottom over the Queue
+        open whole (fold.py). m3e_mini: Material 3 Expressive's card counts its own place from the tab bar's top."""
+        fold = self.fold
+        index = self.active_tab if fold.target is None else fold.target
+        if m3e_mini or index != PANEL_QUEUE or not fold.alone(index) or self.dock_side != "bottom":
+            return self.panel_top
+        return self.panel_top + self.panel_h
+
+    def float_key(self):
+        return self.float_floor(), self.fold.over_tab()
+
+    def queue_room(self, room=0):
+        """px free under the Queue's last song. room: what the tabs' lists get, over their tab bar. Open whole the list
+        runs on to the screen's edge, so the system's strip counts too."""
+        if not self.fold.on:
+            return room
+        from .mini_player import GAP, HEIGHT, M3E_EDGE_BOTTOM, M3E_HEIGHT
+        card = 0
+        if self.mini is not None and self.mini.shown and self.mini.over_queue(PANEL_QUEUE):
+            card = _dp(M3E_HEIGHT + M3E_EDGE_BOTTOM) if self._is_m3e() else _dp(HEIGHT) + _dp(GAP) + self.mini.extra()
+        return self.nav_bottom() + _dp(8) + max(card, self.selection.room())
+
     def place_dock(self, height):
         """Which side the tab bar of a lying player stands at; at the left or the right, the player's layout gets the
         rest of the width (its own fields, counted anew on every measure). True when the side changed."""
@@ -953,7 +982,7 @@ class Player:
         if self.dock_side != "bottom":
             f = self.plugin.layout_fields
             lay = self.layout
-            alone = self.fold.expanded()  # no bar beside it: the page keeps its width
+            alone = self.fold.alone(self.active_tab)  # no bar beside it: the page keeps its width
             left, width = f.int(lay, "contentLeft"), f.int(lay, "contentWidth")
             layout_w = left + width + int(self.sheet.getRightInset())
             if self._is_m3e():
@@ -3100,8 +3129,15 @@ class Player:
         if self.queue_screen is not None:
             self.queue_screen.make_room(self.cramped)
             root = self.queue_screen.root
-            self.fit_tab(root, inset_left, content_top, inset_right, strip)
-            measure(root, tab_width, min(self.panel_top + strip, lay.getMeasuredHeight()))
+            if self.fold.on:  # open whole: under the system's strip too, its list keeps the room (queue_room)
+                span_left, span = self.content_span()
+                full = lay.getMeasuredWidth() if self.landscape else tab_width
+                self.fit_tab(root, span_left if self.landscape else inset_left, content_top,
+                             max(0, full - span_left - span) if self.landscape else inset_right, 0)
+                measure(root, full, lay.getMeasuredHeight())
+            else:
+                self.fit_tab(root, inset_left, content_top, inset_right, strip)
+                measure(root, tab_width, min(self.panel_top + strip, lay.getMeasuredHeight()))
 
     def open_song_menu(self):
         """True when the song's menu opened in place of the player's own."""
@@ -3351,11 +3387,13 @@ class Player:
             if stack is not None:
                 put(stack.root, tab_left, 0)
         floor = self.panel_top + (_dp(1000) if self.cramped else 0)  # out of reach, dragged up or not
+        rise = floor - self.panel_top
+        self.float_stood = self.float_key()
         if self.mini is not None:
-            self.mini.place(put, content_left, floor)
-        self.selection.place(put, content_left, floor)
+            self.mini.place(put, content_left, self.float_floor(is_m3e) + rise)
+        self.selection.place(put, content_left, self.float_floor() + rise)
         if self.queue_screen is not None:
-            put(self.queue_screen.root, tab_left, 0)
+            put(self.queue_screen.root, 0 if self.fold.on and self.landscape else tab_left, 0)
         if is_m3e:
             if self.m3e_lyrics is not None:
                 self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)
