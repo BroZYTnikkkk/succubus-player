@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import DefaultCookiePolicy
 
@@ -27,13 +28,13 @@ SERVER_URL = "http://107.175.89.165:8000"  # LyricFy's own server (its author's)
 ORDER = ("unison", "server", "binilyrics", "binimum", "kugou", "lrclib", "netease", "genius")
 LABELS = {"server": "Сервер LyricFy", "kugou": "KuGou (по словам)", "binilyrics": "lrc.red (по словам)",
           "binimum": "Binimum (по словам и строкам)",
-          "unison": "Unison (по словам)", "lrclib": "LRCLIB (по строкам)", "netease": "NetEase",
+          "unison": "Unison (по словам)", "lrclib": "LRCLIB (по словам и строкам)", "netease": "NetEase",
           "genius": "Genius (только текст)"}
 NAMES = {"server": "LyricFy", "kugou": "KuGou", "binilyrics": "lrc.red", "binimum": "Binimum", "unison": "Unison", "lrclib": "LRCLIB",
          "netease": "NetEase", "genius": "Genius"}
 
 UA_APP = "ExteraGram-LyricFy-Lyrics/1.0 (@mrtwentis)"
-UA_UNISON = "LyricFy/1.1 (+https://unison.boidu.dev; non-commercial)"
+UA_UNISON = "LyricFy/1.1 (+https://unison.betterlyrics.org; non-commercial)"
 UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 UA_MOBILE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
@@ -201,6 +202,7 @@ def lrclib(track):
         score -= 18 if t_sim < 0.25 else 0
         score -= 18 if a_sim < 0.25 else 0
         score += 18 if diff <= 12 and t_sim >= 0.75 else 0
+        score += 12 if item.get("hasWordSync") and track.duration and diff <= 3 else 0  # by words, the same recording
         if score < best_score:
             continue
         if t_sim < 0.75 or conflict or (track.duration and diff > 15) or (track.artist and a_sim < 0.5):
@@ -219,30 +221,67 @@ def lrclib(track):
     url = "https://lrclib.net/api/get/%s" % best.get("id")
     if best.get("instrumental") and not best.get("syncedLyrics"):
         song = model.parse_lrc("[00:00.00]" + tr("Инструментал"))
-    elif best.get("syncedLyrics"):
-        song = model.parse_lrc(best["syncedLyrics"])
+    elif best.get("syncedLyrics") or best.get("hasWordSync"):
+        song = model.parse_lyricsfile(best.get("lyricsfile")) if best.get("hasWordSync") else None
+        if song is None or not song.words:
+            song = model.parse_lrc(best.get("syncedLyrics") or "")
     else:
         song = model.parse_plain(best.get("plainLyrics") or "")
     return _song(song, "lrclib", best.get("trackName") or "", best.get("artistName") or "", url)
 
 
+def _isrcs(track):
+    """Up to three recordings of the song in Deezer's open catalogue, the closest first: [{isrc, title, artist}]."""
+    if not track.artist or not track.title:
+        return []
+    data = _json(get("https://api.deezer.com/search", params={"q": track.query, "limit": 15}, retries=0)) or {}
+    items = [{"isrc": i.get("isrc"), "title": i.get("title") or "", "artist": (i.get("artist") or {}).get("name") or "",
+              "duration": i.get("duration")} for i in data.get("data") or [] if isinstance(i, dict) and i.get("isrc")]
+    if track.duration:  # a radio edit has its own ISRC and its own times
+        items = [i for i in items if i["duration"] and abs(i["duration"] - track.duration) <= 4]
+    found = []
+    while items and len(found) < 3:
+        best = _pick(track, items, 0.85, 0.5)
+        if best is None:
+            break
+        found.append(best)
+        items = [i for i in items if i["isrc"] != best["isrc"]]
+    return found
+
+
 def binilyrics(track):
+    """lrc.red. Its texts lie by ISRC, and its own search misses many songs it has (Russian ones above all), so the
+    ISRC is asked of Deezer first."""
     if _cooling("binilyrics"):
         return None
-    headers = {"User-Agent": UA_DESKTOP}
+    headers = {"User-Agent": UA_APP}
+    lines_only = None
+    for hit in _isrcs(track):
+        url = "https://lrc.red/s/%s.ttml" % hit["isrc"]
+        response = get(url, headers=headers, retries=1)
+        if response is not None and response.status_code == 429:
+            _cooldown["binilyrics"] = time.time() + 180
+            return lines_only
+        if response is None or response.status_code != 200:
+            continue
+        song = _song(model.parse_ttml(response.text), "binilyrics", hit["title"], hit["artist"], url)
+        if song is not None and song.words:
+            return song
+        lines_only = lines_only or song
     response = get("https://lrc.red/search.json", params={"q": track.query}, headers=headers)
     if response is not None and response.status_code == 429:
         _cooldown["binilyrics"] = time.time() + 180
-        return None
+        return lines_only
     hits = (_json(response) or {}).get("hits") or []
     best = _pick(track, [h for h in hits if isinstance(h, dict) and h.get("isrc")], 0.65, 0.35)
     if best is None:
-        return None
+        return lines_only
     url = "https://lrc.red/s/%s.ttml" % best["isrc"]
     response = get(url, headers=headers)
     if response is None or response.status_code != 200:
-        return None
-    return _song(model.parse_ttml(response.text), "binilyrics", best.get("title") or "", best.get("artist") or "", url)
+        return lines_only
+    song = _song(model.parse_ttml(response.text), "binilyrics", best.get("title") or "", best.get("artist") or "", url)
+    return song if song is not None and (song.words or lines_only is None) else lines_only
 
 
 def binimum(track):
@@ -314,10 +353,24 @@ def kugou(track):
     return None
 
 
+UNISON = "https://unison.betterlyrics.org"
+
+
+def _unison_credit(song, data):
+    """The song's page and who sent it in: Unison's terms ask to show both, as links."""
+    submitter = data.get("submitter") or {}
+    video, author = str(data.get("videoId") or ""), str(submitter.get("keyId") or data.get("submitterKeyId") or "")
+    if song is not None:
+        song.source_url = "%s/song/%s" % (UNISON, urllib.parse.quote(video)) if video else UNISON
+        song.credit = str(submitter.get("displayName") or "").strip()
+        song.credit_url = "%s/curator/%s" % (UNISON, urllib.parse.quote(author)) if author else ""
+    return song
+
+
 def unison(track):
     if _cooling("unison"):
         return None
-    base = "https://unison.boidu.dev"
+    base = UNISON
     headers = {"User-Agent": UA_UNISON, "Accept": "application/json"}
     params = {"song": track.title, "artist": track.artist}
     if track.duration:
@@ -350,7 +403,7 @@ def unison(track):
         return None
     body, fmt = data["lyrics"], str(data.get("format") or "").lower()
     song = model.parse_ttml(body) if fmt == "ttml" else model.parse_any(body)
-    return _song(song, "unison", title, artist)
+    return _unison_credit(_song(song, "unison", title, artist), data)
 
 
 def netease(track):

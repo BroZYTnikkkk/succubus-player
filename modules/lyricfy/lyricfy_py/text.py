@@ -201,6 +201,32 @@ def title_match(a, b):
     return sim, conflict
 
 
+_CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+_LATIN = dict(zip("абвгдезийклмнопрстуфхыэіїєґ", "abvgdeziiklmnoprstufhieiieg"))
+_LATIN.update({"ж": "zh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ь": "", "ю": "iu", "я": "ia"})
+
+
+def _sound(name):
+    """A name in one rough Latin spelling, Cyrillic or not: "Макс Корж" and "Max Korzh" come out the same."""
+    text = "".join(_LATIN.get(c, c) for c in _plain(name)).replace(" ", "")
+    for a, b in (("kh", "h"), ("ph", "f"), ("x", "ks"), ("w", "v"), ("y", "i"), ("j", "i")):
+        text = text.replace(a, b)
+    text = re.sub(r"c(?!h)", "k", text)
+    return re.sub(r"(.)\1+", r"\1", text)
+
+
+def _same_sound(a, b):
+    """0..1 for two names in different alphabets (lrc.red keeps "Скриптонит" as Scriptonite); 0 in the same one."""
+    if bool(_CYRILLIC.search(a)) == bool(_CYRILLIC.search(b)):
+        return 0.0
+    x, y = _sound(a), _sound(b)
+    if not x or not y:
+        return 0.0
+    if x == y:
+        return 1.0
+    return 0.8 if min(len(x), len(y)) >= 5 and _levenshtein_ratio(x, y) >= 0.8 else 0.0
+
+
 def artist_match(a, b):
     na = {_plain(x) for x in _ARTIST_SPLIT.split(clean(a)) if _plain(x)}
     nb = {_plain(x) for x in _ARTIST_SPLIT.split(clean(b)) if _plain(x)}
@@ -211,6 +237,9 @@ def artist_match(a, b):
     common = len(na & nb) / float(max(len(na), len(nb)))
     if common:
         return common
+    heard = sum(max(_same_sound(x, y) for y in nb) for x in na) / float(max(len(na), len(nb)))
+    if heard:
+        return heard
     wa = {w for x in na for w in x.split()} - _ARTIST_FILLER
     wb = {w for x in nb for w in x.split()} - _ARTIST_FILLER
     if wa and wb and (wa <= wb or wb <= wa):

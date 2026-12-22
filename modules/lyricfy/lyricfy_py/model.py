@@ -61,6 +61,8 @@ class Song:
         self.title = title
         self.artist = artist
         self.saved_at = saved_at or time.time()
+        self.credit = ""  # who made the timings, and their page (Unison asks to show both with links)
+        self.credit_url = ""
 
     @property
     def words(self):
@@ -246,7 +248,9 @@ def shifted(song, seconds):
 
     lines = [Line(move(line.time), line.text, [(move(a), move(b), c, d) for a, b, c, d in line.words], move(line.end),
                   line.voice, line.bg, line.group) for line in song.lines]
-    return Song(lines, song.synced, song.source, song.source_url, song.title, song.artist, song.saved_at)
+    moved = Song(lines, song.synced, song.source, song.source_url, song.title, song.artist, song.saved_at)
+    moved.credit, moved.credit_url = song.credit, song.credit_url
+    return moved
 
 def parse_plain(text, source=""):
     rows = [row.strip() for row in (text or "").splitlines()]
@@ -483,6 +487,66 @@ def parse_lys(text, source="", title="", artist=""):
     return _finish(lines, source, title=title, artist=artist)
 
 
+_YAML_ROW = re.compile(r"^( *)(- +)?([A-Za-z_]+):(?: +(.*))?$")
+
+
+def _yaml_scalar(value):
+    value = (value or "").rstrip() if (value or "")[:1] not in ("'", '"') else value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    return value
+
+
+def _ms(value):
+    try:
+        return int(value) / 1000.0
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_lyricsfile(text, source="", title="", artist=""):
+    """LRCLIB's Lyricsfile 1.0 (YAML): only its "lines" with their "words", read without a YAML library."""
+    items, section, base, target = [], None, None, None
+    for raw in (text or "").splitlines():
+        row = _YAML_ROW.match(raw)
+        if not row:
+            continue
+        indent, dash, key, value = len(row.group(1)), row.group(2), row.group(3), row.group(4)
+        if indent == 0 and not dash:
+            section = key
+            continue
+        if section != "lines":
+            continue
+        if dash:
+            base = indent if base is None else base
+            target = {}
+            if indent == base:
+                items.append((target, []))
+            elif items:
+                items[-1][1].append(target)
+        elif items and indent <= base + 2:
+            target = items[-1][0]
+        if target is not None and key != "words":
+            target[key] = _yaml_scalar(value)
+    lines = []
+    for item, words in items:
+        start, whole = _ms(item.get("start_ms")), (item.get("text") or "").strip()
+        if start is None or not whole:
+            continue
+        end = _ms(item.get("end_ms"))
+        pieces = [(_ms(w.get("start_ms")), _ms(w.get("end_ms")), w.get("text") or "") for w in words]
+        if "".join(p[2] for p in pieces).strip() != whole:
+            pieces = [(a, b, piece.strip() + " ") for a, b, piece in pieces]  # words kept without their spaces
+        good = pieces and all(p[0] is not None for p in pieces) and "".join(p[2] for p in pieces).strip() == whole
+        lines.append(_from_tokens(start, pieces, end=end) if good else Line(start, whole, end=end))
+    return _finish(lines, source, title=title, artist=artist)
+
+
 def parse_richsync(text, source=""):
     try:
         data = json.loads(text)
@@ -646,6 +710,8 @@ def to_ttml(song):
 %s
       <itunes:source>%s</itunes:source>
       <itunes:source_url>%s</itunes:source_url>
+      <itunes:credit>%s</itunes:credit>
+      <itunes:credit_url>%s</itunes:credit_url>
       <itunes:saved_at>%d</itunes:saved_at>
       <itunes:synced>%s</itunes:synced>
     </metadata>
@@ -656,13 +722,14 @@ def to_ttml(song):
     </div>
   </body>
 </tt>""" % (timing, html.escape(song.title or "Unknown"), "\n".join(agents), html.escape(song.source or "LyricFy"),
-            html.escape(song.source_url or ""), int(song.saved_at), "true" if song.synced else "false", body)
+            html.escape(song.source_url or ""), html.escape(song.credit or ""), html.escape(song.credit_url or ""),
+            int(song.saved_at), "true" if song.synced else "false", body)
 
 
 def read_meta(text):
-    """source, source_url, saved_at, title from a cached TTML's head."""
+    """source, source_url, credit, credit_url, saved_at, title from a cached TTML's head."""
     found = {}
-    for key in ("source", "source_url", "saved_at"):
+    for key in ("source", "source_url", "credit", "credit_url", "saved_at"):
         match = re.search(r"<itunes:%s>(.*?)</itunes:%s>" % (key, key), text or "", re.DOTALL)
         found[key] = html.unescape(match.group(1)).strip() if match else ""
     match = re.search(r"<ttm:title>(.*?)</ttm:title>", text or "", re.DOTALL)

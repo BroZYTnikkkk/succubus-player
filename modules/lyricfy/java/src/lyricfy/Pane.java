@@ -144,6 +144,19 @@ public final class Pane extends View {
         return null;
     }
 
+    /** The credit under the playing song's text, HTML with links that open by a tap; null: the client's own again. */
+    public static void credit(ViewGroup host, String html) {
+        final Pane pane = find(host);
+        if (pane == null) {
+            return;
+        }
+        pane.linked = html == null || html.isEmpty() ? null : android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY);
+        if (pane.laidWidth > 0 && !pane.rows.isEmpty()) {
+            pane.layCredit(Math.max(1, pane.laidWidth - pane.pad() * 2));
+        }
+        pane.invalidate();
+    }
+
     /** Shows lyrics over host (the client's LyricsView); the client's own lines stay below, hidden by the caller. */
     public static void show(ViewGroup host, Object lyrics, String credit, Typeface face, float textPx, int color) {
         Pane pane = find(host);
@@ -594,6 +607,8 @@ public final class Pane extends View {
     private Lyrics lyrics;
     private String credit;
     private StaticLayout creditLayout;
+    private CharSequence linked;       // the credit with links (credit()): instead of the client's plain one
+    private float creditTop = Float.NaN;  // where it was drawn last, without the lift; NaN: not on the screen
     // "Save the lyrics into the song" under the last line (BroNik 2026-12-11): the label and what a tap on it runs
     private Typeface face;
     private float textPx;
@@ -729,6 +744,7 @@ public final class Pane extends View {
         lyrics = null;
         message = null;
         creditLayout = null;
+        linked = null;
         active = -1;
         placed = false;
         lift = 0f;
@@ -1758,14 +1774,70 @@ public final class Pane extends View {
             row.recorded = false;
             row.blur = -1f;
         }
-        if (credit != null && !credit.isEmpty()) {
+        layCredit(inner);
+    }
+
+    private void layCredit(int inner) {
+        final CharSequence text = linked != null ? linked : credit;
+        creditTop = Float.NaN;
+        if (text != null && text.length() > 0) {
             smallPaint.setTextSize(13 * density);
             smallPaint.setColor(color);
-            creditLayout = StaticLayout.Builder.obtain(credit, 0, credit.length(), smallPaint, inner)
+            creditLayout = StaticLayout.Builder.obtain(text, 0, text.length(), smallPaint, inner)
                     .setAlignment(align() == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
         } else {
             creditLayout = null;
         }
+    }
+
+    /** The top of the credit in the text. One with links names the playing song's text: in an endless text it stands
+     *  in the room over the next song's name, not under the next song. */
+    private float creditY() {
+        if (linked != null) {
+            boolean own = false;
+            for (int i = 0; i < rows.size(); i++) {
+                final Row row = rows.get(i);
+                if (row.divider && own) {
+                    final Row above = rows.get(i - 1);
+                    final float from = above.y + above.height * above.scale;
+                    // nearer to its own text than to the next song's name
+                    return from + Math.max(0f, (row.y + DIVIDER_PAD_DP * density - from - creditLayout.getHeight()) * 0.3f);
+                }
+                own |= !row.divider && !row.past && !row.blank;
+            }
+        }
+        final Row last = rows.get(rows.size() - 1);
+        return last.y + last.height * last.scale + 28 * density;
+    }
+
+    /** A tap on a link of the credit opens it; false: the tap was elsewhere. */
+    private boolean creditTap(float x, float y) {
+        if (linked == null || creditLayout == null || Float.isNaN(creditTop)) {
+            return false;
+        }
+        final float slack = 10 * density;
+        final float in = y - creditTop;
+        if (in < -slack || in > creditLayout.getHeight() + slack) {
+            return false;
+        }
+        final int line = creditLayout.getLineForVertical(Math.round(clamp(in, 0, creditLayout.getHeight() - 1)));
+        final float at = x - pad();
+        if (at < creditLayout.getLineLeft(line) - slack || at > creditLayout.getLineRight(line) + slack) {
+            return false;
+        }
+        final int offset = creditLayout.getOffsetForHorizontal(line, at);
+        final android.text.Spanned text = (android.text.Spanned) linked;
+        final android.text.style.URLSpan[] links = text.getSpans(offset, offset, android.text.style.URLSpan.class);
+        if (links.length == 0) {
+            return false;
+        }
+        try {
+            getContext().startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(links[0].getURL())).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            android.util.Log.d("LyricFyPane", "credit link: " + e);
+        }
+        return true;
     }
 
     /** 1:1 char-preserving text case transform so wordFrom/wordTo offsets never shift. */
@@ -2249,12 +2321,13 @@ public final class Pane extends View {
             }
         }
         if (creditLayout != null && !rows.isEmpty()) {
-            final Row last = rows.get(rows.size() - 1);
-            final float top = last.y + last.height * last.scale + 28 * density - scrollPx;
+            final float top = creditY() - scrollPx;
+            creditTop = top < height && top > -creditLayout.getHeight() ? top : Float.NaN;
             if (top < height) {
                 canvas.save();
                 canvas.translate(pad(), top);
                 creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
+                creditLayout.getPaint().linkColor = withAlpha(color, 0.45f);
                 creditLayout.draw(canvas);
                 canvas.restore();
             }
@@ -3318,7 +3391,9 @@ public final class Pane extends View {
                     userUntil = SystemClock.elapsedRealtime() + userScrollMs();
                     invalidate();
                 } else if (held <= TAP_MAX_MS && Math.hypot(dx, dy) <= TAP_MOVE_DP * touch) {
-                    tap(y);
+                    if (!creditTap(event.getX(), y)) {
+                        tap(y);
+                    }
                 }
                 dragging = false;
                 horizontal = false;

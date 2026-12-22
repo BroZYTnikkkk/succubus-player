@@ -120,3 +120,13 @@ Checked on the phone (2026-12-06, exteraGram, KILLSWITCH by Au/Ra, a line-synced
 viewer showed the cover, vignette and grain and followed the player; scrubbing stepped to the last line with the pill
 and flat lines; the settings page shows every new section. Not seen yet: a swipe (it would change the song), the
 bracket split and AutoSync on a real song, syllable lighting.
+
+## Sources (1.9.6, 2026-12-22)
+
+- **lrc.red** (`binilyrics`): its texts lie by ISRC and its own search misses many songs it has, so the ISRC is asked
+  of Deezer's open search first (name, artist and ±4 s must match: its first hit can be a cover), then `/s/<ISRC>.ttml`.
+  It writes many Russian artists in Latin letters (Scriptonite): `text._same_sound` compares names across alphabets.
+- **LRCLIB**: `/api/search` already carries `hasWordSync` and `lyricsfile` (YAML), read by `model.parse_lyricsfile`.
+- **Unison** must be credited with links to the song and to who sent the text in (apps have until 2027-02-07):
+  `Song.credit`, `PaneLink.send_credit`, `Pane.credit`. A new method of `lyricfy.Pane` also needs a line in
+  `Pane.SIGNATURES` (succubus.py), or Python does not see it.

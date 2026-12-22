@@ -213,7 +213,9 @@ WORDS = {
     "lrc.red (по словам)": ("lrc.red (за словами)", "lrc.red (by words)"),
     "Binimum (по словам и строкам)": ("Binimum (за словами й рядками)", "Binimum (by words and lines)"),
     "Unison (по словам)": ("Unison (за словами)", "Unison (by words)"),
-    "LRCLIB (по строкам)": ("LRCLIB (за рядками)", "LRCLIB (by lines)"),
+    "LRCLIB (по словам и строкам)": ("LRCLIB (за словами й рядками)", "LRCLIB (by words and lines)"),
+    "Текст из Unison": ("Текст з Unison", "Lyrics from Unison"),
+    "прислано: %s": ("надіслано: %s", "submitted by %s"),
     "Genius (только текст)": ("Genius (лише текст)", "Genius (text only)"),
     "Свой сервер автора LyricFy: тексты по словам там, где их нет у других.": (
         "Власний сервер автора LyricFy: тексти за словами там, де їх немає в інших.",

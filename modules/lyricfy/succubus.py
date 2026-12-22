@@ -15,6 +15,7 @@ settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_p
     text; lyrics_settings: the same page inside the lyrics settings, for players before 0.63.
 """
 
+import html
 import json
 import os
 import threading
@@ -277,6 +278,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
+        "credit": ("android.view.ViewGroup", "java.lang.String"),
         "texts": ("java.lang.Object",),
         "dividerGone": ("android.view.ViewGroup",),
         "leave": ("android.view.ViewGroup", "int", "float"),
@@ -390,7 +392,7 @@ class LyricFy:
         if song is None:
             return None
         self.give_tokens(song)
-        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": "LyricFy · %s" % tr(song.source or "?"),
+        return {"ttml": model.to_ttml(song), "plain": song.plain(), "source": " · ".join(filter(None, ("LyricFy", tr(song.source or "?"), song.credit))),
                 "words": bool(song.words), "synced": bool(song.synced)}
 
     def _prepare_song(self, song, track, key):
@@ -407,6 +409,32 @@ class LyricFy:
         song.title = song.title or track.title
         song.artist = song.artist or track.display_artist
         return song
+
+    def credit(self, title, artist, duration):
+        """Unison's credit for the song as HTML with links to its page and to who sent it in (their terms; apps have
+        until 2027-02-07). (HTML, True when it is whole). Blocks: a text kept before 1.9.6 has no links, they are asked
+        of Unison again."""
+        track = Track(title, artist or "", duration)
+        song = self.song(title, artist, duration, cache_only=True)
+        if song is None or song.source != "Unison" or not song.credit_url:
+            found = search.unison(track)
+            if found is not None:
+                kept = self.cache.get(track.cache_key)
+                if kept is not None and kept.source == "Unison":
+                    kept.source_url, kept.credit, kept.credit_url = found.source_url, found.credit, found.credit_url
+                    self.keep(track, kept)
+                song = found
+            elif song is not None and song.source != "Unison":
+                song = None
+
+        def link(url, text):
+            return '<a href="%s">%s</a>' % (html.escape(url, quote=True), html.escape(text))
+
+        text = link((song.source_url if song is not None else "") or search.UNISON, tr("Текст из Unison"))
+        if song is None or not song.credit:
+            return text, False
+        author = tr("прислано: %s") % song.credit
+        return text + " · " + (link(song.credit_url, author) if song.credit_url else html.escape(author)), True
 
     def song_ram(self, title, artist, duration):
         """Pure-RAM song lookup (zero disk I/O): safe on the UI thread for AyuGram extras fast path."""
@@ -1016,6 +1044,7 @@ class PaneLink:
         self.shown = None  # the client's Lyrics on the screen now (the player's endless text holds more songs)
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
         self.save_module = None  # the player's lyrics_save
+        self.credits = {}  # (title, artist, duration) -> Unison's credit as HTML
         self.extras_seq = 0  # monotonic counter cancelling stale async extras workers on AyuGram 13.1
 
     def settings_changed(self):
@@ -1058,7 +1087,52 @@ class PaneLink:
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6 + 36)  # a button higher: the player's visualizer lies over the lowest dp (BroNik 2026-12-13)
         follow_viewer(self.api, self.lyricfy, lyrics)
+        self.send_credit(lyrics)
         self.lyricfy.prewarm_next()
+
+    def put_credit(self, credit):
+        """The credit with links under the text, here and on the full screen; None: the client's own line."""
+        view, viewer = self.view(), _state.get("viewer")
+        if view is not None:
+            self.pane().credit(view, credit)
+        if viewer is not None and not viewer.get("closed"):
+            self.pane().credit(viewer["root"], credit)
+
+    def send_credit(self, lyrics):
+        """A text from Unison names Unison and who sent it in, both as links."""
+        try:
+            own, query = self.own_text(lyrics), _playing_query()
+            if own is None or query is None or "Unison" not in str(own.provider or ""):
+                self.put_credit(None)
+                return
+            known = self.credits.get(query)
+            self.put_credit(known)
+            if known is not None:
+                return
+            from android_utils import run_on_ui_thread
+
+            def work():
+                try:
+                    text, whole = self.lyricfy.credit(*query)
+                except Exception as e:
+                    self.api.log("credit: %s" % e)
+                    return
+
+                def commit():
+                    if self.lyricfy.closed:
+                        return
+                    if whole:
+                        if len(self.credits) >= 128:
+                            self.credits.clear()
+                        self.credits[query] = text
+                    if _same_java(self.shown, lyrics):
+                        self.put_credit(text)
+
+                run_on_ui_thread(commit)
+
+            threading.Thread(target=work, name="lyricfy-credit", daemon=True).start()
+        except Exception as e:
+            self.api.log("credit: %s" % e)
 
     def client_lines(self, lyrics):
         """[(start ms, text)] of the client's lines, read in one call."""
@@ -1891,6 +1965,8 @@ def open_viewer(api, lyricfy):
     lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
     # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
     lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
+    if _state.get("link") is not None:
+        _state["link"].send_credit(lyrics)
     viewer["close"] = _close_button(root, dialog, utils)
     lyricfy.bar.put(root, WHITE, 44)
     fade = viewer["fade"] = ViewerFade(api, lyricfy, root, dialog)

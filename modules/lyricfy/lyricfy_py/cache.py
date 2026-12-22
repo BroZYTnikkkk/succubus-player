@@ -60,6 +60,8 @@ class Cache:
         if song is None:
             return None
         song.source_url = meta.get("source_url") or ""
+        song.credit = meta.get("credit") or ""
+        song.credit_url = meta.get("credit_url") or ""
         song.title = meta.get("title") or ""
         song.saved_at = saved_at
         self._remember(key, song)
