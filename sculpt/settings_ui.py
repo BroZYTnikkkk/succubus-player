@@ -2014,6 +2014,7 @@ class DockScreen(LookScreen):
     def show(self):
         from .common import (NO_PLAYER_TAB, NO_PLAYER_TAB_DEFAULT, PANEL_ACTIVE, PANEL_QUEUE, PANEL_REQUIRED, PANEL_TABS,
                              dock_order, main_tab, no_player_tab)
+        from .leaving import EXIT_GESTURE, EXIT_RIGHT, QUICK_EXIT
         self.clear_body()
         folds = no_player_tab(self.plugin)
         self.toggle(NO_PLAYER_TAB, tr("Режим без кнопки плеера"),
@@ -2021,6 +2022,11 @@ class DockScreen(LookScreen):
                        "Свернуть — стрелка, свайп вниз или «Назад». Очередь — кнопкой в плеере, свайпом вверх по нему "
                        "или из меню мини-плеера."),
                     default=NO_PLAYER_TAB_DEFAULT)
+        if folds:
+            self.choice(EXIT_GESTURE, tr("Жест выхода в Telegram"), (tr("Свайп вправо"), tr("Свайп вниз")), EXIT_RIGHT,
+                        icons=("msg_leave", "msg_arrowright"))
+            self.toggle(QUICK_EXIT, tr("Быстрый выход из плеера"),
+                        tr("Свайп вправо по открытому плееру, мимо обложки и полоски, сразу возвращает в чаты."))
         main = main_tab(self.plugin)
         order = dock_order(self.plugin)
         movable = [index for index in order if index != main]
@@ -2091,6 +2097,7 @@ class DockScreen(LookScreen):
 
     def save(self, key, value):
         from .common import NO_PLAYER_TAB
+        from .leaving import EXIT_GESTURE
         LookScreen.save(self, key, value)
         player = getattr(self.owner, "player", None)
         if player is None:
@@ -2098,6 +2105,9 @@ class DockScreen(LookScreen):
         if key == NO_PLAYER_TAB:
             player.dock_changed()
             run_on_ui_thread(lambda: self.alive and self.show())  # other rows; not inside the switch's own callback
+            return
+        if key == EXIT_GESTURE:
+            player.exits_changed()
             return
         player.layout.requestLayout()  # the bar goes to its side at once
 

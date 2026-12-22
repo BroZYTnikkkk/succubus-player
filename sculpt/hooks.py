@@ -2227,6 +2227,10 @@ class DismissHook(_Hook):
         player = self.plugin.player
         if player is not None and player.sheet.hashCode() == param.thisObject.hashCode():
             self.plugin.morph.closing(player)
+            try:
+                player.leaving.closing()
+            except Exception as e:
+                self.fail(e)
 
 
 class PlaylistHook(_Hook):

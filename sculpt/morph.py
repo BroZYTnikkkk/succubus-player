@@ -277,7 +277,7 @@ class Morph:
             if page is not None and self.ready():
                 at = jarray(jint)([0, 0])
                 player.layout.getLocationOnScreen(at)
-                if at[1] != 0 or player.sheet.isDismissed():
+                if at[1] != 0 or player.layout.getTranslationX() != 0 or player.sheet.isDismissed():
                     return  # a finger pulls it down: the picture taken while it stood is good
                 self.note_mini(player)
                 for index, stack in player.stacks():

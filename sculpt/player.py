@@ -20,6 +20,7 @@ from .quality import QualityPill
 from .lyrics_fx import LyricsEffects
 from .fold import Fold
 from .gestures import TabPager
+from .leaving import Leaving
 from .music import local_path
 from .library_ui import LibraryView, Run, release_on_dismiss
 from .queue_ui import QueueScreen
@@ -289,6 +290,7 @@ class Player:
         self.panel_hidden = False
         self.keyboard_hid = False  # hidden for the keyboard, not for the player open whole (hide_panel)
         self.fold = Fold(self)
+        self.leaving = Leaving(self)
         self._tints = {}
         self._tab_label_colors = {}
         self._tab_bg_owner = None
@@ -607,11 +609,21 @@ class Player:
             if colors is not None:
                 self.paint_tabs(colors)
 
+    def exits_changed(self):
+        """The way out to Telegram is another one (leaving.py): the sheet's side, the arrows in the tabs' headers."""
+        self.leaving.read()
+        for _, stack in self.stacks():
+            for screen in stack.stack if stack is not None else ():
+                show = getattr(screen, "show_exit", None)
+                if show is not None:
+                    show()
+
     def dock_changed(self):
         """Settings → the bottom panel: other tabs or another order. An open tab taken off goes to the player."""
         self.fold.read()
         self.set_main(main_tab(self.plugin))
         self.dock = dock_order(self.plugin)
+        self.exits_changed()
         self.hide_panel()
         try:
             self.style.show_tool_names()  # the mode without the Player button has a Queue button in the player

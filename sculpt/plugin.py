@@ -1517,6 +1517,7 @@ class SculptPlayerPlugin(BasePlugin):
         player.build(context)
         self.player = player
         self.read_canvas_place()
+        player.leaving.read()
         grown = self.morph.arrive(player)
         if self.frame is not None:
             self.frame.attach(player)

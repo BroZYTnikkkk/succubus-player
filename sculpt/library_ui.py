@@ -540,7 +540,9 @@ class Screen:
                 p_lp.setMarginStart(_dp(8))
                 row.addView(back_pill, p_lp)
             else:
-                row.addView(self.icon_button(("arrow_more",), tr("Закрыть плеер"), owner.close_player), owner.params(40, 40))
+                self.exit_button = self.icon_button(("arrow_more",), tr("Закрыть плеер"), owner.close_player)
+                self.show_exit()
+                row.addView(self.exit_button, owner.params(40, 40))
         else:
             row.addView(self.icon_button(("ic_ab_back",), tr("Назад"), owner.back), owner.params(40, 40))
         look = self.look
@@ -577,6 +579,16 @@ class Screen:
         if large:
             row.setTag("succubus_field")  # the tab's title and its close button: the mini player stays off it
         return row
+
+    exit_button = None  # the arrow in a tab's header
+
+    def show_exit(self):
+        """The arrow points where the sheet goes: down, or left, back to Telegram (leaving.py)."""
+        if self.exit_button is None:
+            return
+        left = self.owner.player.leaving.sideways()
+        self.owner.set_icon(self.exit_button, ("ic_ab_back",) if left else ("arrow_more",))
+        self.exit_button.setContentDescription(tr("Вернуться в Telegram") if left else tr("Закрыть плеер"))
 
     def set_subtitle(self, text):
         self.subtitle_view.setText(text)
