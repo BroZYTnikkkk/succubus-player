@@ -855,7 +855,7 @@ public final class CanvasFx {
                             }
                             panelShadePaint.setColor(scrimColor);
                             panelShadePaint.setAlpha((int) (255 * 0.78f * Math.min(1f, shadeAmt) * (1f - mode)));
-                            canvas.drawRect(dockLeft, dockTop, dockRight, dockBottom, panelShadePaint);
+                            canvas.drawRect(dockLeft, dockTop + Frame.plateSink(), dockRight, dockBottom, panelShadePaint);
                         }
                     }
                 }

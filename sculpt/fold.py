@@ -26,6 +26,7 @@ SECOND_TAP_S = 0.7  # a second tap of the Queue button lands on the Queue that h
 TRAVEL = 0.45  # of the player's height: a drag this long folds it whole
 COMMIT = 0.28  # of that way: let go past it, the move goes on to its end
 READY_MS = 900  # after the player opened: its own opening is over by then
+TAB_READY_MS = 250  # after the player stands: the tab under it is made ready first, a swipe back may come soon
 RISE = 64.0  # dp the player comes up from, opening
 FOLD, LIFT = "fold", "lift"
 WHOLE = (PANEL_ACTIVE, PANEL_QUEUE)  # what is open across the whole screen, with no tab bar
@@ -45,6 +46,7 @@ class Fold:
         self.shrinks = False  # the fold is drawn by the morph: the player becomes the mini player
         self.armed = False
         self.asked = False  # the Queue was asked for ahead once
+        self.waits = 0  # the last ready_tab() asked for: only that one is done
         self.pressed_at = 0.0  # when the Queue's button was pressed (Player.tab_pressed)
 
     def read(self):
@@ -56,6 +58,7 @@ class Fold:
             button = self.player.collapseButton
             button.setOnClickListener(OnClickListener(lambda *a: self.arrow()))
             self.player.listeners.append(button)
+            self.ready_tab(READY_MS)
             self.ready_queue(2 * READY_MS)
         elif not self.on and not self.asked:
             self.ready_queue(2 * READY_MS)  # the usual player too: its first opening read the whole queue (P-195)
@@ -78,11 +81,15 @@ class Fold:
 
     def whole(self):
         """The player or the Queue is open whole, or one takes the other's place: no tab bar (Player.hide_panel)."""
-        return self.alone(self.player.active_tab) and not self.rising and (self.target is None or self.target in WHOLE)
+        return self.alone(self.player.active_tab) and not self.rising and (self.target is None or self.alone(self.target))
 
     def alone(self, index):
         """The tab has no tab bar in this mode."""
-        return self.on and index in WHOLE
+        return self.on and index in WHOLE and not (index == PANEL_QUEUE and self.docked())
+
+    def docked(self):
+        """Songs are chosen: the Queue is a tab like the others meanwhile (Player.choosing_changed)."""
+        return self.on and PANEL_QUEUE in self.player.dock
 
     def still(self):
         """The player is open whole and at rest."""
@@ -90,16 +97,16 @@ class Fold:
 
     def over_tab(self):
         """The mini player stands where it does over a tab with the tab bar: one is open, or on its way in."""
-        return self.player.active_tab not in WHOLE or self.target not in (None,) + WHOLE
+        return not self.alone(self.player.active_tab) or self.target is not None and not self.alone(self.target)
 
     def home(self):
         """The tab under the folded player: the one it was opened from, else Home, else the first one."""
         dock = self.player.dock
         last = getattr(self.player.plugin, "fold_tab", None)
         for index in (last, PANEL_SEARCH):
-            if index in dock:
+            if index in dock and index != PANEL_QUEUE:
                 return index
-        return dock[0]
+        return next((index for index in dock if index != PANEL_QUEUE), PANEL_SEARCH)
 
     def moved(self, was, index, fresh):
         """Player.show_tab went from one tab to another. fresh: not a step from the player, Back does not return to it."""
@@ -148,6 +155,9 @@ class Fold:
         """The player's own Queue button, or the mini player's menu over a tab."""
         self.stop()
         if self.on and self.player.active_tab != PANEL_QUEUE and not self.dragging():
+            if self.docked() and self.player.active_tab != PANEL_ACTIVE:
+                self.player.show_tab(PANEL_QUEUE)  # from one tab to another, the bar stays
+                return
             self.take(PANEL_QUEUE, LIFT)
             self.settle(1.0)
 
@@ -162,8 +172,15 @@ class Fold:
         """Down to where the open tab was opened from: the player, or the tab under the Queue."""
         self.stop()
         if self.returns() and not self.dragging():
+            if self.beside():
+                self.player.show_tab(self.origin())
+                return
             self.take(self.player.active_tab, LIFT)
             self.settle(0.0)
+
+    def beside(self):
+        """The Queue is open as a tab beside the one it was opened from: it does not go down to it."""
+        return self.player.active_tab == PANEL_QUEUE and self.docked() and self.origin() != PANEL_ACTIVE
 
     # -- a drag up or down (sculpt.Touch asks where it begins)
 
@@ -174,7 +191,7 @@ class Fold:
             return None
         whole = player.active_tab == PANEL_ACTIVE
         if dy > 0:
-            if not whole and not self.returns():
+            if not whole and (not self.returns() or self.beside()):
                 return None
             if whole or not self.over_list(y, pager):
                 if not touch("area") or pager.under(x, y) == DRAG:
@@ -258,7 +275,7 @@ class Fold:
         goal = self.tab if tab else under
         if target is not None:
             if goal != here and goal == target:
-                if goal not in WHOLE:
+                if not self.alone(goal):
                     self.bar(1.0)
                 player.show_tab(goal, swiped=True, fresh=self.kind == FOLD)
                 if goal == PANEL_QUEUE:
@@ -308,7 +325,31 @@ class Fold:
         if self.whole() and player.mini is not None and player.mini.root is not None and not player.mini.shown:
             player.mini.root.setTransitionAlpha(0.0)  # its own fade out is not to be seen again (MiniPlayer.show)
         if self.still():
+            self.ready_tab()
             self.ready_queue()
+
+    def ready_tab(self, wait=TAB_READY_MS):
+        """The tab under the player is one swipe away: it, its picture and its mini player are made while the player stands
+        still. Made under the finger they held the swipe's first frame for up to 0.24 s (P-212)."""
+        self.waits += 1
+        turn = self.waits
+
+        def waited():
+            player = self.player
+            return turn == self.waits and player.plugin.player is player and self.still() and not self.dragging()
+
+        def tab():
+            if waited():
+                self.player.ready_tab(self.home())
+                run_on_ui_thread(lambda: self.player.guarded_menu(picture), 50)
+
+        def picture():
+            if waited():
+                if self.player.mini is not None:
+                    self.player.mini.ready()
+                self.ready_picture()
+
+        run_on_ui_thread(lambda: self.player.guarded_menu(tab), wait)
 
     def ready_queue(self, wait=READY_MS):
         """The Queue is one swipe away from the player: its screen is made and filled while the player stands still."""
@@ -319,8 +360,18 @@ class Fold:
             if self.still() if self.on else player.active_tab == PANEL_ACTIVE:
                 player.ready_queue()
                 run_on_ui_thread(lambda: player.guarded_menu(player.ready_lyrics), READY_MS // 3)
+                if self.on:
+                    run_on_ui_thread(lambda: player.guarded_menu(self.ready_picture), READY_MS // 2)
 
         run_on_ui_thread(lambda: self.player.guarded_menu(ready), wait)
+
+    def ready_picture(self):
+        """Again after the Queue is made: the player's layout has more views then."""
+        player = self.player
+        if player.plugin.player is player and self.still() and not self.dragging():
+            if player.mini is not None and player.mini.readied:
+                player.mini.to_front()
+            player.plugin.morph.ready_shrink(player)
 
     @staticmethod
     def stop():
@@ -331,5 +382,5 @@ class Fold:
         touch("detach", self.player.sheet)
         if self.shrinks:
             self.player.plugin.morph.call("drop")
-        self.player.plugin.morph.call("cool")
+        self.player.plugin.morph.cool()
         self.own, self.roots = [], []

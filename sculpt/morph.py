@@ -33,6 +33,8 @@ class Morph:
         self.colors = (None, 0, 0)  # (song, the player's background and accent with it)
         self.token = 0
         self.left = None  # the page Java has the last picture of (leftOn)
+        self.dressed_as = None  # dress_key() of what the player was dressed with last
+        self.cut = None  # (the list own_views() gave, what parts() made of it)
         self.kept = {}  # mode -> what its kept picture is of: the same is not taken again
         self.runs = ()
         self.done = None
@@ -96,6 +98,7 @@ class Morph:
                 return
 
     def dress(self, player=None, buttons=None, tab=None):
+        self.dressed_as = None
         self.choose(player)
         if player is None and tab is None and self.left == self.page(LYRICS_PAGE) and self.on_lyrics():
             tab = LYRICS_PAGE
@@ -115,6 +118,26 @@ class Morph:
                   artist, jarray(View)(buttons) if buttons else None, JInteger(bar),
                   JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else self.page(tab)),
                   jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
+        if player is not None:
+            self.dressed_as = self.dress_key(player)
+
+    def dress_key(self, player):
+        """What dress() takes from an open player: the same twice needs no dressing."""
+        message = self.song()
+        return (self.plugin.song_identity(message) if message is not None else None, self.picture(message), self.look(),
+                player.mode(), self.player_colors(player), player.mini.plate_color, self.backdrop())
+
+    def ready_shrink(self, player):
+        """What the fold takes along, made while the player stands still (Fold.ready_tab)."""
+        if player.mini is not None and self.ready() and not self.call("active"):
+            if self.dressed_as != self.dress_key(player):
+                self.dress(player, player.mini.flying())
+            self.parts(player)
+
+    def cool(self):
+        """The player is closed."""
+        self.dressed_as = self.cut = None
+        self.call("cool")
 
     def on_lyrics(self, player=None):
         """Material 3's lyrics are a screen of their own, over the player: its picture is kept the way a tab's is."""
@@ -239,6 +262,7 @@ class Morph:
                 place = (0.0, 0.0, 0.0, 0.0)  # not known: MorphScene.read
             if player.fold.on:
                 self.warm()
+                player.fold.ready_tab(0)
             what = (self.look(), self.colors, place)
             if place is None or what == self.kept.get(mode):
                 return
@@ -249,9 +273,15 @@ class Morph:
         except Exception as e:
             self.plugin.report("morph", e)
 
-    @staticmethod
-    def parts(player):
+    def parts(self, player):
         """The player's own views and what each is (KINDS), without its cover and what lies behind it."""
+        found = player.own_views()
+        if self.cut is None or self.cut[0] is not found:
+            self.cut = (found, self.find_parts(player))
+        return self.cut[1]
+
+    @staticmethod
+    def find_parts(player):
         kinds = {}
         for name, kind in KINDS.items():
             view = getattr(player, name, None)
@@ -331,7 +361,8 @@ class Morph:
         if not self.ready() or mini is None or not mini.shown or not mini.stand():
             return False
         try:
-            self.dress(player, mini.flying())
+            if self.dressed_as != self.dress_key(player):
+                self.dress(player, mini.flying())
             self.call("corner", JFloat(mini.corner))
             View = jclass("android.view.View")
             place = self.place_or_kept(player)  # None: the kept picture takes the place of what is not known

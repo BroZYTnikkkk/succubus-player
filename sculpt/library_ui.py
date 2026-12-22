@@ -103,6 +103,7 @@ def _m3e_append_to_queue(owner, tracks):
 REVEAL_TOP_DP = 96
 FLASH_HOLD_MS = 500
 FLASH_FADE_MS = 900
+AGAIN_MS = 900  # a tab made ahead is made again this long after its library changed (LibraryView.stale)
 FLASH_STEP_MS = 50
 FLASH_ALPHA = 96
 
@@ -2930,6 +2931,7 @@ class LibraryView:
         self.slots = {}
         self.waiters = {}
         self.visible = False
+        self.fresh = False  # made ahead by prepare(), and nothing changed since
         self.messages_asked = set()  # songs from Telegram whose message was asked for (want_message)
         self.messages_wanted = []
         self.messages_posted = False
@@ -3498,6 +3500,35 @@ class LibraryView:
         self.root.setVisibility(0)
         self.root.setAlpha(0.0)
         self.root.animate().alpha(1.0).setDuration(150).start()
+        self.begin()
+        self.shown()
+
+    def prepare(self):
+        """Built, filled and laid out while nobody sees it (Fold.ready_tab): under a finger it only appears."""
+        if self.visible or self.fresh:
+            return
+        self.begin()
+        for screen in self.stack:
+            screen.guarded(screen.refresh)
+        self.root.setVisibility(4)
+        self.fresh = True
+
+    def stale(self):
+        """The library or the colors changed since prepare(): it is done again once the player over it has stood a while."""
+        if self.fresh:
+            self.fresh = False
+            self.player.fold.ready_tab(AGAIN_MS)
+
+    def appear(self):
+        """show() under a finger: what was made ahead as it is; show() itself comes when the tab has come."""
+        if not self.fresh:
+            self.show()
+            return
+        self.visible = True
+        self.root.setVisibility(0)
+
+    def begin(self):
+        """The first screen is there, of this design and in these colors."""
         if self.stack and getattr(self.stack[0], "look", None) is not look_now():
             # the design changed since these screens were built: the tab starts again from its first screen
             while self.stack:
@@ -3514,19 +3545,24 @@ class LibraryView:
             self.push(self.first_screen())
         elif self.colors_dirty:
             self.apply_colors()
-        self.shown()
 
     def first_screen(self):
         return RootScreen(self)
 
+    def catch_up(self):
+        """data_changed(), unless prepare() has done it and nothing changed since."""
+        fresh, self.fresh = self.fresh, False
+        if not fresh:
+            self.data_changed()
+
     def shown(self):
         self.data.scan()
-        self.data_changed()
+        self.catch_up()
         from .stats import strip_ahead
         run_on_ui_thread(lambda: self.visible and strip_ahead(self.plugin.stats), 1200)
 
     def hide(self):
-        self.visible = False
+        self.visible = self.fresh = False
         self.root.animate().cancel()
         self._reset_m3e_press(self.root)
         self.root.setVisibility(8)
@@ -3549,6 +3585,7 @@ class LibraryView:
 
     def data_changed(self):
         if not self.visible:
+            self.stale()
             return
         for screen in self.stack:
             screen.guarded(screen.refresh)
@@ -3561,6 +3598,7 @@ class LibraryView:
             return
         if not self.visible:
             self.colors_dirty = True
+            self.stale()
             return
         # applyColors fires on every frame of a color animation: a few repaints a second are plenty here
         if time.monotonic() - self.colors_at >= COLORS_SECONDS:

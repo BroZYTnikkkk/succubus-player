@@ -263,7 +263,7 @@ def check_chosen():
         for lying in (False, True):
             where = "design %d %s" % (design, "lying" if lying else "upright")
             player = page(design, *((780, 360) if lying else (360, 780)), fold=False, remote=False, lying=lying)
-            player.active_tab, player.mini = common.PANEL_LIBRARY, None
+            player.active_tab, player.mini, player.choosing_changed = common.PANEL_LIBRARY, None, lambda: None
             chosen = selection.Selection(player)
             chosen.build(MagicMock())
             marked = []
@@ -283,6 +283,67 @@ def check_chosen():
             chosen.toggle({"path": "/a.mp3"})
             if chosen.panel.shown:
                 bad.append(where + ": the panel stayed with nothing chosen")
+    return bad
+
+
+def check_queue_tab():
+    """While songs are chosen the tab bar has the Queue's tab, and the Queue has the tab bar; after it both are as before."""
+    from sculpt import fold, player as player_file
+    bad = []
+    QUEUE, ACTIVE, LIBRARY, SETTINGS = common.PANEL_QUEUE, common.PANEL_ACTIVE, common.PANEL_LIBRARY, common.PANEL_SETTINGS
+
+    def want(what, got, right):
+        if got != right:
+            bad.append("%s: %r, not %r" % (what, got, right))
+
+    waiting = []
+    kept, player_file.run_on_ui_thread = player_file.run_on_ui_thread, lambda run, delay=0: waiting.append(run)
+    try:
+        for design in sorted(styles.STYLES):
+            for on, tabs in ((True, "0,1,2,3,6"), (True, "1,6"), (False, "1,2,3,6"), (False, "0,1,2,3,6")):
+                where = "design %d, tabs %s%s" % (design, tabs, ", no Player button" if on else "")
+                looks_like = page(design, 360, 780, fold=on, remote=False)
+                player = player_file.Player.__new__(player_file.Player)
+                player.__dict__.update(looks_like.__dict__)
+                player.plugin.get_setting = lambda key, default=None, tabs=tabs, on=on: {
+                    "dock_tabs": tabs, "no_player_tab": on, "dock_downloads": True}.get(key, default)
+                player.selection = types.SimpleNamespace(active=lambda: chosen, root=lambda: None)
+                player.plugin.player, chosen = player, False
+                player.style, player.mini, player.dock_turn = styles.STYLES[design](player), None, 0
+                player.dock_leaves = player.dock_falls = False
+                player.tabs, player.labels = [FakeView() for _ in common.PANEL_TABS], [FakeView() for _ in common.PANEL_TABS]
+                player.badges, player.main_tab, player.layout, player.indicator, player.divider = {}, None, FakeView(), None, None
+                player.hide_panel = player.floor_light = player._sync_m3e_dock_pill = lambda *a, **more: None
+                player.guarded_menu = lambda run: run()
+                player.content_span, player.fold = lambda: (0, int(360 * D)), fold.Fold.__new__(fold.Fold)
+                player.fold.__dict__.update(player=player, on=on, trail=[], rising=False, target=None, tell=lambda: None)
+                plain = player.dock = player.dock_now()
+                for opened in (LIBRARY, QUEUE):
+                    at = "%s, tab %d open" % (where, opened)
+                    player.active_tab, chosen, player.fold.trail = opened, True, [LIBRARY] if on and opened == QUEUE else []
+                    want(at + ": the bar", not player.fold.whole(), not on or opened != QUEUE)
+                    player.choosing_changed()
+                    want(at + ": tabs with songs chosen", player.dock, plain if QUEUE in plain else [QUEUE] + plain)
+                    want(at + ": the bar with songs chosen", player.fold.whole(), False)
+                    want(at + ": the tab a fold leads to", player.fold.home() == QUEUE, False)
+                    chosen = False
+                    player.choosing_changed()
+                    if QUEUE not in plain:
+                        want(at + ": the tab leaves first", player.dock[0], QUEUE)
+                        chosen = True
+                        player.choosing_changed()  # chosen again on its way out: it stays
+                        for run in waiting:
+                            run()
+                        want(at + ": tabs, chosen again", player.dock[0], QUEUE)
+                        chosen = False
+                        player.choosing_changed()
+                    for run in waiting:
+                        run()
+                    waiting.clear()
+                    want(at + ": tabs after it", player.dock, plain)
+                    want(at + ": the bar after it", not player.fold.whole(), not on or opened != QUEUE)
+    finally:
+        player_file.run_on_ui_thread = kept
     return bad
 
 
@@ -421,7 +482,7 @@ def check_closed():
 
 def main():
     failed = 0
-    for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_search, check_closed):
+    for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed):
         try:
             bad = check()
         except Exception:

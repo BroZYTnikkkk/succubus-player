@@ -168,6 +168,15 @@ public final class Touch {
 
     // -- for Python, while it is asked and in between
 
+    /** The same number while the layout has the same views, in any order. */
+    public static int children(ViewGroup view) {
+        int sum = view.getChildCount();
+        for (int i = view.getChildCount() - 1; i >= 0; i--) {
+            sum += System.identityHashCode(view.getChildAt(i)) * 31;
+        }
+        return sum;
+    }
+
     public static boolean dragging() {
         return phase == FOLD;
     }
@@ -261,6 +270,9 @@ public final class Touch {
     /** What the finger is doing, once it went far enough to tell. */
     private static boolean decide(MotionEvent event) {
         float dx = event.getRawX() - startX, dy = event.getRawY() - startY, enough = slop * 1.5f;
+        if (dy > 0f && area && (state & (FOLDS | PLAYER)) == (FOLDS | PLAYER)) {
+            enough = slop;  // nothing else goes down there: the player folds sooner
+        }
         if (Math.abs(dy) > enough && Math.abs(dy) >= Math.abs(dx)) {
             phase = NONE;  // a scroll up or down: not a page any more
             if (!still() || !folds(dy) || !ask(UPRIGHT, 0, event) || own == null) {

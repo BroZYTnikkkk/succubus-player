@@ -428,7 +428,7 @@ class QueueScreen:
         self.root.animate().alpha(1.0).setDuration(150).start()
         self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
         if self.player.fold.on:
-            self.pad(self.player.queue_room())
+            self.pad(self.player.queue_room(self.player.selection.room()))
         if self.store.find(self.shown_key) is None or self.shown_key != self.store.active:
             self.shown_key = self.store.active
         from .looks import current

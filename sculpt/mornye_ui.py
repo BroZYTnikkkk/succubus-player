@@ -429,7 +429,7 @@ class DownloadsView(MornyeView):
 
     def shown(self):
         self.data.scan()
-        self.data_changed()
+        self.catch_up()
 
     def open_downloads(self):
         self.to_root()
@@ -445,7 +445,7 @@ class SearchView(MornyeView):
 
     def shown(self):
         self.data.scan()
-        self.data_changed()
+        self.catch_up()
 
     def open_download_search(self):
         self.to_root()

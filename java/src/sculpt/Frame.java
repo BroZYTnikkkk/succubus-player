@@ -668,6 +668,26 @@ public final class Frame {
         plateValid = valid;
     }
 
+    // the plate, or the shade over a video, goes down with its tabs and comes up with them (Player.sink_plate): px below
+    private static float sinkFrom, sinkTo;
+    private static long sinkAt, sinkMs;
+
+    public static void sinkPlate(float to, long ms) {
+        sinkFrom = plateSink();
+        sinkTo = to;
+        sinkAt = SystemClock.uptimeMillis();
+        sinkMs = ms;
+        View layout = layoutRef.get();
+        if (layout != null) {
+            layout.postInvalidateOnAnimation();
+        }
+    }
+
+    static float plateSink() {
+        float part = sinkMs <= 0 ? 1f : Math.min(1f, (SystemClock.uptimeMillis() - sinkAt) / (float) sinkMs);
+        return sinkTo + (sinkFrom - sinkTo) * (float) Math.pow(1f - part, 3.2);  // the tabs' DecelerateInterpolator(1.6)
+    }
+
     public static void peek(boolean hasColor, int textColor, float margin, float gap, float pad) {
         peekText = textColor;
         peekMargin = margin;
@@ -750,6 +770,9 @@ public final class Frame {
             if ((f & BACKDROP) != 0) {
                 plate(canvas, f, backdrop);
             }
+            if (plateSink() != sinkTo) {
+                layout.postInvalidateOnAnimation();
+            }
             boolean plateShown = (f & PLATES) != 0 && backdrop;
             boolean glass = (f & GLASS) != 0 && !glassFailed;
             boolean wantShade = (f & BACKDROP) != 0 && (f & PANEL_HIDDEN) == 0 && !(glass && plateShown);
@@ -830,8 +853,9 @@ public final class Frame {
             return;  // the box comes from Python once the player is laid out
         }
         boolean glass = (f & GLASS) != 0 && !glassFailed;
-        int res = Backdrop.drawPlate(canvas, plateLeft, plateTop, plateRight, plateBottom, plateRadius, kind, strength,
-                density, glass);
+        float sink = plateSink();
+        int res = Backdrop.drawPlate(canvas, plateLeft, plateTop + sink, plateRight, plateBottom + sink, plateRadius, kind,
+                strength, density, glass);
         if (glass) {
             if (res < 0) {
                 glassFailed = true;  // the picture-only plate from the next frame, in the box Python sends

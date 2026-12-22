@@ -95,6 +95,10 @@ class Selection:
             self.changed()
 
     def changed(self):
+        try:
+            self.player.choosing_changed()  # before the panel comes: it stands on the tab bar
+        except Exception as e:
+            self.plugin.report("selection tabs", e)
         for screen in list(self.screens):
             try:
                 screen.selection_changed()

@@ -255,6 +255,7 @@ class MiniPlayer(SongCover):
         self.progress = -1.0
         self.accent = 0xffffffff
         self.colors_now = None
+        self.readied = False  # the card is made ahead (ready)
         self.colors_dirty = False  # new colors came while it was hidden
         self.offset = 0.0  # px above its place over the tab bar, stepped off a tab's search field; how far up it may go
         self.max_offset = 0.0
@@ -875,12 +876,12 @@ class MiniPlayer(SongCover):
                 self.plugin.report("mini player ring", e)
         self._sync_m3e_glass()
 
-    def colors(self, colors, moving=False):
+    def colors(self, colors, moving=False, ahead=False):
         if self.root is None or colors is None:
             return
         self.colors_now = colors
         self.sync_m3e()
-        self.colors_dirty = not self.shown and self.root.getVisibility() != 0
+        self.colors_dirty = not ahead and not self.shown and self.root.getVisibility() != 0
         if self.colors_dirty:
             return  # nobody sees it now: painted when it comes up (a change of colors calls this on every frame)
         if self._m3e_active:
@@ -1121,6 +1122,7 @@ class MiniPlayer(SongCover):
         self.root.animate().cancel()
         self.measure(sized, self.player.content_span()[1])
         self.place(put, self.stood[0], self.player.float_floor(self._m3e_active))  # the tab's, not the Queue's
+        self.player.float_stood = self.player.float_key()
         self.root.setAlpha(1.0)
         self.root.setTranslationY(-self.offset)
         return True
@@ -1188,11 +1190,12 @@ class MiniPlayer(SongCover):
             root.setScaleX(1.0)
             root.setScaleY(1.0)
             root.setTransitionAlpha(1.0)  # fold.py leaves it unseen under the player open whole
-            if self.colors_dirty or (self._m3e_active and self._m3e_pal is None and self.colors_now is not None):
-                self.colors(self.colors_now)
-            root.bringToFront()
-            self.rest_slider()
-            self.update(force=True)
+            readied, self.readied = self.readied and not self.colors_dirty, False
+            if not readied:
+                self.fill()
+            self.to_front()
+            if readied:
+                self.update()
             if self._m3e_active and self.over_lyrics and self.player.active_tab == PANEL_ACTIVE:
                 self.fields = []
                 self.offset = 0.0
@@ -1228,15 +1231,41 @@ class MiniPlayer(SongCover):
             # left the song's cover and words half transparent for good (BroNik 2026-12-11)
             self.fade_end = end
             root.animate().alpha(0.0).setDuration(FADE_MS).withEndAction(end).start()
+            readied = False
+        if readied:
+            return  # the room is there already
         try:
             self.pad_screens()
         except Exception as e:
             self.plugin.report("mini player room", e)
 
+    def fill(self):
+        if self.colors_dirty or (self._m3e_active and self._m3e_pal is None and self.colors_now is not None):
+            self.colors(self.colors_now, ahead=True)
+        self.rest_slider()
+        self.update(force=True)
+
+    def ready(self):
+        """The card and the room under it, made while the player stands over them (Fold.ready_tab)."""
+        if self.root is None or self.disposed or self.shown or not self.enabled() or self.message() is None:
+            return
+        self.sync_m3e()
+        self.fill()
+        self.pad_screens(True)
+        self.to_front()
+        self.root.setVisibility(4)  # not 8: coming from there it would have the whole player laid out under the finger
+        self.readied = True
+
+    def to_front(self):
+        """bringToFront() lays the whole player out again, on top already or not."""
+        layout = self.player.layout
+        if layout.indexOfChild(self.root) != layout.getChildCount() - 1:
+            self.root.bringToFront()
+
     # -- the room under the tabs' lists: they run on behind the card, and their ends can scroll out from under it
 
-    def pad_screens(self):
-        if not self.shown:
+    def pad_screens(self, ahead=False):
+        if not self.shown and not ahead:
             room = 0
         elif self._m3e_active:
             if self.player.dock_side != "bottom":
@@ -1309,7 +1338,7 @@ class MiniPlayer(SongCover):
     def raise_up(self):
         """A tab's screen was just added to the layout, over the card: the card goes back on top."""
         if self.root is not None and self.shown:
-            self.root.bringToFront()
+            self.to_front()
             if self._m3e_active:
                 self._sync_m3e_glass()
 

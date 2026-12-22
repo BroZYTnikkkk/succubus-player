@@ -5,7 +5,7 @@ import math
 
 from android_utils import OnClickListener, run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jfloat, jint
-from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
 from . import m3e, notices
 from .i18n import tr
@@ -33,6 +33,7 @@ from .selection import Selection
 CANVAS_SWIPE_BLUR = 10  # dp: the Canvas video's blur halfway through a swipe to another song
 CANVAS_BAND_FADE = 72  # dp: the Canvas video between the header and the tab bar melts into its blurred copy
 MAIN_LIFT = 4.5  # dp: the main (search) tab stands this much over the bar under the floor light (tab_marker "floor")
+DOCK_SLIDE_MS = 220  # the Queue's tab comes and goes with the choice of songs (choosing_changed)
 ACTIVE_LIFT = 3.0  # dp: and the open tab steps this much out of the bar
 MAIN_GROW = 1.06  # the main tab, open: it grows instead (and settles a little, clear of the mini player over the
 MAIN_SETTLE = 2.0  # bar, dp), and the floor light shines around it, brighter (MAIN_POWER)
@@ -261,6 +262,10 @@ class Player:
         self.parting = None  # what a closed player has not let go of yet (let_go)
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
+        self.own_known = (None, [])  # own_views()
+        self.dock_turn = 0  # the last change of the panel's tabs while songs are chosen (choosing_changed)
+        self.dock_leaves = False  # the Queue's tab is on its way out
+        self.dock_falls = False  # the whole bar is, off the Queue (free_queue)
         self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
         self.landscape = False
         self.land = None  # landscape.player_geometry() numbers while horizontal, None in portrait
@@ -617,7 +622,7 @@ class Player:
         """Settings → the bottom panel: other tabs or another order. An open tab taken off goes to the player."""
         self.fold.read()
         self.set_main(main_tab(self.plugin))
-        self.dock = dock_order(self.plugin)
+        self.dock = self.dock_now()
         self.exits_changed()
         self.hide_panel()
         try:
@@ -632,6 +637,169 @@ class Player:
             self.show_tab(self.fold.home() if self.fold.on else PANEL_ACTIVE)
         else:
             self.place_indicator()
+
+    # -- the Queue's tab while songs are chosen
+
+    def dock_now(self):
+        """The panel's tabs; while songs are chosen the Queue is among them, first, even if the panel has no place for it
+        otherwise: songs are chosen there too (BroNik 2026-12-22)."""
+        order = dock_order(self.plugin)
+        return order if PANEL_QUEUE in order or not self.selection.active() else [PANEL_QUEUE] + order
+
+    def choosing_changed(self):
+        """Selection: songs are chosen, or no longer. The Queue's tab comes to the panel from the left and goes there
+        again; over the Queue open whole (fold.py) the panel itself comes up from below."""
+        dock = self.dock_now()
+        if self.panel_top <= 0 or dock == self.dock and not self.dock_leaves:
+            return
+        self.dock_turn += 1
+        turn = self.dock_turn
+        returns, self.dock_leaves = self.dock_leaves and dock == self.dock, False
+        if self.dock_falls:
+            self.free_queue(False)
+        if returns or len(dock) > len(self.dock):
+            old = self.dock
+            up = self.fold.on and self.active_tab == PANEL_QUEUE
+            if not returns:
+                self.set_dock(dock)
+                if self.dock_slides():
+                    for view, x, y in self.dock_ways(old, dock, up):
+                        view.setTranslationX(float(x))
+                        view.setTranslationY(view.getTranslationY() + float(y))
+            if self.dock_slides():
+                self.slide_dock([(view, 0, 0) for view, _, _ in self.dock_ways(dock, dock, up)], turn, None)
+                if up:
+                    if not returns and self.queue_under():  # else the bare video would show under the shade
+                        self.sink_plate(self.panel_h, 0)
+                    self.sink_plate(0, DOCK_SLIDE_MS)
+                    self.fade_plate(1.0)
+                elif returns:
+                    self.mark_among(dock)
+            return
+        if not self.dock_slides():
+            self.set_dock(dock)
+            return
+        self.dock_leaves = True
+        down = self.fold.on and self.active_tab == PANEL_QUEUE
+        self.slide_dock(self.dock_ways(dock, self.dock, down), turn, self.choosing_over)
+        if down:
+            self.free_queue(True)
+            self.sink_plate(self.panel_h, DOCK_SLIDE_MS)
+            self.fade_plate(0.0)
+        else:
+            self.mark_among(dock)
+
+    def free_queue(self, on):
+        """The Queue's rows go down to the screen's end before the bar slides off them."""
+        self.dock_falls = on
+        self.layout.requestLayout()
+        if self.mini is not None:
+            self.mini.pad_screens()
+
+    def choosing_over(self):
+        self.dock_leaves = self.dock_falls = False
+        self.set_dock(self.dock_now())
+        for view in self.dock_plates():
+            view.setTransitionAlpha(1.0)
+        turn = self.dock_turn
+
+        def rise():  # once the frame knows the bar is hidden, or the plate flashes in its place
+            if turn == self.dock_turn and self.plugin.player is self:
+                self.sink_plate(0, 0)
+
+        run_on_ui_thread(rise, 80)
+
+    def dock_plates(self):
+        """What the tab bar has under its tabs: its glass, its edge, the light."""
+        return [view for view in (getattr(getattr(self, "backdrop", None), "holder", None), self.divider,
+                                  getattr(self, "light_holder", None), getattr(self, "m3e_dock_bg", None),
+                                  getattr(self, "m3e_dock_glass_holder", None)) if view is not None]
+
+    def sink_plate(self, to, ms):
+        """The plate, and the shade over a video, are drawn by the player's frame, not by a view: they go down there."""
+        frame = getattr(self.plugin, "frame", None)
+        method = frame.method("sinkPlate") if frame is not None and frame.on else None
+        if method is not None:
+            method.invoke(None, JFloat(float(to)), JLong(int(ms)))
+
+    def fade_plate(self, seen):
+        animator = jclass("android.animation.ObjectAnimator")
+        for view in self.dock_plates():
+            animator.ofFloat(view, "transitionAlpha", jarray(jfloat)([1.0 - seen, seen])).setDuration(DOCK_SLIDE_MS).start()
+
+    def mark_among(self, dock):
+        """The light or the pill under the open tab sets off together with the tabs, to its place among these."""
+        kept, self.dock = self.dock, dock
+        try:
+            pos = self.dock_pos(self.active_tab)
+            if self._is_m3e():
+                self._sync_m3e_dock_pill(jump=False)
+            elif pos >= 0 and self.style.tab_marker == "floor":
+                self.floor_light("go", JFloat(float(self.light_at(pos))), JBoolean(False))
+        finally:
+            self.dock = kept
+
+    def set_dock(self, dock):
+        self.dock = dock
+        self.fold.tell()
+        self.hide_panel()
+        self.layout.requestLayout()
+        if self.mini is not None:
+            self.mini.pad_screens()
+
+    def dock_slides(self):
+        """The panel is on the screen, upright, and motion is wanted: else its tabs just change places."""
+        return (self.dock_side == "bottom" and not self.fold.whole()
+                and bool(jclass("android.animation.ValueAnimator").areAnimatorsEnabled()))
+
+    def dock_ways(self, other, dock, upright):
+        """(view, x, y) for each tab in dock, its name, its count and the line under the open one: how far from its place
+        it stands with the tabs of the other panel. upright: all of them stand below the screen's edge instead."""
+        def middle(tabs, index):
+            margin = _dp(self._m3e_dock_metrics()["margin_h_dp"]) if self._is_m3e() else 0
+            slot = (self.content_span()[1] - 2 * margin) / float(max(1, len(tabs)))
+            return margin + (tabs.index(index) + 0.5 if index in tabs else -0.5) * slot
+
+        ways = []
+        for index in dock:
+            x, y = (0, self.panel_h) if upright else (middle(other, index) - middle(dock, index), 0)
+            views = [self.tabs[index], self.labels[index] if index < len(self.labels) else None, self.badges.get(index),
+                     self.indicator if index == self.active_tab else None]
+            ways += [(view, x, y) for view in views if view is not None]
+        return ways
+
+    def slide_dock(self, ways, turn, done):
+        """Each view goes so far from its place; an end (done) that another choice overtook does nothing."""
+        ease = jclass("android.view.animation.DecelerateInterpolator")(1.6)
+        rests = {}
+        for view, x, y in ways:
+            rest = self.dock_rest(view)
+            rests[view.hashCode()] = (view, rest)
+            view.animate().translationX(float(x)).translationY(rest + float(y)).setDuration(DOCK_SLIDE_MS).setInterpolator(ease).start()
+
+        def end():
+            if turn != self.dock_turn or self.plugin.player is not self:
+                return
+            for view, rest in rests.values():
+                view.animate().cancel()
+                view.setTranslationX(0.0)
+                view.setTranslationY(rest)
+            if done is not None:
+                done()
+
+        run_on_ui_thread(lambda: self.guarded_menu(end), DOCK_SLIDE_MS + 20)
+
+    def dock_rest(self, view):
+        """How far up a tab and its name stand while it is open (paint_tabs)."""
+        if self._is_m3e() or self.style.tab_marker != "floor" or not 0 <= self.active_tab < len(self.tabs):
+            return 0.0
+        index = self.active_tab
+        own = [self.tabs[index]] + ([self.labels[index]] if index < len(self.labels) else [])
+        if index == self.main_tab:
+            return float(-_dp(MAIN_LIFT - MAIN_SETTLE)) if view.hashCode() == own[0].hashCode() else 0.0
+        if self.main_tab is not None and view.hashCode() == self.tabs[self.main_tab].hashCode():
+            return float(-_dp(MAIN_LIFT))
+        return float(-_dp(ACTIVE_LIFT)) if view.hashCode() in [each.hashCode() for each in own] else 0.0
 
     def panel_views(self):
         """The tab bar's own views: they stay when a tab covers the player."""
@@ -816,8 +984,17 @@ class Player:
     # -- paging between tabs with a finger (gestures.TabPager)
 
     def own_views(self):
-        """The player's own views: everything in its layout but the panel and the tabs' screens."""
-        keep = {view.hashCode() for view in self.panel_views()}
+        """The player's own views: everything in its layout but the panel and the tabs' screens. The same list while the
+        layout has the same views (Morph.parts counts on it)."""
+        panel = self.panel_views()
+        known = (touch("children", self.layout), [id(view) for view in panel])
+        if known[0] is not None and known == self.own_known[0]:
+            return self.own_known[1]
+        self.own_known = (known, self.find_own_views(panel))
+        return self.own_known[1]
+
+    def find_own_views(self, panel):
+        keep = {view.hashCode() for view in panel}
         for screen in [stack for _, stack in self.stacks()] + [self.queue_screen]:
             if screen is not None:
                 keep.add(screen.root.hashCode())
@@ -851,7 +1028,7 @@ class Player:
         if screen is None:
             return
         if not screen.visible:
-            screen.show()
+            screen.appear() if index != PANEL_QUEUE else screen.show()
         screen.root.animate().cancel()
         screen.root.setAlpha(1.0)
 
@@ -862,6 +1039,12 @@ class Player:
             self.queue_screen.set_colors(self.plugin.sheet_fields.get(self.sheet, "colors"))
             self.layout.requestLayout()
         self.queue_screen.prepare()
+
+    def ready_tab(self, index):
+        """The tab a fold leads to, made ahead of it (fold.py)."""
+        stack = self.ensure_stack(index, self.plugin.sheet_fields.get(self.sheet, "colors"))
+        if stack is not None:
+            stack.prepare()
 
     def ready_lyrics(self):
         """What LyricFy lays over the lyrics, made ahead of them (its PaneLink.ready, LyricFy 1.9.5 on)."""
@@ -941,11 +1124,20 @@ class Player:
     def float_key(self):
         return self.float_floor(), self.fold.over_tab()
 
+    def runs_under(self):
+        """The tabs' lists go on under the tab bar: it is glass, or Material 3's floating one."""
+        return self.under_bar() or self._is_m3e() and not self.landscape and bool(self._m3e_dock_metrics()["floating"])
+
+    def queue_under(self):
+        """The Queue runs down to the screen's end: open whole, and as a tab where the other tabs do."""
+        return (self.fold.alone(PANEL_QUEUE) or self.dock_falls
+                or self.fold.on and not self.landscape and self.runs_under())
+
     def queue_room(self, room=0):
         """px free under the Queue's last song. room: what the tabs' lists get, over their tab bar. Open whole the list
         runs on to the screen's edge, so the system's strip counts too."""
-        if not self.fold.on:
-            return room
+        if not self.fold.alone(PANEL_QUEUE):
+            return room + (max(0, self.layout.getMeasuredHeight() - self.panel_top) if self.queue_under() else 0)
         from .mini_player import M3E_EDGE_BOTTOM
         card = 0
         if self.mini is not None and self.mini.shown and self.mini.over_queue(PANEL_QUEUE):
@@ -3131,8 +3323,7 @@ class Player:
             self.swipes.measure(measure)
         if getattr(self, "quality", None) is not None:
             self.quality.measure(measure)
-        m3e_float_under = is_m3e and not self.landscape and self._m3e_dock_metrics()["floating"]
-        under = self.under_bar() or m3e_float_under
+        under = self.runs_under()
         if self.mini is not None:
             self.mini.measure(measure, content_width)
         self.selection.measure(measure, content_width)
@@ -3152,7 +3343,7 @@ class Player:
         if self.queue_screen is not None:
             self.queue_screen.make_room(self.cramped)
             root = self.queue_screen.root
-            if self.fold.on:  # open whole: under the system's strip too, its list keeps the room (queue_room)
+            if self.queue_under():  # under the system's strip too, its list keeps the room (queue_room)
                 span_left, span = self.content_span()
                 full = lay.getMeasuredWidth() if self.landscape else tab_width
                 self.fit_tab(root, span_left if self.landscape else inset_left, content_top,
@@ -3416,7 +3607,7 @@ class Player:
             self.mini.place(put, content_left, self.float_floor(is_m3e) + rise)
         self.selection.place(put, content_left, self.float_floor() + rise)
         if self.queue_screen is not None:
-            put(self.queue_screen.root, 0 if self.fold.on and self.landscape else tab_left, 0)
+            put(self.queue_screen.root, 0 if self.fold.alone(PANEL_QUEUE) and self.landscape else tab_left, 0)
         if is_m3e:
             if self.m3e_lyrics is not None:
                 self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)

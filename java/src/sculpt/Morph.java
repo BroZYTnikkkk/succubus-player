@@ -56,7 +56,7 @@ public final class Morph extends View implements MorphStage.Painter {
     private static final float SHADE_AT = 0.5f;  // and by here it has the player's color instead of the bar's
     private static final long LEAVE_MS = 180;  // picture to player: fast smooth handoff into Canvas and live cover
     private static final long LOST_MS = 2500;  // no player came: the picture does not stay over Telegram
-    private static final float SWAP_MS = 50f, CATCH_MS = 90f;  // folding: the picture comes in over the player, then it moves
+    private static final float SWAP_MS = 32f, CATCH_MS = 80f;  // folding: the picture comes in over the player and catches up with the finger
     private static final long READ_MS = 250;  // it waits so long for its files
 
     private static final PathInterpolator TAP = new PathInterpolator(0.35f, 0f, 0.1f, 1f);
@@ -485,8 +485,9 @@ public final class Morph extends View implements MorphStage.Painter {
         reader.start();
     }
 
-    /** One frame of the fold's beginning. It stands exactly over the player while it comes in, so nothing is seen twice;
-     *  a frame that took long does not skip it: the tab under it is drawn for the first time just then. */
+    /** One frame of the fold's beginning. It moves from the first one, slowly while it comes in, so hardly anything is seen
+     *  twice: standing still till then, it answered the finger late (P-212). A frame that took long does not skip it: the tab
+     *  under it is drawn for the first time just then. */
     private void enter() {
         long now = SystemClock.uptimeMillis();
         if (frame == 0) {
@@ -498,11 +499,8 @@ public final class Morph extends View implements MorphStage.Painter {
         }
         float passed = Math.min(20f, now - frame);
         frame = now;
-        if (veil < 1f) {
-            veil = Math.min(1f, veil + passed / SWAP_MS);
-        } else if (caught < 1f) {
-            caught = Math.min(1f, caught + passed / CATCH_MS);
-        }
+        veil = Math.min(1f, veil + passed / SWAP_MS);
+        caught = Math.min(1f, caught + passed / CATCH_MS);
         if (veil >= 1f && !swapped) {
             swapped = true;
             post(new Runnable() {  // not while the window is being drawn
