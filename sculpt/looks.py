@@ -92,6 +92,16 @@ class Look:
     queue_field = "line"  # the search under the queue: "line" over it, or "plate"
     queue_order_pills = False  # Shuffle / Repeat / Endless pills at the top of Queue (MornyeLook)
     queue_mini = False  # without the Player button: the mini player stays at the bottom of the Queue, open whole (fold.py)
+    # the mini player over the tabs (mini_player.py); Material 3 Expressive has its own capsule there
+    mini_h = 56
+    mini_side = 20  # from the screen's sides; 0: a bar edge to edge right on the tab bar (upright only)
+    mini_gap = 8  # over the tab bar
+    mini_radius = 14
+    mini_cover = 40
+    mini_cover_radius = 8
+    mini_fill = "surfaceContainer"  # or "tonal", more of the cover's color
+    mini_line = "accent"  # the progress: "accent" or "text"
+    mini_line_side = 0  # how far it stays off the card's sides
     # Succubus (BroNik 2026-12-09): cards as dark glass with a hairline, search fields as one line with the loupe,
     # buttons as spaced capitals with a short mark under the main one, as under the chosen tab of the dock
     glass = False
@@ -265,6 +275,9 @@ class MornyeLook(MornyeWebLook):
     queue_divider = True
     queue_bold = False
     queue_order_pills = True
+    mini_side = 16
+    mini_radius = 11
+    mini_cover_radius = 6
 
 
 class SuccubusLook(MornyeWebLook):
@@ -282,6 +295,9 @@ class SuccubusLook(MornyeWebLook):
     tile_radius = 12
     button_radius = 12
     shuffle = "mark"
+    mini_radius = 12
+    mini_cover_radius = 6
+    mini_line_side = 14
 
 
 class SpotifyLook(Look):
@@ -331,6 +347,12 @@ class SpotifyLook(Look):
     queue_current = "accent"
     queue_picker = "plain"
     queue_picker_sp = 24.0
+    mini_side = 8
+    mini_radius = 18
+    mini_cover_radius = 11
+    mini_fill = "tonal"
+    mini_line = "text"
+    mini_line_side = 8
 
 
 class YouTubeMusicLook(Look):
@@ -374,6 +396,10 @@ class YouTubeMusicLook(Look):
     queue_picker = "chip"
     queue_picker_sp = 16.0
     queue_field = "plate"
+    mini_h = 64
+    mini_side = 0
+    mini_cover = 44
+    mini_line = "text"
 
 
 class AppleMusicLook(Look):
@@ -428,6 +454,11 @@ class AppleMusicLook(Look):
     queue_picker = "plain"
     queue_picker_sp = 28.0
     queue_field = "plate"
+    mini_side = 12
+    mini_radius = 19
+    mini_cover_radius = 10
+    mini_line = "text"
+    mini_line_side = 14
 
 
 _faces = {}

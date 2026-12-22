@@ -43,7 +43,7 @@
 - `sculpt/hooks.py` — классы хуков; `sculpt/player.py` — сам плеер поверх листа; `sculpt/styles.py` — дизайны
   (где какой вид стоит), `sculpt/looks.py` — вид экранов вкладок в каждом дизайне; `playlist_looks.py` — миксы и плейлисты в каждом дизайне (`Look.playlists`, пусто — свои картинки; Succubus наследует вид Mornye, поэтому такое поле ставить в сам `MornyeLook`); `backdrop.py` — фон и стекло.
 - Вкладки: `library_ui.py`, `queue_ui.py` + `queues.py`, `playlists_ui.py`, `mornye_ui.py` (Поиск и Загрузки: экраны
-  из модуля), `settings_ui.py`, `mini_player.py`, `popup.py` (попап поверх всех приложений, окно и касания в
+  из модуля), `settings_ui.py`, `mini_player.py` (размеры карточки в каждом дизайне — `Look.mini_*`, у M3E своя капсула), `popup.py` (попап поверх всех приложений, окно и касания в
   `sculpt.Popup`, меню — `PopupMenu`, очередь и запасной простой текст — `PopupPane`, сам текст — панель LyricFy в `Popup.lyricHost` (услуга модуля `lyrics_small`, размер задаёт `Pane.fit`), перенос значков — `PopupCarry`; нужно разрешение «поверх других приложений»). `fab.py` — закрытый плеер в кнопке FAB на списке чатов (`sculpt.Fab`): она видна, только когда песни нет, а вернуть её можно (`resume.closed_song`, `bring_closed`). `ext_ui.py` — общий вид экранов настроек; `rows.py` — строки
   песен и альбомов сервисов (редактор тегов, «О песне», модуль поиска).
 - Окна-вопросы и ввод: `sheets.py` (с 0.70.0; с 0.71.0 за листом размытый экран — `Backdrop`, ввод — карточкой в

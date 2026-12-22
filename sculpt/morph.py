@@ -12,7 +12,7 @@ from android_utils import run_on_ui_thread
 from java.lang import Float as JFloat, Boolean as JBoolean, Integer as JInteger, Long as JLong
 
 from . import storage
-from .common import CONFIG, Fields, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, no_player_tab, sculpt_method
+from .common import CONFIG, Fields, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _log, no_player_tab, sculpt_method
 from .styles import design_of
 
 BOTTOM_SHEET = "org.telegram.ui.ActionBar.BottomSheet"
@@ -109,9 +109,10 @@ class Morph:
         title = str(message.getMusicTitle() or "") if message is not None else ""
         artist = str(message.getMusicAuthor() or "") if message is not None else ""
         View = jclass("android.view.View")
+        bar = player.mini.plate_color if player is not None and player.mini is not None else self.bar_color()
         kind, strength = self.backdrop()
         self.call("dress", self.picture(message), JInteger(back), JInteger(accent), self.look(), self.key(song), title,
-                  artist, jarray(View)(buttons) if buttons else None, JInteger(0 if player is not None else self.bar_color()),
+                  artist, jarray(View)(buttons) if buttons else None, JInteger(bar),
                   JInteger(kind), JFloat(strength), JInteger(-1 if tab is None else self.page(tab)),
                   jarray(jfloat)(self.mini_at) if tab is not None and self.mini_at else None)
 
@@ -307,8 +308,7 @@ class Morph:
         try:
             self.dress(player, buttons)
             self.call("corner", JFloat(player.mini.corner))
-            from .library_ui import shaped
-            self.call("begin", player.layout, card, cover, JFloat(float(shaped(_dp(18)))), JBoolean(True))
+            self.call("begin", player.layout, card, cover, JFloat(player.mini.radius()), JBoolean(True))
             return bool(self.call("active"))
         except Exception as e:
             self.plugin.report("morph", e)
@@ -333,11 +333,10 @@ class Morph:
         try:
             self.dress(player, mini.flying())
             self.call("corner", JFloat(mini.corner))
-            from .library_ui import shaped
             View = jclass("android.view.View")
             place = self.place_or_kept(player)  # None: the kept picture takes the place of what is not known
             parts, kinds = self.parts(player) if place is not None else (None, None)
-            self.call("shrink", root, mini.card, mini.cover, JFloat(float(shaped(_dp(18)))), jarray(View)(own),
+            self.call("shrink", root, mini.card, mini.cover, JFloat(mini.radius()), jarray(View)(own),
                       jarray(View)(coming), parts, kinds, jarray(jfloat)([float(v) for v in place]) if place else None)
             return bool(self.call("active"))
         except Exception as e:

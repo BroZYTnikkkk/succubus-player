@@ -23,13 +23,9 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 from . import m3e
 from .i18n import tr
 from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PANEL_QUEUE, QUEUE_LIST_TAG, _dp, sculpt_method
-from .looks import current as current_look
+from .looks import Look, current as current_look
 from .music import local_path
 
-HEIGHT = 56.0  # dp, the card itself
-GAP = 8.0  # dp between the card and the tab bar
-SIDE = 20.0  # dp from the screen's sides
-COVER = 40.0
 M3E_HEIGHT = 60.0  # dp, M3E full-pill mini-player height
 M3E_RADIUS = 30.0  # dp, capsule radius (height / 2)
 M3E_SIDE = 16.0  # dp, horizontal margin from screen edges
@@ -179,7 +175,7 @@ SCROLLERS = ("android.widget.AbsListView", "android.widget.ScrollView", "android
 class SongCover:
     """The playing song's cover in a BackupImageView (self.cover): the mini player's and the popup's (popup.py)."""
 
-    cover_dp = COVER
+    cover_dp = Look.mini_cover
 
     def bind_song_cover(self, message):
         if message is not None:
@@ -276,6 +272,8 @@ class MiniPlayer(SongCover):
         self.max_offset = 0.0
         self.base_top = 0
         self.corner = 0.0  # the cover's, px: the morph begins with it
+        self.plate_color = 0  # the card's, for the morph; 0: it makes its own (M3E)
+        self.look, self.lying = player.style.look, bool(player.landscape)  # what apply_look() put on the card
         self.stood = None  # what place() was given last
         self.gesture = None  # None, "tap", "lift", "swipe", "menu", "grow" or "held" (the player comes instead) while a finger is down
         self.down = (0.0, 0.0)
@@ -310,10 +308,26 @@ class MiniPlayer(SongCover):
         return _dp(VIZ_TOP_DP[self.viz_height()]) if self.viz_mode() == VIZ_TOP else 0
 
     def card_height_dp(self):
-        return M3E_HEIGHT if self._m3e_active else HEIGHT
+        return M3E_HEIGHT if self._m3e_active else self.look.mini_h
+
+    def is_bar(self):
+        """Edge to edge right on the tab bar (YouTube Music). On a lying phone it is a card like any other."""
+        return not self._m3e_active and not self.look.mini_side and not self.lying
 
     def side_dp(self):
-        return M3E_SIDE if self._m3e_active else SIDE
+        if self._m3e_active:
+            return M3E_SIDE
+        return 0 if self.is_bar() else self.look.mini_side or Look.mini_side
+
+    def gap_dp(self):
+        return 0 if self.is_bar() else self.look.mini_gap
+
+    def radius(self):
+        """The card's corner, px: the morph begins with it."""
+        from .library_ui import shaped
+        if self._m3e_active:
+            return float(_dp(M3E_RADIUS))
+        return 0.0 if self.is_bar() else float(shaped(_dp(self.look.mini_radius)))
 
     def _m3e_bottom_dp(self):
         """Bottom clearance (dp above usable screen bottom) for the M3E 60dp pill mini-player."""
@@ -413,11 +427,21 @@ class MiniPlayer(SongCover):
             self.plugin.report("mini player glass", e)
 
     def sync_m3e(self):
-        """Switches views cleanly between the M3E 60dp Pill layout and the standard MiniPlayer layout."""
+        """Switches views cleanly between the M3E 60dp Pill layout and the card with the design's numbers (looks.py)."""
         want = m3e.is_m3e(self.plugin)
-        if self.root is None or want == self._m3e_active:
+        if self.root is None:
+            return want
+        look, lying = self.player.style.look, bool(self.player.landscape)
+        if want == self._m3e_active:
+            if not want and (look is not self.look or lying != self.lying):
+                self.look, self.lying = look, lying
+                self.apply_look()
+                if self.colors_now is not None:
+                    self.colors(self.colors_now)
             return want
         self._m3e_active = want
+        self.plate_color = 0
+        self.look, self.lying = look, lying
         self._last_color_key = None
         Typeface = jclass("android.graphics.Typeface")
         if want:
@@ -463,17 +487,7 @@ class MiniPlayer(SongCover):
             self.root.setScaleY(1.0)
             self.card.setClickable(True)
             self.card.setContentDescription(tr("Открыть плеер"))
-            self.cover_dp = COVER
-            lp = self.card.getLayoutParams()
-            if lp is not None and int(lp.height) != _dp(HEIGHT):
-                lp.height = _dp(HEIGHT)
-                self.card.setLayoutParams(lp)
-            self.row.setPadding(_dp(8), 0, _dp(2), 0)
-            clp = self.cover.getLayoutParams()
-            if clp is not None and (int(clp.width) != _dp(COVER) or int(clp.height) != _dp(COVER)):
-                clp.width = _dp(COVER)
-                clp.height = _dp(COVER)
-                self.cover.setLayoutParams(clp)
+            self.apply_look()
             self.title.setTextSize(2, 14.0)
             self.title.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
             self.artist.setTextSize(2, 12.0)
@@ -491,6 +505,24 @@ class MiniPlayer(SongCover):
         if self.shown:
             self.update(force=True, palette=not want)
         return want
+
+    def apply_look(self):
+        """The design's sizes on the card: its height, the cover and how far the progress line goes."""
+        look, bar = self.look, self.is_bar()
+        self._last_color_key = None
+        self.cover_dp = look.mini_cover
+        params = self.card.getLayoutParams()
+        params.height = _dp(look.mini_h)
+        self.card.setLayoutParams(params)
+        inner = 16 if bar else (look.mini_h - look.mini_cover) / 2.0  # in a bar the cover stands in line with the lists'
+        self.row.setPadding(_dp(inner), 0, _dp(8 if bar else 2), 0)
+        params = self.cover.getLayoutParams()
+        params.width = params.height = _dp(look.mini_cover)
+        self.cover.setLayoutParams(params)
+        for line in (self.line_back, self.line):
+            params = line.getLayoutParams()
+            params.leftMargin = params.rightMargin = _dp(look.mini_line_side)
+            line.setLayoutParams(params)
 
     def set_over_lyrics(self, on, on_tap=None):
         """Keeps the M3E mini-player visible over lyrics on the Player tab; tapping invokes on_lyrics_tap."""
@@ -592,7 +624,7 @@ class MiniPlayer(SongCover):
         self.toucher = _Touch(self)
         self.card.setOnTouchListener(self.toucher)
         self.listeners.append(self.card)
-        self.root.addView(self.card, Params(-1, _dp(HEIGHT), 80))  # gravity bottom
+        self.root.addView(self.card, Params(-1, _dp(self.look.mini_h), 80))  # gravity bottom
 
         self.viz_back = FrameLayout(context)
         self.viz_back.setPadding(_dp(10), _dp(6), _dp(10), 0)
@@ -601,7 +633,6 @@ class MiniPlayer(SongCover):
         self.row = LinearLayout(context)
         self.row.setOrientation(0)
         self.row.setGravity(16)  # center_vertical
-        self.row.setPadding(_dp(8), 0, _dp(2), 0)
         self.card.addView(self.row, Params(-1, -1))
 
         # the lane clips the slider, so a song slides out under the buttons' edge and the buttons stay
@@ -650,7 +681,7 @@ class MiniPlayer(SongCover):
         self.cover = jclass("org.telegram.ui.Components.BackupImageView")(context)
         self.cover_plate = jclass("android.graphics.drawable.GradientDrawable")()
         self.cover.setBackground(self.cover_plate)
-        self.slider.addView(self.cover, Linear(_dp(COVER), _dp(COVER)))
+        self.slider.addView(self.cover, Linear(_dp(self.look.mini_cover), _dp(self.look.mini_cover)))
 
         texts = LinearLayout(context)
         texts.setOrientation(1)
@@ -721,6 +752,7 @@ class MiniPlayer(SongCover):
         self.card.addView(self.line, Params(-1, max(1, _dp(2)), 80))
 
         add_own_view(self.player.layout, self.root)
+        self.apply_look()
         self.sync_m3e()
         self.colors(self.plugin.sheet_fields.get(self.player.sheet, "colors"))
 
@@ -874,7 +906,7 @@ class MiniPlayer(SongCover):
         if ColorUtils is None:
             ColorUtils = self._cu = jclass("androidx.core.graphics.ColorUtils")
         from . import theme_colors
-        from .library_ui import shaped
+        from .library_ui import GLASS_EDGE, shaped
         colors = theme_colors.source(colors, self.plugin, "mini")
         pal_tg = theme_colors.palette(colors, plugin=self.plugin, area="mini")
         if pal_tg is not None:
@@ -883,23 +915,29 @@ class MiniPlayer(SongCover):
             accent_c = int(pal_tg["accent"])
         else:
             try:
-                surface = int(colors.surfaceContainer)
+                surface = int(getattr(colors, self.look.mini_fill))
             except Exception:
                 surface = int(ColorUtils.blendARGB(colors.background, colors.tonal, 0.5))
             sec_c = int(colors.textSecondary)
             accent_c = int(colors.accent)
         text_c = int(colors.text)
         icon_c = int(colors.icon)
-        radius = int(shaped(_dp(10)))
-        plate_r = float(shaped(_dp(18)))
+        if pal_tg is None and self.look.mini_fill == "tonal":
+            sec_c = int(ColorUtils.blendARGB(text_c, surface, 0.25))  # the muted words are for the darker container
+        radius = int(shaped(_dp(self.look.mini_cover_radius)))
+        plate_r = self.radius()
         key = (surface, text_c, sec_c, icon_c, accent_c, radius, plate_r)
         if getattr(self, "_last_color_key", None) != key:
             prev = getattr(self, "_last_color_key", None)
             self._last_color_key = key
             if prev is None or prev[0] != surface:
-                self.plate.setColor(ColorUtils.setAlphaComponent(surface, 255))
+                self.plate_color = int(ColorUtils.setAlphaComponent(surface, 255))
+                self.plate.setColor(self.plate_color)
             if prev is None or prev[6] != plate_r:
                 self.plate.setCornerRadius(plate_r)
+            if prev is None or prev[4] != accent_c:
+                self.plate.setStroke(_dp(1) if self.look.glass else 0,
+                                     ColorUtils.setAlphaComponent(accent_c, GLASS_EDGE))
             if prev is None or prev[1] != text_c:
                 self.title.setTextColor(text_c)
                 self.line_back.setBackgroundColor(ColorUtils.setAlphaComponent(text_c, 28))
@@ -914,8 +952,8 @@ class MiniPlayer(SongCover):
                     mode = self._src_in = jclass("android.graphics.PorterDuff$Mode").SRC_IN
                 for button in (self.prev, self.pause, self.next, self.popup):
                     button.setColorFilter(jint(icon_c), mode)
-            if prev is None or prev[4] != accent_c:
-                self.line.setBackgroundColor(accent_c)
+            if prev is None or prev[4] != accent_c or prev[1] != text_c:
+                self.line.setBackgroundColor(text_c if self.look.mini_line == "text" else accent_c)
             self.accent = accent_c
             if prev is None or prev[5] != radius:
                 self.corner = float(radius)
@@ -1068,7 +1106,7 @@ class MiniPlayer(SongCover):
             )
             self.base_top = usable_bottom - _dp(self._m3e_bottom_dp()) - _dp(M3E_HEIGHT)
         else:
-            self.base_top = panel_top - _dp(GAP) - _dp(HEIGHT) - self.extra()
+            self.base_top = panel_top - _dp(self.gap_dp()) - _dp(self.look.mini_h) - self.extra()
         top_limit = _dp(TOP_LIMIT)
         if self.player.landscape:
             top_limit = max(_dp(8), self.player.plugin.layout_fields.int(self.player.layout, "contentTop") + _dp(8))
@@ -1223,7 +1261,7 @@ class MiniPlayer(SongCover):
                 room = max(_dp(M3E_HEIGHT + 16.0),
                            _dp(self._m3e_bottom_dp() + M3E_HEIGHT) - self.player.panel_h + _dp(8))
         else:
-            room = _dp(HEIGHT) + _dp(GAP) + self.extra()
+            room = _dp(self.look.mini_h) + _dp(self.gap_dp()) + self.extra()
         selection = getattr(self.player, "selection", None)
         if selection is not None:
             room = max(room, selection.room())

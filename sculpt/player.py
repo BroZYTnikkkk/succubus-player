@@ -974,10 +974,11 @@ class Player:
         runs on to the screen's edge, so the system's strip counts too."""
         if not self.fold.on:
             return room
-        from .mini_player import GAP, HEIGHT, M3E_EDGE_BOTTOM, M3E_HEIGHT
+        from .mini_player import M3E_EDGE_BOTTOM
         card = 0
         if self.mini is not None and self.mini.shown and self.mini.over_queue(PANEL_QUEUE):
-            card = _dp(M3E_HEIGHT + M3E_EDGE_BOTTOM) if self._is_m3e() else _dp(HEIGHT) + _dp(GAP) + self.mini.extra()
+            gap = M3E_EDGE_BOTTOM if self._is_m3e() else self.mini.gap_dp()
+            card = _dp(self.mini.card_height_dp() + gap) + self.mini.extra()
         return self.nav_bottom() + _dp(8) + max(card, self.selection.room())
 
     def place_dock(self, height):
