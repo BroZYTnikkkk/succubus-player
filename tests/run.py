@@ -8,7 +8,7 @@ import os
 import sys
 import traceback
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -480,9 +480,82 @@ def check_closed():
     return bad
 
 
+def check_layers():
+    """Material 3: the bar lies over a tab's screen made ahead of its opening, which then comes without a layout."""
+    from sculpt import player as player_module
+    children = []
+
+    class View:
+        def __init__(self, name):
+            self.name = name
+            children.append(self)
+
+        def bringToFront(self):
+            children.remove(self)
+            children.append(self)
+
+        def getVisibility(self):
+            return 0
+
+        def getTranslationZ(self):
+            return 0.0
+
+    bad = []
+    for visible, made in [(visible, made) for visible in (True, False) for made in (["screen"], ["queue"], ["screen", "queue"])]:
+        del children[:]
+        player = MagicMock()
+        player.layout.indexOfChild = lambda view: children.index(view) if view in children else -1
+        player.lyricsView, player.m3e_scrim, player.m3e_dock_bg = View("lyrics"), View("scrim"), View("dock")
+        player.tabs, player.labels, player.badges = [View("tab")], [View("label")], {}
+        player.m3e_lyrics, player.m3e_dock_glass_holder, player.selection = None, None, None
+        player.mini = types.SimpleNamespace(root=View("mini"))
+        # made last, so on top: how ensure_stack() and ready_queue() leave them
+        screens = {name: types.SimpleNamespace(root=View(name), visible=visible) for name in made}
+        player.queue_screen = screens.get("queue")
+        player.stacks = lambda: [(3, screens.get("screen")), (2, None)]
+        with patch.object(player_module.notices, "snackbar_view", lambda player: None):
+            player_module.Player._raise_m3e_dock_chrome(player)
+        order = [view.name for view in children]
+        if order != ["lyrics"] + made + ["scrim", "dock", "tab", "label", "mini"]:
+            bad.append("%s visible %s: %s" % (made, visible, order))
+    return bad
+
+
+def check_steady():
+    """A pass over the player reads each of Material 3's settings once; the next one sees what changed between them."""
+    from sculpt import m3e
+    asked, stored = [], {"m3e_dock_labels": True}
+
+    class Plugin:
+        def get_setting(self, key, default=None):
+            asked.append(key)
+            return stored.get(key, default)
+
+    plugin, bad = Plugin(), []
+
+    @m3e.steady
+    def once():
+        return m3e.cfg(plugin)["m3e_dock_labels"]
+
+    @m3e.steady
+    def whole():
+        return [once() for _ in range(3)] + [m3e.cfg(plugin).dock_labels]
+
+    if whole() != [True] * 4 or asked != ["m3e_dock_labels"]:
+        bad.append("in one pass: %s" % asked)
+    stored["m3e_dock_labels"] = False
+    if whole() != [False] * 4 or m3e.cfg(plugin)["m3e_dock_labels"] is not False:
+        bad.append("a change between passes is not seen")
+    stored["m3e_dock_labels"] = True
+    if m3e.cfg(plugin)["m3e_dock_labels"] is not True:
+        bad.append("outside a pass an old value is given")
+    return bad
+
+
 def main():
     failed = 0
-    for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed):
+    for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
+                  check_layers, check_steady):
         try:
             bad = check()
         except Exception:

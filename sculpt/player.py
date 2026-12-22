@@ -497,6 +497,8 @@ class Player:
             label.setImportantForAccessibility(2)  # the tab's own description says it
             label.setVisibility(8)
             add_own_view(self.layout, label)
+            size = label.getLayoutParams()
+            size.width = size.height = 1  # not "wrap": measure() gives its size, and reface() needs no layout then
             self.labels.append(label)
         # the search tab stands out: its icon sits on a pill of the accent color
         Drawable = jclass("android.graphics.drawable.Drawable")
@@ -898,6 +900,7 @@ class Player:
         elif index == PANEL_QUEUE and self.queue_visible() and self.queue_screen.query:
             self.queue_screen.search.setText("")
 
+    @m3e.steady
     def show_tab(self, index, swiped=False, fresh=False):
         """swiped: the tab is on the screen already, brought in by a finger: it does not fade in again.
         fresh: the player just opened on it, or folded over it (fold.py): Back does not return to the player from it."""
@@ -1756,6 +1759,7 @@ class Player:
             self._tab_pill_color = c
         return self._tab_pill_pair[1]
 
+    @m3e.steady
     def paint_tabs(self, colors, moving=False):
         if self._is_m3e():
             self._paint_m3e_tabs(colors, moving)
@@ -3188,6 +3192,7 @@ class Player:
                     except Exception as e:
                         self.plugin.report("width changed", e)
 
+    @m3e.steady
     def geometry(self, height):
         """All the numbers PlayerLayout.onLayout and applyTransitions read: the tab bar here, the rest by the style."""
         changed = self.sync_landscape()
@@ -3250,6 +3255,7 @@ class Player:
             else:
                 self.place_indicator()
 
+    @m3e.steady
     def measure(self):
         lay = self.layout
         _, content_width = self.content_span()
@@ -3482,6 +3488,7 @@ class Player:
         if frame is not None:
             frame.mode_slot(self)  # the frames of a press keep them there in Java
 
+    @m3e.steady
     def place(self):
         f = self.plugin.layout_fields
         lay = self.layout
@@ -3709,6 +3716,8 @@ class Player:
             scrim = View(self.context)
             scrim.setClickable(False)
             scrim.setFocusable(False)
+            # a view's first background asks for a layout of the whole player: here, not as the first tab opens
+            scrim.setBackground(jclass("android.graphics.drawable.GradientDrawable")())
             scrim.setVisibility(4)
             add_own_view(self.layout, scrim)
             scrim.setLayoutParams(FrameParams(-1, _dp(96)))
@@ -3939,6 +3948,16 @@ class Player:
             )
             self.m3e_scrim.setBackground(gd)
 
+    @staticmethod
+    def reface(label, face):
+        """A tab's name in another weight. TextView.setTypeface() asks for a new layout of the whole player, 60 to
+        120 ms in the fold's last frame (P-214); the name's box stays as it is, so only its text is laid out again."""
+        paint = label.getPaint()
+        if paint.getTypeface() != face:
+            paint.setTypeface(face)
+            if label.getWidth() > 0:  # off the bar it has no size, and setText() would ask for a layout after all
+                label.setText(label.getText())
+
     def _paint_m3e_tabs(self, colors, moving=False):
         if colors is None:
             return
@@ -3974,7 +3993,7 @@ class Player:
                 if self._tab_label_colors.get(index) != (lcol, active):
                     self._tab_label_colors[index] = (lcol, active)
                     lbl.setTextColor(lcol)
-                    lbl.setTypeface(bold if active else regular)
+                    self.reface(lbl, bold if active else regular)
                 if not moving and (lbl.getTranslationX() != 0.0 or lbl.getTranslationY() != 0.0):
                     lbl.animate().cancel()
                     lbl.setTranslationX(0.0)
@@ -4129,10 +4148,11 @@ class Player:
         ordered = []
         if lyrics_root is not None and not menu_open:
             ordered.append(lyrics_root)
+        # the screens made ahead (ready_tab, ready_queue) too: they are shown without a layout, with no other chance
         for _, stack in self.stacks():
-            if stack is not None and stack.visible and stack.root is not None:
+            if stack is not None and stack.root is not None:
                 ordered.append(stack.root)
-        if self.queue_screen is not None and self.queue_screen.visible and self.queue_screen.root is not None:
+        if self.queue_screen is not None and self.queue_screen.root is not None:
             ordered.append(self.queue_screen.root)
         if self.m3e_scrim is not None and self.m3e_scrim.getVisibility() == 0:
             ordered.append(self.m3e_scrim)

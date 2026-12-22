@@ -2,6 +2,8 @@
 """Material 3 Expressive (m3.material.io, May 2025) declarative config, tonal surface palette resolver,
 Java Spring1D config sync, and segmented-list background helpers (ROADMAP P-148)."""
 
+import functools
+
 from .common import _dp, _log, sculpt_method
 from .i18n import tr
 
@@ -163,14 +165,23 @@ def ui_spec(key):
 
 
 class Config(dict):
-    """Lightweight dict + attribute namespace for M3E settings (supports both c['m3e_springs'] and c.springs)."""
+    """Lightweight dict + attribute namespace for M3E settings (supports both c['m3e_springs'] and c.springs).
+    A setting is read when it is first asked for, and stays as it was then."""
+
+    def __init__(self, plugin=None):
+        super().__init__()
+        self._plugin = plugin
+
+    def __missing__(self, key):
+        if key not in SETTINGS_BY_KEY:
+            raise KeyError(key)
+        value = self[key] = get(self._plugin, key)
+        return value
 
     def __getattr__(self, name):
-        if name in self:
-            return self[name]
-        prefixed = "m3e_" + name
-        if prefixed in self:
-            return self[prefixed]
+        for key in (name, "m3e_" + name):
+            if key in SETTINGS_BY_KEY:
+                return self[key]
         raise AttributeError(name)
 
 
@@ -204,23 +215,35 @@ def get(plugin, key):
     return _coerce(spec, raw)
 
 
-def cfg(plugin):
-    """Reads all M3E settings from plugin as a lightweight Config dict/namespace."""
-    values = Config()
-    if plugin is None:
-        values.update(DEFAULTS)
-        return values
-    getter = getattr(plugin, "get_setting", None)
-    if getter is None:
-        values.update(DEFAULTS)
-        return values
-    for spec in SETTINGS:
-        key = spec["key"]
+_passes = 0  # steady() calls inside one another
+_pass_cfg = None  # what cfg() read in the outermost of them
+
+
+def steady(work):
+    """For one pass over the player (its measure, its layout, a change of tab): a setting is read once in it. Each read
+    is a lock and a deep copy in the SDK, and a fold's last frame made some eight hundred of them, 70 ms (P-214).
+    Nothing changes a setting in the middle of a pass; between passes they are read anew."""
+    @functools.wraps(work)
+    def run(*args, **kwargs):
+        global _passes, _pass_cfg
+        if not _passes:
+            _pass_cfg = None
+        _passes += 1
         try:
-            raw = getter(key, spec["default"])
-        except Exception:
-            raw = spec["default"]
-        values[key] = _coerce(spec, raw)
+            return work(*args, **kwargs)
+        finally:
+            _passes -= 1
+    return run
+
+
+def cfg(plugin):
+    """The M3E settings of plugin as a lightweight Config, for a moment's use: not to be kept nor written to."""
+    global _pass_cfg
+    if _passes and _pass_cfg is not None and plugin is not None:
+        return _pass_cfg
+    values = Config(plugin)
+    if _passes and plugin is not None:
+        _pass_cfg = values
     return values
 
 
