@@ -1945,7 +1945,7 @@ public final class Frame {
     private static final HashMap<String, Field[]> FIELD_SLOTS = new HashMap<>();
     private static final HashMap<String, Method[]> METHOD_SLOTS = new HashMap<>();
 
-    private static Field field(Object owner, String name) throws NoSuchFieldException {
+    static Field field(Object owner, String name) throws NoSuchFieldException {
         Field[] slot = FIELD_SLOTS.get(name);
         if (slot == null) {
             slot = new Field[1];
@@ -1971,7 +1971,7 @@ public final class Frame {
         return found;
     }
 
-    private static Method method(Object owner, String name) throws NoSuchMethodException {
+    static Method method(Object owner, String name) throws NoSuchMethodException {
         Method[] slot = METHOD_SLOTS.get(name);
         if (slot == null) {
             slot = new Method[1];

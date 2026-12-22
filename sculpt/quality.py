@@ -146,7 +146,6 @@ class QualityPill:
         self.message_id = None
         self.view = None
         self.plate = None
-        self.pressed = None  # (x, y) of a finger that went down on the pill
         self.corner = None  # whether it was last colored for the cover's corner
         self.faded = False  # the lyrics are open: the pill is out of sight and out of touch
         self._last_colors = None
@@ -374,36 +373,6 @@ class QualityPill:
             self.faded = faded
             if str(self.view.getText() or ""):  # a pill with nothing to say stays out of sight
                 self.view.setVisibility(4 if faded else 0)
-
-    def touch(self, cover, event):
-        """From CoverTouchHook: the cover view lies over the pill and takes its touches first, so a tap on the
-        pill is found here. True: the touch is the pill's."""
-        action = event.getActionMasked()
-        if action != 0 and self.pressed is None:
-            return False
-        view = self.view
-        if view is None or view.getVisibility() != 0 or view.getAlpha() < 0.5:
-            self.pressed = None
-            return False
-        x = float(event.getX()) + cover.getLeft()
-        y = float(event.getY()) + cover.getTop()
-        if action == 0:
-            slack = _dp(6)
-            inside = (view.getLeft() - slack <= x <= view.getRight() + slack
-                      and view.getTop() - slack <= y <= view.getBottom() + slack)
-            self.pressed = (x, y) if inside else None
-            return inside
-        if self.pressed is None:
-            return False
-        if action == 1:
-            near = abs(x - self.pressed[0]) < _dp(12) and abs(y - self.pressed[1]) < _dp(12)
-            self.pressed = None
-            if near:
-                self.tapped()
-            return True
-        if action == 3:
-            self.pressed = None
-        return True
 
     def tapped(self):
         if self.info is not None:

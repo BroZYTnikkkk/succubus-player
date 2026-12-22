@@ -23,6 +23,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 from . import m3e
 from .i18n import tr
 from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PANEL_QUEUE, QUEUE_LIST_TAG, _dp, sculpt_method
+from .gestures import Asked
 from .looks import Look, current as current_look
 from .music import local_path
 
@@ -39,12 +40,12 @@ M3E_EDGE_BOTTOM = 16.0  # dp, bottom offset in P-138 on player tab or landscape 
 MINI_GLASS = "m3e_mini"  # sculpt.Glass surface key for M3E pill live blur
 GLASS_GAUSS = 2  # sculpt.Backdrop.GAUSS: 18dp Gaussian blur, zero stroke/rim
 TICK_MS = 500
-LONG_MS = 450  # a press this long opens the song's menu
 FADE_MS = 160
 TOP_LIMIT = 72.0  # dp from the top of the player that the card may step up to
-LIFT_DP = 36.0  # a swipe up longer than this opens the player
-GROW_DP = 56.0  # and this long, it stays open once the finger lets go of the growing card
-LIFT_FOLLOW = 0.5  # how much of the finger's way up the card goes
+GROW_DP = 56.0  # a pull this long opens the player once the finger lets go (as in sculpt.MiniTouch)
+# what a finger on the card does, by the numbers of sculpt.MiniTouch; "held": the player comes instead (fold.py)
+GESTURES = (None, "tap", "lift", "swipe", "grow", "held", "menu")
+MOVES, HELD_LONG, TAPPED, GROWN, LIFTED, SWIPED = range(1, 7)  # what it asks
 FIELD_TAG = "succubus_field"  # on the tabs' search pills and titles: kept free like the input fields
 AVOID_GAP = 8.0  # dp the card keeps from a search field it would stand over
 SWIPE_PART = 0.28  # of the card's width: a swipe further than this switches the song
@@ -134,19 +135,6 @@ class _Done(dynamic_proxy(jclass("java.lang.Runnable"))):
             action()
 
 
-class _Touch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
-    def __init__(self, owner):
-        super().__init__()
-        self.owner = owner
-
-    def onTouch(self, view, event):
-        try:
-            return self.owner.touch(event)
-        except Exception as e:
-            self.owner.plugin.report("mini player touch", e)
-            return False
-
-
 class _Added(dynamic_proxy(jclass("android.view.ViewGroup$OnHierarchyChangeListener"))):
     """A screen pushed into a tab's stack gets the room under its lists at once."""
 
@@ -220,7 +208,7 @@ class MiniPlayer(SongCover):
         self.plugin = player.plugin
         self.root = None  # the whole: the visualizer's room over the card, and the card
         self.card = None
-        self.toucher = None
+        self.asked = None  # answers sculpt.MiniTouch
         self.row = None  # the card's contents: the lane, then the buttons
         self.lane = None
         self.slider = None  # cover and texts: what slides on a swipe, inside its lane
@@ -275,10 +263,6 @@ class MiniPlayer(SongCover):
         self.plate_color = 0  # the card's, for the morph; 0: it makes its own (M3E)
         self.look, self.lying = player.style.look, bool(player.landscape)  # what apply_look() put on the card
         self.stood = None  # what place() was given last
-        self.gesture = None  # None, "tap", "lift", "swipe", "menu", "grow" or "held" (the player comes instead) while a finger is down
-        self.down = (0.0, 0.0)
-        self.touched = 0  # counts touches: a long press is of the one it began with
-        self.track = []  # (time ms, x, y) of the last moves, for a fling's speed
         self.sliding = False
         self.room_now = 0  # px the tabs' lists keep free at their ends, so their last rows scroll out from under the card
         self.watched = set()  # stack roots told to report new screens (_Added)
@@ -621,8 +605,6 @@ class MiniPlayer(SongCover):
         self.card.setContentDescription(tr("Открыть плеер"))
         self.card.setTag("succubus_drag")  # gestures.DRAG_TAG: the player's tab swipes leave it alone
         self.card.setClickable(True)
-        self.toucher = _Touch(self)
-        self.card.setOnTouchListener(self.toucher)
         self.listeners.append(self.card)
         self.root.addView(self.card, Params(-1, _dp(self.look.mini_h), 80))  # gravity bottom
 
@@ -751,6 +733,8 @@ class MiniPlayer(SongCover):
         self.line.setScaleX(0.0)
         self.card.addView(self.line, Params(-1, max(1, _dp(2)), 80))
 
+        self.asked = Asked(self.answer, lambda e: self.plugin.report("mini player touch", e))
+        self.touch("attach", self.card, self.root, self.slider, self.m3e_hint_left, self.m3e_hint_right, self.asked)
         add_own_view(self.player.layout, self.root)
         self.apply_look()
         self.sync_m3e()
@@ -1344,87 +1328,54 @@ class MiniPlayer(SongCover):
 
     # -- touches on the card
 
-    def touch(self, event):
-        action = event.getActionMasked()
-        x, y = float(event.getRawX()), float(event.getRawY())
-        now = float(event.getEventTime())
-        if action == 0:  # down
-            self.gesture = "tap"
-            self.down = (x, y)
-            self.touched += 1
-            mine = self.touched
-            run_on_ui_thread(lambda: self.pressed_long(mine), LONG_MS)
-            self.track = [(now, x, y)]
-            self.root.animate().cancel()
-            self.root.setAlpha(1.0)
-            self.rest_slider()
-            return True
-        if self.gesture is None:
+    @staticmethod
+    def touch(name, *args):
+        """A call to sculpt.MiniTouch, which follows the finger."""
+        method = sculpt_method("sculpt.MiniTouch", name)
+        return method.invoke(None, *args) if method is not None else None
+
+    @property
+    def gesture(self):
+        """What a finger on the card does now (GESTURES)."""
+        return GESTURES[int(self.touch("gesture") or 0)]
+
+    @property
+    def sliding(self):
+        return self._sliding
+
+    @sliding.setter
+    def sliding(self, value):
+        """A song slides out or in: the finger does not have its contents then."""
+        self._sliding = value
+        self.touch("sliding", JBoolean(bool(value)))
+
+    def begin(self, gesture):
+        self.touch("go", JInteger(GESTURES.index(gesture)), JFloat(float(self.offset)), JBoolean(self._m3e_active))
+
+    def answer(self, what, arg, event):
+        if self.disposed:
             return False
-        dx, dy = x - self.down[0], y - self.down[1]
-        if action == 2:  # move
-            self.track = (self.track + [(now, x, y)])[-6:]
-            slop = _dp(8)
-            if self.gesture == "tap" and (abs(dx) > slop or abs(dy) > slop):
-                if self.sliding:
-                    self.gesture = None  # a song is still sliding in: this touch does nothing
-                    return True
-                self.gesture = "swipe" if abs(dx) > abs(dy) else self.lift_kind()
-                parent = self.card.getParent()
-                if parent is not None:
-                    parent.requestDisallowInterceptTouchEvent(True)
-            if self.gesture == "grow":
-                self.plugin.morph.follow(dy)
-            elif self.gesture == "lift":
-                self.root.setTranslationY(-self.offset + min(0.0, dy) * LIFT_FOLLOW)
-            elif self.gesture == "swipe":
-                if self._m3e_active:
-                    limit = max(float(_dp(110)), float(self.slider.getWidth()) * 0.45)
-                    mx = max(-limit, min(limit, dx * 0.78))
-                    ratio = min(1.0, abs(mx) / max(1.0, float(_dp(72))))
-                    self.slider.setTranslationX(mx)
-                    sc = 1.0 - 0.04 * ratio
-                    self.slider.setScaleX(sc)
-                    self.slider.setScaleY(sc)
-                    self.slider.setAlpha(1.0 - 0.28 * ratio)
-                    thresh = float(_dp(8))
-                    span = max(1.0, float(_dp(36)))
-                    if self.m3e_hint_left is not None:
-                        self.m3e_hint_left.setAlpha(min(1.0, (mx - thresh) / span) if mx > thresh else 0.0)
-                    if self.m3e_hint_right is not None:
-                        self.m3e_hint_right.setAlpha(min(1.0, (-mx - thresh) / span) if mx < -thresh else 0.0)
-                else:
-                    self.slider.setTranslationX(dx)
-                    self.slider.setAlpha(1.0 - min(0.5, abs(dx) / max(1.0, float(self.slider.getWidth())) * 0.8))
-            return True
-        if action in (1, 3):  # up, cancel
-            gesture, self.gesture = self.gesture, None
-            if gesture == "tap" and action == 1:
-                self.open_player()
-            elif gesture == "grow":
-                speed = self.speed(2) if action == 1 else 0.0
-                going = action == 1 and speed < FLING_PX_S and (-dy > _dp(GROW_DP) or speed < -FLING_PX_S)
-                self.plugin.morph.settle(going, self.grown)
-            elif gesture == "lift":
-                if action == 1 and dy < 0 and (-dy > _dp(LIFT_DP) or -self.speed(2) > FLING_PX_S):
-                    self.open_player()
-                else:
-                    interpolator = jclass("android.view.animation.DecelerateInterpolator")(1.6)
-                    self.root.animate().translationY(-self.offset).setInterpolator(interpolator).setDuration(200).start()
-            elif gesture == "swipe":
-                # a touch taken away (a system gesture) changes no song: the contents go back
-                self.release_swipe(dx if action == 1 else 0.0, self.speed() if action == 1 else 0.0)
-            return True
+        if what == MOVES:
+            self.begin("swipe" if arg == 1 else self.lift_kind())
+        elif what == HELD_LONG:
+            self.pressed_long()
+        elif what == GROWN:
+            self.plugin.morph.settle(arg == 1, self.grown)
+        elif what == SWIPED:
+            dx, speed = self.touch("went")
+            self.release_swipe(float(dx), float(speed))
+        else:  # TAPPED, LIFTED
+            self.open_player()
         return True
 
-    def pressed_long(self, touch):
+    def pressed_long(self):
         """The finger has stood still on the card: the song's menu (BroNik 2026-12-18)."""
-        if self.disposed or not self.shown or self.gesture != "tap" or touch != self.touched or self.sliding:
+        if not self.shown or self.sliding:
             return
         message = self.message()
         if message is None:
             return
-        self.gesture = "menu"
+        self.begin("menu")
         try:
             self.card.performHapticFeedback(0)  # LONG_PRESS
             from .song_menu import MiniSongMenu
@@ -1436,15 +1387,7 @@ class MiniPlayer(SongCover):
         """The client's menu takes the touches of the view it opened from and does not give them back."""
         if self.disposed or self.card is None:
             return
-        self.gesture = None
-        self.card.setOnTouchListener(self.toucher)
-
-    def speed(self, axis=1):
-        """The finger's speed over the last moves, px/s: axis 1 sideways, 2 down."""
-        if len(self.track) < 2:
-            return 0.0
-        first, last = self.track[0], self.track[-1]
-        return (last[axis] - first[axis]) * 1000.0 / max(1.0, last[0] - first[0])
+        self.touch("listen")
 
     # -- out of the way: the card steps off a search field it would stand over
 
@@ -1541,20 +1484,10 @@ class MiniPlayer(SongCover):
         self.animators = []
 
     def rest_slider(self):
-        """The song's cover and words fully seen again, unless a swipe is moving them: a swipe cut short (the touch
-        taken away, the card hidden mid-slide) must not leave them faded."""
-        if self.sliding or self.slider is None:
-            return
-        self.cancel_slide()  # still on its way back from a short swipe: a new touch takes over
-        self.slider.animate().cancel()
-        self.slider.setAlpha(1.0)
-        self.slider.setScaleX(1.0)
-        self.slider.setScaleY(1.0)
-        self.slider.setTranslationX(0.0)
-        for hint in (self.m3e_hint_left, self.m3e_hint_right):
-            if hint is not None:
-                hint.animate().cancel()
-                hint.setAlpha(0.0)
+        """The song's cover and words fully seen again, unless a swipe is moving them."""
+        if not self.sliding:
+            self.cancel_slide()
+            self.touch("restSlider")
 
     def release_swipe(self, dx, speed):
         if self._m3e_active:
@@ -1821,6 +1754,9 @@ class MiniPlayer(SongCover):
         except Exception:
             pass
         self.watched = set()
+        self.touch("detach", self.card)
+        if self.asked is not None:
+            self.asked.answer = None
         self.cancel_slide()
         for view in self.listeners:
             try:

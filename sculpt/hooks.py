@@ -729,7 +729,7 @@ class SwipeHook(_Hook):
     """onSwipe(direction) of the cover view's delegate: the song of a swipe is changed once its cover has landed. The
     change takes the UI thread 100 ms and more, and the client made it right as the finger let go: the covers stopped
     in mid-air. The cover view waits for an answer as it is (awaitingDirection): it brings the neighbor to the middle
-    and keeps it there. A finger on the cover before that changes the song at once (CoverTouchHook)."""
+    and keeps it there. A finger on the cover before that changes the song at once (sculpt.CoverTouch)."""
 
     STEP_MS = 8
     LONGEST = 0.45  # seconds: the cover never got there (the player closed, its size changed)
@@ -962,34 +962,6 @@ class LyricsCacheHook(_Hook):
                 self.action(param)
             except Exception as e:
                 _log("lyricfy cache: %s" % e)
-
-
-class CoverTouchHook(_Hook):
-    """PlayerCoverView.dispatchTouchEvent: the cover's touches also go to the player's taps (a tap, a long press);
-    the cover view itself handles them as before, so a swipe is still a swipe."""
-
-    def before_hooked_method(self, param):
-        try:
-            player = self.plugin.player
-            if player is not None and param.thisObject.hashCode() == player.cover_id:
-                event = param.args[0]
-                action = event.getActionMasked()
-                quality = getattr(player, "quality", None)
-                if quality is not None and (action == 0 or quality.pressed is not None) and quality.touch(param.thisObject, event):
-                    param.setResult(JBoolean.TRUE)  # a tap on the quality pill, which lies under the cover view
-                    return
-                if action == 0:
-                    if player.landing and self.plugin.swipe_hook is not None:
-                        self.plugin.swipe_hook.land()  # the next swipe already: the last one's song starts now
-                    player.hold_behind()  # it may become a swipe to another song
-                swipes = getattr(player, "swipes", None)
-                if swipes is not None and (action == 0 or swipes.start is not None or swipes.active) and swipes.touch(param.thisObject, event):
-                    param.setResult(JBoolean.TRUE)  # up or down: the volume, the brightness, the cover's alpha
-                    return
-                if player.taps is not None and (action == 0 or player.taps.inside):
-                    player.taps.cover_touch(param.thisObject, event)
-        except Exception as e:
-            self.fail(e)
 
 
 class NeighborHook(_Hook):
@@ -1257,37 +1229,6 @@ class PredictiveBackHook(_Hook):
                 param.thisObject.onBackCancelled()
                 player.go_back()
             param.setResult(None)
-        except Exception as e:
-            self.fail(e)
-
-
-class SwipeAreaHook(_Hook):
-    """isSwipeDismissArea(x, y): the lists scroll under the finger, so only the screen's header drags the player down."""
-
-    def before_hooked_method(self, param):
-        try:
-            player = self.plugin.player
-            if player is not None and (player.library_visible() or player.queue_visible()):
-                if float(param.args[1]) >= self.plugin.layout_fields.int(player.layout, "headerBottom"):
-                    param.setResult(JBoolean.FALSE)
-            elif player is not None and self.plugin.sheet_fields.float(player.sheet, "modeProgress") < 0.01:
-                # up and down on the cover set the volume and the rest (CoverSwipes): the player closes from elsewhere
-                cover = player.coverView
-                x = float(param.args[0]) - player.layout.getX() - cover.getX()
-                y = float(param.args[1]) - player.layout.getY() - cover.getY()
-                if cover.getCoverRect().contains(x, y):
-                    param.setResult(JBoolean.FALSE)
-        except Exception as e:
-            self.fail(e)
-
-    def after_hooked_method(self, param):
-        """Without the Player button the player open whole is not dragged away: the same drag folds it; nor is the Queue
-        opened from it: that drag goes back to the player (fold.py)."""
-        try:
-            player = self.plugin.player
-            if player is not None and (player.fold.expanded() or player.fold.returns()):
-                player.fold.area = bool(param.getResult())
-                param.setResult(JBoolean.FALSE)
         except Exception as e:
             self.fail(e)
 
@@ -2166,20 +2107,6 @@ class ShuffleHook(_Hook):
             queues = self.plugin.queues
             if queues is not None:
                 queues.after_shuffle()
-        except Exception as e:
-            self.fail(e)
-
-
-class SheetTouchHook(_Hook):
-    """MusicPlayerSheet.dispatchTouchEvent: every touch of the player, for the gestures on its empty places."""
-
-    def before_hooked_method(self, param):
-        try:
-            player = self.plugin.player
-            if player is not None and player.immersive is not None:
-                player.immersive.touch(param.args[0])  # a tap that only brings the hidden buttons back becomes a cancel
-            if player is not None and player.gestures is not None and player.gestures.touch(param.args[0]):
-                param.setResult(JBoolean(True))  # a finger paging between tabs: the views do not get it
         except Exception as e:
             self.fail(e)
 

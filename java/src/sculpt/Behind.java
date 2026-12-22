@@ -53,6 +53,13 @@ public final class Behind implements ViewTreeObserver.OnPreDrawListener {
         running.observer.addOnPreDrawListener(running);
     }
 
+    /** For ms from now it does not draw at all, if the player is open (hold). */
+    static void longer(int ms) {
+        if (running != null) {
+            running.until = Math.max(running.until, SystemClock.uptimeMillis() + ms);
+        }
+    }
+
     private ViewTreeObserver observer;
 
     public static void release() {

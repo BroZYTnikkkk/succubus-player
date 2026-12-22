@@ -4,22 +4,18 @@
 tab following the finger with the next one coming in beside it; a tap on an empty place closes the lyrics.
 
 A drag may start anywhere except on what is dragged itself: the seek bar, the cover's picture (a swipe on it
-changes the song; the bars around it page the tabs), a strip that scrolls sideways, a slider and the queue's drag handles."""
-
-import time
+changes the song; the bars around it page the tabs), a strip that scrolls sideways, a slider and the queue's drag handles.
+The finger is followed in Java (sculpt.Touch, P-208): here is only what it asks where a drag begins and ends."""
 
 from android_utils import run_on_ui_thread
-from java import dynamic_proxy, jarray, jclass, jint
-from java.lang import Float as JFloat
+from java import dynamic_proxy, jarray, jclass, jfloat, jint
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
-from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, fenced, sculpt_method
+from .common import MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, _dp, _log, fenced, sculpt_method
 from .i18n import tr
 
-TAP_MS = 350
-SETTLE_MS = 240
-COMMIT_SHARE = 0.3  # of the width: past this the next tab comes even without a fling
-FLING_PX_S = 1100.0
-EDGE_PULL = 0.25  # how far a tab follows the finger where there is no tab beyond
+# what sculpt.Touch asks; the same numbers stand there
+WAKE, SIDE, NEXT, UPRIGHT, TAP, PAGED, FOLDED, RISEN = range(1, 9)
 DRAGGED = ("Seek", "Slider")  # class names of what follows a finger sideways by itself
 OWN_TOUCHES = ("Seek", "Slider", "Controls", "EditText", "Switch", "CheckBox")
 # packages whose views read their own touches without being clickable: LyricFy's lyrics (lyricfy.Pane) seek on a tap on
@@ -63,20 +59,42 @@ class Ends(dynamic_proxy(jclass("android.animation.Animator$AnimatorListener")))
         pass
 
 
+class Asked(dynamic_proxy(jclass("android.os.Handler$Callback"))):
+    """What sculpt.Touch and sculpt.CoverTouch ask, answered with yes or no; an error is a no."""
+
+    def __init__(self, answer, report):
+        super().__init__()
+        self.answer = answer
+        self.report = report
+
+    def handleMessage(self, message):
+        answer = self.answer
+        if answer is None:
+            return False
+        try:
+            return bool(answer(int(message.what), int(message.arg1), message.obj))
+        except Exception as e:
+            self.report(e)
+            return False
+
+
+def touch(name, *args):
+    """A call to sculpt.Touch; None too when the DEX did not load: a tab then opens by its button only."""
+    method = sculpt_method("sculpt.Touch", name)
+    return method.invoke(None, *args) if method is not None else None
+
+
+def views(found):
+    return jarray(jclass("android.view.View"))(found)
+
+
 class TabPager:
+    """What sculpt.Touch, which follows the finger, asks: whose drag it is, which tab comes, what to do at its end."""
+
     def __init__(self, player):
         self.player = player
-        self.slop = jclass("android.view.ViewConfiguration").get(player.context).getScaledTouchSlop()
         self.where = jarray(jint)(2)
-        self.start = None  # (x, y, time) of the touch, while it may still become a drag or a tap
-        self.can_drag = False
-        self.dragging = False
-        self.offset = 0.0
-        self.width = 1.0
-        self.neighbor = None
-        self.last = (0.0, 0.0)  # (x, time) a moment ago, for the speed at the end
-        self.speed = 0.0
-        self.animator = None
+        self.neighbor = None  # the tab that comes from the side, under a finger that pages
         self.skip = None  # hashCode of a view the finger's lookup passes over: the tab bar's glass
         self._hit_scan = None
         self._bulletin_cls = None
@@ -86,176 +104,83 @@ class TabPager:
         self._dp4 = JFloat(float(_dp(4)))
         self._view_cls = jclass("android.view.View")
         self._group_cls = jclass("java.lang.Class").forName("android.view.ViewGroup")
+        self.asked = Asked(self.answer, lambda e: player.plugin.report("gestures", e))
+        slop = jclass("android.view.ViewConfiguration").get(player.context).getScaledTouchSlop()
+        touch("attach", player.sheet, player.layout, player.coverView, JInteger(int(slop)), self.asked)
+        player.fold.tell()
 
-    # -- touches
+    def answer(self, what, arg, event):
+        player = self.player
+        if what == WAKE:
+            return player.immersive is not None and player.immersive.touch(event)
+        if what == SIDE:
+            return self.page(arg, event)
+        if what == NEXT:
+            self.bring(arg)
+        elif what == UPRIGHT:
+            return player.fold.upright(self, event)
+        elif what == TAP:
+            if self.lyrics_open() and self.under(*self.began()) in (None, STOP):
+                run_on_ui_thread(lambda: player.plugin.player is player and self.close_lyrics())
+        elif what == PAGED:
+            self.paged(arg == 1)
+        elif what == FOLDED:
+            player.fold.folded(arg == 1)
+        elif what == RISEN:
+            player.fold.risen()
+        return True
 
-    def touch(self, event):
-        """Every touch of the sheet before it is handed on. True: the drag took it, the views do not get it."""
-        action = event.getActionMasked()
-        if action == 2:  # move
-            if self.start is None:
-                return False
-            fold = self.player.fold
-            if fold.dragging:
-                fold.drag(float(event.getRawY()), event.getEventTime() / 1000.0)
-                return True
-            if self.dragging:
-                x = float(event.getRawX())
-                now = time.monotonic()
-                self.follow(x - self.start[0], x, now)
-                return True
-            if not self.can_drag:
-                return False
-            x, y, now = float(event.getRawX()), float(event.getRawY()), time.monotonic()
-            x0, y0, _ = self.start
-            dx, dy = x - x0, y - y0
-            if abs(dy) > self.slop * 1.5 and abs(dy) >= abs(dx):
-                self.can_drag = False  # a scroll up or down: not a page any more
-                move = fold.wanted(dy, x0, y0, self)
-                if move is not None:
-                    self.cancel_views(event)
-                    fold.begin(y, event.getEventTime() / 1000.0, *move)
-                    return True
-                return False
-            if abs(dx) > self.slop * 1.5 and abs(dx) > 1.5 * abs(dy):
-                if self.under(x0, y0) == DRAG:
-                    self.can_drag = False  # it started on something dragged by itself: that one moves
-                    return False
-                if dx > 0 and self.player.leaving.wanted():
-                    self.cancel_views(event)
-                    self.start = None  # the rest of this touch goes to sculpt.Leave
-                    self.player.leaving.begin(event, x0)
-                    return True
-                self.begin(event, x)
-            return self.dragging
-        if action == 0:  # down
-            if self.animator is not None:
-                self.animator.end()  # a new touch while a tab settles: it lands at once
-            self.player.fold.stop()
-            self.start = (float(event.getRawX()), float(event.getRawY()), time.monotonic())
-            self.can_drag = True  # what is under the finger is looked up once a drag or a tap needs it
-            self.dragging = False
-            return False
-        if self.start is None:
-            return False
-        fold = self.player.fold
-        if fold.dragging and action in (1, 3, 5):
-            self.start = None
-            if action == 1:
-                fold.drag(float(event.getRawY()), event.getEventTime() / 1000.0)  # the last move may not have come
-            fold.release(cancelled=action != 1)
-            return action == 1
-        if action == 5 or action == 3:  # a second finger, or taken over
-            self.release(cancelled=True)
-            return False
-        if action == 1:  # up
-            x, y, now = float(event.getRawX()), float(event.getRawY()), time.monotonic()
-            x0, y0, t0 = self.start
-            dx, dy = x - x0, y - y0
-            if self.dragging:
-                self.follow_speed(x, now)
-                self.release()
-                return True
-            self.start = None
-            if (abs(dx) < self.slop and abs(dy) < self.slop and (now - t0) * 1000 < TAP_MS and self.lyrics_open()
-                    and self.under(x0, y0) in (None, STOP)):
-                run_on_ui_thread(lambda: self.player.plugin.player is self.player and self.close_lyrics())
-        return False
+    @staticmethod
+    def began():
+        """Where the finger went down, on the screen."""
+        x, y = touch("began")
+        return float(x), float(y)
 
-    def begin(self, event, x):
-        """The touch becomes a page drag: the views under it get a cancel and nothing more of it."""
-        self.dragging = True
+    # -- a page
+
+    def page(self, side, event):
+        """A drag sideways: whether it is ours. side 1: the finger goes left, the tab on the right comes."""
+        player = self.player
+        x, y = self.began()
+        if self.under(x, y) == DRAG:
+            return False  # it started on something dragged by itself: that one moves
+        leaving = side < 0 and player.leaving.wanted()
+        touch("cancel")
+        if leaving:
+            player.leaving.begin(event, x)
+            return True
         # a page is as wide as the tabs' screens (the pane), not the whole sheet: paged a sheet's width apart, two
         # screens left the sheet's side paddings between them, a strip of the bare player
-        layout = self.player.layout
-        page = self.player.tab_frame()[1]
-        self.width = float(max(1, page if page > 0 else layout.getWidth()))
-        self.last = (x, time.monotonic())
-        self.speed = 0.0
-        self.cancel_views(event)
+        width = player.tab_frame()[1]
+        line, pill, marks = player.marker()
+        self.neighbor = None
+        touch("page", views(player.tab_views(player.active_tab)), JBoolean(player.active_tab == PANEL_ACTIVE),
+              JFloat(float(width if width > 0 else player.layout.getWidth())), line, pill, jarray(jfloat)(marks))
+        self.bring(side)
+        return True
 
-    def cancel_views(self, event):
-        cancel = jclass("android.view.MotionEvent").obtain(event)
-        cancel.setAction(3)
-        self.player.layout.dispatchTouchEvent(cancel)
-        cancel.recycle()
-
-    def follow_speed(self, x, now):
-        last_x, last_t = self.last
-        if now - last_t > 0.004:
-            self.speed = 0.6 * self.speed + 0.4 * (x - last_x) / (now - last_t)
-            self.last = (x, now)
-
-    def follow(self, offset, x, now):
-        self.follow_speed(x, now)
+    def bring(self, side):
+        """The tab from this side is drawn beside the open one; the one from the other side goes away."""
         player = self.player
-        side = 1 if offset < 0 else -1  # the finger goes left: the tab on the right comes
-        target = player.dock_neighbor(player.active_tab, side)  # by the panel's order (Settings → the bottom panel)
-        if target is None:
-            offset *= EDGE_PULL
-        if target != self.neighbor:
-            if self.neighbor is not None:
-                player.shift_tab(self.neighbor, 0.0)
-                player.end_peek(self.neighbor)
-            self.neighbor = target
-            if target is not None:
-                player.peek(target)
-        self.place(offset)
-
-    def place(self, offset):
-        self.offset = offset
-        player = self.player
-        player.shift_tab(player.active_tab, offset)
+        was, self.neighbor = self.neighbor, player.dock_neighbor(player.active_tab, side)  # by the panel's order
+        if was is not None:
+            player.end_peek(was)
         if self.neighbor is not None:
-            side = 1 if player.dock_pos(self.neighbor) > player.dock_pos(player.active_tab) else -1
-            player.shift_tab(self.neighbor, offset + side * self.width)
-        player.move_indicator(-offset / self.width)
+            player.peek(self.neighbor)
+            touch("next", views(player.tab_views(self.neighbor)), JBoolean(self.neighbor == PANEL_ACTIVE))
 
-    def release(self, cancelled=False):
-        self.start = None
-        if not self.dragging:
-            return
-        self.dragging = False
-        neighbor = self.neighbor
-        side = 0 if neighbor is None else (1 if self.player.dock_pos(neighbor) > self.player.dock_pos(self.player.active_tab) else -1)
-        # side 1: the finger went left, offset and speed are negative while the next tab comes
-        going = (not cancelled and neighbor is not None
-                 and (abs(self.offset) > self.width * COMMIT_SHARE or -side * self.speed > FLING_PX_S)
-                 and not side * self.speed > FLING_PX_S)  # flung back the other way
-        self.settle(self.offset, -side * self.width if going else 0.0, going)
-
-    def settle(self, begin, end, going):
-        player = self.player
-        animator = jclass("android.animation.ValueAnimator").ofFloat(0.0, 1.0)
-        share = min(1.0, abs(end - begin) / self.width)
-        animator.setDuration(int(max(90, SETTLE_MS * share)))
-        animator.setInterpolator(jclass("android.view.animation.DecelerateInterpolator")(1.6))
-        updates = Updates(lambda t: self.place(begin + (end - begin) * t))
-        animator.addUpdateListener(updates)
-        self.animator = animator
-
-        def done():
-            if self.animator is not animator:
-                return
-            self.animator = None
-            updates.action = None
-            neighbor, self.neighbor = self.neighbor, None
-            player.shift_tab(player.active_tab, 0.0)
-            player.move_indicator(0.0)
-            if neighbor is not None:
-                player.shift_tab(neighbor, 0.0)
-                if going:
-                    player.show_tab(neighbor, swiped=True)
-                else:
-                    player.end_peek(neighbor)
-
-        animator.addListener(Ends(lambda: player.guarded_menu(done)))
-        animator.start()
+    def paged(self, going):
+        """The page stands: on the next tab, or back on the open one."""
+        neighbor, self.neighbor = self.neighbor, None
+        if neighbor is not None:
+            if going:
+                self.player.show_tab(neighbor, swiped=True)
+            else:
+                self.player.end_peek(neighbor)
 
     def dispose(self):
-        if self.animator is not None:
-            self.animator.end()
-        self.animator = None
+        touch("detach", self.player.sheet)
+        self.asked.answer = None
 
     # -- the lyrics
 
@@ -412,3 +337,14 @@ class TabPager:
                 return OWN
         # nothing here took it, but a view Python cannot hold may lie under the finger: a tap then closes nothing
         return OWN if unknown else None
+
+
+def install(sheet_class, floats):
+    """Hooks the sheet's touches in Java; without it the tabs open by their buttons and the player closes by its arrow."""
+    hook = sculpt_method("sculpt.Touch", "install")
+    if hook is None:
+        return
+    why = str(hook.invoke(None, sheet_class.getDeclaredMethod("dispatchTouchEvent", jclass("android.view.MotionEvent")),
+                          sheet_class.getDeclaredMethod("isSwipeDismissArea", floats, floats)))
+    if why:
+        _log("touch: not hooked (%s)" % why)

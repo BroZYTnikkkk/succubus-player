@@ -510,16 +510,6 @@ class FrameLink:
 
         run_on_ui_thread(send)
 
-    def shift(self, value):
-        """A finger pages between the tabs: the player's views move with it, every frame."""
-        if self.on:
-            try:
-                self.method("shift").invoke(None, JFloat(float(value)))
-                if self.sent is not None:
-                    self.sent = self.sent[:5] + (float(value),)
-            except Exception as e:
-                _log("frame shift: %s" % e)
-
     def swipe(self, value):
         """A swipe between songs draws the Canvas video: (how far it shows, its focus), or None."""
         if self.on:

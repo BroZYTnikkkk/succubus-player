@@ -896,7 +896,11 @@ class M3eLyricsController:
 
     def handle_touch(self, event):
         """Intercepts sheet-level touches for Auto-Immersive wake and Horizontal Swipe Track Switching
-        without breaking vertical lyrics scrolling or line seeking."""
+        without breaking vertical lyrics scrolling or line seeking. True: the rest of this touch is wanted too."""
+        self._touched(event)
+        return self._waking is not None or self._swipe_start is not None or self._swipe_active
+
+    def _touched(self, event):
         if not self.open_now or not self.is_active() or self.root is None:
             return
         if getattr(self.player, "active_tab", PANEL_ACTIVE) != PANEL_ACTIVE:

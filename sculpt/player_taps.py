@@ -4,9 +4,9 @@
 (or in the Search tab when the library has none of them), the cover does the chosen action, a long press on the
 cover opens its menu.
 
-The cover view has no click of its own: a tap that does not move ends its touch with nothing done. Its touches
-are read here through a GestureDetector, fed from PlayerCoverView.dispatchTouchEvent (CoverTouchHook), so a swipe
-stays a swipe and a tap or a long press is told apart the way Android tells them apart everywhere.
+The cover view has no click of its own: a tap that does not move ends its touch with nothing done. Its touches go
+through a GestureDetector in sculpt.CoverTouch, so a swipe stays a swipe and a tap or a long press is told apart the way
+Android tells them apart everywhere.
 """
 
 import re
@@ -54,35 +54,6 @@ class Dismissed(dynamic_proxy(jclass("android.content.DialogInterface$OnDismissL
             action()
 
 
-class Gestures(dynamic_proxy(jclass("android.view.GestureDetector$OnGestureListener"))):
-    def __init__(self, taps):
-        super().__init__()
-        self.taps = taps
-
-    def onDown(self, event):
-        return True
-
-    def onShowPress(self, event):
-        pass
-
-    def onSingleTapUp(self, event):
-        taps = self.taps
-        if taps is not None:
-            taps.guarded(taps.cover_tapped)
-        return False
-
-    def onScroll(self, first, event, dx, dy):
-        return False
-
-    def onLongPress(self, event):
-        taps = self.taps
-        if taps is not None:
-            taps.guarded(taps.cover_pressed)
-
-    def onFling(self, first, event, vx, vy):
-        return False
-
-
 class TextTouch(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
     """Where a press on a name went down: on its letters or beside them (the label is as wide as the sheet)."""
 
@@ -116,9 +87,6 @@ class Taps:
         self.plugin = plugin
         self.player = player
         self.views = []
-        self.gestures = None
-        self.detector = None
-        self.inside = False
 
     def guarded(self, action, *args):
         try:
@@ -133,8 +101,6 @@ class Taps:
                 if label is not None:
                     self.listen(label, action)
         self.listen(player.album, self.open_album)
-        self.gestures = Gestures(self)
-        self.detector = jclass("android.view.GestureDetector")(player.context, self.gestures)
 
     def listen(self, view, action):
         """A tap on the name's letters opens it; beside them is empty space (BroNik 2026-12-11)."""
@@ -151,28 +117,8 @@ class Taps:
             except Exception:
                 pass
         self.views = []
-        if self.gestures is not None:
-            self.gestures.taps = None
-        self.gestures = None
-        self.detector = None
 
-    # -- the cover's touches, from CoverTouchHook
-
-    def cover_touch(self, cover, event):
-        """Every touch of the cover view, before it handles it; a touch outside the cover itself is not ours."""
-        if self.detector is None:
-            return
-        action = event.getActionMasked()
-        if action == 0:  # down
-            player = self.player
-            mode = self.plugin.sheet_fields.float(player.sheet, "modeProgress")
-            # over a Spotify Canvas video the cover stays big and see-through (CanvasLayoutHook): taps as always
-            self.inside = (cover.getCoverRect().contains(event.getX(), event.getY()) and mode < 0.01
-                           and not (player.library_visible() or player.queue_visible()))
-        if self.inside:
-            self.detector.onTouchEvent(event)
-        if action in (1, 3):  # up, cancel
-            self.inside = False
+    # -- the cover's taps, from sculpt.CoverTouch
 
     def cover_tapped(self):
         if float(self.player.coverView.getPageOffset()) != 0.0:

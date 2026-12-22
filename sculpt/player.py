@@ -15,11 +15,11 @@ from .common import add_own_view, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
-from .cover_swipes import CoverSwipes
+from .cover_swipes import CoverSwipes, call as cover_touch
 from .quality import QualityPill
 from .lyrics_fx import LyricsEffects
 from .fold import Fold
-from .gestures import TabPager
+from .gestures import TabPager, touch
 from .leaving import Leaving
 from .music import local_path
 from .library_ui import LibraryView, Run, release_on_dismiss
@@ -148,14 +148,8 @@ class Player:
     # what sculpt.Frame draws from, sent to it the moment it changes (frame.py)
     @property
     def player_shift(self):
-        return self._player_shift
-
-    @player_shift.setter
-    def player_shift(self, value):
-        self._player_shift = value
-        link = getattr(self.plugin, "frame", None)
-        if link is not None:
-            link.shift(value)
+        """px a finger paging between tabs has moved the player's own views (sculpt.Touch)."""
+        return float(touch("shift") or 0.0)
 
     @property
     def canvas_swipe(self):
@@ -175,6 +169,7 @@ class Player:
     @landing.setter
     def landing(self, value):
         self._landing = value
+        cover_touch("landing", JBoolean(bool(value)))
         link = getattr(self.plugin, "frame", None)
         if link is not None:
             link.soon()
@@ -263,8 +258,6 @@ class Player:
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None
-        self.player_shift = 0.0  # how far the player's own views are moved while a finger pages between tabs
-        self.tab_shifted = {}  # view's hashCode -> (translationX shift_tab set, the shift in it)
         self.album_checked = 0.0
         self.tabs = []  # by tab (PANEL_*), shown or not
         self.dock = list(range(len(PANEL_TABS)))  # the tabs the panel shows, left to right (setting dock_tabs)
@@ -454,6 +447,7 @@ class Player:
         self.quality = QualityPill(self.plugin, self)
         self.quality.build(self.layout)
         self.quality.update()
+        self.swipes.listen()
         self.effects = LyricsEffects(self.plugin, self)
         run_on_ui_thread(lambda: self.mode_changed(self.mode()) if self.effects is not None else None, 300)
         self.effects.align()
@@ -893,29 +887,6 @@ class Player:
                     stack.hide()
         self.layout.postInvalidateOnAnimation()
 
-    def shift_tab(self, index, x):
-        """Moves a tab's views x px aside (a finger paging between tabs), over their own offsets: with the lyrics open
-        the title, the artist and the lyrics button stand aside by translationX (styles.recenter, lyrics_button), and
-        a page drag let go early set them to 0, off their places (BroNik 2026-12-16)."""
-        x = float(x)
-        shifted = self.tab_shifted
-        for view in self.tab_views(index):
-            key = view.hashCode()
-            now = float(view.getTranslationX())
-            was = shifted.get(key)
-            # what this method set last is still there: the view's own offset lies under it; set anew by its owner
-            # meanwhile, what it holds now is its own
-            base = now - was[1] if was is not None and abs(now - was[0]) < 0.01 else now
-            value = base + x
-            view.setTranslationX(value)
-            if x:
-                shifted[key] = (value, x)
-            else:
-                shifted.pop(key, None)
-        if index == PANEL_ACTIVE:
-            self.player_shift = float(x)
-            self.layout.invalidate()  # the visualizer is drawn by the layout itself and moves with the views
-
     def sync_landscape(self):
         """Read the client's landscape flag fresh from PlayerLayout. Returns True when orientation flipped."""
         land = bool(self.plugin.layout_fields.bool(self.layout, "landscape"))
@@ -1141,28 +1112,27 @@ class Player:
             return bool(self._m3e_dock_metrics()["labels"])
         return bool(self.style.tab_labels) and not self.landscape
 
-    def move_indicator(self, fraction):
-        """The line under the open tab slides along with the finger; 1.0 is one tab to the right."""
+    def marker(self):
+        """What slides under the open tab while a finger pages (sculpt.Touch.page): the line, M3E's pill's holder, and by
+        how much for one tab to the right: the line's x and y, the pill's place and step, the light's place and step."""
+        marks = [0.0] * 6
+        pos = self.dock_pos(self.active_tab)
         if self._is_m3e():
-            pos = self.dock_pos(self.active_tab)
-            if pos >= 0 and self.m3e_dock_bg is not None and self._m3e_dock_pill_attached:
-                move = sculpt_method("sculpt.M3eDock", "movePill")
-                if move is not None:
-                    try:
-                        center = self._m3e_dock_pill_center(pos + float(fraction))
-                        move.invoke(None, self.m3e_dock_bg, JFloat(float(center)), JBoolean(False))
-                    except Exception:
-                        pass
-            return
+            pill = self.m3e_dock_bg if pos >= 0 and self._m3e_dock_pill_attached else None
+            if pill is not None:
+                marks[2] = self._m3e_dock_pill_center(pos)
+                marks[3] = self._m3e_dock_pill_center(pos + 1) - marks[2]
+            return None, pill, marks
         if self.indicator is not None:
-            moved = float(fraction * self.slot_size())
-            side = self.dock_side != "bottom"
-            self.indicator.setTranslationX(0.0 if side else moved)
-            self.indicator.setTranslationY((-moved if self.dock_up else moved) if side else 0.0)
-            if self.style.tab_marker == "floor":
-                pos = self.dock_pos(self.active_tab)
-                if pos >= 0:
-                    self.floor_light("go", JFloat(float(self.light_at(pos + fraction))), JBoolean(False))
+            slot = float(self.slot_size())
+            if self.dock_side == "bottom":
+                marks[0] = slot
+            else:
+                marks[1] = -slot if self.dock_up else slot
+            if self.style.tab_marker == "floor" and pos >= 0:
+                marks[4] = float(self.light_at(pos))
+                marks[5] = float(self.light_at(pos + 1)) - marks[4]
+        return self.indicator, None, marks
 
     def light_shift(self):
         """From the light's own left edge to the first tab: lying down it runs on under the cutout, like the dock."""
@@ -1874,7 +1844,7 @@ class Player:
             child = layout.getChildAt(i)
             if child.hashCode() in self.client_views:
                 child.setTransitionAlpha(1.0)  # a tab may have covered the player (cover_player, peek)
-                child.setTranslationX(0.0)  # a finger paging between tabs (shift_tab)
+                child.setTranslationX(0.0)  # a finger paging between tabs
                 continue
             child.animate().cancel()
             layout.removeViewAt(i)

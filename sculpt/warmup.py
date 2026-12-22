@@ -14,7 +14,8 @@ from .common import PANEL_TABS, SHEET, _ctx, _java_class, _log, sculpt_class, sc
 
 WAIT = 4.0  # seconds after the start: Telegram's own start comes first
 CLASSES = ("Backdrop", "Frame", "CanvasFx", "Bars", "Glass", "Fence", "SeekLine", "MiniViz", "LyricsFx", "Words",
-           "VolumeLine", "TabLight", "PlayLook", "PlayHalo", "EdgeFade", "Behind", "Slide", "Queue", "QueueList", "Tilt")
+           "VolumeLine", "TabLight", "PlayLook", "PlayHalo", "EdgeFade", "Behind", "Slide", "Queue", "QueueList", "Tilt", "Touch",
+           "CoverTouch", "MiniTouch")
 WIDGETS = ("android.widget.ImageView", "android.widget.TextView", "android.widget.FrameLayout", "android.view.View",
            "android.widget.LinearLayout")
 OTHERS = ("android.graphics.drawable.GradientDrawable", "android.graphics.drawable.LayerDrawable",

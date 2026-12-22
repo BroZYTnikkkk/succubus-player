@@ -4,103 +4,81 @@
 a Spotify Canvas video, or, without a video, the screen's brightness while the player is open.
 
 A finger that goes sideways first is left to the cover view: that is a swipe to the next song. The player no longer
-closes by a drag that starts on the cover (SwipeAreaHook); it closes from anywhere else."""
+closes by a drag that starts on the cover (sculpt.Touch); it closes from anywhere else. The touches are told apart in Java
+(sculpt.CoverTouch, P-208), and what they come to is answered here."""
 
 from java import jarray, jclass
+from java.lang import Integer as JInteger
 
 from .i18n import tr
-from .common import add_own_view, _dp
+from .common import _dp, _log, add_own_view, sculpt_method
+from .gestures import Asked
 
 VOLUME, BRIGHTNESS, ALPHA = range(3)
 STREAM_MUSIC = 3
-SPAN = 0.85  # the share of the cover's height that runs a value from its lowest to its highest
-CANCEL = 3
+LAND, BEGIN, VALUE, END, PILL, TAPPED, PRESSED = range(1, 8)  # what sculpt.CoverTouch asks
 HINT_W = 220
 HINT_H = 44
+
+
+def call(name, *args):
+    """A call to sculpt.CoverTouch; without the DEX the cover only takes its own swipe to another song."""
+    method = sculpt_method("sculpt.CoverTouch", name)
+    return method.invoke(None, *args) if method is not None else None
+
+
+def install(cover_class):
+    method = cover_class.getDeclaredMethod("dispatchTouchEvent", jclass("android.view.MotionEvent"))
+    method.setAccessible(True)
+    why = call("install", method)
+    if why:
+        _log("cover touch: not hooked (%s)" % why)
 
 
 class CoverSwipes:
     def __init__(self, plugin, player):
         self.plugin = plugin
         self.player = player
-        self.start = None  # (x, y) of a finger that went down on the cover, while it may still become ours
-        self.active = False
         self.kind = VOLUME
         self.base = 0.0
         self.value = 0.0
-        self.height = 1.0
-        self.slop = jclass("android.view.ViewConfiguration").get(player.context).getScaledTouchSlop()
         self.brightness_set = False
-        self.cancelling = False
+        self.asked = Asked(self.answer, lambda e: plugin.report("cover touch", e))
         self.hint = None
         self.fill = None
         self.plates = None
 
-    # -- touches, from CoverTouchHook; True: the touch is ours and the cover view does not see it
+    # -- touches, from sculpt.CoverTouch
 
-    def touch(self, cover, event):
-        if self.cancelling:
-            return False
-        action = event.getActionMasked()
-        if action == 0:
-            self.active = False
-            self.start = None
-            if self.allowed(cover, event.getX(), event.getY()):
-                rect = cover.getCoverRect()
-                self.start = (float(event.getX()), float(event.getY()))
-                self.height = max(1.0, float(rect.height()))
-                left = event.getX() < rect.centerX()
-                canvas_behind = self.player.canvas_amount() > 0.5 and not self.plugin.canvas_in_cover
-                self.kind = VOLUME if not left else (ALPHA if canvas_behind else BRIGHTNESS)
-            return False
-        if self.start is None:
-            return False
-        if action == 2:  # move
-            dx = float(event.getX()) - self.start[0]
-            dy = float(event.getY()) - self.start[1]
-            if not self.active:
-                if abs(dy) > self.slop and abs(dy) > abs(dx) * 1.3:
-                    self.begin(cover, event)
-                    self.start = (self.start[0], float(event.getY()))
-                    return True
-                if abs(dx) > self.slop:
-                    self.start = None  # a swipe to another song
-                return False
-            self.move(self.base - dy / (self.height * SPAN))
-            return True
-        if action in (1, CANCEL):
-            ours = self.active
-            if ours:
-                self.finish()
-            self.active = False
-            self.start = None
-            return ours
-        return self.active
-
-    def allowed(self, cover, x, y):
+    def listen(self):
+        """Once the player is built: the quality pill lies under the cover view."""
         player = self.player
-        if player.library_visible() or player.queue_visible():
-            return False
-        if self.plugin.sheet_fields.float(player.sheet, "modeProgress") > 0.01:
-            return False
-        return bool(cover.getCoverRect().contains(x, y))
+        slop = jclass("android.view.ViewConfiguration").get(player.context).getScaledTouchSlop()
+        call("attach", player.coverView, player.quality.view, JInteger(int(slop)), self.asked)
 
-    def begin(self, cover, event):
-        self.active = True
-        parent = cover.getParent()
-        if parent is not None:
-            parent.requestDisallowInterceptTouchEvent(True)
-        # the cover view and the taps let go of this finger: no long press, no swipe to another song
-        cancel = jclass("android.view.MotionEvent").obtain(event)
-        cancel.setAction(CANCEL)
-        self.cancelling = True
-        try:
-            cover.dispatchTouchEvent(cancel)
-            if self.player.taps is not None:
-                self.player.taps.cover_touch(cover, cancel)
-        finally:
-            self.cancelling = False
-            cancel.recycle()
+    def answer(self, what, arg, event):
+        player = self.player
+        if what == LAND:
+            if player.landing and self.plugin.swipe_hook is not None:
+                self.plugin.swipe_hook.land()
+        elif what == BEGIN:
+            self.begin(arg == 1)
+        elif what == VALUE:
+            self.move(self.base + arg / 10000.0)
+        elif what == END:
+            self.finish()
+        elif what == PILL:
+            player.quality.tapped()
+        elif what == TAPPED:
+            player.taps.cover_tapped()
+        elif what == PRESSED:
+            player.taps.cover_pressed()
+        return True
+
+    def begin(self, left):
+        """The finger went up or down, on the cover's left half or its right one."""
+        video = self.player.canvas_amount() > 0.5 and not self.plugin.canvas_in_cover
+        self.kind = VOLUME if not left else ALPHA if video else BRIGHTNESS
         self.base = self.read()
         self.value = self.base
         self.show()
@@ -257,6 +235,8 @@ class CoverSwipes:
         self.fill.setLevel(int(round(self.value * 10000)))
 
     def dispose(self):
+        self.asked.answer = None
+        call("detach", self.player.coverView)
         self.reset_brightness()
         self.plugin.canvas_alpha_live = None
         self.hint = None

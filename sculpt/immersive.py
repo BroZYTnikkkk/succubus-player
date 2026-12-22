@@ -170,30 +170,31 @@ class Immersive:
             view.animate().cancel()
             view.animate().alpha(1.0).setDuration(FADE_MS // 2).start()
 
-    # -- touches (MusicPlayerSheet.dispatchTouchEvent, before the tab pager)
+    # -- touches with the lyrics open (sculpt.Touch, before a page or a fold is looked for)
 
     def touch(self, event):
+        """Whether the rest of this touch is wanted too; its moves are not asked about otherwise."""
         if self.is_m3e_managed():
             self.waking = None
             ctrl = self._m3e_controller
             if ctrl is not None:
                 try:
-                    ctrl.handle_touch(event)
+                    return ctrl.handle_touch(event)
                 except Exception as e:
                     self.player.plugin.report("m3e immersive touch", e)
-            return
+            return False
         action = event.getActionMasked()
         if action == 0:  # down
             self.waking = None
             if not self.active():
-                return
+                return False
             x, y = float(event.getRawX()), float(event.getRawY())
             if self.hidden and self.wakes(x, y):  # the dock and the play buttons keep their first tap
                 self.waking = (x, y, int(event.getEventTime()))
             self.restart()
-            return
+            return self.waking is not None
         if self.waking is None:
-            return
+            return False
         x0, y0, t0 = self.waking
         if action == 2:  # move: past the slop it is a scroll, and the lyrics get it as usual
             if abs(event.getRawX() - x0) > self.slop or abs(event.getRawY() - y0) > self.slop:
@@ -204,6 +205,7 @@ class Immersive:
                 event.setAction(3)
         elif action in (3, 5):  # cancelled, or a second finger: a pinch is not a tap
             self.waking = None
+        return self.waking is not None
 
     def dispose(self):
         self.handler.removeCallbacks(self.timer)
