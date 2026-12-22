@@ -281,8 +281,13 @@ class SculptPlayerPlugin(BasePlugin):
                 except Exception as e:
                     _log("pause hook %s: %s" % (name, type(e).__name__))
             try:
-                self.remember(self.hook_all_methods(first_class(CANVAS_BACKGROUNDS), "draw",
-                                                    CanvasBackgroundHook(self, "canvasBackground")))
+                videos = first_class(CANVAS_BACKGROUNDS)
+                drawn = [tuple(m.getParameterTypes()) for m in videos.getDeclaredMethods() if str(m.getName()) == "draw"]
+                hook = CanvasBackgroundHook(self, "canvasBackground")
+                if len(drawn) == 1 and len(drawn[0]) == 9:
+                    self.frame.hook("canvas_draw", videos, "draw", drawn[0], hook)
+                else:
+                    self.remember(self.hook_all_methods(videos, "draw", hook))
             except Exception as e:
                 _log("canvas background hook: %s" % e)  # only "Canvas in the cover" needs it
             try:
@@ -898,11 +903,12 @@ class SculptPlayerPlugin(BasePlugin):
             self.frame.stop()
         if self.transitions is not None:
             self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
-        if self._canvas_video is not None and not self._canvas_video[1]:
+        if self.video_still():
             try:
                 background = self._canvas_background()
-                if background is not None and self._canvas_play is not None:
-                    self._canvas_play.invoke(None, background, JBoolean(True))  # no hook will start it again
+                play = sculpt_method("sculpt.CanvasFx", "play")
+                if background is not None and play is not None:
+                    play.invoke(None, background, JBoolean(True))  # no hook will start it again
             except Exception:
                 pass
         if self.modules is not None:
@@ -1170,6 +1176,13 @@ class SculptPlayerPlugin(BasePlugin):
         stretched the tall one behind both panes, and the song's name was lost on its bright parts."""
         return self.power.cut_canvas or (self.player is not None and self.player.landscape)
 
+    def video_still(self):
+        """The Canvas video was told to stand still, by Python or by the Java frame (Frame.canvasBefore)."""
+        if self._canvas_video is not None and not self._canvas_video[1]:
+            return True
+        still = sculpt_method("sculpt.CanvasFx", "still")
+        return still is not None and bool(still.invoke(None))
+
     def canvas_pause_check(self, background, force=False):
         """The Canvas video plays only while the song does (setting canvas_pause): CanvasFx.play once per change.
         Runs on every frame of the Canvas, so it asks one Java call when nothing changed."""
@@ -1198,12 +1211,14 @@ class SculptPlayerPlugin(BasePlugin):
         if self.player is None:
             return
 
-        if not self.canvas_pause and not self.video_cut() and (self._canvas_video is None or self._canvas_video[1]):
+        if not self.canvas_pause and not self.video_cut() and not self.video_still():
             return  # the setting is off and nothing was stopped
 
         def apply():
             background = self._canvas_background()
             if background is not None:
+                if self.frame is not None:
+                    self.frame.push()  # the setting first: a frame drawn with the old one would stop the video again
                 self.canvas_pause_check(background, force=True)
 
         run_on_ui_thread(apply)

@@ -28,12 +28,13 @@ BARS, CUT_VIS, PEEKS, LANDSCAPE, LANDING, CUT_GLOW, GLOW_KIND, OFF = (
     1 << 15, 1 << 16, 1 << 17, 1 << 18, 1 << 19, 1 << 20, 1 << 21, 1 << 22)
 
 # Frame.DRAW, VISIBLE, POSITION, COVER_DRAW, COVER_RECT, NO_CANVAS, PLAY, SKIP, MODE_SEGMENT, SPEED_COLORS, TRANSITIONS,
-# MODE_SEGMENTS, COLORS, SWITCHER, PAUSE, PAUSE_HANDOVER
+# MODE_SEGMENTS, COLORS, SWITCHER, PAUSE, PAUSE_HANDOVER, CANVAS_DRAW
 WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 4, "no_canvas": 5, "play": 6, "skip": 7,
          "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12, "switcher": 13,
-         "pause": 14, "pause_handover": 15}
+         "pause": 14, "pause_handover": 15, "canvas_draw": 18}
 # Frame's second state bits (state2)
-ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE, BIG_TRANSPORT, PAUSE_SHADOW = 1, 2, 4, 8, 16, 32
+ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE, BIG_TRANSPORT, PAUSE_SHADOW, VIDEO_PAUSE, SWIPE_STUCK = (
+    1, 2, 4, 8, 16, 32, 64, 128)
 EVERY = 0.25  # seconds between two looks of the thread
 ALBUM_EVERY = 4  # looks between two of the album line (once a second: the file's tags come with nothing to tell)
 
@@ -45,6 +46,17 @@ class Request(dynamic_proxy(jclass("java.lang.Runnable"))):
 
     def run(self):
         self.link.on_request()
+
+
+class VideoSwipe(dynamic_proxy(jclass("java.lang.Runnable"))):
+    """CanvasBackground.draw during a swipe between two songs: Python draws their videos (Player.swipe_canvas)."""
+
+    def __init__(self, link):
+        super().__init__()
+        self.link = link
+
+    def run(self):
+        self.link.video_swipe()
 
 
 class Follow(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -124,6 +136,7 @@ class FrameLink:
         self.sent2 = None
         self.in_follow = False
         self.follow = None
+        self.video = None
         self.colors = None  # (step, last, mode buttons) Runnables for attachColors
 
     # -- install
@@ -231,6 +244,9 @@ class FrameLink:
             if self.follow is None:
                 self.follow = Follow(self)
             self.method("attachViews").invoke(None, player.titleView, player.artistView, player.profileButton, self.follow)
+            if self.video is None:
+                self.video = VideoSwipe(self)
+            self.method("attachVideo").invoke(None, self.video)
             if self.colors is None:
                 self.colors = (Colors(self, True), Colors(self, False), ModeButtons(self))
             self.method("attachColors").invoke(None, *self.colors)
@@ -404,7 +420,8 @@ class FrameLink:
                 | (SPEED_DOT if speed is not None and speed._dot_ok and speed.active_per_song else 0)
                 | (DEEP_PAUSE if getattr(style, "deep_pause", False) else 0)
                 | (BIG_TRANSPORT if getattr(style, "big_transport", False) else 0)
-                | (PAUSE_SHADOW if getattr(style, "shadow_pause", False) else 0))
+                | (PAUSE_SHADOW if getattr(style, "shadow_pause", False) else 0)
+                | (VIDEO_PAUSE if plugin.canvas_pause else 0) | (SWIPE_STUCK if player.canvas_swipe_broken else 0))
         from .speed import TOGGLE_DOT_DP
         state = (bits, int(getattr(plugin, "canvas_blur_mode", 0)), float(plugin.canvas_cover_alpha()),
                  float(plugin.dp14_jfloat().floatValue()), float(TOGGLE_DOT_DP))
@@ -514,6 +531,18 @@ class FrameLink:
                 self.method("swipe").invoke(None, JFloat(float(shown)), JFloat(float(focus)))
             except Exception as e:
                 _log("frame swipe: %s" % e)
+
+    def video_swipe(self):
+        player = self.plugin.player
+        if player is None:
+            return
+        taken = self.method("videoSwipe").invoke(None)
+        if taken is not None:
+            player.swipe_canvas(taken[0], [taken[i] for i in range(1, len(taken))])
+            if not player.canvas_swipe_broken:
+                return
+            self.push()
+        player.canvas_swipe = None
 
     def lyrics_set(self):
         if self.on:

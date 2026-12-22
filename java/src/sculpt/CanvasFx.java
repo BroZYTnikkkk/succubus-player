@@ -1101,6 +1101,20 @@ public final class CanvasFx {
     private static Field poolField;
     private static Field playReceiver;
     private static boolean playBroken;
+    private static int playedOf;  // the background play was last given, and what it was told
+    private static boolean played = true;
+
+    /** Before every frame of the background: play, when the answer or the background is another one. */
+    static void follow(Object background, boolean playing) {
+        if (playing != played || background.hashCode() != playedOf) {
+            play(background, playing);
+        }
+    }
+
+    /** The videos were told to stand still. */
+    public static boolean still() {
+        return !played;
+    }
 
     /**
      * Pauses or plays every Canvas video the background holds (the current song's and the ones loaded around it).
@@ -1111,6 +1125,8 @@ public final class CanvasFx {
         if (playBroken || background == null) {
             return false;
         }
+        playedOf = background.hashCode();
+        played = playing;
         try {
             if (poolField == null) {
                 try {

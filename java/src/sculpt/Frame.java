@@ -17,6 +17,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 import org.telegram.messenger.ImageReceiver;
+import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessageObject;
 
 import java.lang.ref.WeakReference;
@@ -144,8 +145,8 @@ public final class Frame {
 
     public static final int DRAW = 0, VISIBLE = 1, POSITION = 2, COVER_DRAW = 3, COVER_RECT = 4, NO_CANVAS = 5,
             PLAY = 6, SKIP = 7, MODE_SEGMENT = 8, SPEED_COLORS = 9, TRANSITIONS = 10, MODE_SEGMENTS = 11, COLORS = 12,
-            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15, CONTROLS_TOUCH = 16, COVER_TOUCH = 17;
-    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[18];
+            SWITCHER = 13, PAUSE = 14, PAUSE_HANDOVER = 15, CONTROLS_TOUCH = 16, COVER_TOUCH = 17, CANVAS_DRAW = 18;
+    private static final XC_MethodHook.Unhook[] HOOKS = new XC_MethodHook.Unhook[19];
 
     // M3E surface backdrop modes (0 = off / non-M3E, 1 = flat tonal surface, 2 = real-cover radial glow).
     public static final int M3E_SURFACE_OFF = 0;
@@ -278,6 +279,9 @@ public final class Frame {
             case NO_CANVAS:
                 param.args[0] = 0f;  // the cover view never turns into the Canvas thumbnail (NoCanvasHook)
                 break;
+            case CANVAS_DRAW:
+                canvasBefore(param);
+                break;
             case PLAY:
             case SKIP:
                 if (PlayLook.look != PlayLook.DESIGN) {
@@ -353,6 +357,12 @@ public final class Frame {
             case POSITION:
                 position(param.thisObject);
                 break;
+            case CANVAS_DRAW:
+                if (videoSwipe != null) {
+                    askVideoSwipe();
+                    videoSwipe = null;
+                }
+                break;
             case COVER_DRAW:
                 coverDrawAfter(param.thisObject, (Canvas) param.args[0]);
                 break;
@@ -388,6 +398,60 @@ public final class Frame {
         }
     }
 
+    // -- the Canvas video behind the player (CanvasBackground.draw, every frame; CanvasBackgroundHook in Python)
+
+    private static volatile Runnable onVideoSwipe;
+    private static Object[] videoSwipe;  // the background and draw's arguments, while a swipe draws the two videos
+
+    /** What draws the videos of a swipe between two songs, in Python: only then does a frame go there. */
+    public static void attachVideo(Runnable onSwipe) {
+        onVideoSwipe = onSwipe;
+    }
+
+    /** For onVideoSwipe: {background, draw's arguments...}, or null when the swipe is over. */
+    public static Object[] videoSwipe() {
+        return videoSwipe;
+    }
+
+    // draw(canvas, rect, radius, alpha, currentAlpha, offset, pageWidth, previousAlpha, nextAlpha)
+    private static void canvasBefore(XC_MethodHook.MethodHookParam param) {
+        videoSwipe = null;
+        boolean cut = (flags & VIDEO_CUT) != 0;
+        boolean pauses = (flags2 & VIDEO_PAUSE) != 0;
+        if (cut || pauses || CanvasFx.still()) {
+            CanvasFx.follow(param.thisObject, !cut && !(pauses && MediaController.getInstance().isMessagePaused()));
+        }
+        Object[] args = param.args;
+        boolean behind = !cut && (flags & IN_COVER) == 0;
+        boolean swiping = behind && attached() && (flags2 & SWIPE_STUCK) == 0 && onVideoSwipe != null
+                && (Float) args[5] != 0f && (Float) args[3] > 0f;
+        if (swipeOn && !swiping) {
+            askVideoSwipe();
+        }
+        if (!behind) {
+            param.setResult(Boolean.FALSE);
+            return;
+        }
+        if (attached() && CanvasFx.banded()) {
+            args[4] = 0f;  // the video stands between the header and the tab bar (CanvasFx.drawBand)
+        }
+        if (swiping) {
+            args[4] = args[7] = args[8] = 0f;  // the client's draw only keeps its books
+            videoSwipe = new Object[args.length + 1];
+            videoSwipe[0] = param.thisObject;
+            System.arraycopy(args, 0, videoSwipe, 1, args.length);
+        }
+    }
+
+    private static void askVideoSwipe() {
+        Runnable run = onVideoSwipe;
+        if (run != null) {
+            run.run();
+        } else {
+            swipe(-1f, 1f);
+        }
+    }
+
     public static String why() {
         return why;
     }
@@ -403,6 +467,8 @@ public final class Frame {
             }
         }
         callback = null;
+        onVideoSwipe = null;
+        videoSwipe = null;
         controlsTouchTried = false;
         coverTouchTried = false;
         m3eCoverDragging = false;
@@ -975,6 +1041,8 @@ public final class Frame {
     public static final int DEEP_PAUSE = 8;  // the paused cover shrinks to 0.73, as Mornye has it (PAUSE hooks)
     public static final int BIG_TRANSPORT = 16;  // Apple Music: bare double-triangle skips and a larger play (bigTransport)
     public static final int PAUSE_SHADOW = 32;  // the cover's shadow fades as the paused cover sinks (Backdrop.SHADOW_PAUSE)
+    public static final int VIDEO_PAUSE = 64;  // the Canvas video stands still while the song is paused
+    public static final int SWIPE_STUCK = 128;  // Python could not draw the videos of a swipe: they move with the cover
 
     private static volatile int flags2;
     private static volatile int canvasBlurMode;
