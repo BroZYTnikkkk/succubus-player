@@ -95,13 +95,9 @@ class TabPager:
         if action == 2:  # move
             if self.start is None:
                 return False
-            fold, leaving = self.player.fold, self.player.leaving
+            fold = self.player.fold
             if fold.dragging:
                 fold.drag(float(event.getRawY()), event.getEventTime() / 1000.0)
-                return True
-            if leaving.dragging:
-                x = float(event.getRawX())
-                leaving.follow(x - self.start[0], x)
                 return True
             if self.dragging:
                 x = float(event.getRawX())
@@ -125,10 +121,10 @@ class TabPager:
                 if self.under(x0, y0) == DRAG:
                     self.can_drag = False  # it started on something dragged by itself: that one moves
                     return False
-                if dx > 0 and leaving.wanted():
+                if dx > 0 and self.player.leaving.wanted():
                     self.cancel_views(event)
-                    leaving.begin(x)
-                    leaving.follow(dx, x)
+                    self.start = None  # the rest of this touch goes to sculpt.Leave
+                    self.player.leaving.begin(event, x0)
                     return True
                 self.begin(event, x)
             return self.dragging
@@ -136,24 +132,13 @@ class TabPager:
             if self.animator is not None:
                 self.animator.end()  # a new touch while a tab settles: it lands at once
             self.player.fold.stop()
-            if self.player.leaving.gone:
-                self.start = None
-                return True
-            self.player.leaving.stop()
             self.start = (float(event.getRawX()), float(event.getRawY()), time.monotonic())
             self.can_drag = True  # what is under the finger is looked up once a drag or a tap needs it
             self.dragging = False
             return False
         if self.start is None:
             return False
-        fold, leaving = self.player.fold, self.player.leaving
-        if leaving.dragging and action in (1, 3, 5):
-            if action == 1:
-                x = float(event.getRawX())
-                leaving.follow(x - self.start[0], x)
-            self.start = None
-            leaving.release(cancelled=action != 1)
-            return action == 1
+        fold = self.player.fold
         if fold.dragging and action in (1, 3, 5):
             self.start = None
             if action == 1:

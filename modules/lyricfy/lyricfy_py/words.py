@@ -215,6 +215,8 @@ WORDS = {
     "Unison (по словам)": ("Unison (за словами)", "Unison (by words)"),
     "LRCLIB (по словам и строкам)": ("LRCLIB (за словами й рядками)", "LRCLIB (by words and lines)"),
     "Текст из Unison": ("Текст з Unison", "Lyrics from Unison"),
+    "Источник текста: %s": ("Джерело тексту: %s", "Lyrics source: %s"),
+    "файл песни": ("файл пісні", "the song's file"),
     "прислано: %s": ("надіслано: %s", "submitted by %s"),
     "Genius (только текст)": ("Genius (лише текст)", "Genius (text only)"),
     "Свой сервер автора LyricFy: тексты по словам там, где их нет у других.": (

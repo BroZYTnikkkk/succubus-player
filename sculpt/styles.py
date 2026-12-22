@@ -2047,6 +2047,23 @@ class ExpressiveStyle(_BaseStartStyle):
         self.m3e_style_quality_pill(colors)
         self._apply_lyrics_button(pal)
 
+    def _stow_header(self, lying):
+        """Lying down there is no room for the header's two lines. Standing up again they come back once: other code
+        hides them too (the open lyrics, a tab over the player), and bringing them back on every layout with a
+        requestLayout laid the whole player out again on every frame, 12 times a second on a still screen."""
+        p = self.p
+        lines = [view for view in (p.headerTitle, p.headerSubtitle) if view is not None]
+        if lying:
+            p.m3e_header_stowed = True
+            for view in lines:
+                view.setVisibility(4)
+                view.layout(0, 0, 0, 0)
+        elif getattr(p, "m3e_header_stowed", False):
+            p.m3e_header_stowed = False
+            for view in lines:
+                if view.getVisibility() == 4 and (view is p.headerTitle or str(view.getText() or "")):
+                    view.setVisibility(0)
+
     def place_page(self, put):
         p = self.p
         f = p.plugin.layout_fields
@@ -2085,20 +2102,7 @@ class ExpressiveStyle(_BaseStartStyle):
         if getattr(p, "remote_button", None) is not None:
             rx = (bar_left_x + size + _dp(4)) if flip_top else (bar_right_x - size - _dp(4))
             put(p.remote_button, rx, top_y)
-        if p.landscape:
-            if p.headerTitle is not None:
-                p.headerTitle.setVisibility(4)
-                p.headerTitle.layout(0, 0, 0, 0)
-            if p.headerSubtitle is not None:
-                p.headerSubtitle.setVisibility(4)
-                p.headerSubtitle.layout(0, 0, 0, 0)
-        else:
-            if p.headerTitle is not None and p.headerTitle.getVisibility() != 0:
-                p.headerTitle.setVisibility(0)
-                p.headerTitle.requestLayout()
-            if p.headerSubtitle is not None and p.headerSubtitle.getVisibility() != 0 and str(p.headerSubtitle.getText() or ""):
-                p.headerSubtitle.setVisibility(0)
-                p.headerSubtitle.requestLayout()
+        self._stow_header(p.landscape)
 
         # Metadata row: title & artist respect m3e_title_align; lyricsButton sits on the right (place_mode_buttons).
         centered = self.centered

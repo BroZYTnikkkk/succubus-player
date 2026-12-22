@@ -1178,16 +1178,22 @@ class Player:
                 self.plugin.report("TabLight." + name, e)
 
     def add_own(self, view):
-        """A view a design makes the first time it is picked: with a tab open (the design is picked in the settings) it
-        goes under the tab like the player's other views, not over it, where it was seen and took the touches."""
+        """A view a design makes the first time it is picked. It goes under the tab bar and the tabs' screens like the
+        player's other views: over them it took their touches even unseen (the names under Succubus's buttons opened
+        "Sound" from the tab bar's "Settings", BroNik 2026-12-22)."""
         add_own_view(self.layout, view)
+        over = self.panel_views() + [screen.root for _, screen in self.stacks() if screen is not None]
+        if self.queue_screen is not None:
+            over.append(self.queue_screen.root)
+        places = [int(self.layout.indexOfChild(other)) for other in over if other is not None]
+        first = min((at for at in places if at >= 0), default=-1)
+        if 0 <= first < int(self.layout.indexOfChild(view)):
+            params = view.getLayoutParams()
+            self.layout.removeView(view)
+            self.layout.addView(view, first, params)
         tab = getattr(self, "active_tab", PANEL_ACTIVE)
-        if tab not in PANEL_STACKS and tab != PANEL_QUEUE:
-            return
-        params = view.getLayoutParams()
-        self.layout.removeView(view)
-        self.layout.addView(view, 0, params)
-        view.setTransitionAlpha(0.0)
+        if tab in PANEL_STACKS or tab == PANEL_QUEUE:
+            view.setTransitionAlpha(0.0)
 
     def cover_player(self, hidden):
         """A tab over the player: the player's own views step aside, its glow (drawn under all of them) stays.
@@ -1985,6 +1991,7 @@ class Player:
         for cls_name, method_name in (
             ("sculpt.CanvasFx", "release"),
             ("sculpt.Behind", "release"),
+            ("sculpt.Leave", "forget"),
             ("sculpt.TabLight", "release"),
             ("sculpt.Bars", "reset"),
         ):

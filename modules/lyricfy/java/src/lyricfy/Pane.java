@@ -144,17 +144,23 @@ public final class Pane extends View {
         return null;
     }
 
-    /** The credit under the playing song's text, HTML with links that open by a tap; null: the client's own again. */
-    public static void credit(ViewGroup host, String html) {
+    /** Where the playing song's text came from, under it (HTML, its links open by a tap; null: the client's own line
+     *  again), and the last song's, whose lines an endless text still shows over it. */
+    public static void credit(ViewGroup host, String own, String past) {
         final Pane pane = find(host);
         if (pane == null) {
             return;
         }
-        pane.linked = html == null || html.isEmpty() ? null : android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY);
+        pane.linked = html(own);
+        pane.pastLinked = html(past);
         if (pane.laidWidth > 0 && !pane.rows.isEmpty()) {
             pane.layCredit(Math.max(1, pane.laidWidth - pane.pad() * 2));
         }
         pane.invalidate();
+    }
+
+    private static CharSequence html(String text) {
+        return text == null || text.isEmpty() ? null : android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY);
     }
 
     /** Shows lyrics over host (the client's LyricsView); the client's own lines stay below, hidden by the caller. */
@@ -607,8 +613,12 @@ public final class Pane extends View {
     private Lyrics lyrics;
     private String credit;
     private StaticLayout creditLayout;
-    private CharSequence linked;       // the credit with links (credit()): instead of the client's plain one
+    private CharSequence linked;       // the playing song's credit (credit()): instead of the client's plain one
     private float creditTop = Float.NaN;  // where it was drawn last, without the lift; NaN: not on the screen
+    private CharSequence pastLinked;   // the last song's, whose lines stand over the playing one's
+    private StaticLayout pastLayout;
+    private float pastTop = Float.NaN;
+    private int ownEnd = -1, pastEnd = -1;  // the rows with the next song's name, after the playing song's lines and the last one's
     // "Save the lyrics into the song" under the last line (BroNik 2026-12-11): the label and what a tap on it runs
     private Typeface face;
     private float textPx;
@@ -743,8 +753,8 @@ public final class Pane extends View {
         rows.clear();
         lyrics = null;
         message = null;
-        creditLayout = null;
-        linked = null;
+        creditLayout = pastLayout = null;
+        linked = pastLinked = null;
         active = -1;
         placed = false;
         lift = 0f;
@@ -1778,40 +1788,71 @@ public final class Pane extends View {
     }
 
     private void layCredit(int inner) {
-        final CharSequence text = linked != null ? linked : credit;
-        creditTop = Float.NaN;
-        if (text != null && text.length() > 0) {
-            smallPaint.setTextSize(13 * density);
-            smallPaint.setColor(color);
-            creditLayout = StaticLayout.Builder.obtain(text, 0, text.length(), smallPaint, inner)
-                    .setAlignment(align() == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
-        } else {
-            creditLayout = null;
+        creditTop = pastTop = Float.NaN;
+        creditLayout = creditLayout(linked != null ? linked : credit, inner);
+        ownEnd = pastEnd = -1;
+        boolean own = false;
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            if (row.divider && own) {
+                ownEnd = i;
+                break;
+            }
+            if (row.divider && i > 0) {
+                pastEnd = i;
+            }
+            own |= !row.divider && !row.past && !row.blank;
         }
+        pastLayout = pastEnd > 0 ? creditLayout(pastLinked, inner) : null;
     }
 
-    /** The top of the credit in the text. One with links names the playing song's text: in an endless text it stands
-     *  in the room over the next song's name, not under the next song. */
-    private float creditY() {
-        if (linked != null) {
-            boolean own = false;
-            for (int i = 0; i < rows.size(); i++) {
-                final Row row = rows.get(i);
-                if (row.divider && own) {
-                    final Row above = rows.get(i - 1);
-                    final float from = above.y + above.height * above.scale;
-                    // nearer to its own text than to the next song's name
-                    return from + Math.max(0f, (row.y + DIVIDER_PAD_DP * density - from - creditLayout.getHeight()) * 0.3f);
-                }
-                own |= !row.divider && !row.past && !row.blank;
-            }
+    private StaticLayout creditLayout(CharSequence text, int inner) {
+        if (text == null || text.length() == 0) {
+            return null;
+        }
+        smallPaint.setTextSize(13 * density);
+        smallPaint.setColor(color);
+        return StaticLayout.Builder.obtain(text, 0, text.length(), smallPaint, inner)
+                .setAlignment(align() == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL).build();
+    }
+
+    /** The top of a song's credit in the text: in an endless text it stands in the room over the next song's name
+     *  (end: that row), else under the last line. */
+    private float creditY(StaticLayout layout, int end) {
+        if (end > 0 && end < rows.size()) {
+            final Row above = rows.get(end - 1);
+            final float from = above.y + above.height * above.scale;
+            // nearer to its own text than to the next song's name
+            return from + Math.max(0f, (rows.get(end).y + DIVIDER_PAD_DP * density - from - layout.getHeight()) * 0.3f);
         }
         final Row last = rows.get(rows.size() - 1);
         return last.y + last.height * last.scale + 28 * density;
     }
 
-    /** A tap on a link of the credit opens it; false: the tap was elsewhere. */
+    /** Draws a credit; where its top is, NaN off the screen. */
+    private float drawCredit(Canvas canvas, StaticLayout layout, int end, float height) {
+        if (layout == null || rows.isEmpty()) {
+            return Float.NaN;
+        }
+        final float top = creditY(layout, end) - scrollPx;
+        if (top >= height || top <= -layout.getHeight()) {
+            return Float.NaN;
+        }
+        canvas.save();
+        canvas.translate(pad(), top);
+        layout.getPaint().setColor(withAlpha(color, 0.45f));
+        layout.getPaint().linkColor = withAlpha(color, 0.45f);
+        layout.draw(canvas);
+        canvas.restore();
+        return top;
+    }
+
+    /** A tap on a link of a credit opens it; false: the tap was elsewhere. */
     private boolean creditTap(float x, float y) {
+        return linkTap(linked, creditLayout, creditTop, x, y) || linkTap(pastLinked, pastLayout, pastTop, x, y);
+    }
+
+    private boolean linkTap(CharSequence linked, StaticLayout creditLayout, float creditTop, float x, float y) {
         if (linked == null || creditLayout == null || Float.isNaN(creditTop)) {
             return false;
         }
@@ -2320,18 +2361,8 @@ public final class Pane extends View {
                 drawLit(canvas, row, top, p);
             }
         }
-        if (creditLayout != null && !rows.isEmpty()) {
-            final float top = creditY() - scrollPx;
-            creditTop = top < height && top > -creditLayout.getHeight() ? top : Float.NaN;
-            if (top < height) {
-                canvas.save();
-                canvas.translate(pad(), top);
-                creditLayout.getPaint().setColor(withAlpha(color, 0.45f));
-                creditLayout.getPaint().linkColor = withAlpha(color, 0.45f);
-                creditLayout.draw(canvas);
-                canvas.restore();
-            }
-        }
+        creditTop = drawCredit(canvas, creditLayout, linked != null ? ownEnd : -1, height);
+        pastTop = drawCredit(canvas, pastLayout, pastEnd, height);
         canvas.restore();
         removeCallbacks(watch);
         final boolean hiddenLines = textFade <= 0.001f && leaving == null && comingIn == null;

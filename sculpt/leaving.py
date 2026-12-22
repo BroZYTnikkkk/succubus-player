@@ -5,30 +5,22 @@ open whole, or over the first page of the leftmost tab, takes the whole sheet al
 With the exit to the right (the default) the sheet also comes in from the right, as Telegram's own screens do, and the
 arrow in the tabs' headers points left. The two settings stand under the mode's switch."""
 
-import time
+from java import jclass
+from java.lang import Float as JFloat
 
-from java import jarray, jclass, jint
-
-from .common import PANEL_ACTIVE, PANEL_QUEUE
+from .common import PANEL_ACTIVE, PANEL_QUEUE, _log, sculpt_method
 
 EXIT_GESTURE = "exit_gesture"
 EXIT_RIGHT, EXIT_DOWN = 0, 1
 QUICK_EXIT = "quick_exit"  # a drag to the right over the open player too
-OUT_MS = 220
-COMMIT_SHARE = 0.3  # of the width, as for a page (gestures.py)
-FLING_PX_S = 1100.0
 
 
 class Leaving:
+    hooked = False  # sculpt.Leave takes the sheet's touches
+
     def __init__(self, player):
         self.player = player
-        self.dragging = False
-        self.gone = False  # let go far enough: the sheet is on its way out
-        self.offset = 0.0
-        self.width = 1.0
-        self.dark = 0  # the dim over Telegram behind the sheet
-        self.last = (0.0, 0.0)
-        self.speed = 0.0
+        self.close = None  # what sculpt.Leave runs once the sheet is off the screen
 
     def sideways(self):
         plugin = self.player.plugin
@@ -54,7 +46,7 @@ class Leaving:
         """Whether a drag to the right takes the sheet out from where the player is now."""
         player = self.player
         fold = player.fold
-        if not fold.on:
+        if not fold.on or not self.hooked:
             return False
         if player.active_tab == PANEL_ACTIVE:
             return fold.still() and bool(player.plugin.get_setting(QUICK_EXIT, True))
@@ -62,43 +54,14 @@ class Leaving:
             return False
         return all(len(stack.stack) <= 1 for index, stack in player.stacks() if index == player.active_tab and stack is not None)
 
-    def begin(self, x):
-        self.dragging = True
-        self.width = float(max(1, self.player.layout.getWidth()))
-        self.dark = int(self.player.sheet.getBackDrawable().getAlpha())
-        self.last = (x, time.monotonic())
-        self.speed = 0.0
-
-    def follow(self, offset, x):
-        now = time.monotonic()
-        last_x, last_t = self.last
-        if now - last_t > 0.004:
-            self.speed = 0.6 * self.speed + 0.4 * (x - last_x) / (now - last_t)
-            self.last = (x, now)
-        self.place(max(0.0, offset))
-
-    def place(self, offset):
-        self.offset = offset
-        self.player.layout.setTranslationX(offset)
-        self.player.sheet.getBackDrawable().setAlpha(int(self.dark * (1.0 - min(1.0, offset / self.width))))
-
-    def release(self, cancelled=False):
-        self.dragging = False
-        going = (not cancelled and (self.offset > self.width * COMMIT_SHARE or self.speed > FLING_PX_S)
-                 and self.speed > -FLING_PX_S)
-        self.gone = going
-        end = self.width if going else 0.0
-        duration = int(max(90, OUT_MS * min(1.0, abs(end - self.offset) / self.width)))
+    def begin(self, event, from_x):
+        """The touch is the sheet's from here on: sculpt.Leave follows it, with no Python on a frame."""
+        player = self.player
         from .library_ui import Run
-        slow = jclass("android.view.animation.DecelerateInterpolator")(1.6)
-        move = self.player.layout.animate().translationX(end).setDuration(duration).setInterpolator(slow)
-        if going:
-            move.withEndAction(Run(self.leave))
-        move.start()
-        dim = jclass("android.animation.ObjectAnimator").ofInt(
-            self.player.sheet.getBackDrawable(), "alpha", jarray(jint)([0 if going else self.dark]))
-        dim.setDuration(duration)
-        dim.start()
+        self.dispose()
+        self.close = Run(self.leave)
+        sculpt_method("sculpt.Leave", "begin").invoke(None, player.sheet, player.layout, player.sheet.getBackDrawable(),
+                                                      JFloat(float(from_x)), event, self.close)
 
     def leave(self):
         sheet = self.player.sheet
@@ -106,8 +69,18 @@ class Leaving:
             sheet.skipDismissAnimation()
             sheet.dismiss()
 
-    def stop(self):
-        """A new touch while the sheet comes back: it is back at once."""
-        if self.offset and not self.gone:
-            self.player.layout.animate().cancel()
-            self.place(0.0)
+    def dispose(self):
+        close, self.close = self.close, None
+        if close is not None:
+            close.action = None
+
+
+def install(sheet_class):
+    """Hooks the sheet's touches in Java for the drag; without it the arrow and Back are the way out."""
+    hook = sculpt_method("sculpt.Leave", "install")
+    if hook is None:
+        return
+    why = str(hook.invoke(None, sheet_class.getDeclaredMethod("dispatchTouchEvent", jclass("android.view.MotionEvent"))))
+    Leaving.hooked = not why
+    if why:
+        _log("leave: not hooked (%s)" % why)

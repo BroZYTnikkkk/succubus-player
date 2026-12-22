@@ -127,6 +127,9 @@ bracket split and AutoSync on a real song, syllable lighting.
   of Deezer's open search first (name, artist and ±4 s must match: its first hit can be a cover), then `/s/<ISRC>.ttml`.
   It writes many Russian artists in Latin letters (Scriptonite): `text._same_sound` compares names across alphabets.
 - **LRCLIB**: `/api/search` already carries `hasWordSync` and `lyricsfile` (YAML), read by `model.parse_lyricsfile`.
+- **Every text names its source** (1.9.7): `PaneLink.source_line` from `Lyrics.provider` ("the song's file" for source 0), drawn by
+  `Pane.creditY` after the song's own last line, in an endless text over the next song's name; the last song keeps its line
+  (`pastLinked`) while its lines are seen. "LyricFy" is a service too: the module's own server.
 - **Unison** must be credited with links to the song and to who sent the text in (apps have until 2027-02-07):
   `Song.credit`, `PaneLink.send_credit`, `Pane.credit`. A new method of `lyricfy.Pane` also needs a line in
   `Pane.SIGNATURES` (succubus.py), or Python does not see it.

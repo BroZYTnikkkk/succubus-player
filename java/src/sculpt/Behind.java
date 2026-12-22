@@ -6,29 +6,40 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 
 /**
- * Keeps the app's own window, which the open player covers whole, from drawing for a moment while the covers of a swipe
- * move and the new song starts. Nobody sees that window, yet its chat list followed the song change frame by frame
- * (the music plate's title, its progress), and the render thread drew both full screens in turn: 15-20 ms of every frame.
+ * Keeps the app's own window, which the open player covers whole, from drawing under it. Nobody sees that window, yet a
+ * chat with an animated background or a moving plate redrew it 120 times a second, and the render thread drew both full
+ * screens in turn: half of all frames, and scrolling the player's own lists was late because of it (2026-12-22).
  *
- * It only ever lasts a moment: a window whose draw is put off asks again on every frame, and draws as soon as the time is
- * over or the player moves away (a drag to close it, its closing).
+ * A window whose draw is put off asks again on every frame. One that was SILENT_MS quiet has a single change: it is let
+ * through, draws and goes quiet again; one that never stops is let through every EVERY_MS, so that the chat seen on the
+ * way out is not old (more often does harm: a heavy chat draws all it put off at once, 40 ms on the UI thread). While
+ * covers move and a song starts it does not draw at all (hold). As soon as the player moves away (a drag to close it,
+ * its closing) the window draws as it likes. The way out to the right (Leave) is short and the chat is seen from its
+ * first pixel: it keeps the picture it has.
  */
 public final class Behind implements ViewTreeObserver.OnPreDrawListener {
+    private static final int EVERY_MS = 10000, SILENT_MS = 500;
     private static Behind running;
+    static boolean carried;  // Leave moves the player aside
 
     private final View decor;
     private final View player;
-    private long until;
+    private long until, askedAt, drawnAt;
+    private int drawnWidth, drawnHeight;
 
     private Behind(View decor, View player) {
         this.decor = decor;
         this.player = player;
+        askedAt = drawnAt = SystemClock.uptimeMillis();
+        drawnWidth = decor.getWidth();
+        drawnHeight = decor.getHeight();
     }
 
-    /** decor: of the window behind. player: the player's layout, which must fill its own window. */
+    /** decor: of the window behind. player: the player's layout, which must fill its own window. For as long as the
+     *  player is open; for the first ms the window does not draw at all. */
     public static void hold(View decor, View player, int ms) {
         long until = SystemClock.uptimeMillis() + ms;
-        if (running != null && running.decor == decor && running.player == player) {
+        if (running != null && running.decor == decor && running.player == player && decor.getViewTreeObserver() == running.observer) {
             running.until = Math.max(running.until, until);
             return;
         }
@@ -38,12 +49,16 @@ public final class Behind implements ViewTreeObserver.OnPreDrawListener {
         }
         running = new Behind(decor, player);
         running.until = until;
-        decor.getViewTreeObserver().addOnPreDrawListener(running);
+        running.observer = decor.getViewTreeObserver();
+        running.observer.addOnPreDrawListener(running);
     }
+
+    private ViewTreeObserver observer;
 
     public static void release() {
         Behind old = running;
         running = null;
+        carried = false;
         if (old != null) {
             ViewTreeObserver observer = old.decor.getViewTreeObserver();
             if (observer.isAlive()) {
@@ -53,8 +68,11 @@ public final class Behind implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private boolean covered() {
-        if (!player.isAttachedToWindow() || !player.isShown() || !player.hasWindowFocus()) {
+        if (!player.isAttachedToWindow() || !player.isShown()) {
             return false;
+        }
+        if (carried) {
+            return true;
         }
         View root = player.getRootView();
         for (View v = player; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
@@ -67,12 +85,20 @@ public final class Behind implements ViewTreeObserver.OnPreDrawListener {
 
     @Override
     public boolean onPreDraw() {
-        if (running == this && SystemClock.uptimeMillis() < until && covered()) {
+        if (running != this) {
+            return true;
+        }
+        long now = SystemClock.uptimeMillis();
+        // the system waits for this window too after a turn or on the way back to the app: such a frame goes through
+        boolean needed = decor.getWidth() != drawnWidth || decor.getHeight() != drawnHeight
+                || now >= until && now - askedAt > SILENT_MS;
+        askedAt = now;
+        if (!needed && (carried || now < until || now - drawnAt < EVERY_MS) && covered()) {
             return false;
         }
-        if (running == this) {
-            release();
-        }
+        drawnAt = now;
+        drawnWidth = decor.getWidth();
+        drawnHeight = decor.getHeight();
         return true;
     }
 }

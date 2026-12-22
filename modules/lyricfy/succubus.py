@@ -278,7 +278,7 @@ class Pane:
         "describe": ("android.view.ViewGroup", "int"),
         "syllables": ("java.lang.String", "int[]"),
         "extras": ("java.lang.Object", "java.lang.String"),
-        "credit": ("android.view.ViewGroup", "java.lang.String"),
+        "credit": ("android.view.ViewGroup", "java.lang.String", "java.lang.String"),
         "texts": ("java.lang.Object",),
         "dividerGone": ("android.view.ViewGroup",),
         "leave": ("android.view.ViewGroup", "int", "float"),
@@ -1045,6 +1045,7 @@ class PaneLink:
         self.saved = set()  # marks of the texts saved since the start: the line is not shown for them
         self.save_module = None  # the player's lyrics_save
         self.credits = {}  # (title, artist, duration) -> Unison's credit as HTML
+        self.credited = (None, None, None)  # the playing song's query, its credit, the last song's credit
         self.extras_seq = 0  # monotonic counter cancelling stale async extras workers on AyuGram 13.1
 
     def settings_changed(self):
@@ -1091,23 +1092,34 @@ class PaneLink:
         self.lyricfy.prewarm_next()
 
     def put_credit(self, credit):
-        """The credit with links under the text, here and on the full screen; None: the client's own line."""
+        """The credit under the playing song's text, here and on the full screen; None: the client's own line."""
+        query, _, past = self.credited
+        self.credited = (query, credit, past)
         view, viewer = self.view(), _state.get("viewer")
         if view is not None:
-            self.pane().credit(view, credit)
+            self.pane().credit(view, credit, past)
         if viewer is not None and not viewer.get("closed"):
-            self.pane().credit(viewer["root"], credit)
+            self.pane().credit(viewer["root"], credit, past)
+
+    @staticmethod
+    def source_line(own):
+        """"Source: Musixmatch" under a song's text, in an endless one before the next song's name (BroNik 2026-12-22)."""
+        name = tr("файл песни") if int(own.source) == SOURCE_FILE else str(own.provider or "").replace("LyricFy · ", "")
+        return html.escape(tr("Источник текста: %s") % name) if name else None
 
     def send_credit(self, lyrics):
-        """A text from Unison names Unison and who sent it in, both as links."""
+        """Where the playing song's text came from; Unison and who sent the text in there are links."""
         try:
             own, query = self.own_text(lyrics), _playing_query()
-            if own is None or query is None or "Unison" not in str(own.provider or ""):
+            if query != self.credited[0]:
+                self.credited = (query, None, self.credited[1])
+            if own is None or query is None:
                 self.put_credit(None)
                 return
-            known = self.credits.get(query)
-            self.put_credit(known)
-            if known is not None:
+            unison = "Unison" in str(own.provider or "")
+            known = self.credits.get(query) if unison else None
+            self.put_credit(known or self.source_line(own))
+            if known is not None or not unison:
                 return
             from android_utils import run_on_ui_thread
 

@@ -24,7 +24,7 @@ from .stats import StatsStore
 from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
-from . import bottom_tab, pill
+from . import bottom_tab, leaving, pill
 from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, SheetTouchHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, CoverTouchHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SwipeAreaHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
@@ -305,6 +305,10 @@ class SculptPlayerPlugin(BasePlugin):
                 _log("no picture of the closing sheet: %s" % e)
             self.install(sheet, "isSwipeDismissArea", (f, f), SwipeAreaHook(self, "isSwipeDismissArea"))
             self.install(sheet, "dispatchTouchEvent", (_java_class("android.view.MotionEvent"),), SheetTouchHook(self, "sheetTouch"))
+            try:
+                leaving.install(sheet)
+            except Exception as e:
+                _log("leave: %s" % e)
             self.install(sheet, "getNeighborMessage", (i,), NeighborHook(self, "getNeighborMessage"))
             message = _java_class(MESSAGE_OBJECT)
             self.install(message, "getArtworkUrl", (b,), ArtworkHook(self, "getArtworkUrl"))
@@ -870,6 +874,7 @@ class SculptPlayerPlugin(BasePlugin):
                 ("sculpt.Backdrop", "release"),
                 ("sculpt.CanvasFx", "release"),
                 ("sculpt.Behind", "release"),
+                ("sculpt.Leave", "uninstall"),
                 ("sculpt.TabLight", "release"),
                 ("sculpt.LyricsFx", "release"),
                 ("sculpt.Slide", "release"),
@@ -1518,6 +1523,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.player = player
         self.read_canvas_place()
         player.leaving.read()
+        player.hold_behind(0)
         grown = self.morph.arrive(player)
         if self.frame is not None:
             self.frame.attach(player)
