@@ -26,7 +26,7 @@ from java.lang import Double as JDouble
 from java.lang import Float as JFloat
 from java.lang import Integer as JInteger
 
-from .common import profile_order, MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
+from .common import profile_order, Fields, MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
 from .music import local_path
 
 MIX_OFF, MIX_CROSSFADE, MIX_AUTOMIX = 0, 1, 2
@@ -414,6 +414,7 @@ class Transitions:
         self.lead = None  # _Lead until its switch
         self.detached_lead = None
         self.analysis = {}  # (path, "outro"/"intro") -> sculpt.AutoMix text
+        self.launch_fields = None  # LaunchActivity's, found once
         self.reports = deque(maxlen=REPORTS)  # the last transitions, each a list of lines (developer mode report)
 
     # -- the transitions report (developer mode: Sound -> "Copy the transitions report")
@@ -501,6 +502,30 @@ class Transitions:
         """MediaController.audioVolumeAnimator now, or None."""
         return self.plugin.media_fields.get(_controller(), "audioVolumeAnimator")
 
+    def on_screen(self):
+        """Whether Telegram is on the screen: LaunchActivity.isResumed. By reflection, as jclass(...).isResumed is Android's
+        own method Activity.isResumed(), which is always true as a value (P-228)."""
+        if self.launch_fields is None:
+            self.launch_fields = Fields("org.telegram.ui.LaunchActivity")
+        return bool(self.launch_fields.get(None, "isResumed"))
+
+    def finish_fade(self):
+        """With Telegram off the screen its animators stand still after a few seconds. The client's fade-in of a song played
+        from the headphones then stays at the silence it began with: the song went on unheard until Telegram was opened
+        again (BroNik 2026-12-23, P-228). The fade ends at once there; a fade to a pause ends in the pause."""
+        try:
+            if self.on_screen():
+                return
+            animator = self.volume_animator()
+            if animator is not None and animator.isStarted():
+                animator.end()
+        except Exception as e:
+            _log("volume off the screen: %s" % e)
+
+    def left_screen(self):
+        """Telegram goes off the screen: a fade that runs now gets its time, and is ended if it stands still."""
+        run_on_ui_thread(self.finish_fade, int(self.pause_seconds() * 1000) + 500)
+
     def before_resume(self):
         """Before resumeAudio: a pause without the fade (in the background, the player bringing a song back) left the
         volume up, and the client fades in from where it is. The song fades in from silence then too. Only with
@@ -511,7 +536,7 @@ class Transitions:
         playing = controller.getPlayingMessageObject()
         if playing is None or not playing.isMusic() or not controller.isMessagePaused():
             return
-        if not bool(jclass("org.telegram.ui.LaunchActivity").isResumed):
+        if not self.on_screen():
             return
         animator = self.volume_animator()
         if animator is not None and animator.isRunning():
@@ -527,6 +552,9 @@ class Transitions:
         The client fades only when it can (a pause in the background is at once): this changes nothing then."""
         animator = self.volume_animator()
         if animator is None or (before is not None and animator.equals(before)) or not animator.isStarted():
+            return
+        if not pausing and not self.on_screen():
+            animator.end()
             return
         ms = int(self.pause_seconds() * 1000)
         if pausing and ms > 0:
@@ -601,6 +629,7 @@ class Transitions:
             method.invoke(None)
 
     def after_play(self):
+        self.finish_fade()  # the client fades every new song in with the same animator
         if not self.detached:
             return
         ms = self.detached

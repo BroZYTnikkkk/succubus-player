@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -45,12 +46,14 @@ public final class Fab extends FrameLayout {
     private static final int OFF = 0, CORNER = 1, BESIDE = 2, UNDER = 3, INSTEAD = 4;
     private static final int ROUND = 0, SOFT = 1, NATIVE = 2;  // "chat_fab_style"
     private static final float GAP = 12f, AWAY = 10000f;
+    private static final long LOOK_MS = 150, ROLL_MS = 6000;  // a thrown list may still roll when the player is closed
 
     private static final Set<Fab> ALL = Collections.newSetFromMap(new WeakHashMap<Fab, Boolean>());
     private static final List<XC_MethodHook.Unhook> HOOKS = new ArrayList<>();
     private static Class<?> listClass;
     private static Field nativeField, additional, onlySelect, folder, community, preview, searching, scrolled, barOwner;
-    private static Method offsets;
+    private static Method offsets, scrollAway, scrollState;
+    private static Field pages, pageList;
     private static int place, style;
     private static boolean ring = true;
     private static Runnable back, dress, open, picture, menu;
@@ -151,6 +154,15 @@ public final class Fab extends FrameLayout {
             preview = maybe(lists, "inPreviewMode");
             offsets = lists.getDeclaredMethod("updateFloatingButtonOffset");
             offsets.setAccessible(true);
+            try {
+                scrollAway = lists.getDeclaredMethod("hideFloatingButton", boolean.class);
+                scrollAway.setAccessible(true);
+                pages = field(lists, "viewPages");
+                pageList = field(pages.getType().getComponentType(), "listView");
+                scrollState = pageList.getType().getMethod("getScrollState");
+            } catch (NoSuchMethodException | NoSuchFieldException e) {
+                Log.w("SculptPlayer", "chat fab: " + e);
+            }
             HOOKS.add(XposedBridge.hookMethod(lists.getDeclaredMethod("createView", Context.class), new XC_MethodHook() {
                 @Override
                 public void afterHookedMethod(MethodHookParam param) {
@@ -414,8 +426,15 @@ public final class Fab extends FrameLayout {
             return;
         }
         boolean on = waits && ChatBar.song() == null, seen = false;
+        if (on && !here) {
+            closedAt = SystemClock.uptimeMillis();
+            rolling = true;
+            reveal(owner);
+            removeCallbacks(rolled);
+            postDelayed(rolled, LOOK_MS);
+        }
         try {
-            seen = !(yes(searching, owner) || yes(scrolled, owner) || yes(preview, owner));
+            seen = !(yes(searching, owner) || yes(scrolled, owner) && !rolling || yes(preview, owner));
         } catch (Throwable e) {
             Log.w("SculptPlayer", "chat fab: " + e);
         }
@@ -450,6 +469,58 @@ public final class Fab extends FrameLayout {
             });
         }
         invalidate();
+    }
+
+    private static boolean revealing;
+    private long closedAt;
+    private boolean rolling;  // the player was closed and the list has not stood still since
+    private final Runnable rolled = new Runnable() {
+        @Override
+        public void run() {
+            Object owner = list.get();
+            int state = owner != null ? state(owner) : IDLE;
+            if (here && state == THROWN && SystemClock.uptimeMillis() - closedAt < ROLL_MS) {
+                postDelayed(this, LOOK_MS);
+                return;
+            }
+            rolling = false;
+            if (here && owner != null) {
+                if (state != BY_HAND) {
+                    reveal(owner);
+                }
+                sync(true);
+            }
+        }
+    };
+    private static final int IDLE = 0, BY_HAND = 1, THROWN = 2;  // RecyclerView.SCROLL_STATE_*
+
+    private static int state(Object owner) {
+        try {
+            return (Integer) scrollState.invoke(pageList.get(((Object[]) pages.get(owner))[0]));
+        } catch (Throwable e) {
+            return IDLE;
+        }
+    }
+
+    /**
+     * The player was closed over a list scrolled down: the client keeps its button hidden there until the list goes up by
+     * 48 dp, also after a visit to the player, and the closed song was nowhere to be seen. Both buttons come out, the next
+     * scroll down hides them as always. A list still rolling down would do it at once: this one stays till it stops.
+     */
+    private static void reveal(Object owner) {
+        if (revealing || scrollAway == null) {
+            return;
+        }
+        revealing = true;  // it calls the hook that called this
+        try {
+            if (yes(scrolled, owner)) {
+                scrollAway.invoke(owner, false);
+            }
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "chat fab: " + e);
+        } finally {
+            revealing = false;
+        }
     }
 
     /** How far down from the client's button this one stands to be level with the bottom tabs. 0: no room beside them

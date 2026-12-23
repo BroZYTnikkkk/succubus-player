@@ -75,7 +75,7 @@ class SongMenu:
         self.menu = menu
         later = self.player.start_menu()
         menu.addView(self.header())
-        menu.add(self.icon("player_new_next", "msg_forward", "msg_arrowright"), tr("Играть после текущей"), later(self.play_next))
+        menu.add(self.icon("player_new_next", "msg_played", "msg_arrowright"), tr("Играть после текущей"), later(self.play_next))
         menu.add(self.icon("msg_remove", "msg_delete"), tr("Убрать из этой очереди"), later(self.remove))
         self.add_to_queue(menu, later)
         self.player.add_playlist_item(menu, self.row.path, self.row.message)
@@ -109,7 +109,7 @@ class SongMenu:
         head = LinearLayout(context)
         head.setOrientation(0)
         head.setGravity(16)
-        head.setPadding(_dp(18), _dp(10), _dp(8), _dp(6))
+        head.setPadding(_dp(8), _dp(8), _dp(8), _dp(4))
         title = self.screen.text(18, bold=True)
         title.setText(self.row.title or tr("Без названия"))
         # a long title runs by instead of stretching the menu across the screen
@@ -117,21 +117,31 @@ class SongMenu:
         title.setEllipsize(jclass("android.text.TextUtils$TruncateAt").MARQUEE)
         title.setMarqueeRepeatLimit(-1)
         title.setSelected(True)
+        title.setPadding(_dp(10), _dp(10), _dp(10), _dp(10))
         colors = self.screen.colors
         if colors is not None:
             title.setTextColor(colors.text)
+            touched = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(colors.text, 26)
+            title.setBackground(jclass("org.telegram.ui.ActionBar.Theme").createRadSelectorDrawable(touched, 10, 10))
+        # a tap on the name: about the song (BroNik 2026-12-23)
+        title.setOnClickListener(OnClickListener(lambda v: self.screen.guarded(self.name_tapped)))
         head.addView(title, LinearLayout.LayoutParams(0, -2, 1.0))
         self.heart = jclass("android.widget.ImageView")(context)
         self.heart.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
         self.paint_heart()
         self.heart.setOnClickListener(OnClickListener(lambda v: self.screen.guarded(self.toggle_favorite)))
         head.addView(self.heart, LinearLayout.LayoutParams(_dp(44), _dp(44)))
-        # the heart's listener holds this menu: it goes when the menu closes
+        # the two listeners hold this menu: they go when the menu closes
         heart = self.heart
         drop = Run(None)
-        drop.cleanup = lambda: heart.setOnClickListener(None)
+        drop.cleanup = lambda: (heart.setOnClickListener(None), title.setOnClickListener(None))
         self.player.menu_runs.append(drop)
         return head
+
+    def name_tapped(self):
+        if self.menu is not None:
+            self.menu.dismiss()
+        self.info()
 
     def paint_heart(self):
         favorite = self.row.path is not None and self.plugin.music.is_favorite(self.row.path)
@@ -422,8 +432,8 @@ class SongMenu:
         context.startActivity(chooser)
 
     def delete(self):
-        from .tags import ask_delete
-        ask_delete(self.plugin, [self.row.path], self.screen.say)
+        from .tags import confirm_delete
+        confirm_delete(self.player, self.row.title, self.row.path, self.screen.say)
 
 
 class PlayerMenuScreen:

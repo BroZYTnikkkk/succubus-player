@@ -949,15 +949,36 @@ def check_covers_thread():
     covers.lock, covers.extracting = threading.Lock(), threading.Lock()
     covers.wanted, covers.queued, covers.listeners = collections.deque(), set(), []
     covers.thread, covers.working, covers.beat, covers.on_extracted = None, False, 0.0, None
-    covers.cached = lambda path: (True, None)
+    covers.cached, covers.known, posts, heard = lambda path: (True, None), {"kept": "a.jpg"}, [], []
     with patch.object(music.CoverCache, "_thread", staticmethod(Thread)), \
-            patch.object(music, "_Runnable", lambda run: run):
+            patch.object(music, "_Runnable", lambda run: posts.append(1) or run):
         for song in range(5):
             covers.warm(["%d a" % song, "%d b" % song])
             while made[-1].jobs:
                 made[-1].jobs.pop(0)()
         if len(made) != 1 or covers.working or covers.queued:
             bad.append("%d threads for five songs" % len(made))
+        # a scan asks for the whole library: a few calls from Java, not one for each song (P-230)
+        del posts[:]
+        covers.listeners.append(heard.append)
+        covers.warm(["kept"] + ["song %d" % n for n in range(1144)])
+        while made[-1].jobs:
+            made[-1].jobs.pop(0)()
+        if len(posts) > 60 or len(heard) != 1144 or covers.working or covers.queued:
+            bad.append("a library of kept covers: %d posts, %d of 1144 told of" % (len(posts), len(heard)))
+        covers.warm(["kept"])
+        if covers.working or made[-1].jobs:
+            bad.append("a known cover is queued again")
+        # one that has to be read is alone in its step
+        del posts[:]
+        covers.cached, covers._extract = lambda path: (False, None), lambda path: None
+        covers.warm(["new a", "new b"], first=True)
+        made[-1].jobs.pop(0)()
+        if len(covers.wanted) != 1 or len(posts) != 2:
+            bad.append("two covers read in one step")
+        while made[-1].jobs:
+            made[-1].jobs.pop(0)()
+        covers.cached = lambda path: (True, None)
         covers.warm(["hangs"])
         covers.beat -= music.STEP_HANG + 1
         covers.warm(["next"])
@@ -1030,6 +1051,75 @@ def check_guest():
     return bad
 
 
+def check_unheard():
+    """With Telegram off the screen its animators stand still: a song played from the headphones starts at full volume
+    there, never at the silence a fade begins with; on the screen the fade goes on as it was (P-228)."""
+    from sculpt import transitions
+    bad = []
+
+    class Animator:
+        """The client's audioVolumeAnimator: only end() moves it here, as no frame comes."""
+        def __init__(self, client): self.client, self.started, self.ms = client, True, 300
+        def equals(self, other): return other is self
+        def isStarted(self): return self.started
+        isRunning = isStarted
+        def setDuration(self, ms): self.ms = ms
+        def end(self): self.started, self.client["audioVolume"] = False, 1.0
+
+    for name, screen, volume in (("on the screen", True, 0.0), ("off the screen", False, 1.0)):
+        for left in (1.0, 0.0):  # what the last pause left: a pause outside is at once, one inside fades to silence
+            client = {"audioVolume": left, "audioVolumeAnimator": None, "audioPlayer": None}
+            fields = MagicMock()
+            fields.get = lambda obj, key: client[key]
+            fields.set_float = lambda obj, key, value: client.__setitem__(key, value)
+            made = transitions.Transitions(MagicMock(media_fields=fields, get_setting=lambda key, default=None: default))
+            made.launch_fields = MagicMock()
+            made.launch_fields.get = lambda obj, key: screen
+            posted = []
+            controller = MagicMock()
+            controller.getInstance.return_value.isMessagePaused.return_value = True
+            with patch.object(transitions, "jclass", lambda name: controller), \
+                    patch.object(transitions, "run_on_ui_thread", lambda run, delay=0: posted.append(run)):
+                made.before_resume()
+                before, client["audioVolumeAnimator"] = client["audioVolumeAnimator"], Animator(client)
+                made.pause_fade(before, False)
+                if client["audioVolume"] != volume:
+                    bad.append("%s, a play from %s: volume %s" % (name, left, client["audioVolume"]))
+                if screen and client["audioVolumeAnimator"].ms != 1000:
+                    bad.append("%s: the fade lost its length" % name)
+                client.update(audioVolume=left, audioVolumeAnimator=Animator(client))
+                made.after_play()
+                if client["audioVolume"] != (left if screen else 1.0):
+                    bad.append("%s, a new song from %s: volume %s" % (name, left, client["audioVolume"]))
+                client.update(audioVolume=0.3, audioVolumeAnimator=Animator(client))
+                made.left_screen()
+                posted.pop()()
+                if client["audioVolume"] != (0.3 if screen else 1.0):
+                    bad.append("%s, a fade the screen went off in: volume %s" % (name, client["audioVolume"]))
+    return bad
+
+
+def check_hitch_names():
+    """The load report names Python's garbage collection as such, not by the line it caught the UI thread in (P-229)."""
+    import threading
+    from sculpt import load_meter
+    bad, runs, clock = [], [5], [100.0]
+    with patch.object(load_meter.gc, "get_stats", lambda: [{}, {}, {"collections": runs[0]}]), \
+            patch.object(load_meter.time, "monotonic", lambda: clock[0]):
+        namer = load_meter.Namer(threading.get_ident())
+        if "garbage" in namer.call():
+            bad.append("no collection ran, yet it is blamed")
+        runs[0] += 1
+        namer.look()  # the meter's own thread woke up first
+        clock[0] += 0.05
+        if "garbage" not in namer.call():
+            bad.append("the collection is not named")
+        clock[0] += 1.0
+        if "garbage" in namer.call():
+            bad.append("a collection long past is blamed")
+    return bad
+
+
 def check_line():
     """A line of text stays whole in its box with any font, and moves only where it was cut (P-223)."""
     bad = []
@@ -1077,7 +1167,7 @@ def check_line():
 def check_song_menus():
     """The ⋯ of a song: what is done often in sight, the rest behind "More", nothing lost, the way to delete a song of
     the phone in every one, and a row of the inner page closes the menu (P-224, P-225)."""
-    from sculpt import library_ui, preview, song_info, song_menu, tags
+    from sculpt import library_ui, preview, sheets, song_info, song_menu, tags
     from sculpt import player as player_module
     bad = []
 
@@ -1116,7 +1206,12 @@ def check_song_menus():
         "queue, a chat's": ["Информация о песне", "Поделиться", "Похожие"],
         "player, a chat's": ["Информация о песне", "Сохранить в музыку", "Не брать эту песню", "Похожие"],
     }
-    asked = []
+    asked, questions = [], []
+
+    def confirm(context, title, text, button, action, danger=False, **more):
+        questions.append(title if danger else None)
+        action()
+
     for name in often:
         menu = Menu()
         plugin = MagicMock(stop_after=None)
@@ -1139,7 +1234,7 @@ def check_song_menus():
         row.message.getDialogId.return_value = row.message.getId.return_value = 5
         with patch.object(song_menu.SongMenu, "header", lambda self: "HEAD"), patch.object(tags, "ask_delete", lambda p, paths, say: asked.append(paths)), \
                 patch.object(preview, "can_preview", lambda path: path is not None), patch.object(song_menu.SongMenu, "file", lambda self: self.row.path), \
-                patch.object(song_info, "SongInfo", MagicMock()):
+                patch.object(song_info, "SongInfo", MagicMock()), patch.object(sheets, "confirm", confirm):
             if name == "library":
                 view = MagicMock(plugin=plugin, player=player, data=plugin.music)
                 view.make_menu = lambda anchor: menu
@@ -1168,9 +1263,9 @@ def check_song_menus():
             if not chat:
                 last = next(r for r in menu.rows if r[0] == "Удалить навсегда")
                 last[1]()
-                if asked != [["a"]] or last[2] is None:
-                    bad.append("%s: delete asked %s, in red: %s" % (name, asked, last[2]))
-                del asked[:]
+                if asked != [["a"]] or last[2] is None or questions != ["Удалить «Song»?"]:
+                    bad.append("%s: delete asked %s, in red: %s, questions: %s" % (name, asked, last[2], questions))
+                del asked[:], questions[:]
     # Android's answer: a yes has the library look at the phone again, a no does nothing
     plugin, java = MagicMock(), MagicMock()
     java.instance, java.SDK_INT = MagicMock(), 34
@@ -1191,7 +1286,8 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus):
+                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_unheard, check_hitch_names):
         try:
             bad = check()
         except Exception:

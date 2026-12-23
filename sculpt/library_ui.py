@@ -3379,7 +3379,10 @@ class LibraryView:
         path = track["path"]
         menu = self.make_menu(anchor)
         later = self.player.start_menu()
-        head = SongMenu(PlayerMenuScreen(self.player), SimpleNamespace(title=track["title"], path=path), anchor)
+        song = SimpleNamespace(title=track["title"], artist=track["artist"], album=track.get("album") or "",
+                               seconds=track.get("duration") or 0, path=path, message=None)
+        head = SongMenu(PlayerMenuScreen(self.player), song, anchor)
+        head.menu = menu
         menu.addView(head.header())
         # the list is not touched under an open menu: a song out of the favorites leaves it after
         closed = Run(None)
@@ -3407,8 +3410,8 @@ class LibraryView:
         self.player.show_menu(menu)
 
     def delete_song(self, track):
-        from .tags import ask_delete
-        ask_delete(self.plugin, [track["path"]], lambda text: self.plugin.bulletin(self.player.sheet, "info", text))
+        from .tags import confirm_delete
+        confirm_delete(self.player, track["title"], track["path"], lambda text: self.plugin.bulletin(self.player.sheet, "info", text))
 
     def similar(self, title, artist, album="", duration=0):
         """Songs like this one from the services (mornye_search's find_related), on a page of their own in the tab the

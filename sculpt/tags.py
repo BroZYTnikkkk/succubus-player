@@ -364,8 +364,17 @@ def pick_folder(plugin, action, start=None):
         return False
 
 
+def confirm_delete(player, title, path, say):
+    """The player's own question before one song goes. Android does not always ask: with "All files access" given to
+    Telegram the file was gone at the first tap (BroNik's phone, 2026-12-23)."""
+    from .sheets import confirm
+    confirm(player.context, tr("Удалить «%s»?") % (title or tr("Без названия")),
+            tr("Файл удалится с телефона насовсем, вернуть его будет нельзя."), tr("Удалить"),
+            lambda: ask_delete(player.plugin, [path], say), owner=player, icons=("msg_delete",), danger=True)
+
+
 def ask_delete(plugin, paths, say):
-    """Android asks the person itself before files another app owns are deleted; this only starts the ask. After a yes
+    """Hands the files to Android, after the player's own question: it may ask once more or delete at once. After a yes
     the library looks at the phone again, so the songs leave its lists at once (P-224). False when it could not ask."""
     from . import notices
     from .music import songs_label

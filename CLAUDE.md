@@ -197,7 +197,15 @@ python tests/touch.py                  # без телефона, нужен JDK
 
 - `param.args[i]` = Python `int` упаковывается в `Long` и роняет приложение. Только `JInteger/JFloat/JBoolean`.
 - Поле и метод с одним именем: Python берёт метод. Поле читать через `Fields(...)` (`common.py`) или
-  `Class.getField` (так с `Lyrics.synced`).
+  `Class.getField` (так с `Lyrics.synced`). `jclass(LaunchActivity).isResumed` — это метод Android: в `if` он всегда «да» (P-228);
+  на экране ли Telegram, говорит `Transitions.on_screen`.
+- Без экрана анимации Telegram через несколько секунд стоят: `ValueAnimator` остаётся на первом значении, а `end()` работает.
+  Всё, что должно случиться при погашенном экране, — не анимацией (P-228).
+- `MediaStore.createDeleteRequest` не спрашивает ничего, если у клиента есть доступ ко всем файлам: свой вопрос до него (P-226).
+- Не слать в свой поток по одному `Runnable` из Python на каждую песню: тысяча таких вызовов отнимает у экрана Python, и на них
+  падал сам Chaquopy (P-230). Один вызов на пачку, 20 мс за раз. После холодного старта смотреть `pidof` через 45 с: стек такого
+  падения — в обычном logcat под `libsigchain`, а не в `-b crash`.
+- `DialogsActivity.floatingButtonHidden` остаётся «да» после прокрутки списка и сам не снимается, когда плеер закрыли (P-227).
 - Горизонтальный экран: размеры считает `sculpt/landscape.py`, ширину вкладок брать у `player.content_span()` /
   `owner.screen_width()`, не у `paneWidth` (лёжа это правая половина) и не у `displayMetrics`. Лежит ли телефон —
   `landscape.lying(metrics)` или `player.landscape`, не ширина в dp: у BroNik мелкий масштаб, 540 dp и стоя.

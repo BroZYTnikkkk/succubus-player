@@ -131,6 +131,7 @@ def track_number(track):
 
 COVER_VERSION = 2  # 2: a cover that is not square is fitted into a square, not cut by the views that show it
 STEP_HANG = 8.0  # seconds one cover may take before the covers' queue moves to a new thread
+SLICE = 0.02  # seconds of covers already kept looked through at a time
 WEB_GAP_MS = 3000  # between two songs looked up online: iTunes answers about 20 searches a minute
 WEB_RETRY = 14 * 86400  # seconds before a song found nowhere online is looked up again
 
@@ -298,7 +299,8 @@ class CoverCache:
                     self.wanted.appendleft(path)
             else:
                 for path in paths:
-                    if path not in self.queued:
+                    # the whole library comes here after every scan; a cover known already is looked at when it is shown
+                    if path not in self.queued and path not in self.known:
                         self.queued.add(path)
                         self.wanted.append(path)
             if not self.wanted:
@@ -330,14 +332,26 @@ class CoverCache:
         thread.postRunnable(_Runnable(lambda: self._step(thread)))
 
     def _step(self, thread):
-        with self.lock:
-            if thread is not self.thread:
-                return  # replaced while this step hung
-            if not self.wanted:
-                self.working = False
-                return
-            path = self.wanted.popleft()
-            self.beat = time.time()
+        """Reads one cover, or looks through kept ones for a SLICE. A post for each of them was a Java object calling
+        Python 1144 times in a second after every scan: Python had little time left for the screen, and the app died in
+        Chaquopy, in the hash of such an object (P-230)."""
+        end = time.monotonic() + SLICE
+        while True:
+            with self.lock:
+                if thread is not self.thread:
+                    return  # replaced while this step hung
+                if not self.wanted:
+                    self.working = False
+                    return
+                path = self.wanted.popleft()
+                self.beat = time.time()
+            if self._look_at(path) or time.monotonic() >= end:
+                break
+        self._post(thread)
+
+    def _look_at(self, path):
+        """Whether the cover had to be read from its file."""
+        fresh = False
         try:
             with self.extracting:
                 fresh = not self.cached(path)[0]
@@ -355,7 +369,7 @@ class CoverCache:
             with self.lock:
                 if path not in self.wanted:
                     self.queued.discard(path)  # asked again later, it is looked at again
-        self._post(thread)
+        return fresh
 
     def close(self):
         with self.lock:

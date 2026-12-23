@@ -549,6 +549,8 @@ class SculptPlayerPlugin(BasePlugin):
         try:
             launch = _java_class("org.telegram.ui.LaunchActivity")
             self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause", self.resume.on_app_pause, on_before=True))
+            if self.transitions is not None:
+                self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause fade", self.transitions.left_screen))
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume", self.resume.on_app_resume, on_before=False))
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume popup", self.popup.resumed, on_before=False))
         except Exception as e:

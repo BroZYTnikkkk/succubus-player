@@ -1169,7 +1169,7 @@ class Options:
                 tr("Очистить"), clear, owner=self.player, icons=("msg_clear_recent", "msg_delete"), danger=True)
 
     def delete(self):
-        """Android asks the person itself before files another app owns are deleted; this only starts the ask."""
+        """The player's own question first: Android does not always ask (tags.confirm_delete)."""
         from .sheets import confirm
         tracks = list(self.files)
 
@@ -1180,5 +1180,5 @@ class Options:
 
         count = songs_label(len(tracks))
         confirm(self.player.context, tr("Удалить навсегда: %s?") % count,
-                tr("Файлы удалятся с телефона вместе с тегами и обложками. Android спросит ещё раз, вернуть их будет нельзя."),
+                tr("Файлы удалятся с телефона вместе с тегами и обложками, вернуть их будет нельзя."),
                 tr("Удалить"), delete, owner=self.player, icons=("msg_delete",), danger=True)

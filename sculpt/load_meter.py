@@ -9,6 +9,7 @@ few seconds and measures what it saves, so a slow phone knows what to switch off
 
 It runs only while its screen is open, its plate is on or a check runs."""
 
+import gc
 import os
 import sys
 import threading
@@ -31,6 +32,7 @@ REPEAT = 3  # effects between two measures of "everything on": the phone warms u
 HITCHES = 60  # kept for the screen and the report
 SHOWN = 8  # of them on the screen
 FRESH = 6.0  # seconds the plate speaks about a hitch
+CLEANED = 0.15  # seconds after a garbage collection a silence of the UI thread is still its doing
 
 PHASES = {"wait": "главный поток занят", "touch": "касания", "anim": "анимация", "layout": "раскладка",
           "draw": "рисование", "gpu": "отрисовка"}  # sculpt.Prof's names
@@ -42,8 +44,25 @@ class Namer(dynamic_proxy(jclass("java.util.concurrent.Callable"))):
     def __init__(self, ident):
         super().__init__()
         self.ident = ident
+        self.cleanups = self.count()
+        self.cleaned_at = 0.0
+
+    @staticmethod
+    def count():
+        """Python's full garbage collections so far (a counter, read only)."""
+        return gc.get_stats()[-1]["collections"]
+
+    def look(self):
+        count = self.count()
+        if count != self.cleanups:
+            self.cleanups, self.cleaned_at = count, time.monotonic()
 
     def call(self):
+        # a full collection stops all Python for 70-90 ms, wherever its thread was: that line did nothing wrong
+        # (Twentis's report of 2026-12-23 blamed the rows of Settings, P-229)
+        self.look()
+        if time.monotonic() - self.cleaned_at < CLEANED:
+            return "Python: garbage collection"
         frame = sys._current_frames().get(self.ident)
         while frame is not None:
             path = frame.f_code.co_filename
@@ -94,6 +113,7 @@ class Profiler:
         self.running = False
         self.frames = False
         self.window = None
+        self.namer = None
         self.hud = False  # the plate is on the player's window
         self.render_tid = None
         self.clear()
@@ -150,7 +170,12 @@ class Profiler:
                 budget.invoke(None, jclass("java.lang.Long")(int(1e9 / max(30.0, rate))))
             namer = sculpt_method("sculpt.Prof", "python")
             if frames and namer is not None:
-                run_on_ui_thread(lambda: self.running and namer.invoke(None, Namer(threading.get_ident())))
+                def name():
+                    if self.running:
+                        self.namer = Namer(threading.get_ident())
+                        namer.invoke(None, self.namer)
+
+                run_on_ui_thread(name)
         self.frames = frames
         self.running = True
         self.readings = []
@@ -167,7 +192,7 @@ class Profiler:
                 finish.invoke(None)
             except Exception:
                 pass
-        self.window = None
+        self.window = self.namer = None
         if self.check is not None:
             self.end_check(tr("Проверка прервана: плеер закрыли."))
         _log("profiler: off")
@@ -188,6 +213,9 @@ class Profiler:
         last = None
         while self.running:
             started = time.time()
+            namer = self.namer
+            if namer is not None:
+                namer.look()
             now = (time.time(), _ticks("/proc/self/stat"), _ticks("/proc/self/task/%d/stat" % os.getpid()),
                    self.render_ticks())
             line = None
