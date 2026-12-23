@@ -431,6 +431,8 @@ class Player:
         self.apply_play()
         from .load_meter import player_opened
         player_opened(self.plugin)
+        from . import telemetry
+        telemetry.player_opened(self.plugin)
         self.setup_time_left()
         self.setup_repeat()
         self.setup_speed()
@@ -2102,6 +2104,8 @@ class Player:
             window.close()  # the tag editor's window would outlive the sheet it writes for
         from .load_meter import player_closed
         player_closed(self.plugin)
+        from . import telemetry
+        telemetry.player_closed(self.plugin)
         if getattr(self.plugin, "frame", None) is not None:
             self.plugin.frame.detach(self)
         self.lyrics_closed()

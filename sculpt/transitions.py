@@ -35,6 +35,9 @@ SECONDS_DEFAULT = 2  # 6 s
 SKIP_SECONDS = (0.0, 0.5, 1.0, 2.0)  # the fade when the listener switches songs
 SKIP_DEFAULT = 0
 PAUSE_SECONDS = (0.0, 0.3, 0.5, 1.0, 2.0, 3.0)  # the fade on pause and play; 0.3 s is the client's own
+CLIENT_FADE_MS = 300
+FOCUS_LOSS, FOCUS_LOSS_TRANSIENT = -1, -2  # AudioManager.AUDIOFOCUS_LOSS*
+FOCUS_FADE_MS = 500  # another app or a call took the sound: the fade is heard over it, so it is short
 PAUSE_DEFAULT = 3  # 1 s
 NEAR = 12.0  # seconds before the fade: from here the check is posted for the exact moment
 LATE = 1.0  # a fade shorter than this is no fade: the song ends its own way
@@ -415,6 +418,10 @@ class Transitions:
         self.detached_lead = None
         self.analysis = {}  # (path, "outro"/"intro") -> sculpt.AutoMix text
         self.launch_fields = None  # LaunchActivity's, found once
+        self.pausing = False  # inside pauseMessage
+        self.heard = 1.0  # the volume as it began
+        self.focus_lost_at = 0.0  # when another app or a call last took the sound
+        self.shown_before = None  # LaunchActivity.isResumed as it was, inside a pauseMessage
         self.reports = deque(maxlen=REPORTS)  # the last transitions, each a list of lines (developer mode report)
 
     # -- the transitions report (developer mode: Sound -> "Copy the transitions report")
@@ -509,34 +516,48 @@ class Transitions:
             self.launch_fields = Fields("org.telegram.ui.LaunchActivity")
         return bool(self.launch_fields.get(None, "isResumed"))
 
-    def finish_fade(self):
-        """With Telegram off the screen its animators stand still after a few seconds. The client's fade-in of a song played
-        from the headphones then stays at the silence it began with: the song went on unheard until Telegram was opened
-        again (BroNik 2026-12-23, P-228). The fade ends at once there; a fade to a pause ends in the pause."""
-        try:
-            if self.on_screen():
-                return
-            animator = self.volume_animator()
-            if animator is not None and animator.isStarted():
-                animator.end()
-        except Exception as e:
-            _log("volume off the screen: %s" % e)
+    def drive(self, animator, ms, start=-1.0):
+        """The client's volume animator goes to its end in ms by a timer, so with Telegram off the screen too, where no
+        frame moves it. It used to stand still there: a song played from the headphones stayed at the silence its
+        fade-in began with (BroNik 2026-12-23, P-228, P-231)."""
+        method = sculpt_method("sculpt.VolumeFade", "run")
+        if method is None:
+            animator.end()  # no fade is better than a song that is not heard
+            return
+        method.invoke(None, animator, JInteger(int(ms)), JFloat(float(start)))
 
-    def left_screen(self):
-        """Telegram goes off the screen: a fade that runs now gets its time, and is ended if it stands still."""
-        run_on_ui_thread(self.finish_fade, int(self.pause_seconds() * 1000) + 500)
+    def before_pause(self):
+        """Before pauseMessage: the client fades only with Telegram on the screen (LaunchActivity.isResumed). For this one
+        call the flag says whether to fade: outside too, but never when the headphones were pulled out."""
+        unplugged = sculpt_method("sculpt.VolumeFade", "unplugged")
+        self.heard = self.plugin.media_fields.float(_controller(), "audioVolume")
+        fade = unplugged is not None and self.pause_seconds() > 0 and not unplugged.invoke(None)
+        self.pausing = True
+        shown = self.on_screen()
+        if fade != shown:
+            self.launch_fields.set(None, "isResumed", JBoolean(fade))
+            self.shown_before = shown
+
+    def focus_changed(self, change):
+        """MediaController.onAudioFocusChange: below zero the sound is taken away."""
+        if change in (FOCUS_LOSS, FOCUS_LOSS_TRANSIENT):
+            self.focus_lost_at = time.monotonic()
+
+    def after_pause(self):
+        """Right after pauseMessage, whatever came of it: the client's flag as it was."""
+        self.pausing = False
+        shown, self.shown_before = self.shown_before, None
+        if shown is not None:
+            self.launch_fields.set(None, "isResumed", JBoolean(shown))
 
     def before_resume(self):
-        """Before resumeAudio: a pause without the fade (in the background, the player bringing a song back) left the
-        volume up, and the client fades in from where it is. The song fades in from silence then too. Only with
-        Telegram on screen, as the client's own pause fade: an animator may not run with the screen off."""
+        """Before resumeAudio: a pause without the fade (the player bringing a song back) left the volume up, and the
+        client fades in from where it is. The song fades in from silence then too."""
         if self.pause_seconds() <= 0:
             return
         controller = _controller()
         playing = controller.getPlayingMessageObject()
         if playing is None or not playing.isMusic() or not controller.isMessagePaused():
-            return
-        if not self.on_screen():
             return
         animator = self.volume_animator()
         if animator is not None and animator.isRunning():
@@ -548,21 +569,25 @@ class Transitions:
             player.setVolume(0.0)
 
     def pause_fade(self, before, pausing):
-        """After pauseMessage / resumeAudio: the animator they just started (not `before`) gets the chosen length.
-        The client fades only when it can (a pause in the background is at once): this changes nothing then."""
+        """After pauseMessage / resumeAudio: the animator they just started (not `before`) gets the chosen length."""
         animator = self.volume_animator()
         if animator is None or (before is not None and animator.equals(before)) or not animator.isStarted():
             return
-        if not pausing and not self.on_screen():
-            animator.end()
-            return
         ms = int(self.pause_seconds() * 1000)
         if pausing and ms > 0:
+            if time.monotonic() - self.focus_lost_at < 0.5:  # the client pauses in a posted task right after
+                ms = min(ms, FOCUS_FADE_MS)
             playing = _controller().getPlayingMessageObject()
             if playing is not None:
                 left = int(playing.getDuration() * (1.0 - float(playing.audioProgress)) * 1000) - 300
                 ms = max(0, min(ms, left))  # the pause lands before the song ends by itself
-        animator.setDuration(ms)
+        self.drive(animator, ms, self.heard if pausing else -1.0)
+
+    def new_song_fade(self):
+        """After playMessage: the client fades every new song in with the same animator, in CLIENT_FADE_MS."""
+        animator = self.volume_animator()
+        if animator is not None and animator.isStarted():
+            self.drive(animator, CLIENT_FADE_MS)
 
     @staticmethod
     def _method(name):
@@ -629,7 +654,7 @@ class Transitions:
             method.invoke(None)
 
     def after_play(self):
-        self.finish_fade()  # the client fades every new song in with the same animator
+        self.new_song_fade()
         if not self.detached:
             return
         ms = self.detached
@@ -666,7 +691,10 @@ class Transitions:
             method.invoke(None, player)
 
     def holds_volume(self):
-        """MediaController.setPlayerVolume must not run now: the fade-in sets the new song's volume."""
+        """MediaController.setPlayerVolume must not run now: the fade-in sets the new song's volume, or a pause begins (the
+        client puts the volume to full first, a jump in the middle of a fade or of the sleep timer's last minute)."""
+        if self.pausing:
+            return True
         method = sculpt_method("sculpt.Crossfade", "holds")
         return method is not None and bool(method.invoke(None))
 

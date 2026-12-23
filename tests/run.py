@@ -1052,50 +1052,169 @@ def check_guest():
 
 
 def check_unheard():
-    """With Telegram off the screen its animators stand still: a song played from the headphones starts at full volume
-    there, never at the silence a fade begins with; on the screen the fade goes on as it was (P-228)."""
+    """The fades on pause and play are moved by a timer, with Telegram off the screen too: a song played from the
+    headphones never stays at the silence its fade begins with (P-228, P-231). A pause fades outside as well, but never
+    after the headphones were pulled out, and the client's own flag is put back at once."""
     from sculpt import transitions
     bad = []
 
     class Animator:
-        """The client's audioVolumeAnimator: only end() moves it here, as no frame comes."""
-        def __init__(self, client): self.client, self.started, self.ms = client, True, 300
+        """The client's audioVolumeAnimator: only the timer moves it here, as no frame comes."""
+        def __init__(self): self.started = True
         def equals(self, other): return other is self
         def isStarted(self): return self.started
         isRunning = isStarted
-        def setDuration(self, ms): self.ms = ms
-        def end(self): self.started, self.client["audioVolume"] = False, 1.0
+        def end(self): self.started = False
 
-    for name, screen, volume in (("on the screen", True, 0.0), ("off the screen", False, 1.0)):
-        for left in (1.0, 0.0):  # what the last pause left: a pause outside is at once, one inside fades to silence
-            client = {"audioVolume": left, "audioVolumeAnimator": None, "audioPlayer": None}
-            fields = MagicMock()
-            fields.get = lambda obj, key: client[key]
-            fields.set_float = lambda obj, key, value: client.__setitem__(key, value)
-            made = transitions.Transitions(MagicMock(media_fields=fields, get_setting=lambda key, default=None: default))
-            made.launch_fields = MagicMock()
-            made.launch_fields.get = lambda obj, key: screen
-            posted = []
-            controller = MagicMock()
-            controller.getInstance.return_value.isMessagePaused.return_value = True
-            with patch.object(transitions, "jclass", lambda name: controller), \
-                    patch.object(transitions, "run_on_ui_thread", lambda run, delay=0: posted.append(run)):
+    def player(screen, paused, unplugged=False, broken=False):
+        client = {"audioVolume": 1.0, "audioVolumeAnimator": None, "audioPlayer": None, "isResumed": screen}
+        fields = MagicMock()
+        fields.get = fields.float = lambda obj, key: client[key]
+        fields.set = lambda obj, key, value: client.__setitem__(key, bool(value))
+        fields.set_float = lambda obj, key, value: client.__setitem__(key, value)
+        made = transitions.Transitions(MagicMock(media_fields=fields, get_setting=lambda key, default=None: default))
+        made.launch_fields = fields
+        controller = MagicMock()
+        controller.getInstance.return_value.isMessagePaused.return_value = paused
+        song = controller.getInstance.return_value.getPlayingMessageObject.return_value
+        song.getDuration.return_value, song.audioProgress = 200.0, 0.5
+        moved = []
+        java = {"run": MagicMock(invoke=lambda none, animator, ms, start: moved.append((animator, int(ms), start))),
+                "unplugged": MagicMock(invoke=lambda none: unplugged)}
+        return made, client, moved, controller, lambda cls, name: None if broken else java[name]
+
+    def number(value):
+        return value
+
+    for screen in (True, False):
+        name = "on the screen" if screen else "off the screen"
+        for broken in (False, True):
+            made, client, moved, controller, java = player(screen, True, broken=broken)
+            with patch.object(transitions, "jclass", lambda name: controller), patch.object(transitions, "JInteger", number), \
+                    patch.object(transitions, "JBoolean", number), patch.object(transitions, "JFloat", number), \
+                    patch.object(transitions, "sculpt_method", java):
                 made.before_resume()
-                before, client["audioVolumeAnimator"] = client["audioVolumeAnimator"], Animator(client)
-                made.pause_fade(before, False)
-                if client["audioVolume"] != volume:
-                    bad.append("%s, a play from %s: volume %s" % (name, left, client["audioVolume"]))
-                if screen and client["audioVolumeAnimator"].ms != 1000:
-                    bad.append("%s: the fade lost its length" % name)
-                client.update(audioVolume=left, audioVolumeAnimator=Animator(client))
+                if client["audioVolume"] != 0.0:
+                    bad.append("%s: a play does not begin at silence" % name)
+                animator = client["audioVolumeAnimator"] = Animator()
+                made.pause_fade(None, False)
+                if moved != ([] if broken else [(animator, 1000, -1.0)]) or animator.started == broken:
+                    bad.append("%s, broken DEX %s: the play is not brought up: %s" % (name, broken, moved))
+                del moved[:]
+                animator = client["audioVolumeAnimator"] = Animator()
                 made.after_play()
-                if client["audioVolume"] != (left if screen else 1.0):
-                    bad.append("%s, a new song from %s: volume %s" % (name, left, client["audioVolume"]))
-                client.update(audioVolume=0.3, audioVolumeAnimator=Animator(client))
-                made.left_screen()
-                posted.pop()()
-                if client["audioVolume"] != (0.3 if screen else 1.0):
-                    bad.append("%s, a fade the screen went off in: volume %s" % (name, client["audioVolume"]))
+                if moved != ([] if broken else [(animator, 300, -1.0)]) or animator.started == broken:
+                    bad.append("%s, broken DEX %s: a new song is not brought up: %s" % (name, broken, moved))
+        for why, fades, ms in (("by hand", True, 1000), ("unplugged", False, None), ("a call", True, 500)):
+            made, client, moved, controller, java = player(screen, False, why == "unplugged")
+            made.focus_changed(-2 if why == "a call" else 1)
+            with patch.object(transitions, "jclass", lambda name: controller), patch.object(transitions, "JInteger", number), \
+                    patch.object(transitions, "JBoolean", number), patch.object(transitions, "JFloat", number), \
+                    patch.object(transitions, "sculpt_method", java):
+                client["audioVolume"] = 0.4  # a fade, or the sleep timer's last minute, is on its way
+                made.before_pause()
+                if not made.holds_volume():
+                    bad.append("%s: a pause jumps to full volume first" % name)
+                if client["isResumed"] != fades:
+                    bad.append("%s, a pause (%s): the client is told %s" % (name, why, client["isResumed"]))
+                if fades:
+                    client["audioVolumeAnimator"] = Animator()
+                made.after_pause()
+                if client["isResumed"] != screen:
+                    bad.append("%s, a pause (%s): the client's flag is lost" % (name, why))
+                made.pause_fade(None, True)
+                if made.pausing or [m[1:] for m in moved] != ([(ms, 0.4)] if fades else []):
+                    bad.append("%s, a pause (%s): %s" % (name, why, moved))
+    return bad
+
+
+def check_reports():
+    """Reports go only from a dev build, with a server, with the switch on and after the listener was told; they hold the
+    code's place of an error, never what the listener has; what could not be sent goes with the next one (P-232)."""
+    import http.server
+    import json
+    import time
+    from sculpt import devmode, telemetry
+    bad, got, codes = [], [], [500, 200]
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(codes.pop(0))
+            self.end_headers()
+
+        def log_message(self, *args): pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=lambda: server.serve_forever(0.05), daemon=True).start()
+    address = "http://127.0.0.1:%d/client_log" % server.server_port
+
+    def fail(kind, text):
+        try:
+            raise kind(text)
+        except kind as e:
+            return e
+
+    def plugin(**settings):
+        return MagicMock(_reporter=None, player=None, get_setting=lambda key, default=None: settings.get(key, default),
+                         set_setting=settings.__setitem__), settings
+
+    def wait(what):
+        end = time.time() + 5
+        while not what() and time.time() < end:
+            time.sleep(0.01)
+        return what()
+
+    with patch.object(telemetry, "run_on_ui_thread", lambda run, delay=0: None), \
+            patch.object(devmode, "info_text", lambda plugin: "Succubus Player\nClient x"), \
+            patch.object(telemetry, "SERVER", address), patch.object(telemetry, "VERSION", "1.0.0.dev7"):
+        for name, version, where, settings in (("a beta", "1.0.0-beta.1", address, {"telemetry_told": True}),
+                                               ("no server", "1.0.0.dev7", "", {"telemetry_told": True}),
+                                               ("switched off", "1.0.0.dev7", address, {"telemetry_told": True, "telemetry": False}),
+                                               ("not told yet", "1.0.0.dev7", address, {})):
+            with patch.object(telemetry, "VERSION", version), patch.object(telemetry, "SERVER", where):
+                fake, kept = plugin(**settings)
+                telemetry.failed(fake, "hook", fail(TypeError, "x"))
+                made = telemetry.reporter(fake)
+                made.add("anything")
+                made.send()
+                if telemetry.active(fake) or made.sending or made.errors or "telemetry_id" in kept:
+                    bad.append("%s: something is gathered or sent" % name)
+        fake, kept = plugin()
+        telemetry.answer(fake, True)
+        made = telemetry.reporter(fake)
+        telemetry.failed(fake, "hook", fail(ValueError, "/storage/Music/Secret song.mp3"))
+        telemetry.failed(fake, "hook", fail(TypeError, "int is not callable"))
+        for turn in (1, 2):
+            made.sent_at = None
+            made.send()
+            if not wait(lambda: len(got) == turn and not made.sending):
+                bad.append("report %d did not arrive" % turn)
+        if len(got) == 2:
+            text = json.dumps(got[1], ensure_ascii=False)
+            if "Secret" in json.dumps(got) or "/storage" in text:
+                bad.append("a song's name is in the report")
+            if "ValueError at run.py:" not in text or "int is not callable" not in text or len(got[1]["lines"]) != 3:
+                bad.append("the errors are not in the report: %s" % text)
+            if got[1]["lines"][1:] != got[0]["lines"][1:] or kept["telemetry_id"] not in got[1]["device"]:
+                bad.append("a report that failed is not sent again")
+            if made.lines or "Client x" not in made.last:
+                bad.append("a sent report is kept, or the listener cannot see it")
+        made.add("soon")
+        made.send()
+        if made.sending:
+            bad.append("two reports in a row")
+        telemetry.answer(fake, False)
+        if made.lines or telemetry.active(fake):
+            bad.append("switched off, it still holds lines")
+        telemetry.answer(fake, True)
+        telemetry.stopped(fake)
+        made.add("late")
+        made.sent_at = None
+        made.send()
+        if made.sending:
+            bad.append("an unloaded plugin sends")
+    server.shutdown()
     return bad
 
 
@@ -1287,7 +1406,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_hitch_names):
+                  check_unheard, check_reports, check_hitch_names):
         try:
             bad = check()
         except Exception:

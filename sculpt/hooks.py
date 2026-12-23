@@ -2008,7 +2008,9 @@ class PauseFadeHook(_Hook):
             transitions = self.plugin.transitions
             if transitions is not None:
                 self.before = transitions.volume_animator()
-                if not self.pausing:
+                if self.pausing:
+                    transitions.before_pause()
+                else:
                     transitions.before_resume()
         except Exception as e:
             self.fail(e)
@@ -2020,8 +2022,22 @@ class PauseFadeHook(_Hook):
         before, self.before = self.before, None
         try:
             transitions = self.plugin.transitions
+            if transitions is not None and self.pausing:
+                transitions.after_pause()
             if transitions is not None and param.getResult():
                 transitions.pause_fade(before, self.pausing)
+        except Exception as e:
+            self.fail(e)
+
+
+class FocusChangeHook(_Hook):
+    """MediaController.onAudioFocusChange(int): transitions.py makes the pause it leads to a short one."""
+
+    def before_hooked_method(self, param):
+        try:
+            transitions = self.plugin.transitions
+            if transitions is not None:
+                transitions.focus_changed(int(param.args[0]))
         except Exception as e:
             self.fail(e)
 

@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, cover_swipes, gestures, leaving, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
+from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, FocusChangeHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -374,6 +374,7 @@ class SculptPlayerPlugin(BasePlugin):
                     self.remember(self.hook_all_methods(self.media_fields.cls, "pauseMessage",
                                                         PauseFadeHook(self, "pauseFade", True)))
                     self.install(self.media_fields.cls, "resumeAudio", (message,), PauseFadeHook(self, "playFade", False))
+                    self.install(self.media_fields.cls, "onAudioFocusChange", (JInteger.TYPE,), FocusChangeHook(self, "focusChange"))
                 except Exception as e:
                     _log("pause fade hooks: %s" % type(e).__name__)  # pause and play then fade the client's 0.3 s
                 # a song already playing (the plugin was updated mid-song) gets its crossfade too
@@ -549,8 +550,6 @@ class SculptPlayerPlugin(BasePlugin):
         try:
             launch = _java_class("org.telegram.ui.LaunchActivity")
             self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause", self.resume.on_app_pause, on_before=True))
-            if self.transitions is not None:
-                self.install(launch, "onPause", (), AppLifecycleHook(self, "onPause fade", self.transitions.left_screen))
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume", self.resume.on_app_resume, on_before=False))
             self.install(launch, "onResume", (), AppLifecycleHook(self, "onResume popup", self.popup.resumed, on_before=False))
         except Exception as e:
@@ -566,6 +565,8 @@ class SculptPlayerPlugin(BasePlugin):
             updater.check_at_start(self)
             from . import notices
             notices.check_modules_at_start(self)
+            from . import telemetry
+            telemetry.started(self)
         except Exception as e:
             self.report("updates", e)
 
@@ -864,6 +865,8 @@ class SculptPlayerPlugin(BasePlugin):
             BulletinHelper.show_info(tr("Эта песня уже есть в медиатеке."))
 
     def on_plugin_unload(self):
+        from . import telemetry
+        telemetry.stopped(self)
         pill_on = getattr(self, "pill_on", False)
         self.pill_on = False
         player = self.player
@@ -1141,6 +1144,8 @@ class SculptPlayerPlugin(BasePlugin):
             self.hooks.append(handle)
 
     def report(self, name, exc):
+        from . import telemetry
+        telemetry.failed(self, name, exc)
         # Layout hooks fire many times a second: one bulletin per failing hook is enough. The log hears of every
         # one, with where it happened, so a second failure of another kind is not lost behind the first.
         if name in self.reported:

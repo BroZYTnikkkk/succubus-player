@@ -81,6 +81,7 @@ EPHEMERAL_KEYS = frozenset({
     "modules_enabled",  # backed up together with installed modules
     "update_checked_at", "update_skipped", "update_notes", "update_found", "update_seen",
     "modules_checked_at", "modules_updates_found", "modules_updates_seen",
+    "telemetry_told", "telemetry_id", "telemetry_exit_at",  # this phone's own: another one is told by itself
 })
 EPHEMERAL_PREFIXES = ("adopted_", "mod_")
 

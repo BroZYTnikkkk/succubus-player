@@ -759,7 +759,25 @@ class UpdatesScreen(ExtScreen):
                              lambda on: self.plugin.set_setting("update_auto", bool(on)), title)
         self.item_row(self.body, title, tr("Не чаще двух раз в день. О новой версии скажет сообщение внизу."),
                       trailing=switch, link="update_auto")
+        from . import telemetry
+        if telemetry.offered(self.plugin):
+            self.section(self.body, tr("Отчёты dev-сборок"))
+            title = tr("Отправлять отчёты разработчикам")
+            switch = self.switch(telemetry.is_on(self.plugin), lambda on: telemetry.answer(self.plugin, on), title)
+            self.item_row(self.body, title, telemetry.words(), trailing=switch, link="telemetry")
+            self.item_row(self.body, tr("Скопировать последний отчёт"), None, lambda: self.guarded(self.copy_sent),
+                          icons=("msg_copy", "msg_link"), link="telemetry_last")
         _segment_m3e_body(self)
+
+    def copy_sent(self):
+        from . import telemetry
+        last = telemetry.reporter(self.plugin).last
+        if not last:
+            self.notice(tr("С запуска Telegram отчётов ещё не было."))
+            return
+        from android_utils import copy_to_clipboard
+        copy_to_clipboard(last)
+        self.notice(tr("Отчёт скопирован"))
 
     def notice(self, text):
         self.say(text, "info")
@@ -799,7 +817,15 @@ class UpdatesScreen(ExtScreen):
 
     def warn_dev(self, enable):
         """Dev builds are untested: a hard warning, and the way on only after it has been there DEV_WAIT seconds."""
+        from . import telemetry
         from .sheets import Sheet
+        reports = {"on": True}
+
+        def go():
+            if telemetry.SERVER:
+                telemetry.answer(self.plugin, reports["on"])
+            enable()
+
         sheet = Sheet(self.owner.context, self.owner)
         sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
         sheet.title(tr("Dev-сборки: без гарантий"))
@@ -811,8 +837,10 @@ class UpdatesScreen(ExtScreen):
                        "когда выйдет стабильная новее, или переустановкой вручную.\n\nХочешь новое раньше — выбери "
                        "«Бета». Dev — только для тех, кто тестирует и присылает отчёты об ошибках.")
                     + "\n\n" + tr("У dev-сборок нет подписи авторов: их собирает GitHub, а не автор на своём компьютере."))
+        if telemetry.SERVER:
+            reports["switch"] = telemetry.switch_row(sheet, self.owner.player, lambda on: reports.update(on=bool(on)))
         sheet.button(tr("Не включать"), None, kind="primary")
-        sheet.button(tr("Всё равно включить"), enable, kind="danger", wait=self.DEV_WAIT)
+        sheet.button(tr("Всё равно включить"), go, kind="danger", wait=self.DEV_WAIT)
         sheet.show()
 
 
