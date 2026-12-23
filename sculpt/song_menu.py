@@ -2,16 +2,15 @@
 
 """A song's menu in the Queue tab, the way Musicolet has it: the title with a heart on top, then what to do."""
 
-import os
 import threading
 from types import SimpleNamespace
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import jarray, jclass
+from java import jclass
 from java.lang import Integer as JInteger
 
 from .i18n import plural, tr
-from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, PANEL_QUEUE, _ctx, _dp, _java_class, _log
+from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, PANEL_QUEUE, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
 
@@ -19,6 +18,30 @@ SHARE_LINK = False  # BroNik 2026-12-15: the service link (search online, then s
 
 
 TITLE_MAX_DP = 220
+
+
+def add_more(menu, later, icon, items):
+    """What a song's menu is rarely opened for, on a page behind "More" (BroNik 2026-12-23: up to fifteen rows were too
+    many; P-225). items: (icon, text, action). A row of such a page does not close the menu by itself."""
+    page = menu.makeSwipeback()
+    page.add(icon("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
+    page.addGap()
+    for image, text, action in items:
+        page.add(image, text, later(lambda run=action: (menu.dismiss(), run())))
+    menu.add(icon("ic_ab_other"), tr("Ещё"), later(lambda: menu.openSwipeback(page)))
+    last = menu.getLast()
+    if last is not None:
+        last.setRightIcon(icon("msg_arrowright"))
+
+
+def add_delete(menu, later, icon, action):
+    """"Delete permanently" at the end of a song's menu, apart from the rest and in red."""
+    from .sheets import WARNING_RED
+    menu.addGap()
+    menu.add(icon("msg_delete"), tr("Удалить навсегда"), later(action))
+    last = menu.getLast()
+    if last is not None:
+        last.setColors(WARNING_RED, WARNING_RED)
 
 
 def human_size(size):
@@ -37,6 +60,7 @@ class SongMenu:
         self.row = row
         self.anchor = anchor
         self.heart = None
+        self.hearted = False  # the heart was pressed while the menu was open
         self.menu = None
 
     def icon(self, *names):
@@ -51,28 +75,31 @@ class SongMenu:
         self.menu = menu
         later = self.player.start_menu()
         menu.addView(self.header())
-        menu.add(self.icon("msg_info", "menu_info"), tr("Информация о песне"), later(self.info))
-        from .preview import can_preview
-        if can_preview(self.file()):
-            menu.add(self.icon("msg_voice_headphones", "msg_play"), tr("Предпросмотр"), later(self.preview))
-        menu.add(self.icon("msg_remove", "msg_delete"), tr("Убрать из этой очереди"), later(self.remove))
-        menu.addGap()
         menu.add(self.icon("player_new_next", "msg_forward", "msg_arrowright"), tr("Играть после текущей"), later(self.play_next))
+        menu.add(self.icon("msg_remove", "msg_delete"), tr("Убрать из этой очереди"), later(self.remove))
         self.add_to_queue(menu, later)
         self.player.add_playlist_item(menu, self.row.path, self.row.message)
         menu.addGap()
         stopping = self.plugin.stop_after is not None and self.plugin.stop_after == self.identity()
         menu.add(self.icon("msg_round_pause_m", "player_pause", "ic_pause"),
                  tr("Не останавливаться после этой песни") if stopping else tr("Остановиться после этой песни"), later(self.stop_after))
-        menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
-        menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
-        # DESIGN: icon and menu order for "Отправить в чат…" next to "Поделиться"
         menu.add(self.icon("msg_forward", "msg_share"), tr("Отправить в чат…"), later(self.send_to_chat))
-        self.similar_item(menu, later)
         self.save_item(menu, later)
-        self.hide_item(menu, later)
-        menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
+        add_more(menu, later, self.icon, self.rare_items())
+        if self.row.path is not None:
+            add_delete(menu, later, self.icon, self.delete)
         self.player.show_menu(menu)
+
+    def rare_items(self):
+        """What stands behind "More": (icon, text, action)."""
+        from .preview import can_preview
+        items = [(self.icon("msg_info", "menu_info"), tr("Информация о песне"), self.info)]
+        if can_preview(self.file()):
+            items.append((self.icon("msg_voice_headphones", "msg_play"), tr("Предпросмотр"), self.preview))
+        if self.row.path is not None:
+            items.append((self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), self.edit_tags))
+        items.append((self.icon("msg_share"), tr("Поделиться"), self.share))
+        return items + self.similar_item() + self.hide_item()
 
     # -- the title and the heart ---------------------------------------------------------------
 
@@ -122,6 +149,7 @@ class SongMenu:
             self.screen.say(tr("В любимые можно добавить только песню с телефона."))
             return
         added = self.plugin.music.toggle_favorite(self.row.path)
+        self.hearted = True
         self.paint_heart()
         self.player.update_like()
         self.screen.say(tr("Добавлено в любимые") if added else tr("Убрано из любимых"), "saved_messages" if added else "ic_delete")
@@ -210,23 +238,18 @@ class SongMenu:
         self.screen.say(tr("«%s» заиграет следующей.") % (self.row.title or tr("Песня")), "info")
 
     def add_to_queue(self, menu, later):
-        """Another queue from the library takes the song at its end."""
-        if self.row.path is None:
-            menu.add(self.icon("msg_list", "msg_add"), tr("Добавить в очередь"), later(
-                lambda: self.screen.say(tr("В другую очередь можно добавить только песню с телефона."))))
-            return
+        """Another queue from the library takes the song at its end; no row when there is none, or it is a chat's song."""
         store = self.plugin.queues
         others = [e for e in store.entries if e["kind"] == "library" and e["key"] != self.screen.shown_key]
-        if not others:
-            menu.add(self.icon("msg_list", "msg_add"), tr("Добавить в очередь"), later(
-                lambda: self.screen.say(tr("Других очередей из Медиатеки пока нет."))))
+        if self.row.path is None or not others:
             return
         submenu = menu.makeSwipeback()
         submenu.add(self.icon("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
         submenu.addGap()
         for entry in others:
             number = self.screen.number(entry["key"])
-            submenu.add(0, "%d. %s" % (number, tr(entry["title"])), later(lambda k=entry["key"]: self.append_to(k)))
+            submenu.add(0, "%d. %s" % (number, tr(entry["title"])), later(
+                lambda k=entry["key"]: (menu.dismiss(), self.append_to(k))))
         menu.add(self.icon("msg_list", "msg_add"), tr("Добавить в очередь"), later(lambda: menu.openSwipeback(submenu)))
         last = menu.getLast()
         if last is not None:
@@ -282,11 +305,12 @@ class SongMenu:
         pick(self.screen.context, tr("Поделиться"), options, -1,
              lambda i: self.share_file() if i == 0 else self.share_link(), owner=self.player)
 
-    def similar_item(self, menu, later):
+    def similar_item(self):
         """Songs like this one from the services (mornye_search's find_related), on a page of their own."""
         extensions = getattr(self.plugin, "extensions", None)
         if getattr(extensions, "find_related", None) is not None and self.row.title:
-            menu.add(self.icon("msg_search"), tr("Похожие"), later(self.similar))
+            return [(self.icon("msg_search"), tr("Похожие"), self.similar)]
+        return []
 
     def save_item(self, menu, later):
         """A song heard without saving (mornye_search's listen) can still go to the library."""
@@ -294,19 +318,19 @@ class SongMenu:
         if self.row.path and getattr(extensions, "is_listened", None) is not None and extensions.is_listened(self.row.path):
             menu.add(self.icon("msg_download"), tr("Сохранить в медиатеку"), later(self.save_listened))
 
-    def hide_item(self, menu, later):
+    def hide_item(self):
         """Hide a local library song from library lists without touching the queue, playlists or file (P-19)."""
         path = self.row.path
         if not path:
-            return
+            return []
         extensions = getattr(self.plugin, "extensions", None)
         if getattr(extensions, "is_listened", None) is not None and extensions.is_listened(path):
-            return
+            return []
         hidden = self.plugin.music.is_hidden(path)
         if not hidden and path not in self.plugin.music.by_path:
-            return  # a song from a chat, not from the library: nothing to hide it from
+            return []  # a song from a chat, not from the library: nothing to hide it from
         icon = self.icon("msg_archive", "msg_retry") if hidden else self.icon("msg_archive_hide", "msg_archive", "msg_block")
-        menu.add(icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"), later(self.toggle_hidden))
+        return [(icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"), self.toggle_hidden)]
 
     def toggle_hidden(self):
         path = self.row.path
@@ -398,31 +422,8 @@ class SongMenu:
         context.startActivity(chooser)
 
     def delete(self):
-        """Android asks the person itself before a file another app owns is deleted; this only starts the ask."""
-        if self.row.path is None:
-            self.screen.say(tr("Удалить навсегда можно только песню с телефона."))
-            return
-        activity = jclass("org.telegram.ui.LaunchActivity").instance
-        MediaStore = jclass("android.provider.MediaStore")
-        resolver = _ctx().getContentResolver()
-        external = MediaStore.Audio.Media.getContentUri("external")
-        String = jclass("java.lang.String")
-        cursor = resolver.query(external, jarray(String)(["_id"]), "_data=?", jarray(String)([self.row.path]), None)
-        uri = None
-        if cursor is not None:
-            try:
-                if cursor.moveToFirst():
-                    uri = jclass("android.content.ContentUris").withAppendedId(external, cursor.getLong(0))
-            finally:
-                cursor.close()
-        if uri is None or activity is None or jclass("android.os.Build$VERSION").SDK_INT < 30:
-            self.screen.say(tr("Android не дал удалить этот файл отсюда."))
-            return
-        uris = jclass("java.util.ArrayList")()
-        uris.add(uri)
-        pending = MediaStore.createDeleteRequest(resolver, uris)
-        activity.startIntentSenderForResult(pending.getIntentSender(), 7302, None, 0, 0, 0)
-        _log("delete asked: %s" % os.path.basename(self.row.path))
+        from .tags import ask_delete
+        ask_delete(self.plugin, [self.row.path], self.screen.say)
 
 
 class PlayerMenuScreen:
@@ -516,19 +517,29 @@ class PlayerSongMenu(SongMenu):
         if last is not None:
             last.setRightIcon(self.icon("msg_arrowright"))
         self.stock("addForwardAndShare", menu, message)
-        menu.add(self.icon("menu_download_round", "msg_download"), tr("Сохранить в музыку"), later(lambda: actions.saveToMusic(message)))
         library = getattr(self.plugin, "tg_library", None)
         if library is not None and not library.has(message):
             menu.add(self.icon("msg_fave", "msg_add"), tr("В медиатеку"), later(lambda: self.screen.say(
                 tr("Добавлено в медиатеку.") if self.plugin.playlists.add_telegram(message) else tr("Эта песня уже есть в медиатеке."))))
+        menu.add(self.icon("msg_message"), tr("Показать в чате"), later(lambda: actions.showInChat(message)))
+
+    def rare_items(self):
+        message = self.row.message
+        items = [(self.icon("msg_info", "menu_info"), tr("Информация о песне"), self.info)]
+        if self.row.path is not None:
+            items.append((self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), self.edit_tags))
+            items.append((self.icon("msg_share"), tr("Поделиться"), self.share))
+            return items + self.similar_item() + self.hide_item()
+        actions = self.plugin.sheet_actions(self.player.sheet)
+        items.append((self.icon("menu_download_round", "msg_download"), tr("Сохранить в музыку"), lambda: actions.saveToMusic(message)))
         sources = getattr(self.plugin, "sources", None)
         ref = {"dialog": int(message.getDialogId()), "id": int(message.getId())}
         if sources is not None and sources.has(ref):
             def skip():
                 sources.skip(ref)
                 self.screen.say(tr("Эта песня больше не попадёт в подборки. Канал остался источником."))
-            menu.add(self.icon("msg_block", "msg_cancel"), tr("Не брать эту песню"), later(skip))
-        menu.add(self.icon("msg_message"), tr("Показать в чате"), later(lambda: actions.showInChat(message)))
+            items.append((self.icon("msg_block", "msg_cancel"), tr("Не брать эту песню"), skip))
+        return items + self.similar_item()
 
     def tool_items(self, menu, later):
         """Designs with a short bottom row (Mornye, Apple Music) keep these tools here: style.menu_tools says which."""
@@ -555,28 +566,21 @@ class PlayerSongMenu(SongMenu):
         later = self.player.start_menu()
         on_phone = self.row.path is not None
         menu.addView(self.header())
-        menu.add(self.icon("msg_info", "menu_info"), tr("Информация о песне"), later(self.info))
+        if getattr(self.player.style, "menu_tools", ()):
+            self.tool_items(menu, later)
+            menu.addGap()
+        # saving LyricFy's lyrics into the song: a line under the text itself (BroNik 2026-12-11)
         if on_phone:
-            menu.add(self.icon("menu_tag_edit", "msg_edit"), tr("Изменить теги"), later(self.edit_tags))
-            # saving LyricFy's lyrics into the song: a line under the text itself (BroNik 2026-12-11)
-        menu.addGap()
-        if on_phone:
-            menu.add(self.icon("msg_share"), tr("Поделиться"), later(self.share))
-            # DESIGN: icon and menu order for "Отправить в чат…" next to "Поделиться"
             menu.add(self.icon("msg_forward", "msg_share"), tr("Отправить в чат…"), later(self.send_to_chat))
         else:
             self.chat_items(menu, later)
-        self.similar_item(menu, later)
         self.save_item(menu, later)
-        if getattr(self.player.style, "menu_tools", ()):
-            self.tool_items(menu, later)
         # "Stop after this song" lives in the sleep timer here as "Until the song ends" (BroNik 2026-12-15)
         self.sleep_items(menu, later)
         self.popup_item(menu, later)
+        add_more(menu, later, self.icon, self.rare_items())
         if on_phone:
-            menu.addGap()
-            self.hide_item(menu, later)
-            menu.add(self.icon("msg_delete"), tr("Удалить навсегда"), later(self.delete))
+            add_delete(menu, later, self.icon, self.delete)
         # exteraGram's own menu, with whatever other plugins put there: people will look for its settings
         menu.addGap()
         menu.add(self.icon("msg_settings"), tr("Настройки плеера и плагины"), later(self.player.open_stock_menu))

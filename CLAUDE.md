@@ -193,6 +193,7 @@ python tests/touch.py                  # без телефона, нужен JDK
 
 - `TextView.setSingleLine(True)` ставит свой способ показа текста и сбрасывает `setAllCaps(True)`: заглавные — после него.
 - Строка текста в коробке жёсткой высоты: после размера и шрифта — `common.fit_line(view, slot)`, иначе шрифт телефона с большим запасом обрежет низ букв.
+- Строка внутренней страницы меню (`makeSwipeback`) сама меню не закрывает: в её действии первым `menu.dismiss()` (`song_menu.add_more`).
 
 - `param.args[i]` = Python `int` упаковывается в `Long` и роняет приложение. Только `JInteger/JFloat/JBoolean`.
 - Поле и метод с одним именем: Python берёт метод. Поле читать через `Fields(...)` (`common.py`) или

@@ -1174,28 +1174,9 @@ class Options:
         tracks = list(self.files)
 
         def delete():
-            MediaStore = jclass("android.provider.MediaStore")
-            resolver = self.player.context.getContentResolver()
-            external = MediaStore.Audio.Media.getContentUri("external")
-            String = jclass("java.lang.String")
-            from java import jarray
-            uris = jclass("java.util.ArrayList")()
-            for track in tracks:
-                cursor = resolver.query(external, jarray(String)(["_id"]), "_data=?", jarray(String)([track["path"]]), None)
-                if cursor is None:
-                    continue
-                try:
-                    if cursor.moveToFirst():
-                        uris.add(jclass("android.content.ContentUris").withAppendedId(external, cursor.getLong(0)))
-                finally:
-                    cursor.close()
-            activity = jclass("org.telegram.ui.LaunchActivity").instance
-            if uris.isEmpty() or activity is None or jclass("android.os.Build$VERSION").SDK_INT < 30:
-                self.say(tr("Android не дал удалить эти файлы отсюда."))
-                return
-            pending = MediaStore.createDeleteRequest(resolver, uris)
-            activity.startIntentSenderForResult(pending.getIntentSender(), 7302, None, 0, 0, 0)
-            self.finish()
+            from .tags import ask_delete
+            if ask_delete(self.plugin, [track["path"] for track in tracks], self.say):
+                self.finish()
 
         count = songs_label(len(tracks))
         confirm(self.player.context, tr("Удалить навсегда: %s?") % count,

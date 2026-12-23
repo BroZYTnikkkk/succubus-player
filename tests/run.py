@@ -1074,11 +1074,124 @@ def check_line():
     return bad
 
 
+def check_song_menus():
+    """The ⋯ of a song: what is done often in sight, the rest behind "More", nothing lost, the way to delete a song of
+    the phone in every one, and a row of the inner page closes the menu (P-224, P-225)."""
+    from sculpt import library_ui, preview, song_info, song_menu, tags
+    from sculpt import player as player_module
+    bad = []
+
+    class Menu:
+        def __init__(self, root=None):
+            self.root, self.rows, self.pages, self.closed, self.opened = root or self, [], [], 0, None
+
+        def add(self, icon, text, run): self.rows.append([text, run, None])
+        def addView(self, view): self.rows.append([view, None, None])
+        def addGap(self): pass
+        def getLast(self):
+            row = self.rows[-1]
+            return types.SimpleNamespace(setRightIcon=lambda icon: None, setColors=lambda *c: row.__setitem__(2, c))
+        def makeSwipeback(self):
+            self.pages.append(Menu(self))
+            return self.pages[-1]
+        def openSwipeback(self, page): self.opened = page
+        def closeSwipeback(self): self.opened = None
+        def dismiss(self): self.closed += 1
+
+    def names(menu): return [row[0] for row in menu.rows]
+
+    often = {
+        "library": ["HEAD", "Играть следующей", "В конец очереди", "В плейлист", "Отправить в чат…", "Ещё", "Удалить навсегда"],
+        "queue": ["HEAD", "Играть после текущей", "Убрать из этой очереди", "Добавить в очередь", "В плейлист",
+                  "Остановиться после этой песни", "Отправить в чат…", "Ещё", "Удалить навсегда"],
+        "player": ["HEAD", "Отправить в чат…", "Таймер сна", "Попап-плеер", "Ещё", "Удалить навсегда", "Настройки плеера и плагины"],
+        "queue, a chat's": ["HEAD", "Играть после текущей", "Убрать из этой очереди", "В медиатеку", "Остановиться после этой песни",
+                            "Отправить в чат…", "Ещё"],
+        "player, a chat's": ["HEAD", "Сохранить в…", "Показать в чате", "Таймер сна", "Попап-плеер", "Ещё", "Настройки плеера и плагины"],
+    }
+    rare = {
+        "library": ["Информация о песне", "Предпросмотр", "Изменить теги", "Похожие", "Скрыть песню"],
+        "queue": ["Информация о песне", "Предпросмотр", "Изменить теги", "Поделиться", "Похожие", "Скрыть песню"],
+        "player": ["Информация о песне", "Изменить теги", "Поделиться", "Похожие", "Скрыть песню"],
+        "queue, a chat's": ["Информация о песне", "Поделиться", "Похожие"],
+        "player, a chat's": ["Информация о песне", "Сохранить в музыку", "Не брать эту песню", "Похожие"],
+    }
+    asked = []
+    for name in often:
+        menu = Menu()
+        plugin = MagicMock(stop_after=None)
+        plugin.sheet_menu = lambda *a: menu
+        plugin.music.is_hidden.return_value, plugin.music.by_path = False, {"a": {"path": "a"}}
+        plugin.extensions.is_listened.return_value = False
+        plugin.queues.entries = [{"kind": "library", "key": "other", "title": "Other"}]
+        plugin.playlists.items = [{"id": 1, "name": "Mine"}]
+        plugin.sleep_timer.minutes_left.return_value, plugin.sleep_timer.mode = None, ""
+        plugin.sleep_timer.at_song_end.return_value, plugin.popup.cover = False, None
+        plugin.tg_library.has.return_value, plugin.sources.has.return_value = True, True
+        player = MagicMock(plugin=plugin, menu_runs=[])
+        player.start_menu = lambda: (lambda action: action)
+        player.run_later = lambda action: action
+        player.style.menu_tools = ()
+        player.add_playlist_item = lambda m, path=None, message=None: player_module.Player.add_playlist_item(player, m, path, message)
+        chat = name.endswith("chat's")
+        track = {"path": "a", "title": "Song", "artist": "Author", "album": ""}
+        row = types.SimpleNamespace(path=None if chat else "a", message=MagicMock(), title="Song", artist="Author", album="", seconds=1)
+        row.message.getDialogId.return_value = row.message.getId.return_value = 5
+        with patch.object(song_menu.SongMenu, "header", lambda self: "HEAD"), patch.object(tags, "ask_delete", lambda p, paths, say: asked.append(paths)), \
+                patch.object(preview, "can_preview", lambda path: path is not None), patch.object(song_menu.SongMenu, "file", lambda self: self.row.path), \
+                patch.object(song_info, "SongInfo", MagicMock()):
+            if name == "library":
+                view = MagicMock(plugin=plugin, player=player, data=plugin.music)
+                view.make_menu = lambda anchor: menu
+                view.delete_song = lambda t: library_ui.LibraryView.delete_song(view, t)
+                view.menu_action = lambda m, action, *a: (m.dismiss(), action(*a))
+                library_ui.LibraryView.song_menu(view, None, track)
+            elif name.startswith("queue"):
+                song_menu.SongMenu(MagicMock(player=player, plugin=plugin, shown_key="shown"), row, None).show()
+            else:
+                made = object.__new__(song_menu.PlayerSongMenu)
+                song_menu.SongMenu.__init__(made, MagicMock(player=player, plugin=plugin), row, None)
+                with patch.object(song_menu.PlayerSongMenu, "stock", lambda self, *a: None):
+                    made.show()
+            more = next((r for r in menu.rows if r[0] == "Ещё"), None)
+            if more is not None:
+                more[1]()
+            page = menu.opened
+            if names(menu) != often[name]:
+                bad.append("%s: %s" % (name, names(menu)))
+            if page is None or names(page) != ["Назад"] + rare[name]:
+                bad.append("%s, More: %s" % (name, page and names(page)))
+                continue
+            page.rows[1][1]()
+            if menu.closed != 1:
+                bad.append("%s: a row of More does not close the menu" % name)
+            if not chat:
+                last = next(r for r in menu.rows if r[0] == "Удалить навсегда")
+                last[1]()
+                if asked != [["a"]] or last[2] is None:
+                    bad.append("%s: delete asked %s, in red: %s" % (name, asked, last[2]))
+                del asked[:]
+    # Android's answer: a yes has the library look at the phone again, a no does nothing
+    plugin, java = MagicMock(), MagicMock()
+    java.instance, java.SDK_INT = MagicMock(), 34
+    java.return_value.size.return_value = 1
+    with patch.object(tags, "jclass", lambda name: java), patch.object(tags, "jarray", lambda kind: list), \
+            patch.object(tags, "_ctx", MagicMock()), patch.object(tags, "listen", lambda plugin: True):
+        for answer, scans in ((0, 0), (-1, 1)):
+            sent = tags.ask_delete(plugin, ["a"], lambda text: bad.append("delete: said %s" % text))
+            tags._pending.pop(tags.DELETE_REQUEST)(answer, None)
+            if not sent or plugin.music.scan.call_count != scans:
+                bad.append("delete answered %s: %s scans" % (answer, plugin.music.scan.call_count))
+    if java.instance.startIntentSenderForResult.call_args[0][1] != tags.DELETE_REQUEST:
+        bad.append("delete is asked under another number")
+    return bad
+
+
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line):
+                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus):
         try:
             bad = check()
         except Exception:

@@ -3373,36 +3373,42 @@ class LibraryView:
         return self.plugin.sheet_menu(self.player.sheet, anchor, swipeback)
 
     def song_menu(self, anchor, track, extra=None):
+        """⋯ of a song of the phone: the name with the heart, what is done often, "More", and off the phone for good."""
+        from types import SimpleNamespace
+        from .song_menu import PlayerMenuScreen, SongMenu, add_delete, add_more
         path = track["path"]
         menu = self.make_menu(anchor)
         later = self.player.start_menu()
+        head = SongMenu(PlayerMenuScreen(self.player), SimpleNamespace(title=track["title"], path=path), anchor)
+        menu.addView(head.header())
+        # the list is not touched under an open menu: a song out of the favorites leaves it after
+        closed = Run(None)
+        closed.cleanup = lambda: run_on_ui_thread(self.data_changed) if head.hearted else None
+        self.player.menu_runs.append(closed)
         if extra is not None:
             extra(menu, later)
-        menu.add(self.resource("msg_info"), tr("Информация о песне"), later(lambda: self.menu_action(menu, self.song_info, track)))
-        # heard on its own, the queue untouched (BroNik 2026-12-16)
-        menu.add(self.resource("msg_voice_headphones") or self.resource("msg_play"), tr("Предпросмотр"),
-                 later(lambda: self.menu_action(menu, self.preview, track)))
-        menu.add(self.resource("menu_tag_edit") or self.resource("msg_edit"), tr("Изменить теги"),
-                 later(lambda: self.menu_action(menu, self.edit_tags, track["path"])))
         menu.add(self.resource("msg_played"), tr("Играть следующей"), later(lambda: self.menu_action(menu, self.queue_next, track)))
         menu.add(self.resource("player_new_queue"), tr("В конец очереди"), later(lambda: self.menu_action(menu, self.queue_last, track)))
-        favorite = self.data.is_favorite(path)
-        menu.add(self.resource("media_like_active" if favorite else "media_like"), tr("Убрать из любимых") if favorite else tr("В любимые"),
-                 later(lambda: self.menu_action(menu, self.toggle_favorite, path)))
         self.player.add_playlist_item(menu, path)
-        # DESIGN: icon and menu placement for "Отправить в чат…" in the library song menu
         menu.add(self.resource("msg_forward") or self.resource("msg_share"), tr("Отправить в чат…"),
                  later(lambda: self.menu_action(menu, self.send_to_chat, track)))
+        rare = [(self.resource("msg_info"), tr("Информация о песне"), lambda: self.song_info(track)),
+                # heard on its own, the queue untouched (BroNik 2026-12-16)
+                (self.resource("msg_voice_headphones") or self.resource("msg_play"), tr("Предпросмотр"), lambda: self.preview(track)),
+                (self.resource("menu_tag_edit") or self.resource("msg_edit"), tr("Изменить теги"), lambda: self.edit_tags(path))]
         if getattr(getattr(self.plugin, "extensions", None), "find_related", None) is not None:
-            menu.add(self.resource("msg_search"), tr("Похожие"),
-                     later(lambda: self.menu_action(menu, self.similar, track["title"], track["artist"], track.get("album") or "",
-                                                    track.get("duration") or 0)))
-        # DESIGN: icon, placement and wording of the hide item in the library song menu
+            rare.append((self.resource("msg_search"), tr("Похожие"), lambda: self.similar(
+                track["title"], track["artist"], track.get("album") or "", track.get("duration") or 0)))
         hidden = self.data.is_hidden(path)
         icon = self.resource("msg_archive" if hidden else "msg_archive_hide") or self.resource("msg_archive") or self.resource("msg_block")
-        menu.add(icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"),
-                 later(lambda: self.menu_action(menu, self.toggle_hidden, track)))
+        rare.append((icon, tr("Показать в медиатеке") if hidden else tr("Скрыть песню"), lambda: self.toggle_hidden(track)))
+        add_more(menu, later, self.resource, rare)
+        add_delete(menu, later, self.resource, lambda: self.delete_song(track))
         self.player.show_menu(menu)
+
+    def delete_song(self, track):
+        from .tags import ask_delete
+        ask_delete(self.plugin, [track["path"]], lambda text: self.plugin.bulletin(self.player.sheet, "info", text))
 
     def similar(self, title, artist, album="", duration=0):
         """Songs like this one from the services (mornye_search's find_related), on a page of their own in the tab the
@@ -3460,13 +3466,6 @@ class LibraryView:
     def queue_last(self, track):
         self.data.play_last(track)
         notices.show_notice(self.plugin, tr("Песня добавлена в конец очереди"), animation="saved_messages")
-
-    def toggle_favorite(self, path):
-        added = self.data.toggle_favorite(path)
-        notices.show_notice(self.plugin, tr("Добавлено в любимые") if added else tr("Убрано из любимых"),
-                            animation="saved_messages" if added else "ic_delete")
-        self.data_changed()
-        self.player.update_like()
 
     def toggle_hidden(self, track):
         path = track["path"]

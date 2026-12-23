@@ -71,6 +71,7 @@ WRITE_REQUEST = 7301
 PICK_REQUEST = 7302
 FOLDER_REQUEST = 7303  # the system's folder picker (folder_ui.py)
 FILE_REQUEST = 7304  # the system's file picker (backup_ui.py)
+DELETE_REQUEST = 7305  # Android's own question before songs are deleted
 COVER_SIDE = 1200  # a picked picture is scaled down to about this many pixels on its long side
 _pending = {}  # request code -> action(result_code, intent), run when LaunchActivity gets that result
 
@@ -361,6 +362,43 @@ def pick_folder(plugin, action, start=None):
         _pending.pop(FOLDER_REQUEST, None)
         _log("tags: folder picker: %s: %s" % (type(e).__name__, e))
         return False
+
+
+def ask_delete(plugin, paths, say):
+    """Android asks the person itself before files another app owns are deleted; this only starts the ask. After a yes
+    the library looks at the phone again, so the songs leave its lists at once (P-224). False when it could not ask."""
+    from . import notices
+    from .music import songs_label
+    activity = jclass("org.telegram.ui.LaunchActivity").instance
+    MediaStore = jclass("android.provider.MediaStore")
+    resolver = _ctx().getContentResolver()
+    external = MediaStore.Audio.Media.getContentUri("external")
+    String = jclass("java.lang.String")
+    uris = jclass("java.util.ArrayList")()
+    for path in paths:
+        cursor = resolver.query(external, jarray(String)(["_id"]), "_data=?", jarray(String)([path]), None)
+        if cursor is None:
+            continue
+        try:
+            if cursor.moveToFirst():
+                uris.add(jclass("android.content.ContentUris").withAppendedId(external, cursor.getLong(0)))
+        finally:
+            cursor.close()
+    count = int(uris.size())
+    if not count or activity is None or jclass("android.os.Build$VERSION").SDK_INT < 30:
+        say(tr("Android не дал удалить этот файл отсюда.") if len(paths) == 1 else tr("Android не дал удалить эти файлы отсюда."))
+        return False
+
+    def answered(result, _intent):
+        if result == -1:  # RESULT_OK
+            plugin.music.scan(lambda: notices.show_notice(plugin, tr("Удалено с телефона: %s") % songs_label(count)))
+
+    if listen(plugin):
+        _pending[DELETE_REQUEST] = answered
+    pending = MediaStore.createDeleteRequest(resolver, uris)
+    activity.startIntentSenderForResult(pending.getIntentSender(), DELETE_REQUEST, None, 0, 0, 0)
+    _log("delete asked: %d of %d" % (count, len(paths)))
+    return True
 
 
 def drop_pending():
