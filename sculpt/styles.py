@@ -265,6 +265,7 @@ class ClassicStyle:
                 label.setGravity(17)  # center
                 label.setImportantForAccessibility(2)  # the button says it already
                 p.add_own(label)
+                p.listeners.append(label)  # Player._let_go_buttons: a listener left on kept the closed player in memory
                 labels[name] = label
                 self._tool_text_color = None
             label.setText(tr(text))
@@ -444,6 +445,7 @@ class ClassicStyle:
                 view.setGravity(17)  # center
                 listener = OnClickListener(lambda _view, k=key: p.style.text_tab(k))
                 p.text_tab_listeners.append(listener)
+                p.listeners.append(view)  # let go with the others when the player closes
                 view.setOnClickListener(listener)
                 p.add_own(view)
                 tabs[key] = view

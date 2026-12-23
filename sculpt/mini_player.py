@@ -1794,7 +1794,7 @@ class MiniPlayer(SongCover):
         self.watched = set()
         self.touch("detach", self.card)
         if self.asked is not None:
-            self.asked.answer = None
+            self.asked.let_go()
         self.cancel_slide()
         for view in self.listeners:
             try:

@@ -2932,6 +2932,7 @@ class LibraryView:
         self.waiters = {}
         self.visible = False
         self.fresh = False  # made ahead by prepare(), and nothing changed since
+        self.fresh_till = None  # as fresh only until then (time.monotonic): what tells of no change may have changed
         self.messages_asked = set()  # songs from Telegram whose message was asked for (want_message)
         self.messages_wanted = []
         self.messages_posted = False
@@ -3503,8 +3504,9 @@ class LibraryView:
         self.begin()
         self.shown()
 
-    def prepare(self):
-        """Built, filled and laid out while nobody sees it (Fold.ready_tab): under a finger it only appears."""
+    def prepare(self, seconds=None):
+        """Built, filled and laid out while nobody sees it (Fold.ready_tab): under a finger it only appears.
+        seconds: opened later than that, it is filled again (ahead.py)."""
         if self.visible or self.fresh:
             return
         self.begin()
@@ -3512,6 +3514,7 @@ class LibraryView:
             screen.guarded(screen.refresh)
         self.root.setVisibility(4)
         self.fresh = True
+        self.fresh_till = time.monotonic() + seconds if seconds else None
 
     def stale(self):
         """The library or the colors changed since prepare(): it is done again once the player over it has stood a while."""
@@ -3552,7 +3555,7 @@ class LibraryView:
     def catch_up(self):
         """data_changed(), unless prepare() has done it and nothing changed since."""
         fresh, self.fresh = self.fresh, False
-        if not fresh:
+        if not fresh or self.fresh_till is not None and time.monotonic() > self.fresh_till:
             self.data_changed()
 
     def shown(self):

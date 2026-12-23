@@ -8,6 +8,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Message;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -35,7 +36,7 @@ public final class Touch {
     private static final int LIFT = 1, OPENING = 2, OVER_PLAYER = 4, MORPH = 8;
 
     private static final int LYRICS = 1;  // MODE_LYRICS (common.py)
-    private static final int TAP_MS = 350, PAGE_MS = 240, FOLD_MS = 220, LIFT_MS = 300, LEAST_MS = 90;
+    private static final int TAP_MS = 350, HELD_MS = 3000, PAGE_MS = 240, FOLD_MS = 220, LIFT_MS = 300, LEAST_MS = 90;
     private static final float PAGE_COMMIT = 0.3f;  // of the width: past this the next tab comes even without a fling
     private static final float PAGE_FLING = 1100f, FOLD_FLING = 900f;  // px/s
     private static final float EDGE_PULL = 0.25f;  // how far a tab follows the finger where there is no tab beyond
@@ -58,6 +59,8 @@ public final class Touch {
     private static boolean swallow;  // the drag was cut off: the views get nothing more of this touch
     private static float startX, startY;
     private static long startAt;
+    private static long touchedAt;  // the last touch of the player's sheet
+    private static boolean held;  // the finger is still down; sculpt.Leave may keep its end to itself: HELD_MS
     private static MotionEvent asked;  // the event Python is being asked about
     private static VelocityTracker velocity;
     private static ValueAnimator run;
@@ -181,6 +184,12 @@ public final class Touch {
         return phase == FOLD;
     }
 
+    /** ms since the last touch, 0 while the finger is down: what takes long waits for a quiet moment (ahead.py). */
+    public static int quiet() {
+        long since = SystemClock.uptimeMillis() - touchedAt;
+        return held && since < HELD_MS ? 0 : (int) Math.min(Integer.MAX_VALUE, since);
+    }
+
     public static boolean area() {
         return area;
     }
@@ -221,6 +230,8 @@ public final class Touch {
 
     private static boolean take(MotionEvent event) {
         int action = event.getActionMasked();
+        touchedAt = event.getEventTime();
+        held = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
         if (action == MotionEvent.ACTION_DOWN) {
             land();
             swallow = wakes = false;

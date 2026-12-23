@@ -18,6 +18,7 @@ from .player_taps import Taps
 from .cover_swipes import CoverSwipes, call as cover_touch
 from .quality import QualityPill
 from .lyrics_fx import LyricsEffects
+from .ahead import Ahead
 from .fold import Fold
 from .gestures import TabPager, touch
 from .leaving import Leaving
@@ -289,6 +290,7 @@ class Player:
         self.panel_hidden = False
         self.keyboard_hid = False  # hidden for the keyboard, not for the player open whole (hide_panel)
         self.fold = Fold(self)
+        self.ahead = Ahead(self)
         self.leaving = Leaving(self)
         self._tints = {}
         self._tab_label_colors = {}
@@ -509,6 +511,7 @@ class Player:
         pill.setLayerGravity(0, 17)  # Gravity.CENTER
         self.search_pill = pill
         self.fold.read()
+        self.ahead.soon()
         self.main_tab = None
         self.set_main(main_tab(self.plugin))
         try:
@@ -625,6 +628,7 @@ class Player:
         self.fold.read()
         self.set_main(main_tab(self.plugin))
         self.dock = self.dock_now()
+        self.ahead.soon()
         self.exits_changed()
         self.hide_panel()
         try:
@@ -973,6 +977,7 @@ class Player:
             self.backdrop.refresh_glass()
         if self.fold.expanded():
             self.fold.landed() if swiped else self.fold.rise()
+        self.ahead.soon()
 
     def leave_tab(self):
         """Back on a tab's first screen: to the player's tab; without the Player button, out to Telegram, unless the tab
@@ -1043,11 +1048,11 @@ class Player:
             self.layout.requestLayout()
         self.queue_screen.prepare()
 
-    def ready_tab(self, index):
-        """The tab a fold leads to, made ahead of it (fold.py)."""
+    def ready_tab(self, index, seconds=None):
+        """The tab a fold leads to, or another of the panel's, made ahead of its opening (fold.py, ahead.py)."""
         stack = self.ensure_stack(index, self.plugin.sheet_fields.get(self.sheet, "colors"))
         if stack is not None:
-            stack.prepare()
+            stack.prepare(seconds)
 
     def ready_lyrics(self):
         """What LyricFy lays over the lyrics, made ahead of them (its PaneLink.ready, LyricFy 1.9.5 on)."""
@@ -2115,6 +2120,8 @@ class Player:
         self.listeners = []
         self.repeat_listener = None
         self.time_listener = None
+        # what the styles keep beside their views: taken off its view, a listener held here still holds the player
+        self.text_tab_listeners = self.m3e_top_right_listener = self._m3e_tray_touch = None
         if getattr(self, "repeat_long_listener", None) is not None:
             self.repeat_long_listener.action = None
             try:

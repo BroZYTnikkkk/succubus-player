@@ -312,7 +312,14 @@ class ModulesTab(ExtScreen):
         self.page(large=large)
         self.start_body()
         self.show()
-        if self.host is not None and self.host.catalog is None:
+        self.asked = False
+        if owner.visible:
+            self.opened()
+
+    def opened(self):
+        """The tab is on the screen: made ahead of that (ahead.py), it asks nothing of the network."""
+        if self.host is not None and self.host.catalog is None and not self.asked:
+            self.asked = True
             self.read_catalog()
 
     def _m3e_release_cards(self):

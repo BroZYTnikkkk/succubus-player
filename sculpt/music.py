@@ -26,6 +26,7 @@ except Exception:
 TAGS_FIXED = 2
 LOOK_SECONDS = 10.0  # opening tabs scans the phone's music no more often than this (Music.look)
 LOOK_MS = 700  # after a tab opened: it has come by then, and its fade is over
+LOOK_QUIET_MS = 1500  # since the last touch
 
 
 # ---------------------------------------------------------------------------
@@ -716,6 +717,7 @@ class MusicData:
         self.scanning = False
         self.looked = None  # when the last scan began (time.monotonic)
         self.look_posted = False
+        self.quiet = False  # the scan that runs is look()'s: when it finds nothing new, only the open tab is told
         self.rescan = False
         self.after_scan = []
         self.grouped = None
@@ -827,7 +829,14 @@ class MusicData:
             run_on_ui_thread(self._look, LOOK_MS)
 
     def _look(self):
+        from .gestures import touch
+        quiet = touch("quiet")
+        if quiet is not None and int(quiet) < LOOK_QUIET_MS:  # tabs are changed one after another: not between them
+            run_on_ui_thread(self._look, LOOK_MS)
+            return
         self.look_posted = False
+        if not self.scanning:
+            self.quiet = True
         self.scan()
 
     def scan(self, then=None):
@@ -838,6 +847,7 @@ class MusicData:
         if then is not None:
             self.after_scan.append(then)
         if self.scanning:
+            self.quiet = False
             if then is not None:
                 self.rescan = True
             return
@@ -876,7 +886,11 @@ class MusicData:
 
     def _finished(self, waiting=()):
         self.loaded = True
-        self._notify()
+        quiet, self.quiet = self.quiet, False
+        if quiet and not waiting:
+            self._tell_open()  # the screens made ahead (ahead.py) are as they should be; a change told them already
+        else:
+            self._notify()
         for then in waiting:
             try:
                 then()
@@ -909,6 +923,12 @@ class MusicData:
         self.by_path = {t["path"]: t for t in tracks}
         self._rebuild_visible()
         self._notify()
+
+    def _tell_open(self):
+        player = self.plugin.player
+        stack = player.visible_stack() if player is not None else None
+        if stack is not None:
+            stack.data_changed()
 
     def _notify(self, include_queue=True):
         share = getattr(self.plugin, "link_share", None)

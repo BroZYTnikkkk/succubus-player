@@ -67,6 +67,11 @@ class Asked(dynamic_proxy(jclass("android.os.Handler$Callback"))):
         self.answer = answer
         self.report = report
 
+    def let_go(self):
+        """The player closed. Both go: Java may keep this object for good, and through one of them left here it kept the
+        whole closed player with its views (P-219)."""
+        self.answer = self.report = None
+
     def handleMessage(self, message):
         answer = self.answer
         if answer is None:
@@ -180,7 +185,7 @@ class TabPager:
 
     def dispose(self):
         touch("detach", self.player.sheet)
-        self.asked.answer = None
+        self.asked.let_go()
 
     # -- the lyrics
 
@@ -298,6 +303,12 @@ class TabPager:
             pass
         return False
 
+    @staticmethod
+    def sideways(view):
+        """Backdrop.scrollsSideways: a line of text says it scrolls, but no finger moves it."""
+        still = isinstance(view, jclass("android.widget.TextView")) and not isinstance(view, jclass("android.widget.EditText"))
+        return not still and (view.canScrollHorizontally(1) or view.canScrollHorizontally(-1))
+
     def scan(self, view, x, y, group, catchers, cover, handle):
         """A view that does nothing with a touch lets it through to the ones under it, the way Android hands it on."""
         if not group.isInstance(view):
@@ -320,7 +331,7 @@ class TabPager:
             name = str(child.getClass().getSimpleName())
             if self.passes(child, name, x, y):
                 continue  # the view lets this place through to what is under it
-            if ((cover is not None and child.equals(cover) and self.on_cover(child, x, y)) or child.canScrollHorizontally(1) or child.canScrollHorizontally(-1)
+            if ((cover is not None and child.equals(cover) and self.on_cover(child, x, y)) or self.sideways(child)
                     or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
                     or str(child.getTag() or "") == DRAG_TAG):
                 return DRAG

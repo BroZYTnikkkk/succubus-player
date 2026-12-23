@@ -235,7 +235,7 @@ class CoverSwipes:
         self.fill.setLevel(int(round(self.value * 10000)))
 
     def dispose(self):
-        self.asked.answer = None
+        self.asked.let_go()
         call("detach", self.player.coverView)
         self.reset_brightness()
         self.plugin.canvas_alpha_live = None

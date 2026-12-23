@@ -646,6 +646,27 @@ def swipe(world, name, start, end, steps, last=UP, hold=0):
     return took
 
 
+def check_quiet(world, bad):
+    """How long nobody has touched the player: what takes long is done in such a moment (ahead.py, Music.look)."""
+    Player(world, True)
+
+    def quiet():
+        return int(gestures.touch("quiet"))
+
+    drag(world, (500, 1000), (500, 900), 3, last=None)
+    world.tick(400)
+    if quiet() != 0:
+        bad.append("a finger that rests on the screen reads as none: %d" % quiet())
+    world.touch(UP, 500, 900)
+    world.tick(700)
+    if not 650 <= quiet() <= 750:
+        bad.append("700 ms after a touch: %d" % quiet())
+    world.touch(DOWN, 500, 1000)
+    world.tick(5000)
+    if quiet() < 3000:
+        bad.append("a touch whose end went elsewhere holds for ever")
+
+
 def check_cover(world, bad):
     """The cover: a swipe to another song is left to it, up and down sets a value, a tap, a press and the pill are told."""
     player = Player(world, False)

@@ -3,6 +3,7 @@ package sculpt;
 import android.animation.ValueAnimator;
 import android.graphics.RectF;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -101,6 +102,7 @@ public final class Rig {
                 case "event": {
                     now = new MotionEvent(Integer.parseInt(words[1]), Float.parseFloat(words[2]), Float.parseFloat(words[3]),
                             Long.parseLong(words[4]));
+                    SystemClock.now = now.getEventTime();
                     XC_MethodHook.MethodHookParam param = param(now);
                     XposedBridge.HOOKS.get("Sheet.dispatchTouchEvent").beforeHookedMethod(param);
                     return (param.set ? "1" : "0") + " " + now.getActionMasked();
@@ -131,6 +133,7 @@ public final class Rig {
                     now.setAction(Integer.parseInt(words[1]));
                     return "";
                 case "tick":
+                    SystemClock.now += Long.parseLong(words[1]);
                     ValueAnimator.tick(Long.parseLong(words[1]));
                     Handler.tick(Long.parseLong(words[1]));
                     return String.valueOf(ValueAnimator.running());

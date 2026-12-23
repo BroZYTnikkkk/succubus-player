@@ -1131,6 +1131,13 @@ public final class Backdrop {
         }
     }
 
+    /** A line of text answers that it scrolls (its layout has no width of its own), but no finger moves it: a swipe from
+     *  the days under the week's chart was left to it and pressed the chart. A field's text does move. */
+    private static boolean scrollsSideways(View view) {
+        return (!(view instanceof android.widget.TextView) || view instanceof android.widget.EditText)
+                && (view.canScrollHorizontally(1) || view.canScrollHorizontally(-1));
+    }
+
     /** TabPager.scan in Java: 0=none, 1=OWN, 2=STOP, 3=DRAG. */
     public static int hitScan(View view, float x, float y, View[] catchers, View cover, String handleDesc,
                               float dp16, float dp24, float dp4) {
@@ -1199,7 +1206,7 @@ public final class Backdrop {
                 }
             }
             if ((cover != null && child == cover && onCoverHit(child, x, y, left, top, view))
-                    || child.canScrollHorizontally(1) || child.canScrollHorizontally(-1)
+                    || scrollsSideways(child)
                     || simple.contains("Seek") || simple.contains("Slider")
                     || (handleDesc != null && child.getContentDescription() != null
                         && handleDesc.contentEquals(child.getContentDescription()))

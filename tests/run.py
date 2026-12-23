@@ -574,12 +574,45 @@ def check_hidden():
     return bad
 
 
+def check_let_go():
+    """A closed player leaves nothing with Java that leads back to it: one such listener kept it all in memory."""
+    import re
+    from sculpt import cover_swipes, gestures, mini_player
+    from sculpt import player as player_module
+    bad = []
+    asked = object.__new__(gestures.Asked)
+    asked.answer, asked.report = print, print
+    asked.let_go()
+    if any(value is print for value in vars(asked).values()):
+        bad.append("Asked keeps %s" % vars(asked))
+    for module in (cover_swipes, gestures, mini_player):
+        with open(module.__file__, encoding="utf-8") as f:
+            text = f.read()
+        if text.count(" = Asked(") != text.count("self.asked.let_go()"):
+            bad.append("%s does not let its Asked go" % module.__name__)
+    view = MagicMock()
+    player = MagicMock(listeners=[view], speed_long_listener=None, text_tab_listeners=[1], _m3e_tray_touch={0: 1})
+    with patch.object(player_module, "notices", MagicMock()), patch.dict(sys.modules, {"sculpt.words": MagicMock()}):
+        player_module.Player._let_go_buttons(player)
+    kept = [name for name in ("text_tab_listeners", "m3e_top_right_listener", "_m3e_tray_touch", "repeat_listener",
+                              "time_listener", "repeat_long_listener", "shuffle_long_listener") if getattr(player, name)]
+    if kept or view.setOnClickListener.call_args_list != [((None,),)]:
+        bad.append("still kept: %s" % kept)
+    # a view with a listener of ours is told to the player, or lets it go by itself
+    with open(os.path.join(os.path.dirname(player_module.__file__), "styles.py"), encoding="utf-8") as f:
+        text = f.read()
+    for match in re.finditer(r"(\w+)\.setOnClickListener\((?!None)", text):
+        if "listeners.append(%s)" % match.group(1) not in text:
+            bad.append("styles.py: %s.setOnClickListener is never taken off" % match.group(1))
+    return bad
+
+
 def check_look():
     """Opening tabs scans the library after the tab has come, and not again within LOOK_SECONDS."""
     from sculpt import music
     kind = next(c for c in vars(music).values() if isinstance(c, type) and "look" in vars(c))
     bad, posted, now = [], [], [100.0]
-    owner = types.SimpleNamespace(loaded=False, look_posted=False, looked=None, scans=0)
+    owner = types.SimpleNamespace(loaded=False, look_posted=False, looked=None, scans=0, scanning=False, quiet=False)
 
     def scan():
         owner.scans += 1
@@ -601,9 +634,83 @@ def check_look():
             bad.append("scanned again a second later")
         if look(music.LOOK_SECONDS) != (1, 1) or look(0.1) != (1, 1):
             bad.append("a late look is not posted once: %s scans, %s posted" % (owner.scans, len(posted)))
-        posted.pop()()
+        with patch("sculpt.gestures.touch", lambda name: 300):
+            posted.pop()()
+        if owner.scans != 1 or len(posted) != 1:
+            bad.append("scanned right after a touch")
+        with patch("sculpt.gestures.touch", lambda name: 5000):
+            posted.pop()()
         if owner.scans != 2 or owner.look_posted or look(1.0) != (2, 0):
             bad.append("the posted look: %s scans" % owner.scans)
+    # a scan that found nothing new tells the open tab alone, unless something else asked for it
+    for quiet, waiting, want in ((True, (), "open"), (False, (), "all"), (True, (lambda: None,), "all")):
+        told = []
+        done = types.SimpleNamespace(loaded=True, quiet=quiet, rescan=False, plugin=None,
+                                     _notify=lambda: told.append("all"), _tell_open=lambda: told.append("open"))
+        kind._finished(done, waiting)
+        if told != [want] or done.quiet:
+            bad.append("after a scan, quiet %s, %d waiting: %s told" % (quiet, len(waiting), told))
+    return bad
+
+
+def check_ahead():
+    """The panel's tabs are made one at a time, only while nobody touches the player, and each of them once."""
+    from sculpt import ahead
+    from sculpt.common import MODE_LYRICS, MODE_PLAYER
+    bad, posted, made, quiet, plays = [], [], [], [5000], [False]
+    fold = types.SimpleNamespace(on=True, rising=False, target=None, ready_picture=lambda: None)
+    stacks = {2: None, 3: types.SimpleNamespace(stack=["screen"]), 5: None, 6: types.SimpleNamespace(stack=[])}
+    player = types.SimpleNamespace(
+        dock=[0, 1, 5, 2, 3, 6], active_tab=3, fold=fold, keyboard_hid=False, mini=None, mode=lambda: MODE_PLAYER,
+        stacks=lambda: list(stacks.items()), selection=MagicMock(), _is_m3e=lambda: False, guarded_menu=lambda run: run(),
+        ready_queue=lambda: made.append(0), ready_tab=lambda index, seconds=None: made.append(index))
+    player.plugin = types.SimpleNamespace(player=player)
+    one = ahead.Ahead(player)
+
+    def go(rounds=1):
+        """What was posted so far runs, and so on; answers what was made meanwhile."""
+        del made[:]
+        for _ in range(rounds):
+            due, posted[:] = list(posted), []
+            for run in due:
+                run()
+        return list(made)
+
+    with patch.object(ahead, "run_on_ui_thread", lambda run, ms=0: posted.append(run)), \
+            patch.object(ahead, "touch", lambda name: quiet[0]), patch.object(ahead, "_playing", lambda: plays[0]):
+        one.soon()
+        if made or go() != [0] or go() != [5]:
+            bad.append("not one tab at a time")
+        for name, target, value, usual in (("a touch", quiet, 0, 5000), ("the keyboard", "keyboard_hid", True, False)):
+            if isinstance(target, str):
+                setattr(player, target, value)
+            else:
+                target[0] = value
+            if go(3):
+                bad.append("made under %s" % name)
+            if isinstance(target, str):
+                setattr(player, target, usual)
+            else:
+                target[0] = usual
+        fold.target = 1
+        if go(3):
+            bad.append("made while the player folds")
+        fold.target, player.active_tab, player.mode, plays[0] = None, 1, lambda: MODE_LYRICS, True
+        if go(3):
+            bad.append("made while the words run")
+        plays[0] = False
+        if go(4) != [2, 6] or go(4) or posted:
+            bad.append("the rest of the panel: %s, %s still posted" % (made, len(posted)))
+        one.made.clear()
+        one.soon()
+        player.plugin.player = None
+        if go(3) or posted:
+            bad.append("made in a closed player")
+        player.plugin.player = player
+        one.soon()
+        one.soon()
+        if len(go()) != 1:
+            bad.append("two rounds at once")
     return bad
 
 
@@ -641,7 +748,7 @@ def check_steady():
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_song_came, check_hidden, check_look, check_steady):
+                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady):
         try:
             bad = check()
         except Exception:

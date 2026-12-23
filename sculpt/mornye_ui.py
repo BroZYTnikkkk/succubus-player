@@ -348,7 +348,12 @@ class MornyeView(LibraryView):
         return ModulesTab(self)
 
     def shown(self):
-        self.data_changed()
+        if self.fresh_till is None:
+            self.fresh = False  # the modules' own rows tell of no change: only just filled are they as they should be
+        self.catch_up()
+        opened = getattr(self.stack[0], "opened", None) if self.stack else None
+        if opened is not None:
+            opened()
 
     def open_extensions(self):
         self.open_module_screen("extensions_screen")
