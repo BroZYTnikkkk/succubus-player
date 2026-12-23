@@ -94,11 +94,11 @@ def read(path):
     except Exception as e:
         _log("tags read %s: %s" % (os.path.basename(path), e))
     if not values["lyrics"]:
-        values["lyrics"] = _raw_lyrics(path)
+        values["lyrics"] = raw_lyrics(path)
     return values
 
 
-def _raw_lyrics(path):
+def raw_lyrics(path):
     """Lyrics under the other names containers keep them: UNSYNCEDLYRICS, USLT frames, the M4A atom."""
     try:
         tags_ = mutagen.File(path).tags

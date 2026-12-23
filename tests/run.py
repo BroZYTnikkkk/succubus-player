@@ -1281,6 +1281,43 @@ def check_busy_threads():
     return bad
 
 
+def check_unread_tags():
+    """A song whose tags the client's reader gives up on: the other reader's answer, with the words the file holds; what
+    was read stays, and a file nobody can read stays unread (P-238)."""
+    from sculpt import hooks, tags
+    bad = []
+
+    def info(failed=False, cover="C", title="T", lyrics=None):
+        return types.SimpleNamespace(failed=failed, getCover=lambda: cover, getTitle=lambda: title, getLyrics=lambda: lyrics)
+
+    def run(first, other):
+        param = types.SimpleNamespace(args=[MagicMock()], result=first)
+        param.getResult = lambda: param.result
+        param.setResult = lambda value: setattr(param, "result", value)
+        made, plugin = [], MagicMock()
+        utils = types.SimpleNamespace(set_private_field=lambda o, name, value: setattr(o, name, value))
+        with patch.object(hooks, "jclass", lambda name: lambda f: made.append(name) or other), \
+                patch.object(tags, "raw_lyrics", lambda path: "words"), patch.dict(sys.modules, {"hook_utils": utils}):
+            hooks.TagsHook(plugin, "audioTags").after_hooked_method(param)
+        if plugin.report.called:
+            bad.append("failed: %s" % (plugin.report.call_args,))
+        return param.result, made
+
+    if run("read", info()) != ("read", []):
+        bad.append("tags that were read are read again")
+    other = info()
+    if run(None, other)[0] is not other or getattr(other, "lyrics", None) != "words":
+        bad.append("the other reader's answer is not taken, or has no words")
+    other = info(lyrics="own")
+    if run(None, other)[0] is not other or hasattr(other, "lyrics"):
+        bad.append("words that were read are replaced")
+    if run(None, info(cover=None))[0] is None:
+        bad.append("a song with a title and no cover is dropped")
+    if run(None, info(failed=True))[0] is not None or run(None, info(cover=None, title=None))[0] is not None:
+        bad.append("a file nobody can read has an answer")
+    return bad
+
+
 def check_hitch_names():
     """The load report names Python's garbage collection as such, not by the line it caught the UI thread in (P-229)."""
     import threading
@@ -1469,7 +1506,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

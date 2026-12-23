@@ -1723,6 +1723,30 @@ class AudioInfoHook(_Hook):
             param.setResult(None)
 
 
+class TagsHook(_Hook):
+    """AudioInfo.getAudioInfo(File): where the client's reader gives up, its other one (Android's own) is asked.
+    One empty field some programs write into an .m4a (a "----" without a value) ends the first reader's work, and the
+    song has no cover in the notification and on the lock screen, no album and no words of its own (P-238). It runs
+    on whatever thread asked, mostly in the background, ahead of the song."""
+
+    def after_hooked_method(self, param):
+        try:
+            if param.getResult() is not None or param.args[0] is None:
+                return
+            info = jclass("org.telegram.messenger.audioinfo.OtherAudioInfo")(param.args[0])
+            if info.failed or (info.getCover() is None and not info.getTitle()):
+                return
+            if not info.getLyrics():
+                from hook_utils import set_private_field
+                from .tags import raw_lyrics
+                words = raw_lyrics(str(param.args[0].getAbsolutePath()))
+                if words:
+                    set_private_field(info, "lyrics", words)
+            param.setResult(info)
+        except Exception as e:
+            self.fail(e)
+
+
 class PreloadArtworkHook(_Hook):
     """ImageLoader.preloadArtwork(url): the cover view loads the next and previous songs' covers ahead, and this
     takes any path for an iTunes search address. A phone's song has a kept square file there (ArtworkHook): it
