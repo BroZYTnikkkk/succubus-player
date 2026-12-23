@@ -3556,7 +3556,7 @@ class LibraryView:
             self.data_changed()
 
     def shown(self):
-        self.data.scan()
+        self.data.look()
         self.catch_up()
         from .stats import strip_ahead
         run_on_ui_thread(lambda: self.visible and strip_ahead(self.plugin.stats), 1200)
@@ -3565,7 +3565,7 @@ class LibraryView:
         self.visible = self.fresh = False
         self.root.animate().cancel()
         self._reset_m3e_press(self.root)
-        self.root.setVisibility(8)
+        self.root.setVisibility(4)  # not 8: to and from there Android lays the whole player out, 50 to 140 ms (P-215)
         for screen in self.stack:
             close = getattr(screen, "close_keyboard", None)
             if close is not None:

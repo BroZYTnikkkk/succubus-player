@@ -24,6 +24,8 @@ except Exception:
 
 # 2: read with mutagen. Rows fixed by the retriever alone (1) still hold its "?" and are read again.
 TAGS_FIXED = 2
+LOOK_SECONDS = 10.0  # opening tabs scans the phone's music no more often than this (Music.look)
+LOOK_MS = 700  # after a tab opened: it has come by then, and its fade is over
 
 
 # ---------------------------------------------------------------------------
@@ -712,6 +714,8 @@ class MusicData:
         self.queue_settling = False  # a saved queue is being built around the song it started from
         self.loaded = False
         self.scanning = False
+        self.looked = None  # when the last scan began (time.monotonic)
+        self.look_posted = False
         self.rescan = False
         self.after_scan = []
         self.grouped = None
@@ -813,6 +817,19 @@ class MusicData:
 
     # -- scanning -----------------------------------------------------------
 
+    def look(self):
+        """A tab opened: a scan, unless there was one a moment ago, and only once the tab has come. It holds Python for
+        some 200 ms, and beside it a change of tab took two to four times as long (P-215)."""
+        if not self.loaded:
+            self.scan()
+        elif not self.look_posted and (self.looked is None or time.monotonic() - self.looked >= LOOK_SECONDS):
+            self.look_posted = True
+            run_on_ui_thread(self._look, LOOK_MS)
+
+    def _look(self):
+        self.look_posted = False
+        self.scan()
+
     def scan(self, then=None):
         """The saved list first, so the screen fills at once, then a fresh look at the phone in the background.
 
@@ -825,6 +842,7 @@ class MusicData:
                 self.rescan = True
             return
         self.scanning = True
+        self.looked = time.monotonic()
         waiting, self.after_scan = self.after_scan, []
 
         def work():

@@ -428,7 +428,7 @@ class DownloadsView(MornyeView):
         return opener(self)
 
     def shown(self):
-        self.data.scan()
+        self.data.look()
         self.catch_up()
 
     def open_downloads(self):
@@ -444,7 +444,7 @@ class SearchView(MornyeView):
         return HomeScreen(self)
 
     def shown(self):
-        self.data.scan()
+        self.data.look()
         self.catch_up()
 
     def open_download_search(self):

@@ -560,6 +560,53 @@ def check_song_came():
     return bad
 
 
+def check_hidden():
+    """A tab that goes is left INVISIBLE: GONE has Android lay the whole player out at every change of tab (P-215)."""
+    from sculpt import library_ui, queue_ui
+    bad = []
+    for kind in (library_ui.LibraryView, queue_ui.QueueScreen):
+        screen = MagicMock()
+        screen.stack = []
+        kind.hide(screen)
+        asked = [call.args for call in screen.root.setVisibility.call_args_list]
+        if asked != [(4,)] or screen.visible is not False:
+            bad.append("%s: %s" % (kind.__name__, asked))
+    return bad
+
+
+def check_look():
+    """Opening tabs scans the library after the tab has come, and not again within LOOK_SECONDS."""
+    from sculpt import music
+    kind = next(c for c in vars(music).values() if isinstance(c, type) and "look" in vars(c))
+    bad, posted, now = [], [], [100.0]
+    owner = types.SimpleNamespace(loaded=False, look_posted=False, looked=None, scans=0)
+
+    def scan():
+        owner.scans += 1
+        owner.looked = now[0]
+
+    owner.scan = scan
+    owner._look = lambda: kind._look(owner)
+    with patch.object(music, "run_on_ui_thread", lambda run, ms=0: posted.append(run)), \
+            patch.object(music, "time", types.SimpleNamespace(monotonic=lambda: now[0])):
+        def look(step=0.0):
+            now[0] += step
+            kind.look(owner)
+            return owner.scans, len(posted)
+
+        if look() != (1, 0):
+            bad.append("the first look, with nothing loaded, does not scan at once")
+        owner.loaded = True
+        if look(1.0) != (1, 0):
+            bad.append("scanned again a second later")
+        if look(music.LOOK_SECONDS) != (1, 1) or look(0.1) != (1, 1):
+            bad.append("a late look is not posted once: %s scans, %s posted" % (owner.scans, len(posted)))
+        posted.pop()()
+        if owner.scans != 2 or owner.look_posted or look(1.0) != (2, 0):
+            bad.append("the posted look: %s scans" % owner.scans)
+    return bad
+
+
 def check_steady():
     """A pass over the player reads each of Material 3's settings once; the next one sees what changed between them."""
     from sculpt import m3e
@@ -594,7 +641,7 @@ def check_steady():
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_song_came, check_steady):
+                  check_layers, check_song_came, check_hidden, check_look, check_steady):
         try:
             bad = check()
         except Exception:

@@ -629,7 +629,13 @@ public final class Frame {
         if ((bits & BACKDROP_FAILED) == 0 && (bits & BACKDROP) != 0 && (flags & BACKDROP) == 0) {
             backdropFailed = false;  // a new backdrop
         }
+        boolean turned = ((flags ^ bits) & COVERED) != 0;
         flags = bits;
+        View layout = turned ? layoutRef.get() : null;
+        if (layout != null) {
+            // a tab came or went: the player may be drawn by now with the old answer, and paused it has no next frame
+            layout.postInvalidateOnAnimation();
+        }
     }
 
     /** The client hands the cover its corners only in applyTransitions (on a layout or a mode change): a radius that

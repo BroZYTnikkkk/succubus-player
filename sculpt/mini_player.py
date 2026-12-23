@@ -1141,7 +1141,7 @@ class MiniPlayer(SongCover):
             if was_shown:
                 # switching between tabs may have just built this tab (queue_screen or a new stack)
                 try:
-                    self.pad_screens()
+                    self.pad_screens(only=index)
                 except Exception as e:
                     self.plugin.report("mini player room", e)
             # another tab under the card: once laid out, the card steps off its search field or back home
@@ -1270,7 +1270,8 @@ class MiniPlayer(SongCover):
 
     # -- the room under the tabs' lists: they run on behind the card, and their ends can scroll out from under it
 
-    def pad_screens(self, ahead=False):
+    def pad_screens(self, ahead=False, only=None):
+        """only: the tab that opened; the others have their room, unless it changed."""
         if not self.shown and not ahead:
             room = 0
         elif self._m3e_active:
@@ -1284,10 +1285,12 @@ class MiniPlayer(SongCover):
         selection = getattr(self.player, "selection", None)
         if selection is not None:
             room = max(room, selection.room())
+        if room != self.room_now:
+            only = None
         self.room_now = room
-        for _, stack in self.player.stacks():
+        for panel, stack in self.player.stacks():
             root = getattr(stack, "root", None) if stack is not None else None
-            if root is None:
+            if root is None or only is not None and panel != only and root.hashCode() in self.watched:
                 continue
             if root.hashCode() not in self.watched:
                 listener = _Added(self)

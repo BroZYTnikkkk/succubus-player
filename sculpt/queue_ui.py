@@ -627,7 +627,7 @@ class QueueScreen:
                 reset.invoke(None, self.root)
             except Exception:
                 pass
-        self.root.setVisibility(8)
+        self.root.setVisibility(4)  # not 8: see LibraryView.hide()
         self.hide_keyboard()
 
     def make_room(self, cramped):
