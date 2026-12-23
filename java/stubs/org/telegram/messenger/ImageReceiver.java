@@ -44,4 +44,8 @@ public class ImageReceiver {
 
     public void stopAnimation() {
     }
+
+    public boolean isAnimationRunning() {
+        return false;
+    }
 }

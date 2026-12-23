@@ -1226,16 +1226,12 @@ class HomeScreen(Screen):
     # -- colors and the end
 
     def colors_changed(self):
-        owner = self.owner
         self.paint_field()
         self.paint_chip()
         if not _is_m3e_look(self.look):
-            for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
-                if block is not None and block.get("pill") is not None:
-                    frame = jclass("android.graphics.drawable.GradientDrawable")()
-                    frame.setCornerRadius(float(_dp(16)))
-                    frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
-                    block["pill"].setBackground(frame)
+            self.set_plates([(block["pill"], self.frame_look()) for block in (getattr(self, "added_row", None),
+                                                                              getattr(self, "played_row", None))
+                             if block is not None and block.get("pill") is not None])
         if self.query and self.answers.getVisibility() == 0:
             self.show_answers(False)
 

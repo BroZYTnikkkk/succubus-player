@@ -779,19 +779,51 @@ def check_spread():
             if fails:
                 raise ValueError(name)
 
+    looks, calls = [], []
+
+    class Steps:
+        """sculpt.Steps, word for word."""
+        left, posted, watched, framed = 0, False, False, 0.0
+
+        def go(self, _, work, left):
+            self.work, self.left = work, int(left)
+            self.next()
+
+        def next(self):
+            if self.left and not self.posted:
+                self.posted = True
+                frames.append(self)
+            if self.left == 1 and not self.watched:
+                self.watched = True
+                looks.append(self.look)
+
+        def ask(self, why):
+            calls.append(why)
+            self.left = self.work.applyAsInt(why)
+
+        def frame(self):
+            self.posted, self.framed = False, clock[0]
+            if self.left == 1 or self.left == 2 and quiet[0] >= 250:
+                self.ask(1)
+            self.next()
+
+        def look(self):
+            self.watched = False
+            if self.left == 1 and clock[0] - self.framed >= 1:
+                self.ask(0)
+            self.next()
+
     def frame():
         """One frame; what was done in it."""
         del done[:]
         due, frames[:] = list(frames), []
         for each in due:
-            each.doFrame(0)
+            each.frame()
         return list(done)
 
-    choreographer = types.SimpleNamespace(postFrameCallback=frames.append)
-    fake = lambda name: types.SimpleNamespace(getInstance=lambda: choreographer)  # noqa: E731
-    looks = []
-    with patch.object(spread, "jclass", fake), patch.object(spread, "touch", lambda name: quiet[0]), \
-            patch.object(spread, "run_on_ui_thread", lambda run, ms: looks.append(run)), \
+    steps = Steps()
+    with patch.object(spread, "sculpt_method", lambda *_: types.SimpleNamespace(invoke=steps.go)), \
+            patch.object(spread, "touch", lambda name: quiet[0]), \
             patch.object(spread.time, "perf_counter", lambda: clock[0]):
         one = spread.Spread(plugin)
         one.later("a", work("a", 1))
@@ -809,8 +841,9 @@ def check_spread():
         if [frame(), frame()] != [["a again", "b"], ["c", "t0"]]:
             bad.append("the pieces of a frame: %s" % done)
         quiet[0] = 10
-        if frame():
-            bad.append("a tab is built under the finger")
+        del calls[:]
+        if frame() or frame() or calls:
+            bad.append("a tab under the finger: %s, Python called %d times" % (done, len(calls)))
         one.later("d", work("d", 1))
         if frame() != ["d"]:
             bad.append("a new song's piece waits for the finger")
@@ -830,7 +863,7 @@ def check_spread():
         # the screen is off: no frames
         frame()
         del looks[:], done[:]
-        one.watched = False
+        steps.watched = False
         one.later("h", work("h", 1))
         one.later("i", work("i", 1))
         one.slowly(tab("w", 1, 1))
@@ -1204,6 +1237,15 @@ def check_reports():
         made.send()
         if made.sending:
             bad.append("two reports in a row")
+        long = " ".join("word%d" % i for i in range(300))
+        cut = telemetry.pieces(long)
+        if max(map(len, cut)) > 500 or " ".join(cut).replace(" ... ", " ") != long or telemetry.pieces("a") != ["a"]:
+            bad.append("a long line: %s" % [len(part) for part in cut])
+        made.lines, made.sent_at = [(0, "x")] * 150, None
+        codes.append(200)
+        made.send()
+        if not wait(lambda: len(got) == 3 and not made.sending) or len(got[2]["lines"]) != 100:
+            bad.append("more lines than the server takes")
         telemetry.answer(fake, False)
         if made.lines or telemetry.active(fake):
             bad.append("switched off, it still holds lines")
@@ -1215,6 +1257,27 @@ def check_reports():
         if made.sending:
             bad.append("an unloaded plugin sends")
     server.shutdown()
+    return bad
+
+
+def check_busy_threads():
+    """The report names who was busy beside the UI thread: Python's threads by their code, never by an address (P-235)."""
+    import os
+    from sculpt import load_meter
+    label, stop, meter = load_meter._thread_label, threading.Event(), load_meter.Profiler(MagicMock())
+    bad = ["%s: %s" % (name, label(name, None)) for name, want in
+           (("OkHttp https://host/secret", "OkHttp"), ("RenderThread", "RenderThread"), ("pool-3-thread-1", "pool"),
+            ("DefaultDispatch", "DefaultDispatch")) if label(name, None) != want]
+    thread = threading.Thread(target=stop.wait, daemon=True)
+    thread.start()
+    text = "%d|300|name\n%d|50|m.messenger.web\n77|100|ExoPlayer:Playb\n" % (thread.native_id, os.getpid())
+    meter.clock = 100
+    meter.note_threads(text, None)
+    meter.note_threads(text, 5.0)
+    meter.note_threads(text, 60.0)
+    stop.set()
+    if [(who, round(share)) for who, share in meter.busiest(3)] != [("Python threading.wait", 60), ("ExoPlayer", 20)]:
+        bad.append("the shares: %s" % meter.busiest(3))
     return bad
 
 
@@ -1406,7 +1469,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_hitch_names):
         try:
             bad = check()
         except Exception:

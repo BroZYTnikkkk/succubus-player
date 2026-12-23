@@ -5,7 +5,7 @@ from android_utils import copy_to_clipboard
 from java import jclass
 
 from . import devmode
-from .common import _log
+from .common import PLUGIN_ID, _log, sculpt_method
 from .ext_ui import ExtScreen
 from .i18n import tr
 from .settings_ui import LookScreen
@@ -58,6 +58,7 @@ class DevScreen(LookScreen):
         self.tool(tr("Скопировать путь к журналу"), ("msg_link", "msg_copy"), self.copy_log_path)
         self.tool(tr("Очистить журнал"), ("msg_reset", "msg_retry"), self.clear_log)
         self.tool(tr("Перезапустить модули"), ("msg_retry", "msg_reset"), self.reload_modules)
+        self.tool(tr("Перезапустить плагин"), ("msg_retry", "msg_reset"), self.restart_plugin)
         self.tool(tr("Очистить кэш плеера"), ("msg_reset", "msg_retry"), self.ask_clear_cache)
         from . import profiler
         self.switch_item(tr("Замеры скорости"),
@@ -135,6 +136,13 @@ class DevScreen(LookScreen):
             self.say(tr("Модули не запустились: подробности в журнале плагина."), "info")
             return
         self.say(tr("Модули перезапущены: %d") % count, "info")
+
+    def restart_plugin(self):
+        """Off and on again: the player closes, the song plays on (Twentis 2026-12-23, P-233)."""
+        restart = sculpt_method("sculpt.Again", "restart")
+        if restart is None:
+            raise RuntimeError("sculpt.dex")
+        restart.invoke(None, self.owner.context, PLUGIN_ID, tr("Плагин перезапущен"))
 
     def ask_clear_cache(self):
         from .sheets import confirm

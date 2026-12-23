@@ -103,10 +103,10 @@ def _morph(screen, view, role, top, bottom, press):
 
 def retint(screen):
     """New colors for the plates _morph made (Screen.retint knows only its own)."""
-    paint = sculpt_method("sculpt.M3eControls", "setPressMorphState")
-    for view, role in screen.morphs if paint is not None else ():
-        color = JInteger(screen.owner.color(role))
-        paint.invoke(None, view, color, color, JBoolean(False))
+    paint = sculpt_method("sculpt.Repaint", "morphs")
+    if paint is not None and screen.morphs:
+        paint.invoke(None, screen.views_of("morphs", screen.morphs, 0),
+                     jarray(jint)([int(screen.owner.color(role)) for _, role in screen.morphs]))
 
 
 def release(screen):

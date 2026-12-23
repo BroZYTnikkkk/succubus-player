@@ -251,7 +251,8 @@ class MiniPlayer(SongCover):
         self.ticking = False
         self.disposed = False
         self.song = None  # (dialog id, message id, path) of the song shown, to know when another one plays
-        self.cover_wanted = None  # a file whose cover is being read; the next tick looks again
+        self._cover_wanted = None  # a file whose cover is being read; the next tick looks again
+        self.clock = None  # what sculpt.MiniClock calls
         self.paused = None
         self.progress = -1.0
         self.accent = 0xffffffff
@@ -426,6 +427,8 @@ class MiniPlayer(SongCover):
                     self.colors(self.colors_now)
             return want
         self._m3e_active = want
+        if self.ticking:
+            run_on_ui_thread(self.start_clock)  # the line or the ring: whichever is there then
         self.plate_color = 0
         self.look, self.lying = look, lying
         self._last_color_key = None
@@ -864,7 +867,8 @@ class MiniPlayer(SongCover):
                         self._m3e_ring_attached = True
                         upd = sculpt_method("sculpt.M3eDock", "updateMiniRing")
                         if upd is not None:
-                            prog = max(0.0, self.progress)
+                            message = self.message()  # sculpt.MiniClock moves the ring without this object
+                            prog = max(0.0, self.progress if message is None else float(message.audioProgress))
                             playing = self.paused is False
                             upd.invoke(None, self.m3e_ring_wrap, JFloat(float(prog)), JBoolean(bool(playing)),
                                        JInteger(ring_c), JInteger(track_c), JInteger(play_bg_c))
@@ -1229,8 +1233,9 @@ class MiniPlayer(SongCover):
                 self.wake_viz()
             if not self.ticking:
                 self.ticking = True
-                run_on_ui_thread(self.tick, TICK_MS)
+                self.start_clock()
         else:
+            self.stop_clock()
             self._hide_m3e_glass()
             from .library_ui import Run
             end = Run(lambda: root.setVisibility(8) if not self.shown else None)
@@ -1367,6 +1372,52 @@ class MiniPlayer(SongCover):
             self.to_front()
             if self._m3e_active:
                 self._sync_m3e_glass()
+
+    @property
+    def cover_wanted(self):
+        return self._cover_wanted
+
+    @cover_wanted.setter
+    def cover_wanted(self, path):
+        changed = (path is None) != (self._cover_wanted is None)
+        self._cover_wanted = path
+        if changed and self.clock is not None:
+            sculpt_method("sculpt.MiniClock", "asks").invoke(None, JBoolean(path is not None))
+
+    def start_clock(self):
+        """Java's clock moves the line and wakes Python for what changed; without the DEX Python looks itself."""
+        if self.disposed or not self.shown:
+            self.ticking = False
+            return
+        start = sculpt_method("sculpt.MiniClock", "start")
+        if start is None:
+            if self.clock is None:
+                run_on_ui_thread(self.tick, TICK_MS)
+            return
+        from .library_ui import Run
+        if self.clock is None:
+            self.clock = Run(self.woken)
+        ring = self.m3e_ring_wrap if self._m3e_active else None
+        start.invoke(None, self.clock, self.cover.getImageReceiver(), None if self._m3e_active else self.line, ring)
+        if self._cover_wanted is not None:
+            sculpt_method("sculpt.MiniClock", "asks").invoke(None, JBoolean(True))
+
+    def stop_clock(self):
+        clock, self.clock = self.clock, None
+        if clock is not None:  # Python's own tick ends by itself
+            self.ticking = False
+            clock.action = None
+            sculpt_method("sculpt.MiniClock", "stop").invoke(None, clock)
+
+    def woken(self):
+        if self.disposed or not self.shown:
+            self.stop_clock()
+            return
+        try:
+            self.update()
+        except Exception as e:
+            self.stop_clock()
+            self.plugin.report("mini player", e)
 
     def tick(self):
         if self.disposed or not self.shown:
@@ -1801,6 +1852,7 @@ class MiniPlayer(SongCover):
     def dispose(self):
         self.disposed = True
         self.shown = False
+        self.stop_clock()
         try:
             for _, stack in self.player.stacks():
                 root = stack.pages if stack is not None else None

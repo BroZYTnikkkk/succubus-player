@@ -71,10 +71,17 @@ def _contrast(a, b):
 
 def cover_colors_on():
     """Master switch: ExteraConfig.getPlayerCoverColors()."""
+    from .styles import ReadOnce
+    kept = ReadOnce.kept
+    if kept is not None and "cover_colors" in kept:
+        return kept["cover_colors"]
     try:
-        return bool(jclass(CONFIG).getPlayerCoverColors())
+        on = bool(jclass(CONFIG).getPlayerCoverColors())
     except Exception:
-        return True
+        on = True
+    if kept is not None:
+        kept["cover_colors"] = on
+    return on
 
 
 def use_cover(plugin=None, area=None):

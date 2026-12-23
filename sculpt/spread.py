@@ -6,15 +6,15 @@ generator that yields wherever it can be left for the next frame."""
 
 import time
 
-from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
+from java.lang import Integer as JInteger
 
-from .common import _log
+from .common import _log, sculpt_method
 from .gestures import touch
+from .styles import ReadOnce
 
 FRAME_S = 0.004  # what a frame has for them: a piece begun within it is the last one
-DARK_MS = 1000  # no frame came for so long, the screen is off: a new song's pieces are done without one
-QUIET_MS = 250  # a tab waits while a finger is on the screen, and this long after
+QUIET_MS = 250  # a tab waits while a finger is on the screen, and this long after (sculpt.Steps has it too)
 WORK_S, REST_S = 0.001, 0.002  # gently(): so much work, then such a rest
 
 
@@ -40,46 +40,34 @@ def gently(items, hurry=None):
             started = time.perf_counter()
 
 
-class Spread(dynamic_proxy(jclass("android.view.Choreographer$FrameCallback"))):
-    """UI thread only."""
+class Spread(dynamic_proxy(jclass("java.util.function.IntUnaryOperator"))):
+    """UI thread only. The frames themselves are counted in Java (sculpt.Steps), which calls this when one has work."""
+
+    DARK, FRAME = range(2)  # Steps: why it calls
+    NONE, PIECES, TABS = range(3)  # Steps: what is left; tabs wait while a finger is on the screen
 
     def __init__(self, plugin):
         super().__init__()
         self.plugin = plugin
         self.pieces = {}  # name -> what to do; the same name again: only the later one, in the earlier one's turn
         self.slow = []  # (parts, done): generators, one after another, after all the pieces
-        self.posted = False
-        self.framed = 0.0  # when the last frame came
-        self.watched = False
+        self.told = self.NONE  # what Java knows to be left
+        self.busy = False  # Java is asking: it gets the answer when the frame's work is done
 
     def later(self, name, work):
         self.pieces[name] = work
-        if not self.posted:
-            self.post()
-        self.watch()
-
-    def watch(self):
-        if self.pieces and not self.watched:
-            self.watched = True
-            run_on_ui_thread(self.look, DARK_MS)
-
-    def look(self):
-        self.watched = False
-        if time.perf_counter() - self.framed >= DARK_MS / 1000.0:
-            while self.pieces:
-                self.one()
-        self.watch()
+        self.tell()
 
     def slowly(self, parts, done=None):
         """The parts of a generator over as many frames as they take, then done()."""
         self.slow.append((parts, done))
-        if not self.posted:
-            self.post()
+        self.tell()
 
     def step(self):
         parts, done = self.slow[0]
         try:
-            next(parts)
+            with ReadOnce():
+                next(parts)
             return
         except StopIteration:
             pass
@@ -92,44 +80,68 @@ class Spread(dynamic_proxy(jclass("android.view.Choreographer$FrameCallback"))):
             except Exception as e:
                 self.plugin.report("slowly done", e)
 
+    def left(self):
+        return self.PIECES if self.pieces else self.TABS if self.slow else self.NONE
+
+    def tell(self):
+        left = self.left()
+        if self.busy or left == self.told:
+            return
+        try:
+            go = sculpt_method("sculpt.Steps", "go")
+            if go is not None:
+                go.invoke(None, self, JInteger(left))
+                self.told = left
+                return
+        except Exception as e:
+            _log("spread: %s" % type(e).__name__)
+        self.finish()
+
+    def applyAsInt(self, why):
+        self.busy = True
+        try:
+            if why == self.DARK:
+                while self.pieces:
+                    self.one()
+            elif not self.plugin.frame.painting():  # else a part of the player's new colors comes in this frame already
+                started = time.perf_counter()
+                waited = bool(self.pieces)  # Java knows about the finger, but called for the pieces whatever it does
+                while self.pieces and time.perf_counter() - started < FRAME_S:
+                    self.one()
+                if self.slow and not self.pieces and not (waited and self.held()):
+                    while self.slow and time.perf_counter() - started < FRAME_S:
+                        self.step()
+        except Exception as e:
+            self.plugin.report("steps", e)
+        finally:
+            self.busy = False
+            self.told = self.left()
+        return self.told
+
     def held(self):
         quiet = touch("quiet")
         return quiet is not None and int(quiet) < QUIET_MS
 
-    def post(self):
-        try:
-            jclass("android.view.Choreographer").getInstance().postFrameCallback(self)
-            self.posted = True
-        except Exception as e:
-            _log("spread: %s" % type(e).__name__)
-            self.finish()
-
-    def doFrame(self, _):
-        self.posted = False
-        started = self.framed = time.perf_counter()
-        if not self.plugin.frame.painting():  # else a part of the player's new colors comes in this frame already
-            while self.pieces and time.perf_counter() - started < FRAME_S:
-                self.one()
-            if self.slow and not self.pieces and not self.held():
-                while self.slow and time.perf_counter() - started < FRAME_S:
-                    self.step()
-        if self.pieces or self.slow:
-            self.post()
-
     def one(self):
         name = next(iter(self.pieces))
         try:
-            self.pieces.pop(name)()
+            with ReadOnce():
+                self.pieces.pop(name)()
         except Exception as e:
             self.plugin.report("later: " + name, e)
 
     def finish(self):
         """All that is left, now."""
-        while self.pieces:
-            self.one()
-        while self.slow:
-            self.step()
+        self.busy, asked = True, self.busy
+        try:
+            while self.pieces:
+                self.one()
+            while self.slow:
+                self.step()
+        finally:
+            self.busy = asked
 
     def drop(self):
         self.pieces.clear()
         self.slow.clear()
+        self.tell()

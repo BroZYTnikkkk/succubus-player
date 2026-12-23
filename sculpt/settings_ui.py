@@ -983,11 +983,18 @@ class LookScreen(ExtScreen):
         logged = bool(repository.isLoggedIn())
         name = source["name"]
 
-        def changed(on):
-            if on and not repository.isLoggedIn():
+        def go():
+            if not repository.isLoggedIn():
                 self.canvas_login(source)
                 return
-            getattr(config, source["setter"])(bool(on))
+            getattr(config, source["setter"])(True)
+            self.notify(CANVAS_CHANGED)
+
+        def changed(on):
+            if on:
+                self.warn_flashes(name, go)
+                return
+            getattr(config, source["setter"])(False)
             self.notify(CANVAS_CHANGED)
 
         switch = self.switch(bool(getattr(config, source["getter"])()) and logged, changed, name)
@@ -996,6 +1003,25 @@ class LookScreen(ExtScreen):
             self.item_row(self.body, source["logout"], None, lambda: self.canvas_logout(source),
                           icons=("msg_leave", "msg_logout", "msg_block"),
                           link=source["getter"][3:] + "_logout")
+
+    def warn_flashes(self, name, enable):
+        """Canvas is off until somebody turns it on, and then they hear first that such videos flash (Twentis and BroNik
+        2026-12-23, P-234)."""
+        from .sheets import Sheet
+        done = []
+        sheet = Sheet(self.owner.context, self.owner)
+        sheet.icon(("msg_warning", "warning", "msg_report"), danger=True)
+        sheet.title(tr("Видео могут мигать"))
+        sheet.text(name)
+        sheet.plate(tr("В некоторых клипах Canvas есть яркие вспышки, мерцание и резкая смена кадров. Людям с "
+                       "фоточувствительной эпилепсией они могут вызвать приступ.\n\nЕсли это про тебя или про того, кто "
+                       "смотрит вместе с тобой, не включай видео.\n\n«Защита от вспышек» останавливает сильно мигающее "
+                       "видео, но поймать может не всё, и первые вспышки успеют показаться."))
+        sheet.button(tr("Не включать"), None, kind="primary")
+        sheet.button(tr("Включить видео"), lambda: (done.append(1), self.guarded(enable)), kind="tonal")
+        # the switch goes back; a frame later: a button closes the sheet before it does its work
+        sheet.on_close = lambda: run_on_ui_thread(lambda: not done and self.alive and self.guarded(self.show))
+        sheet.show()
 
     def canvas_login(self, source):
         def answered(ok):
@@ -1305,7 +1331,7 @@ class CanvasScreen(LookScreen):
 
     TITLE = "Видео Canvas"
     LINK = "canvas"
-    KEYS = ("canvas_place", "canvas_size", "smart_canvas", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
+    KEYS = ("flash_guard", "canvas_place", "canvas_size", "smart_canvas", "canvas_blur_mode", "canvas_pause", "canvas_grain", "vis_over_canvas",
             "canvas_cover_alpha")
 
     def show(self):
@@ -1315,6 +1341,9 @@ class CanvasScreen(LookScreen):
         from .styles import theme_set
         get = self.get
         self.note(self.body, tr("Короткое видео вместо обложки. Откуда его брать и вход — внизу, в «Источниках»."), top=4)
+        self.toggle("flash_guard", tr("Защита от вспышек"),
+                    tr("Останавливает Canvas и живую обложку, если они сильно мигают: больше трёх раз в секунду это опасно "
+                       "при фоточувствительной эпилепсии. Всех вспышек защита может не поймать."))
         self.choice("canvas_place", tr("Где показывать"), [tr("На весь экран"), tr("В обложке")], 0)
         self.choice("canvas_size", tr("Размер видео"), [tr("На весь экран"), tr("Между шапкой и панелью")], 1)
         self.note(self.body, tr("«Между шапкой и панелью»: видео ниже, зато кадр виден шире, а края уходят в "

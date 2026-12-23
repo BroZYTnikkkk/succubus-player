@@ -149,6 +149,8 @@ public final class Rig {
                 }
                 case "pace":
                     return pace(Double.parseDouble(words[1]), Long.parseLong(words[2]));
+                case "flicker":
+                    return flicker(words[1], Integer.parseInt(words[2]));
                 case "do":
                     return shown(call(VIEWS.get(words[1]).getClass(), VIEWS.get(words[1]), words[2], words, 3));
                 case "call":
@@ -241,6 +243,32 @@ public final class Rig {
 
     /** A second of a screen of hz with a view that draws itself every least ms: "frames, the longest wait in vsyncs, the
      * shortest". */
+    /** Six seconds of a made video, 30 frames a second, hz: flashes (or passes of the bright stripe) a second. */
+    private static String flicker(String video, int hz) {
+        Flicker flicker = new Flicker();
+        int[] colors = new int[Flicker.W * Flicker.H];
+        for (int frame = 0; frame < 180; frame++) {
+            double turn = frame / 30.0 * hz % 1;
+            boolean lit = turn >= 0.5;
+            for (int i = 0; i < colors.length; i++) {
+                int x = i % Flicker.W, y = i / Flicker.W, level = 40;
+                switch (video) {
+                    case "strobe": level = lit ? 230 : 20; break;
+                    case "corner": level = lit && x < 8 && y < 8 ? 255 : 20; break;
+                    case "faint": level = lit ? 90 : 60; break;
+                    case "fade": level = (int) (255 * Math.abs(2 * turn - 1)); break;
+                    case "moving": level = Math.abs(y - turn * Flicker.H) < 3 ? 255 : 20; break;
+                    default: break;
+                }
+                colors[i] = "red".equals(video) ? (lit ? 0xE00000 : 0x101010) : level << 16 | level << 8 | level;
+            }
+            if (flicker.add(1000 + Math.round(frame * 1000 / 30.0), colors)) {
+                return String.valueOf(frame / 30.0);
+            }
+        }
+        return "-1";
+    }
+
     private static String pace(double hz, long least) {
         final Pace pace = new Pace();
         final int[] drawn = {0};

@@ -3,10 +3,11 @@
 import os
 import random
 import re
+import struct
 import time
 
 from android_utils import OnClickListener, run_on_ui_thread
-from java import dynamic_proxy, jarray, jclass, jfloat
+from java import dynamic_proxy, jarray, jclass, jfloat, jint
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
@@ -315,6 +316,7 @@ class Screen:
         self.subtitle_view = None
         self.backs = []  # (view, role, radius): plates in a color of the player, painted again with it
         self.lines = []  # (view, start): rows with a hairline under them, painted again with the colors
+        self.arrays = {}  # "tints", "backs", "lines" -> their views for sculpt.Repaint (views_of)
         self.sliders = []  # kit.slider_row's sliders and their listeners
         self.look = look_now()  # the design's look when the screen was built (looks.py)
         self.parts = None  # what is left to build of a screen that is made slowly, ahead of its opening (spread.py)
@@ -358,6 +360,7 @@ class Screen:
         self.tints = []
         self.backs = []
         self.lines = []
+        self.arrays = {}
         self._m3e_icon_plates = []
         if self.morphs:
             from .playlist_looks import release
@@ -409,18 +412,24 @@ class Screen:
             from .playlist_looks import retint
             retint(self)
             yield
-        for index, (is_text, view, role) in enumerate(list(self.tints)):
-            if index % 8 == 7:
+        if not self.repaint("tints", self.repaint_tints):
+            for index, (is_text, view, role) in enumerate(list(self.tints)):
+                if index % 8 == 7:
+                    yield
+                if is_text:
+                    view.setTextColor(owner.color(role))
+                else:
+                    owner.tint(view, owner.color(role))
+        yield
+        if not self.repaint("plates", self.repaint_plates):
+            for view, role, radius in list(self.backs):
                 yield
-            if is_text:
-                view.setTextColor(owner.color(role))
-            else:
-                owner.tint(view, owner.color(role))
-        for view, role, radius in list(self.backs):
-            yield
-            view.setBackground(plate_for(owner, role, radius))
-        for view, start in list(self.lines):
-            view.setBackground(owner.lined(start))
+                view.setBackground(plate_for(owner, role, radius))
+        yield
+        if not self.repaint("lines", self.repaint_lines):
+            for view, start in list(self.lines):
+                yield
+                view.setBackground(owner.lined(start))
         yield
         icon_plates = getattr(self, "_m3e_icon_plates", None)
         if icon_plates and _is_m3e_look(self.look):
@@ -460,6 +469,72 @@ class Screen:
             owner.tint(icon, fg_c)
             lbl.setTextColor(fg_c)
         self.colors_changed()
+
+    def repaint(self, name, work):
+        """One call of sculpt.Repaint for all of the screen's words and icons, plates or lines; False: it cannot, they
+        go one by one. Beside a busy Python thread each call into Java waits up to 5 ms, and one by one there are
+        hundreds (P-235)."""
+        method = sculpt_method("sculpt.Repaint", name)
+        try:
+            return method is not None and work(method)
+        except Exception as e:
+            self.owner.plugin.report("repaint " + name, e)
+            return False
+
+    def views_of(self, name, found, at):
+        """The views of self.tints, self.backs or self.lines as a Java array, made once for as long as they stay."""
+        last = found[-1] if found else None
+        kept = self.arrays.get(name)
+        if kept is None or kept[0] != len(found) or kept[1] is not last:
+            kept = self.arrays[name] = (len(found), last, jarray(jclass("android.view.View"))([each[at] for each in found]))
+        return kept[2]
+
+    def repaint_tints(self, method):
+        color = self.owner.color
+        return not self.tints or int(method.invoke(None, self.views_of("tints", self.tints, 1),
+                                                   jarray(jint)([int(color(role)) for _, _, role in self.tints]))) == 0
+
+    def repaint_plates(self, method):
+        looks = {}
+        for _, role, radius in self.backs:
+            if (role, radius) not in looks:
+                looks[role, radius] = plate_look(self.owner, role, radius)
+        if None in looks.values():  # a button of Succubus among them: layers, not one shape
+            plain = [each for each in self.backs if looks[each[1], each[2]] is not None]
+            for view, role, radius in self.backs:
+                if looks[role, radius] is None:
+                    view.setBackground(plate_for(self.owner, role, radius))
+        else:
+            plain = self.backs
+        if plain:
+            method.invoke(None, self.views_of("backs", plain, 0),
+                          jarray(jint)([number for _, role, radius in plain for number in looks[role, radius]]))
+        return True
+
+    def set_plates(self, pairs):
+        """[(view, plate_look())]: rounded plates behind them all in one call."""
+        method = sculpt_method("sculpt.Repaint", "plates")
+        if method is not None:
+            method.invoke(None, jarray(jclass("android.view.View"))([view for view, _ in pairs]),
+                          jarray(jint)([number for _, look in pairs for number in look]))
+            return
+        for view, (fill, corner, edge, width) in pairs:
+            plate = jclass("android.graphics.drawable.GradientDrawable")()
+            plate.setColor(fill)
+            plate.setCornerRadius(struct.unpack("<f", struct.pack("<i", corner))[0])
+            if width:
+                plate.setStroke(width, edge)
+            view.setBackground(plate)
+
+    def frame_look(self):
+        """The hairline around a block of covers (added_row, played_row), as plate_look()."""
+        return 0, _bits(_dp(16)), _alpha(self.owner.color("textSecondary"), 110), max(1, _dp(1))
+
+    def repaint_lines(self, method):
+        if not self.lines:
+            return True
+        line, press = self.owner.line_colors()
+        return int(method.invoke(None, self.views_of("lines", self.lines, 0), JInteger(line), JInteger(press))) == 0
 
     def line_under(self, view, start):
         """A pressable row with a hairline along its bottom from `start` px on (the designs with dividers)."""
@@ -2376,21 +2451,23 @@ class RootScreen(Screen):
 
     def colors_changed(self):
         owner = self.owner
-        self.button.setBackground(owner.rounded(owner.color("accent"), _dp(22)))
-        for tile in self.tile_views:
-            tile.setBackground(card_plate(owner, _dp(self.look.tile_radius if self.look.glass else 16), self.look))
+        tile_look = plate_look(owner, "card", _dp(self.look.tile_radius if self.look.glass else 16))
+        plates = [(self.button, plate_look(owner, "accent", _dp(22)))] + [(tile, tile_look) for tile in self.tile_views]
+        if self.look.glass and self.chip_views and not _is_m3e_look(self.look):
+            _, words = chip_colors(owner, self.look, False)
+            line = (_alpha(owner.color("surfaceContainer"), 0), _bits(shaped(_dp(self.look.chip_radius))),
+                    _alpha(owner.color("accent"), GLASS_EDGE), max(1, _dp(1)))  # chip_plate's hairline
+            plates += [(chip, line) for chip, _ in self.chip_views]
         for chip, name in self.chip_views:
-            plate, words = chip_plate(owner, self.look, False, _dp(self.look.chip_radius))
-            chip.setBackground(plate)
+            if not self.look.glass or _is_m3e_look(self.look):
+                plate, words = chip_plate(owner, self.look, False, _dp(self.look.chip_radius))
+                chip.setBackground(plate)
             name.setTextColor(words)
         self.paint_switch()
         if not _is_m3e_look(self.look):
             for block in (getattr(self, "added_row", None), getattr(self, "played_row", None)):
                 if block is not None and block.get("pill") is not None:
-                    frame = jclass("android.graphics.drawable.GradientDrawable")()
-                    frame.setCornerRadius(float(_dp(16)))
-                    frame.setStroke(max(1, _dp(1)), jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(owner.color("textSecondary"), 110))
-                    block["pill"].setBackground(frame)
+                    plates.append((block["pill"], self.frame_look()))
         else:
             pal = m3e.tonal_palette(owner.colors)
             if self._m3e_split_drop is not None:
@@ -2404,6 +2481,7 @@ class RootScreen(Screen):
             if self._m3e_loader_set is not None:
                 self._m3e_loader_set(bool(owner.data.scanning))
             self._apply_m3e_groups()
+        self.set_plates(plates)
         self.paint_pills()
         self.paint_empty()
         self.paint_week()
@@ -2856,7 +2934,9 @@ def chip_colors(owner, look, chosen):
 
 
 def _alpha(color, alpha):
-    return jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(color, alpha)
+    """ColorUtils.setAlphaComponent, without a way into Java."""
+    value = int(color) & 0xffffff | int(alpha) << 24
+    return value - (1 << 32) if value >> 31 else value
 
 
 GLASS_FILL = 225  # of 255: the cover's container color, almost solid (BroNik: glass, but with the color)
@@ -2974,6 +3054,25 @@ def plate_for(owner, role, radius):
     if role == "bare":
         return mark_plate(owner, False)
     return owner.rounded(owner.color(role), radius)
+
+
+def plate_look(owner, role, radius):
+    """plate_for() in numbers, for sculpt.Repaint: the fill, the corner (a float's bits), the edge's color and width.
+    None: not one shape, plate_for makes it."""
+    if role in ("mark", "bare"):
+        return None
+    fill, edge, width = owner.color("surfaceContainer" if role == "card" else role), 0, 0
+    if role == "card":
+        look = look_now()
+        if _is_m3e_look(look):
+            return int(m3e.tonal_palette(owner.colors)["surface_mid"]), _bits(radius), 0, 0
+        if look.glass:
+            fill, edge, width = _alpha(fill, GLASS_FILL), _alpha(owner.color("accent"), GLASS_EDGE), max(1, _dp(1))
+    return int(fill), _bits(shaped(radius)), edge, width
+
+
+def _bits(number):
+    return struct.unpack("<i", struct.pack("<f", number))[0]
 
 
 def shaped(radius):
@@ -3094,19 +3193,25 @@ class LibraryView:
         return ColorUtils.HSLToColor(hsl)
 
     def selector(self, radius):
-        color = jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(self.colors.text, 24)
+        color = _alpha(self.colors.text, 24)
         return jclass("org.telegram.ui.ActionBar.Theme").createRadSelectorDrawable(color, radius, radius)
 
     def hairline(self):
         """The designs' divider: the player's own divider color, never weaker than a faint line of the text's."""
-        ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         try:
             color = self.colors.divider
         except Exception:
             color = 0
         if (int(color) >> 24) & 0xff < 24:
-            color = ColorUtils.setAlphaComponent(self.colors.text, 36)
+            color = _alpha(self.colors.text, 36)
         return color
+
+    def line_colors(self):
+        """lined()'s two colors: the hairline and the press."""
+        kept = self.color_cache.get("lined")
+        if kept is None:
+            kept = self.color_cache["lined"] = int(self.hairline()), _alpha(self.colors.text, 24)
+        return kept
 
     def lined(self, start):
         """A press selector with a hairline along the bottom from `start` px on."""
@@ -3754,10 +3859,11 @@ class LibraryView:
         for screen in self.stack:
             screen.guarded(screen.refresh)
 
-    def set_colors(self, colors):
+    def set_colors(self, colors, roles=None):
+        """roles: one dict for all the tabs a new song paints: each color is worked out once, not once a tab."""
         from . import theme_colors
         self.colors = theme_colors.source(colors, self.plugin, "tabs")
-        self.color_cache = {}
+        self.color_cache = {} if roles is None else roles
         if not self.stack:
             return
         if not self.visible:

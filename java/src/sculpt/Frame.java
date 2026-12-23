@@ -421,6 +421,7 @@ public final class Frame {
         if (cut || pauses || CanvasFx.still()) {
             CanvasFx.follow(param.thisObject, !cut && !(pauses && MediaController.getInstance().isMessagePaused()));
         }
+        CanvasFx.guard(param.thisObject);
         Object[] args = param.args;
         boolean behind = !cut && (flags & IN_COVER) == 0;
         boolean swiping = behind && attached() && (flags2 & SWIPE_STUCK) == 0 && onVideoSwipe != null
@@ -1214,6 +1215,33 @@ public final class Frame {
         }
     }
 
+    private static Field motionPaths, motionReceivers;
+    private static boolean motionUnguarded;
+
+    /** A live cover, and a Canvas video in the cover's place (smart_canvas): looked at for flashes (Flashes). */
+    private static void guardMotion(View coverView) {
+        if (motionUnguarded) {
+            return;
+        }
+        try {
+            if (motionPaths == null) {
+                motionPaths = field(coverView, "motionPaths");
+                motionReceivers = field(coverView, "motionReceivers");
+            }
+            String[] paths = (String[]) motionPaths.get(coverView);
+            Object[] receivers = (Object[]) motionReceivers.get(coverView);
+            for (int i = 0; i < receivers.length; i++) {
+                if (receivers[i] != null) {
+                    Flashes.look(paths[i], (org.telegram.messenger.ImageReceiver) receivers[i],
+                            !MediaController.getInstance().isMessagePaused());
+                }
+            }
+        } catch (Throwable e) {
+            motionUnguarded = true;  // another build of the app
+            Log.w("SculptPlayer", "flashes, live cover: " + e);
+        }
+    }
+
     private static boolean isCoverSwapping(View coverView) {
         try {
             boolean crossfade = field(coverView, "crossfade").getBoolean(coverView);
@@ -1361,6 +1389,7 @@ public final class Frame {
             layout.invalidate();
         }
         slowMotion(coverView);
+        guardMotion(coverView);
         try {
             int f = flags;
             // the cover's springs (pause shrink, swipes) redraw only the cover view: the player draws the shadow and

@@ -535,6 +535,9 @@ class CanvasBackgroundHook(_Hook):
         player = self.plugin.player
         if player is not None:
             player.canvas_swipe = None
+        guard = sculpt_method("sculpt.CanvasFx", "guard")
+        if guard is not None:
+            guard.invoke(None, param.thisObject)
         if self.plugin.video_cut():
             self.plugin.canvas_pause_check(param.thisObject)
             param.setResult(JBoolean.FALSE)

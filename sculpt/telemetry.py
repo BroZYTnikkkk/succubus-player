@@ -24,7 +24,8 @@ from java import jclass
 
 from .common import VERSION, _ctx, _dp, _log
 
-SERVER = ""  # where the reports go, "<address>/client_log" of LyricFy's server; empty: nothing is offered or sent
+# where the reports go: LyricFy's server, its author Twentis agreed (2026-12-23); empty: nothing is offered or sent
+SERVER = "http://107.175.89.165:8000/client_log"
 SETTING = "telemetry"
 TOLD = "telemetry_told"
 ID = "telemetry_id"
@@ -35,7 +36,8 @@ FRAMES = 300  # an opening with fewer frames says nothing
 SEND_EVERY = 600  # seconds between two reports
 FIRST_AFTER = 60  # seconds after the start: errors of the start and the last crash
 WAITING = 80  # lines kept while they cannot be sent
-LINE = 1100  # characters: the server's lines end at 1200
+LINE = 480  # characters: the server cuts a line at 500
+LINES = 100  # the server refuses a report with more
 HITCHES = 12  # the longest ones of an opening
 ERRORS = 20  # different ones in one run of Telegram
 # their text names code, never what the listener has: attributes, types, classes
@@ -69,6 +71,17 @@ def answer(plugin, on):
     plugin.set_setting(TOLD, True)
     if not on:
         reporter(plugin).forget()
+
+
+def pieces(text):
+    """A text in lines the server takes whole, cut between two words."""
+    found = []
+    while len(text) > LINE:
+        at = text.rfind(" ", LINE // 2, LINE)
+        at = at if at > 0 else LINE
+        found.append(text[:at])
+        text = "... " + text[at:].lstrip()
+    return found + [text]
 
 
 def phone_id(plugin):
@@ -110,7 +123,7 @@ class Reporter:
 
     def add(self, *texts):
         with self.lock:
-            self.lines += [(time.time(), text[:LINE]) for text in texts]
+            self.lines += [(time.time(), part) for text in texts for part in pieces(text)]
             del self.lines[:-WAITING]
 
     # -- what is gathered
@@ -193,6 +206,9 @@ class Reporter:
             values = [r[key] for r in began["readings"] if r.get(key) is not None]
             if values:
                 parts.append("%s %s, at most %s" % (key, form % (sum(values) / len(values)), form % max(values)))
+        others = meter.busiest(6)
+        if others:
+            parts.append("others " + ", ".join("%s %.0f%%" % each for each in others))
         found = sorted((h for h in meter.hitches if h["at"] >= began["at"]), key=lambda h: -h["ms"])[:HITCHES]
         self.add("; ".join(parts), *("hitch %d ms: %s %d ms, tab %s, %s" % (h["ms"], h["phase"], h["part"], h["tab"] or "-",
                                                                           h["who"] or "?") for h in found))
@@ -215,7 +231,8 @@ class Reporter:
     def _post(self, device, gathered):
         from .devmode import info_text
         try:
-            lines = [(time.time(), " | ".join(info_text(self.plugin).split("\n"))[:LINE])] + gathered
+            about = pieces(" | ".join(info_text(self.plugin).split("\n")))
+            lines = ([(time.time(), part) for part in about] + gathered)[:LINES]
             body = {"device": device, "lines": [{"ts": time.strftime("%m-%d %H:%M:%S", time.localtime(at)), "tag": "report",
                                                  "msg": text, "source": "succubus_player"} for at, text in lines]}
             request = urllib.request.Request(SERVER, json.dumps(body, ensure_ascii=False).encode("utf-8"), {
@@ -301,8 +318,8 @@ def player_closed(plugin):
 def words():
     """What is sent, for the sheets and the switch: the same words everywhere."""
     from .i18n import tr
-    return tr("Модель телефона, версии Android и клиента, модули, включённые функции, плавность плеера и что его тормозило "
-              "(бывает имя другого плагина), ошибки плеера и вылеты Telegram. Песен, поиска, чатов и аккаунта там нет.")
+    return tr("Модель телефона, версии Android и клиента, модули, включённые функции, плавность плеера, занятые потоки и что его "
+              "тормозило (бывает имя другого плагина), ошибки плеера и вылеты Telegram. Песен, поиска, чатов и аккаунта там нет.")
 
 
 def switch_row(sheet, player, changed):

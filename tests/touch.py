@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker")
 
 
 class Rig:
@@ -814,6 +814,16 @@ def check_pace(world, bad):
                                      (60, 10, 60, 1), (120, 10, 60, 2), (60, 0, 60, 1), (120, 0, 120, 1)):
         want(bad, "%d Hz, every %d ms" % (hz, least), world.rig.send("pace %d %d" % (hz, least)),
              "%d %d %d" % (frames, waits, waits))
+
+
+def check_flashes(world, bad):
+    """The flash guard (sculpt.Flicker, P-234) stops what flashes three times within a second, in most of the picture; not
+    slower flashes, a small light, cuts, or bright things that move. "flicker <video> <hz>": the second it stopped, or -1."""
+    for video, hz, least, most in (("strobe", 4, 0.5, 1.0), ("strobe", 10, 0.2, 0.4), ("red", 5, 0.4, 0.8), ("strobe", 2, -1, -1),
+                                   ("corner", 10, -1, -1), ("moving", 4, -1, -1), ("faint", 10, -1, -1), ("fade", 1, -1, -1)):
+        at = float(world.rig.send("flicker %s %d" % (video, hz)))
+        if not least <= at <= most:
+            bad.append("%s, %d a second: stopped at %s" % (video, hz, at))
 
 
 CHECKS = [value for name, value in list(globals().items()) if name.startswith("check_")]

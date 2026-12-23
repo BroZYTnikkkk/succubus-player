@@ -123,6 +123,14 @@ public final class M3eDock {
         }
     }
 
+    /** The song went on, nothing else changed (MiniClock). */
+    static void miniProgress(ViewGroup ringHolder, float progress) {
+        MiniRingView view = findChild(ringHolder, MiniRingView.class);
+        if (view != null) {
+            view.go(progress);
+        }
+    }
+
     public static void setMiniRingColors(ViewGroup ringHolder, int ringColor, int trackColor, int playBgColor) {
         MiniRingView view = findChild(ringHolder, MiniRingView.class);
         if (view != null) {
@@ -423,6 +431,13 @@ public final class M3eDock {
                 bgView.setBackground(playBgDrawable);
             }
             invalidate();
+        }
+
+        void go(float nextProgress) {
+            if (Math.abs(nextProgress - progress) > 0.0005f) {
+                progress = nextProgress;
+                invalidate();
+            }
         }
 
         void update(float nextProgress, boolean nextPlaying, int ringColor, int trackColor, int playBgColor) {

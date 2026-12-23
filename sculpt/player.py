@@ -2216,6 +2216,7 @@ class Player:
         clear_full_cover()
         for cls_name, method_name in (
             ("sculpt.CanvasFx", "release"),
+            ("sculpt.Flashes", "release"),
             ("sculpt.Leave", "forget"),
             ("sculpt.TabLight", "release"),
             ("sculpt.Bars", "reset"),
@@ -2985,7 +2986,8 @@ class Player:
             return []
         covered = self.active_tab != PANEL_ACTIVE
         over = [lambda: self._color_dock(colors, moving)]
-        over += [lambda s=stack: s.set_colors(colors) for _, stack in self.stacks()
+        roles = {}
+        over += [lambda s=stack: s.set_colors(colors, roles) for _, stack in self.stacks()
                  if stack is not None and (not moving or stack.visible)]
         big = [lambda: self._color_tools(colors), lambda: self._color_design(colors),
                lambda: self._color_play(colors, moving)]

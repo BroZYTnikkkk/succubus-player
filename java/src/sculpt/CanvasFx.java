@@ -1100,6 +1100,7 @@ public final class CanvasFx {
 
     private static Field poolField;
     private static Field playReceiver;
+    private static Field playPath;
     private static boolean playBroken;
     private static int playedOf;  // the background play was last given, and what it was told
     private static boolean played = true;
@@ -1108,6 +1109,32 @@ public final class CanvasFx {
     static void follow(Object background, boolean playing) {
         if (playing != played || background.hashCode() != playedOf) {
             play(background, playing);
+        }
+    }
+
+    private static Field guardSlots, guardPath, guardReceiver;
+    private static boolean guardBroken;
+
+    /** Before every frame of the background: its videos are looked at for flashes (Flashes). */
+    public static void guard(Object background) {
+        if (guardBroken || background == null) {
+            return;
+        }
+        try {
+            if (guardSlots == null || guardSlots.getDeclaringClass() != background.getClass()) {
+                guardSlots = field(background.getClass(), "slots");
+                Class<?> slot = guardSlots.getType().getComponentType();
+                guardPath = field(slot, "path");
+                guardReceiver = field(slot, "receiver");
+            }
+            for (Object slot : (Object[]) guardSlots.get(background)) {
+                if (slot != null) {
+                    Flashes.look((String) guardPath.get(slot), (ImageReceiver) guardReceiver.get(slot), played);
+                }
+            }
+        } catch (Throwable e) {
+            guardBroken = true;  // another build of the app
+            android.util.Log.w("SculptPlayer", "flashes, canvas: " + e);
         }
     }
 
@@ -1145,13 +1172,15 @@ public final class CanvasFx {
                 }
                 if (playReceiver == null) {
                     playReceiver = field(slot.getClass(), "receiver");
+                    playPath = field(slot.getClass(), "path");
                 }
                 ImageReceiver receiver = (ImageReceiver) playReceiver.get(slot);
                 if (receiver == null) {
                     continue;
                 }
-                receiver.setAllowStartAnimation(playing);
-                if (playing) {
+                boolean go = playing && !Flashes.stopped((String) playPath.get(slot));
+                receiver.setAllowStartAnimation(go);
+                if (go) {
                     receiver.startAnimation();
                 } else {
                     receiver.stopAnimation();

@@ -11,6 +11,7 @@ It runs only while its screen is open, its plate is on or a check runs."""
 
 import gc
 import os
+import re
 import sys
 import threading
 import time
@@ -31,6 +32,8 @@ SKIP_IN_CHECK = ("cut_tab_glow",)  # moves only under an open tab, which the che
 REPEAT = 3  # effects between two measures of "everything on": the phone warms up and the song changes meanwhile
 HITCHES = 60  # kept for the screen and the report
 SHOWN = 8  # of them on the screen
+THREADS_EVERY = 5.0  # seconds between two looks at all the threads
+THREADS_SHOWN = 8
 FRESH = 6.0  # seconds the plate speaks about a hitch
 CLEANED = 0.15  # seconds after a garbage collection a silence of the UI thread is still its doing
 
@@ -86,6 +89,16 @@ def _ticks(path):
         return None
 
 
+def _thread_label(name, python):
+    """A thread for the report: a Python one by the code it runs, any other by its name up to the first space or digit
+    (OkHttp's hold the address, a pool's the number)."""
+    if python is not None and not isinstance(python, threading._DummyThread):  # that: a Java thread that calls Python
+        work = getattr(python, "_target", None) or getattr(python, "run", None)
+        module = (getattr(work, "__module__", None) or type(python).__module__ or "?").split(".")
+        return "Python %s.%s" % (module[-1], getattr(work, "__name__", "?"))
+    return re.split(r"[\s\d:/#]", name, maxsplit=1)[0].rstrip("-_") or name[:3]
+
+
 def _thread_name(tid):
     try:
         with open("/proc/self/task/%s/comm" % tid) as f:
@@ -129,6 +142,8 @@ class Profiler:
         """Forgets what was counted: the frames, the late ones and the hitches (newest last)."""
         self.frames_seen = self.frames_late = self.hitch_count = 0
         self.hitches = []  # {"at", "ms", "phase", "part", "who", "tab"}
+        self.threads = {}  # who used the processor (_thread_label) -> ticks
+        self.threads_span = 0.0  # over so many seconds
 
     # -- on and off
 
@@ -210,9 +225,13 @@ class Profiler:
     def loop(self):
         take = sculpt_method("sculpt.Prof", "take")
         bumps = sculpt_method("sculpt.Prof", "hitches")
-        last = None
+        busy = sculpt_method("sculpt.Prof", "threads")
+        last = asked = None
         while self.running:
             started = time.time()
+            if busy is not None and (asked is None or started - asked >= THREADS_EVERY):
+                self.note_threads(str(busy.invoke(None)), None if asked is None else started - asked)
+                asked = started
             namer = self.namer
             if namer is not None:
                 namer.look()
@@ -231,6 +250,26 @@ class Profiler:
                     run_on_ui_thread(lambda r=reading: self.running and self.publish(r))
             last = now
             time.sleep(max(0.2, TICK - (time.time() - started)))
+
+    def note_threads(self, text, span):
+        """The UI thread's Python waits for any other busy with Python: a report has to name them (P-235)."""
+        if span is None or span > 3 * THREADS_EVERY:  # the first look, or the meter stood still
+            return
+        python = {str(t.native_id): t for t in threading.enumerate()}
+        main = str(os.getpid())
+        for line in text.splitlines():
+            tid, ticks, name = line.split("|", 2)
+            label = "UI" if tid == main else _thread_label(name, python.get(tid))
+            self.threads[label] = self.threads.get(label, 0) + int(ticks)
+        self.threads_span += span
+
+    def busiest(self, count):
+        """[(who, % of a core)], the UI thread and RenderThread left out: they have their own lines."""
+        if self.threads_span < THREADS_EVERY:
+            return []
+        shares = [(who, 100.0 * ticks / self.clock / self.threads_span) for who, ticks in self.threads.items()
+                  if who not in ("UI", "RenderThread")]
+        return [each for each in sorted(shares, key=lambda each: -each[1])[:count] if each[1] >= 1.0]
 
     def note_hitches(self, text):
         player = self.plugin.player
@@ -359,6 +398,9 @@ class Profiler:
             if values:
                 lines.append("%s: %s on average, %s at most (last %d s)" % (
                     title, form % (sum(values) / len(values)), form % max(values), len(values)))
+        others = self.busiest(THREADS_SHOWN)
+        if others:
+            lines.append("Other threads, %: " + ", ".join("%s %.0f" % each for each in others))
         if self.hitches:
             lines += ["", "Hitches (time, ms, what held the frame, where):"]
             for h in reversed(self.hitches):

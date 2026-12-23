@@ -58,6 +58,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.smart_canvas = None  # where each song's video goes (P-144)
         self.canvas_in_cover = False  # the Canvas video inside the cover, not behind the player (setting canvas_place)
         self.canvas_grain = True  # grain over the sharp Canvas video (setting canvas_grain)
+        self.flash_run = None  # sculpt.Flashes: a video was stopped
+        self.flash_told = False
         self.canvas_pause = True  # the Canvas video stands still while the song is paused (setting canvas_pause)
         self._canvas_video = None  # (background hash, playing) last given to CanvasFx.play
         self._canvas_play = None  # CanvasFx.play, found when first needed
@@ -895,6 +897,7 @@ class SculptPlayerPlugin(BasePlugin):
             for cls_name, method_name in (
                 ("sculpt.Backdrop", "release"),
                 ("sculpt.CanvasFx", "release"),
+                ("sculpt.Flashes", "uninstall"),
                 ("sculpt.Behind", "release"),
                 ("sculpt.Leave", "uninstall"),
                 ("sculpt.Touch", "uninstall"),
@@ -1478,8 +1481,24 @@ class SculptPlayerPlugin(BasePlugin):
         # long enough to read and reach the button: the default short one is gone in under three seconds
         factory.createSimpleBulletin(resource, text, tr("Отменить"), run).setDuration(5000).show()
 
+    def flashed(self):
+        """A video flashed and stands still now (sculpt.Flashes, P-234). Said once in a run: it is no fault of the player."""
+        if self.player is None or self.flash_told:
+            return
+        self.flash_told = True
+        try:
+            self.bulletin(self.player.sheet, "info", tr("Видео сильно мигало, поэтому остановлено. Это «Защита от вспышек» "
+                                                        "в настройках Canvas."))
+        except Exception as e:
+            self.report("flashes", e)
+
     def read_canvas_place(self):
         from .styles import theme_get
+        guard = sculpt_method("sculpt.Flashes", "set")
+        if guard is not None:
+            if self.flash_run is None:
+                self.flash_run = Run(self.flashed)
+            guard.invoke(None, JBoolean(bool(self.get_setting("flash_guard", True))), self.flash_run)
         self.canvas_in_cover = int(theme_get(self, "canvas_place", 0)) == 1
         self.canvas_grain = bool(theme_get(self, "canvas_grain", True))
         # the full-screen video stays blurred behind the cover, not only under the tabs (DrawHook)

@@ -10,6 +10,8 @@ import android.util.Log;
 import android.view.FrameMetrics;
 import android.view.Window;
 
+import java.io.File;
+import java.io.RandomAccessFile;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
@@ -344,6 +346,33 @@ public final class Prof {
     }
 
     /** The hitches since the last call, one a line: "time|ms|phase|the phase's ms|who", oldest first. */
+    private static HashMap<String, Long> spent = new HashMap<>();
+
+    /** The processor time of each thread since the last call, "id|ticks|name" a line, idle ones left out. Read here and
+     * not in Python: 150 files, and Python would be busy with them for as long. Off the UI thread. */
+    public static String threads() {
+        HashMap<String, Long> now = new HashMap<>();
+        StringBuilder out = new StringBuilder();
+        String[] ids = new File("/proc/self/task").list();
+        byte[] bytes = new byte[512];
+        for (String id : ids == null ? new String[0] : ids) {
+            try (RandomAccessFile file = new RandomAccessFile("/proc/self/task/" + id + "/stat", "r")) {
+                String line = new String(bytes, 0, Math.max(0, file.read(bytes)));
+                int from = line.indexOf('('), to = line.lastIndexOf(')');
+                String[] fields = line.substring(to + 2).split(" ", 14);
+                long ticks = Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
+                now.put(id, ticks);
+                Long before = spent.get(id);
+                if (before != null && ticks > before) {
+                    out.append(id).append('|').append(ticks - before).append('|').append(line, from + 1, to).append('\n');
+                }
+            } catch (Exception gone) {  // a thread that has just ended
+            }
+        }
+        spent = now;
+        return out.toString();
+    }
+
     public static synchronized String hitches() {
         StringBuilder out = new StringBuilder();
         for (String hitch : hitches) {

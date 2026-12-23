@@ -83,6 +83,10 @@ public final class MiniTouch implements View.OnTouchListener {
         sliding = now;
     }
 
+    static boolean slides() {
+        return sliding;
+    }
+
     public static int gesture() {
         return gesture;
     }
