@@ -474,6 +474,19 @@ def fenced(view):
         return None
 
 
+def fenced_pages(root):
+    """Where the screens of a tab go inside its root (sculpt.Fence.pages); the root itself without the DEX."""
+    make = sculpt_method("sculpt.Fence", "pages")
+    if make is not None:
+        try:
+            pages = make.invoke(None, root)
+            root.setTag(FENCE_TAG)
+            return pages
+        except Exception as e:
+            _log("pages: %s" % e)
+    return root
+
+
 def fenced_scroll(context, content):
     """A vertical scroll around content whose layout stops at it (sculpt.Fence): a tile or row added inside lays out
     the scroll alone, not the whole player (its layout is Python's, 15+ ms). Returns the view to place in the page;

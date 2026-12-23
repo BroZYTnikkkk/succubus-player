@@ -8,6 +8,7 @@ from android_utils import run_on_ui_thread
 from .common import _dp
 from .i18n import tr
 from .ext_ui import ExtScreen
+from .spread import run
 
 
 class ModulesScreen(ExtScreen):
@@ -299,7 +300,9 @@ class ModulesTab(ExtScreen):
     "tab_menu:<id>", built like its settings page), else a row to its page; under them, the modules themselves and
     the catalog."""
 
-    def __init__(self, owner, large=True):
+    shows = 0  # show() calls so far
+
+    def __init__(self, owner, large=True, slowly=False):
         """large: a tab's first screen; without the Player button it opens from Settings, with a way back."""
         super().__init__(owner, tr("Модули"))
         self.plugin = owner.plugin
@@ -309,11 +312,16 @@ class ModulesTab(ExtScreen):
             self.host.listeners.append(self.listener)
         self.installing = set()  # module ids being updated now
         self._m3e_groups = []
-        self.page(large=large)
-        self.start_body()
-        self.show()
+        self.large = large
         self.asked = False
-        if owner.visible:
+        self.raise_up(slowly)
+
+    def building(self):
+        self.page(large=self.large)
+        self.start_body()
+        yield
+        yield from self.showing()
+        if self.owner.visible:
             self.opened()
 
     def opened(self):
@@ -445,13 +453,22 @@ class ModulesTab(ExtScreen):
     def refresh(self):
         self.show()
 
+    def refreshing(self):
+        return self.showing()
+
     # each module's mark on its card; a module may name its own in module.json ("icons": [...])
     ICONS = {"lyricfy": ("formatting_quote", "menu_select_quote", "msg_message"),
              "mornye_search": ("menu_download_round", "msg_download"),
              "mornye_link": ("msg2_devices", "menu_devices", "msg_link")}
 
     def show(self):
+        self.shows += 1
+        run(self.showing())
+
+    def showing(self):
+        """show() in parts; the cards shown at once meanwhile (show()) are the newer ones."""
         from .settings_ui import ModulePage
+        shows = self.shows
         self.clear_body()
         host = self.host
         installed = host.installed() if host is not None else []
@@ -459,6 +476,9 @@ class ModulesTab(ExtScreen):
         shown = 0
         self.updates_plate()
         for manifest in installed:
+            yield
+            if shows != self.shows:
+                return
             module_id = manifest["id"]
             record = host.loaded.get(module_id)
             if not host.enabled(module_id):
@@ -472,6 +492,9 @@ class ModulesTab(ExtScreen):
             plate = self.module_card(manifest, build is not None)
             if build is None:
                 continue
+            yield
+            if shows != self.shows:
+                return
             body = self.body
             self.body = plate  # the module's rows go on its card (ModulePage adds to screen.body)
             try:
@@ -480,6 +503,9 @@ class ModulesTab(ExtScreen):
                 self.plugin.report("tab menu of module %s" % module_id, e)
             finally:
                 self.body = body
+        yield
+        if shows != self.shows:
+            return
         if not shown:
             self.note(self.body, tr("Модули добавляют плееру новое: поиск и скачивание из сервисов Mornye, тексты "
                                     "LyricFy, связь с компьютером. Их меню появятся здесь."), size=15, top=4)

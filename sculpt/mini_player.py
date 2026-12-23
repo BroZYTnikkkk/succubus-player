@@ -26,6 +26,7 @@ from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PAN
 from .gestures import Asked
 from .looks import Look, current as current_look
 from .music import local_path
+from .spread import run as run_parts
 
 M3E_HEIGHT = 60.0  # dp, M3E full-pill mini-player height
 M3E_RADIUS = 30.0  # dp, capsule radius (height / 2)
@@ -1246,18 +1247,34 @@ class MiniPlayer(SongCover):
             self.plugin.report("mini player room", e)
 
     def fill(self):
+        run_parts(self.filling())
+
+    def filling(self):
         if self.colors_dirty or (self._m3e_active and self._m3e_pal is None and self.colors_now is not None):
             self.colors(self.colors_now, ahead=True)
+            yield
         self.rest_slider()
         self.update(force=True)
 
-    def ready(self):
-        """The card and the room under it, made while the player stands over them (Fold.ready_tab)."""
-        if self.root is None or self.disposed or self.shown or not self.enabled() or self.message() is None:
+    def readying(self):
+        """The card and the room under it, made in parts while the player stands over them (Fold.ready_tab)."""
+        def wanted():
+            return not (self.root is None or self.disposed or self.shown or not self.enabled() or self.message() is None)
+
+        if not wanted():
             return
         self.sync_m3e()
-        self.fill()
+        for _ in self.filling():
+            yield
+            if not wanted():  # it came meanwhile, by itself
+                return
+        yield
+        if not wanted():
+            return
         self.pad_screens(True)
+        yield
+        if not wanted():
+            return
         self.to_front()
         self.root.setVisibility(4)  # not 8: coming from there it would have the whole player laid out under the finger
         self.readied = True
@@ -1289,7 +1306,7 @@ class MiniPlayer(SongCover):
             only = None
         self.room_now = room
         for panel, stack in self.player.stacks():
-            root = getattr(stack, "root", None) if stack is not None else None
+            root = stack.pages if stack is not None else None
             if root is None or only is not None and panel != only and root.hashCode() in self.watched:
                 continue
             if root.hashCode() not in self.watched:
@@ -1457,9 +1474,9 @@ class MiniPlayer(SongCover):
         """The search fields (and other inputs) on the open tab's screen, (top, bottom) in the player: the card
         stands beside them, not over them."""
         stack = dict(self.player.stacks()).get(self.player.active_tab)
-        root = getattr(stack, "root", None) if stack is not None else None
+        root = stack.pages if stack is not None else None
         if self.player.queue_visible():
-            root = self.player.queue_screen.root
+            root = self.player.queue_screen.pages
         if root is None or not root.isShown():
             return []
         EditText = jclass("android.widget.EditText")
@@ -1786,7 +1803,7 @@ class MiniPlayer(SongCover):
         self.shown = False
         try:
             for _, stack in self.player.stacks():
-                root = getattr(stack, "root", None) if stack is not None else None
+                root = stack.pages if stack is not None else None
                 if root is not None and root.hashCode() in self.watched:
                     root.setOnHierarchyChangeListener(None)
         except Exception:

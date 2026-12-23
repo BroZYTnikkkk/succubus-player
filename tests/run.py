@@ -4,8 +4,10 @@ the Queue in every one. The rest: names one file takes from another that are not
 search over a list, a closed player that lets go in parts. The stubs (stubs.py) know no real sizes of text and no client: the phone is still the judge."""
 
 import ast
+import collections
 import os
 import sys
+import threading
 import traceback
 import types
 from unittest.mock import MagicMock, patch
@@ -657,13 +659,14 @@ def check_ahead():
     """The panel's tabs are made one at a time, only while nobody touches the player, and each of them once."""
     from sculpt import ahead
     from sculpt.common import MODE_LYRICS, MODE_PLAYER
-    bad, posted, made, quiet, plays = [], [], [], [5000], [False]
+    bad, posted, made, quiet, plays, building = [], [], [], [5000], [False], []
     fold = types.SimpleNamespace(on=True, rising=False, target=None, ready_picture=lambda: None)
     stacks = {2: None, 3: types.SimpleNamespace(stack=["screen"]), 5: None, 6: types.SimpleNamespace(stack=[])}
     player = types.SimpleNamespace(
         dock=[0, 1, 5, 2, 3, 6], active_tab=3, fold=fold, keyboard_hid=False, mini=None, mode=lambda: MODE_PLAYER,
         stacks=lambda: list(stacks.items()), selection=MagicMock(), _is_m3e=lambda: False, guarded_menu=lambda run: run(),
-        ready_queue=lambda: made.append(0), ready_tab=lambda index, seconds=None: made.append(index))
+        ready_queue=lambda: made.append(0), lift_over_tabs=lambda: None,
+        ready_tab=lambda index, seconds=None, done=None: (made.append(index), building.append(done)))
     player.plugin = types.SimpleNamespace(player=player)
     one = ahead.Ahead(player)
 
@@ -674,7 +677,11 @@ def check_ahead():
             due, posted[:] = list(posted), []
             for run in due:
                 run()
+            while building and not slow:
+                building.pop()()
         return list(made)
+
+    slow = []
 
     with patch.object(ahead, "run_on_ui_thread", lambda run, ms=0: posted.append(run)), \
             patch.object(ahead, "touch", lambda name: quiet[0]), patch.object(ahead, "_playing", lambda: plays[0]):
@@ -701,6 +708,13 @@ def check_ahead():
         plays[0] = False
         if go(4) != [2, 6] or go(4) or posted:
             bad.append("the rest of the panel: %s, %s still posted" % (made, len(posted)))
+        one.made.clear()
+        slow.append(True)
+        one.soon()
+        if go(4) != [0, 5]:
+            bad.append("the next tab does not wait for the one being built: %s" % made)
+        del slow[:]
+        go(6)
         one.made.clear()
         one.soon()
         player.plugin.player = None
@@ -745,10 +759,218 @@ def check_steady():
     return bad
 
 
+def check_spread():
+    """Work in pieces: a frame takes only what fits, a tab waits for the finger, one that fails does not stop the rest."""
+    from sculpt import spread
+    bad, clock, frames, reports, painting, quiet, done = [], [0.0], [], [], [False], [5000], []
+    plugin = types.SimpleNamespace(report=lambda where, error: reports.append(where),
+                                   frame=types.SimpleNamespace(painting=lambda: painting[0]))
+
+    def work(name, ms):
+        def run():
+            clock[0] += ms / 1000.0
+            done.append(name)
+        return run
+
+    def tab(name, count, ms, fails=False):
+        for i in range(count):
+            work("%s%d" % (name, i), ms)()
+            yield
+            if fails:
+                raise ValueError(name)
+
+    def frame():
+        """One frame; what was done in it."""
+        del done[:]
+        due, frames[:] = list(frames), []
+        for each in due:
+            each.doFrame(0)
+        return list(done)
+
+    choreographer = types.SimpleNamespace(postFrameCallback=frames.append)
+    fake = lambda name: types.SimpleNamespace(getInstance=lambda: choreographer)  # noqa: E731
+    looks = []
+    with patch.object(spread, "jclass", fake), patch.object(spread, "touch", lambda name: quiet[0]), \
+            patch.object(spread, "run_on_ui_thread", lambda run, ms: looks.append(run)), \
+            patch.object(spread.time, "perf_counter", lambda: clock[0]):
+        one = spread.Spread(plugin)
+        one.later("a", work("a", 1))
+        one.later("b", work("b", 9))
+        one.later("c", work("c", 1))
+        one.later("a", work("a again", 1))
+        one.slowly(tab("t", 3, 3), lambda: done.append("t done"))
+        one.slowly(tab("bad", 2, 1, True), lambda: done.append("bad done"))
+        if done or len(frames) != 1:
+            bad.append("not left for the next frame, or asked for twice")
+        painting[0] = True
+        if frame():
+            bad.append("in a frame that paints the player's colors")
+        painting[0] = False
+        if [frame(), frame()] != [["a again", "b"], ["c", "t0"]]:
+            bad.append("the pieces of a frame: %s" % done)
+        quiet[0] = 10
+        if frame():
+            bad.append("a tab is built under the finger")
+        one.later("d", work("d", 1))
+        if frame() != ["d"]:
+            bad.append("a new song's piece waits for the finger")
+        quiet[0] = 5000
+        if frame() != ["t1", "t2"]:
+            bad.append("a tab goes on: %s" % done)
+        if frame() != ["t done", "bad0", "bad done"] or reports != ["slowly"]:
+            bad.append("the end of a tab, and one that fails: %s %s" % (done, reports))
+        if frames:
+            bad.append("asks for frames with nothing to do")
+        one.later("e", lambda: 1 / 0)
+        one.later("f", work("f", 1))
+        one.slowly(tab("u", 2, 9))
+        one.finish()
+        if done[-3:] != ["f", "u0", "u1"] or reports[1:] != ["later: e"]:
+            bad.append("all at once: %s %s" % (done, reports))
+        # the screen is off: no frames
+        frame()
+        del looks[:], done[:]
+        one.watched = False
+        one.later("h", work("h", 1))
+        one.later("i", work("i", 1))
+        one.slowly(tab("w", 1, 1))
+        looks.pop()()
+        if done or len(looks) != 1:
+            bad.append("the frame is only late: %s, %d looks" % (done, len(looks)))
+        clock[0] += 1.1
+        looks.pop()()
+        if done != ["h", "i"] or looks:
+            bad.append("with the screen off: %s, %d looks" % (done, len(looks)))
+        one.later("j", work("j", 1))
+        clock[0] += 1.1
+        looks.pop()()
+        if done != ["h", "i", "j"] or frame() != ["w0"]:
+            bad.append("a second song with the screen off: %s" % done)
+        one.later("g", work("g", 1))
+        one.slowly(tab("v", 2, 9))
+        one.drop()
+        if frame() or frame():
+            bad.append("after the unload: %s" % done)
+        rests = []
+        with patch.object(spread.time, "sleep", rests.append):
+            def items():
+                for i in range(6):
+                    clock[0] += 0.0004
+                    yield i
+            if list(spread.gently(items())) != list(range(6)) or len(rests) != 2:
+                bad.append("a thread beside the screen: %d rests" % len(rests))
+            if list(spread.gently(items(), lambda: True)) != list(range(6)) or len(rests) != 2:
+                bad.append("rests although someone waits")
+
+    def parts():
+        yield
+        yield
+        return "made"
+    if spread.run(parts()) != "made":
+        bad.append("at once: not what the parts give")
+    return bad
+
+
+def check_reading():
+    """A song's tags are there once the client's own thread has gone past them, and an error in one does not hang it."""
+    from sculpt import preload
+    bad, asked, queue = [], [], []
+
+    def ask(song):
+        asked.append(song)
+        if song == "broken":
+            raise ValueError(song)
+        queue.append(types.SimpleNamespace(run=lambda: asked.append("read " + song)))
+
+    for songs, last in ((["a", "b"], ["a", "b", "read a", "read b"]), (["broken", "b"], ["broken"])):
+        del asked[:]
+        reading = preload.Reading(types.SimpleNamespace(preload=ask), types.SimpleNamespace(postRunnable=queue.append), songs)
+        queue.append(reading)
+        while queue:
+            if reading.done:
+                bad.append("%s: done before its songs" % songs)
+            queue.pop(0).run()
+        if asked != last or not reading.done:
+            bad.append("%s: %s, done %s" % (songs, asked, reading.done))
+    return bad
+
+
+def check_read_once():
+    """One piece of work asks the client for a setting once, sees what it writes itself, and the next one asks again."""
+    bad, asked, stored = [], [], {"player_design": 2}
+
+    class Plugin:
+        def get_setting(self, key, default=None):
+            asked.append(key)
+            return stored.get(key, default)
+
+        def set_setting(self, key, value, *_, **__):
+            stored[key] = value
+
+    plugin = Plugin()
+    key = styles.theme_key(2, "play_glow")
+    usual = styles.theme_get(plugin, "play_glow", 1)
+    del asked[:]
+    with styles.ReadOnce():
+        with styles.ReadOnce():
+            got = [styles.theme_get(plugin, "play_glow", 1) for _ in range(4)]
+        got += [styles.theme_get(plugin, "play_glow", 1), usual]
+        if got != [usual] * 6 or sorted(asked) != sorted(["player_design", key]):
+            bad.append("asked for %s, got %s" % (asked, got))
+        styles.theme_set(plugin, "play_glow", 0)
+        if styles.theme_get(plugin, "play_glow", 1) != 0:
+            bad.append("what it wrote itself is not seen")
+        stored[key] = 3
+    if styles.theme_get(plugin, "play_glow", 1) != 3:
+        bad.append("the next piece of work sees the old value")
+    stored["player_design"] = 0
+    if styles.design_of(plugin) != 0:
+        bad.append("the design is the old one")
+    return bad
+
+
+def check_covers_thread():
+    """All the covers are read by one thread; only one that hangs is replaced, and let go."""
+    from sculpt import music
+    bad, made = [], []
+
+    class Thread:
+        def __init__(self):
+            self.jobs, self.gone = [], False
+            made.append(self)
+
+        def postRunnable(self, job):
+            self.jobs.append(job)
+
+        def recycle(self):
+            self.gone = True
+
+    covers = object.__new__(music.CoverCache)
+    covers.lock, covers.extracting = threading.Lock(), threading.Lock()
+    covers.wanted, covers.queued, covers.listeners = collections.deque(), set(), []
+    covers.thread, covers.working, covers.beat, covers.on_extracted = None, False, 0.0, None
+    covers.cached = lambda path: (True, None)
+    with patch.object(music.CoverCache, "_thread", staticmethod(Thread)), \
+            patch.object(music, "_Runnable", lambda run: run):
+        for song in range(5):
+            covers.warm(["%d a" % song, "%d b" % song])
+            while made[-1].jobs:
+                made[-1].jobs.pop(0)()
+        if len(made) != 1 or covers.working or covers.queued:
+            bad.append("%d threads for five songs" % len(made))
+        covers.warm(["hangs"])
+        covers.beat -= music.STEP_HANG + 1
+        covers.warm(["next"])
+        if len(made) != 2 or not made[0].gone or covers.thread is not made[1] or made[1].gone:
+            bad.append("a thread that hangs is not replaced")
+    return bad
+
+
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady):
+                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
+                  check_spread, check_reading, check_read_once, check_covers_thread):
         try:
             bad = check()
         except Exception:

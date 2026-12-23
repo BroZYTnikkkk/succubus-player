@@ -586,8 +586,8 @@ class M3eLyricsController:
             return
         self._neighbors_key = None
         self._last_clock_key = None
-        self._update_passport_pill()
-        if self.open_now and self.is_active():
+        if self.open_now and self.is_active():  # unseen words would lay out the whole player as a swiped cover lands
+            self._update_passport_pill()
             self._refresh_neighbors(force=True)
             self._refresh_instrumental(pop=False)
             self._sync_progress_from_controller()
@@ -1625,7 +1625,8 @@ class M3eLyricsController:
             if entry is None or entry[3] is None:
                 continue
             badge_v, badge_bg = entry[3], entry[4]
-            badge_v.setText(text)
+            if str(badge_v.getText()) != text:  # setText asks for a layout of the whole player even with the same words
+                badge_v.setText(text)
             badge_v.setTextColor(on_fg if is_on else off_fg)
             badge_bg.setColor(on_bg if is_on else off_bg)
 

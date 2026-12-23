@@ -96,15 +96,15 @@ public final class Bars {
         overVideo = on;
     }
 
-    private static final long BUILD_MS = 24;
-    // from one frame: the next vsync after it, 60 fps on 120 Hz; the graphics level sets it (graphics.py):
-    // 0 = every vsync, 33 = about 30 fps
+    // the shortest time between two frames of the bars, vsync to vsync (Pace): 10 = 60 fps on 60 and 120 Hz, 30 =
+    // 30 fps, 0 = every vsync. The graphics level sets it (graphics.py)
     private static volatile long barsFrameMs = 10;
+    private static final Pace PACE = new Pace();
     private static final HashMap<String, Field> FIELDS = new HashMap<>();
     private static final HashMap<String, Method> METHODS = new HashMap<>();
     private static Method paused;
     private static Object media;
-    private static long builtAt;
+    private static long builtAt;  // the frame they were laid out in (Pace.frame)
     private static float builtLeft = -1f;
     private static float builtSize = -1f;
     private static float builtTop = -1f;
@@ -260,8 +260,14 @@ public final class Bars {
         hasColors = true;
         boolean accentChanged = accentColor != accent;
         boolean glowChanged = glow0Color != glow0;
-        accentColor = accent;
-        glow0Color = glow0;
+        Tint.to("bars accent", accentColor, accent, color -> {
+            accentColor = color;
+            shaderDirty |= cfgColorMode == 2;
+        });
+        Tint.to("bars glow", glow0Color, glow0, color -> {
+            glow0Color = color;
+            shaderDirty |= palette == null;
+        });
         if ((cfgColorMode == 2 && accentChanged) || (palette == null && glowChanged)) {
             shaderDirty = true;
         }
@@ -950,7 +956,7 @@ public final class Bars {
         builtMode = geometry[11 + rows * 3];
         builtScale = geometry[12 + rows * 3];
         coverRadius = geometry.length > 13 + rows * 3 ? geometry[13 + rows * 3] : 0f;
-        builtAt = SystemClock.uptimeMillis();
+        builtAt = Pace.frame();
         solidAccent = false;
         square = style == 0;
         tipWidth = width - 2f * radius;
@@ -1069,7 +1075,7 @@ public final class Bars {
     /** Nothing to draw (both rows switched off): frames paint nothing until the next build. */
     public static void clear() {
         batches = 0;
-        builtAt = SystemClock.uptimeMillis();
+        builtAt = Pace.frame();
         needBuild = true;
     }
 
@@ -1112,12 +1118,12 @@ public final class Bars {
                 batches = 0;
                 return flags;
             }
-            long nowMs = SystemClock.uptimeMillis();
+            long nowMs = Pace.frame();
             if (checkCover(cover, nowMs)) {
                 flags |= PALETTE;
             }
             boolean pausedNow = isPaused();
-            if (needBuild || shaderDirty || nowMs - builtAt >= BUILD_MS || left != builtLeft || size != builtSize
+            if (needBuild || shaderDirty || (nowMs != builtAt && Pace.due(nowMs, builtAt, barsFrameMs)) || left != builtLeft || size != builtSize
                     || top != builtTop || Math.abs(mode - builtMode) > 0.001f
                     || Math.abs(scale - builtScale) > 0.0005f) {
                 buildInternal(paint, layout, left, size, top, mode, scale, !pausedNow, nowMs);
@@ -1172,14 +1178,9 @@ public final class Bars {
             if (offset != 0f || swapping || (scale > 0.941f && scale < 0.999f)) {
                 ((View) layout).postInvalidateOnAnimation();
             } else if (!pausedNow || moving) {
-                // the bars are laid out 40 times a second: a 120 Hz screen redrew the whole player, and every
-                // plugin's draw hook on it, three times per layout for nothing
-                long delay = barsFrameMs;
-                if (delay <= 0) {
-                    ((View) layout).postInvalidateOnAnimation();
-                } else {
-                    ((View) layout).postInvalidateDelayed(delay);
-                }
+                // not on every vsync: a 120 Hz screen would draw the whole player, and every plugin's draw hook on it,
+                // twice as often as the bars change
+                PACE.next((View) layout, nowMs, barsFrameMs);
             }
             return flags;
         } catch (Throwable error) {

@@ -135,10 +135,13 @@ public final class M3eControls {
         transportEnabled = enabled;
         transportPlayShape = playShapeMode == PLAY_PILL ? PLAY_PILL
                 : (playShapeMode == PLAY_COOKIE ? PLAY_COOKIE : PLAY_SQUARE);
-        transportPrimaryContainer = primaryContainer;
-        transportOnPrimaryContainer = onPrimaryContainer;
-        transportSecondaryContainer = secondaryContainer;
-        transportOnSecondaryContainer = onSecondaryContainer;
+        Tint.to("m3e play", transportPrimaryContainer, primaryContainer, color -> transportPrimaryContainer = color);
+        Tint.to("m3e play icon", transportOnPrimaryContainer, onPrimaryContainer,
+                color -> transportOnPrimaryContainer = color);
+        Tint.to("m3e skip", transportSecondaryContainer, secondaryContainer,
+                color -> transportSecondaryContainer = color);
+        Tint.to("m3e skip icon", transportOnSecondaryContainer, onSecondaryContainer,
+                color -> transportOnSecondaryContainer = color);
         if (enabled) {
             transportBroken = false;
         }
@@ -467,8 +470,13 @@ public final class M3eControls {
 
     /** The glow under the Play button, in the button's own shape: 0 for none; beat: it breathes with the music. */
     public static void setTransportGlow(int color, boolean beat) {
-        transportGlow = color;
         transportGlowBeat = beat;
+        if (color == 0 || transportGlow == 0) {
+            Tint.drop("m3e play glow");
+            transportGlow = color;
+        } else {
+            Tint.to("m3e play glow", transportGlow, color, now -> transportGlow = now);
+        }
         if (color == 0) {
             glowBitmap = null;
         }

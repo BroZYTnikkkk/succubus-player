@@ -113,6 +113,29 @@ public final class Words {
         }
     }
 
+    /** New words in a view whose box does not follow them (the player gives it one) or that is gone: that view alone
+     *  is laid out again. TextView asks for a layout of the whole player even when it is not shown at all. */
+    public static void setText(TextView view, String text) {
+        Object above = view.getParent();
+        View parent = above instanceof ViewGroup ? (View) above : null;
+        if (parent == null || !parent.isLaidOut() || parent.isLayoutRequested() || parent.isInLayout()
+                || view.isLayoutRequested() && view.getVisibility() != View.GONE) {
+            view.setText(text);
+            return;
+        }
+        parent.forceLayout();  // a request stops at a parent that has asked already
+        try {
+            view.setText(text);
+            if (view.isLayoutRequested() && view.getVisibility() != View.GONE) {
+                view.measure(View.MeasureSpec.makeMeasureSpec(view.getWidth(), View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(view.getHeight(), View.MeasureSpec.EXACTLY));
+                view.layout(view.getLeft(), view.getTop(), view.getRight(), view.getBottom());
+            }
+        } finally {
+            parent.layout(parent.getLeft(), parent.getTop(), parent.getRight(), parent.getBottom());
+        }
+    }
+
     /** New words in a view whose width follows them: the anchored pill is measured and placed again on its own.
      *  A requestLayout would lay out the whole player, its Python part (10+ ms) right in the song change. */
     public static void resize(View view) {
@@ -380,6 +403,15 @@ public final class Words {
             return (flags & FLAG_NO_SHIFT) != 0;
         }
 
+        /** The single view's words: with a width of its own the pill is laid out by resize, right after. */
+        void say(String text) {
+            if (requestLayoutOnSwap()) {
+                inView.setText(text);
+            } else {
+                Words.setText(inView, text);
+            }
+        }
+
         boolean requestLayoutOnSwap() {
             return (flags & FLAG_REQUEST_LAYOUT) != 0;
         }
@@ -456,7 +488,7 @@ public final class Words {
                     // appearing from nothing: set new text once now, animate in only
                     it.swapped = true;
                     if (!TextUtils.equals(it.inView.getText(), it.newText)) {
-                        it.inView.setText(it.newText);
+                        it.say(it.newText);
                     }
                     if (it.requestLayoutOnSwap()) {
                         resize(it.inView);
@@ -466,7 +498,7 @@ public final class Words {
                 } else {
                     // keep oldText visible during the out phase; swap at midpoint while alpha == 0
                     if (!TextUtils.equals(it.inView.getText(), it.oldText)) {
-                        it.inView.setText(it.oldText);
+                        it.say(it.oldText);
                     }
                     setSingleAlpha(it, 1f);
                     it.inView.setTranslationX(0f);
@@ -559,7 +591,7 @@ public final class Words {
                         it.inBlurStep = applyBlur(it.inView, blurPx * u, it.inBlurStep);
                     } else if (!it.swapped) {
                         it.swapped = true;
-                        it.inView.setText("");
+                        it.say("");
                         if (it.hideIfEmpty()) {
                             it.inView.setVisibility(View.INVISIBLE);
                         }
@@ -580,7 +612,7 @@ public final class Words {
                     } else {
                         if (!it.swapped) {
                             it.swapped = true;
-                            it.inView.setText(it.newText);
+                            it.say(it.newText);
                             if (it.requestLayoutOnSwap()) {
                                 resize(it.inView);
                             }
@@ -644,7 +676,7 @@ public final class Words {
                 if (!it.swapped) {
                     it.swapped = true;
                     if (!TextUtils.equals(it.inView.getText(), it.newText)) {
-                        it.inView.setText(it.newText);
+                        it.say(it.newText);
                     }
                     if (it.newText.isEmpty() && it.hideIfEmpty()) {
                         it.inView.setVisibility(View.INVISIBLE);

@@ -310,10 +310,14 @@ class CoverCache:
                 if time.time() - self.beat < STEP_HANG:
                     return
                 _log("covers: a step hangs for %.0f s, a new thread takes the queue" % (time.time() - self.beat))
-                self.thread = None
+                hung, self.thread = self.thread, None
+                if hung is not None:
+                    hung.recycle()  # it ends once the step does
             self.working = True
             self.beat = time.time()
-            thread = self.thread = self._thread()
+            if self.thread is None:  # one for all: a new one for each song was never let go, and its start held the screen
+                self.thread = self._thread()
+            thread = self.thread
         self._post(thread)
 
     @staticmethod

@@ -324,9 +324,18 @@ class SettingsRoot(Screen):
     flash = ExtScreen.flash
     say = ExtScreen.say
 
-    def __init__(self, owner):
+    def __init__(self, owner, slowly=False):
         super().__init__(owner, tr("Настройки"))
         self.plugin = owner.plugin
+        self.updates_row = None
+        self.updates_badge = None
+        self.jump = None
+        self._m3e_groups = []
+        self.slowly = slowly
+        self.raise_up(slowly)
+
+    def building(self):
+        owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         page = LinearLayout(owner.context)
@@ -339,19 +348,50 @@ class SettingsRoot(Screen):
         page.addView(self.scroll, Params(-1, 0, 1.0))
         frame = jclass("android.widget.FrameLayout")(owner.context)
         frame.addView(page, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
-        self.view = frame
-        self.updates_row = None
-        self.updates_badge = None
-        self.jump = None
-        self._m3e_groups = []
+        yield
         self.make_jump(frame)
+        self.view = frame
         self.marks = (len(self.tints), len(self.backs), len(self.lines))
-        self.build()
+        yield
+        if self.slowly:
+            self.builds = getattr(self, "builds", 0) + 1
+            yield from self.sections()
+            self.complete = True
+            self.show_counts()
+        else:
+            self.build()
         from . import notices  # a newer player found or looked at: the marks follow
         self.notice_listener = lambda: self.alive_screen() and self.show_counts()
         notices.listeners(self.plugin).append(self.notice_listener)
 
     def build(self):
+        """The first section at once, the others a frame later each, while the tab still fades in: all at once held the
+        UI thread for 0.12 s."""
+        self.complete = False
+        self.builds = builds = getattr(self, "builds", 0) + 1
+        parts = self.sections()
+
+        def section():
+            for ended in parts:
+                if ended:
+                    return True
+            return False
+
+        def next_step():
+            if builds != self.builds or not self.alive_screen():
+                return  # the list was built again, or the screen is gone
+            if section():
+                run_on_ui_thread(lambda: self.guarded(next_step), 1)
+                return
+            self.complete = True
+            self.show_counts()
+
+        section()
+        run_on_ui_thread(lambda: self.guarded(next_step), 1)
+
+    def sections(self):
+        """The rows, one after another; gives True where a section ends."""
+        self.complete = False
         column = self.column
         owner = self.owner
         self.with_search = owner.mornye_search() is not None
@@ -406,28 +446,17 @@ class SettingsRoot(Screen):
                 target = make_group()
                 for icons, title, action, link in entries:
                     self.nav_row(target, icons, title, action, link)
+                    yield False
                 pad_group(target)
             _paint_m3e_groups(self, last=True)
+            yield True
 
-        # the sections under the first come a frame later each, while the tab still fades in: all at once held the UI
-        # thread for 0.12 s
-        places(tr("Большой плеер"), "looks", looks, 3)
-        self.complete = False
-        self.builds = builds = getattr(self, "builds", 0) + 1
-        steps = [lambda: places(tr("Маленькие плееры"), "small", small, 2),
-                 lambda: places(tr("Музыка и система"), "parts", parts, 3),
-                 lambda: self.build_more(make_group, pad_group), lambda: self.build_about(make_group, pad_group)]
-
-        def next_step():
-            if builds != self.builds or not self.alive_screen():
-                return  # the list was built again, or the screen is gone
-            steps.pop(0)()
-            if steps:
-                run_on_ui_thread(lambda: self.guarded(next_step), 1)
-                return
-            self.complete = True
-            self.show_counts()
-        run_on_ui_thread(lambda: self.guarded(next_step), 1)
+        yield from places(tr("Большой плеер"), "looks", looks, 3)
+        yield from places(tr("Маленькие плееры"), "small", small, 2)
+        yield from places(tr("Музыка и система"), "parts", parts, 3)
+        yield from self.build_more(make_group, pad_group)
+        yield True
+        yield from self.build_about(make_group, pad_group)
 
     def build_more(self, make_group, pad_group):
         # the rare things one row deeper (BroNik 2026-12-15: the screen was too long): where the player opens,
@@ -437,9 +466,12 @@ class SettingsRoot(Screen):
         more_box = make_group()
         self.modules_count = self.nav_row(more_box, ("msg_plugins", "msg_bots"), tr("Модули"), owner.open_modules,
                                           "module.")
+        yield False
         self.nav_row(more_box, ("msg_download", "msg2_devices"), tr("Сервисы"), owner.open_services, "services.")
+        yield False
         self.nav_row(more_box, ("msg_openin", "msg_link", "msg_list"), tr("Где открывать плеер"), owner.open_entries,
                      "entries.")
+        yield False
         self.nav_row(more_box, ("msg_archive", "msg_copy"), tr("Пресет и резервная копия"), owner.open_preset,
                      "preset.")
         pad_group(more_box)
@@ -456,9 +488,12 @@ class SettingsRoot(Screen):
         badge_at = jclass("android.widget.LinearLayout$LayoutParams")(-2, _dp(20))
         badge_at.setMarginEnd(_dp(8))
         self.updates_row.addView(self.updates_badge, self.updates_row.indexOfChild(self.updates_count), badge_at)
+        yield False
         self.nav_row(about_box, ("msg_info", "msg_help"), tr("О плеере и авторах"),
                      lambda *_: self.guarded(owner.open_about_player), "about.")
+        yield False
         self.nav_row(about_box, ("msg_help", "msg_info"), tr("О Mornye"), owner.open_about, "mornye.")
+        yield False
         self.dev_count = self.nav_row(about_box, ("msg_bots", "msg_settings"), tr("Для разработчика"), owner.open_dev,
                                       "dev.")
         pad_group(about_box)
@@ -471,7 +506,7 @@ class SettingsRoot(Screen):
         owner = self.owner
         if self.look is not look_now() and owner.stack and owner.stack[0] is self:
             fresh = owner.first_screen()
-            owner.root.removeView(self.view)
+            owner.pages.removeView(self.view)
             self.dispose()
             owner.stack[0] = fresh
             owner.place(fresh.view if len(owner.stack) == 1 else owner.stack[-1].view)
@@ -2899,8 +2934,8 @@ class SettingsView(MornyeView):
         if reopen_look and len(self.stack) == 1:
             self.open_look()
 
-    def first_screen(self):
-        return SettingsRoot(self)
+    def first_screen(self, slowly=False):
+        return SettingsRoot(self, slowly)
 
     def open_look(self):
         self.push(LookScreen(self))

@@ -10,6 +10,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 from .i18n import language, tr
 from .common import CHECKS, ID_OPEN_SETTINGS, MEDIA_CONTROLLER, MODE_LYRICS, PANEL_ACTIVE, PLAYER_COVERS, RHYTHM_TAP, _dp, _log, run_on_work, sculpt_method
 from . import profiler
+from .styles import ReadOnce
 from .music import local_path
 
 
@@ -739,6 +740,7 @@ class SwipeHook(_Hook):
         super().__init__(plugin, name)
         self.method = method
         self.waiting = None  # (delegate, player, direction, song, since)
+        self.reading = None  # preload.Reading: the new song's tags, or None
         self.stiffness = None  # the client's own
         self.through = False
 
@@ -749,6 +751,7 @@ class SwipeHook(_Hook):
         try:
             direction = int(param.args[0])
             self.waiting = (param.thisObject, player, direction, self.song(), time.monotonic())
+            self.reading = None
             player.landing = direction
             player.hold_behind()
             param.setResult(None)
@@ -764,7 +767,10 @@ class SwipeHook(_Hook):
             from . import words
             # the sheet's delegate is an anonymous class: called through its public interface
             delegate = cast(jclass("com.exteragram.messenger.player.ui.PlayerCoverView$Delegate"), param.thisObject)
-            words.leave(self.plugin, player, direction, delegate.getNeighbor(direction))
+            coming = delegate.getNeighbor(direction)
+            if self.plugin.next_info is not None:
+                self.reading = self.plugin.next_info.read([coming])
+            words.leave(self.plugin, player, direction, coming)
         except Exception as e:
             self.fail(e)  # the words then change after the landing, as with the buttons
 
@@ -798,7 +804,9 @@ class SwipeHook(_Hook):
             cover = player.coverView
             page = float(cover.getPageWidth())
             left = abs(float(cover.getPageOffset()) + direction * page)
-            if left > page * 0.02 and time.monotonic() - since < self.LONGEST:
+            # the client reads the tags on this thread if they are not there yet: up to 110 ms of standing still
+            flying = left > page * 0.02 or self.reading is not None and not self.reading.done
+            if flying and time.monotonic() - since < self.LONGEST:
                 self.later()
                 return
         except Exception as e:
@@ -810,14 +818,15 @@ class SwipeHook(_Hook):
         if self.waiting is None:
             return
         delegate, player, direction, song, _ = self.waiting
-        self.waiting = None
+        self.waiting = self.reading = None
         self.hurry(player.coverView, 1.0)
         self.through = True
         try:
             if self.song() == song:
-                self.method.invoke(delegate, JInteger(direction))
-                if player._is_m3e():
-                    player._check_m3e_song_changed(force=True)
+                with ReadOnce():
+                    self.method.invoke(delegate, JInteger(direction))
+                    if player._is_m3e():
+                        player._check_m3e_song_changed()
             else:
                 player.coverView.cancelPendingSwipe()  # the song ended or a button changed it meanwhile
         except Exception as e:
@@ -1055,6 +1064,10 @@ class BindHook(_Hook):
             self.fail(e)
 
     def after_hooked_method(self, param):
+        with ReadOnce():
+            self.bound(param)
+
+    def bound(self, param):
         try:
             player = self.plugin.player
             if player is not None:
@@ -1092,18 +1105,18 @@ class BindHook(_Hook):
                     new_album = player.album_text()
                 else:
                     player.update_album(animate=words.moving(player))
-                player.update_like()
                 self.empty_cover(player)
-                want_neighbor_covers(self.plugin, player)
+                later = self.plugin.spread.later
+                later("like", lambda: self.shows(player) and player.update_like())
+                later("covers", lambda: self.shows(player) and want_neighbor_covers(self.plugin, player))
                 if getattr(player, "quality", None) is not None:
                     player.quality.update()
                 if in_wave:
                     words.after_bind(self.plugin, param.thisObject, new_album)
                     player.recenter()
                 if player._is_m3e():
-                    player.style.m3e_apply_tray()
-                    player.style.m3e_update_top_right()
-                    player._check_m3e_song_changed(force=not self.same)
+                    player._check_m3e_song_changed()
+                    player._refresh_m3e_carousel_covers()  # the side covers: CoverSwapHook set them with the middle one
                 recheck_colors(self.plugin)
                 if player.queue_visible():
                     player.queue_screen.playing_changed()
@@ -1112,6 +1125,10 @@ class BindHook(_Hook):
         finally:
             self.plugin._suppress_switcher = False
             self.plugin._words_pending = None
+
+
+    def shows(self, player):
+        return self.plugin.player is player
 
 
 def _empty_cover(plugin, player):
@@ -1464,8 +1481,12 @@ class CoverSourceHook(_Hook):
 _full = {"path": None, "bitmap": None, "loading": None, "wanted": None, "queue": None, "side": 0, "token": 0}
 
 
-def clear_full_cover():
-    """Drops the cached full-resolution cover, invalidates in-flight decodes, and cancels color rechecks."""
+def clear_full_cover(unload=False):
+    """Drops the cached full-resolution cover, invalidates in-flight decodes, and cancels color rechecks. unload: its
+    thread ends too."""
+    if unload and _full["queue"] is not None:
+        _full["queue"].recycle()
+        _full["queue"] = None
     _full["token"] += 1
     _full["path"] = None
     _full["bitmap"] = None
@@ -1818,7 +1839,7 @@ class PlayHook(_Hook):
                 self.plugin.queues.after_play()  # before song_started: the endless playlist asks the active queue
             self.plugin.listen.kick()
             self.plugin.song_started()
-            self.plugin.canvas_pause_sync()  # a resume comes through here too
+            self.plugin.spread.later("canvas", self.plugin.canvas_pause_sync)  # a resume comes through here too
         except Exception as e:
             self.fail(e)
 

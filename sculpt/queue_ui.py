@@ -16,9 +16,10 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import chat_songs, m3e, notices
 from .i18n import tr
-from .common import add_own_view, profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
+from .common import add_own_view, fenced_pages, profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
+from .spread import gently
 
 rounded = LibraryView.rounded
 
@@ -84,6 +85,7 @@ class Row:
 
 
 NEAR = (12, 24)  # songs before and after the current one that are shown while a long queue is read
+PACKED = 64  # songs put into a Java array in one go: all of a long queue held Python for 15 ms
 READ_ASIDE = 60  # songs: a longer queue is read on a thread when its tab opens before it was made ready
 
 
@@ -135,10 +137,12 @@ class QueueScreen:
         LinearLayout = jclass("android.widget.LinearLayout")
         self.root = FrameLayout(context)
         swallow_touches(self.root)
+        self.root.setBackgroundColor(0)  # the first background of a view lays out all around it
         self.root.setVisibility(8)
+        self.pages = fenced_pages(self.root)
         column = LinearLayout(context)
         column.setOrientation(1)
-        self.root.addView(column, FrameLayout.LayoutParams(-1, -1))
+        self.pages.addView(column, FrameLayout.LayoutParams(-1, -1))
 
         # ⌄ to close the player, as on every tab; which queue: "6. Все песни ▾"; ✕ to let it go
         head = LinearLayout(context)
@@ -426,7 +430,8 @@ class QueueScreen:
         self.root.setVisibility(0)
         self.root.setAlpha(0.0)
         self.root.animate().alpha(1.0).setDuration(150).start()
-        self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
+        if self.root.getWidth() == 0:  # later Player.fit_tab keeps them
+            self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
         if self.player.fold.on:
             self.pad(self.player.queue_room(self.player.selection.room()))
         if self.store.find(self.shown_key) is None or self.shown_key != self.store.active:
@@ -503,8 +508,8 @@ class QueueScreen:
 
         def work():
             try:
-                rows = self.build_rows()
-                pack = self.pack(rows)
+                rows = self.build_rows(self.in_turns)
+                pack = self.pack(rows, self.in_turns)
             except Exception as e:  # the queue changed meanwhile: read when it is opened
                 _log("queue ahead: %s" % e)
                 rows = pack = None
@@ -1115,8 +1120,8 @@ class QueueScreen:
         return controller.getPlaylist(), self.config().playOrderReversed == profile_order(controller)
 
     @staticmethod
-    def in_play_order(playlist, backwards):
-        items = [playlist.get(i) for i in range(playlist.size())]
+    def in_play_order(playlist, backwards, turns=iter):
+        items = [playlist.get(i) for i in turns(range(playlist.size()))]
         if backwards:
             items.reverse()
         return items
@@ -1127,23 +1132,32 @@ class QueueScreen:
             songs.reverse()
         return songs
 
-    def build_rows(self):
+    def in_turns(self, items):
+        """What the thread that reads the queue ahead goes through; once the tab is open, somebody waits for it."""
+        for item in gently(items, lambda: self.opened):
+            if self.player.plugin.player is not self.player:
+                raise RuntimeError("closed")  # nobody needs it; the plugin may be on its way out too
+            yield item
+
+    def build_rows(self, turns=iter):
+        """turns: goes through the songs (in_turns on a thread of its own)."""
         entry = self.shown_entry()
         if entry is None or self.is_active():
-            return [self.message_row(m) for m in self.in_play_order(*self.active_list())]
+            return [self.message_row(m) for m in turns(self.in_play_order(*self.active_list(), turns))]
         if entry["kind"] == "library":
             by_path = self.music.by_path
             # with shuffle on, in the order the queue played and will play again
             return [Row(t.get("title") or "", t.get("artist") or "", t.get("album") or "", t.get("duration") or 0, t["path"])
-                    for t in (by_path.get(p) for p in self.store.play_order(entry) or entry["paths"]) if t is not None]
+                    for t in (by_path.get(p) for p in turns(self.store.play_order(entry) or entry["paths"])) if t is not None]
         java = entry.get("java")
         if java is None:
             # saved before a restart: shown from what was kept, and the messages are on their way
             self.store.ensure_java(entry, lambda: self.guarded(self.renew))
-            return [Row(s["title"], s["artist"], "", s["duration"], s.get("path"), ref=s) for s in self.in_kept_order(entry)]
+            return [Row(s["title"], s["artist"], "", s["duration"], s.get("path"), ref=s)
+                    for s in turns(self.in_kept_order(entry))]
         # a profile's music is walked the other way round (common.profile_order)
         backwards = self.config().playOrderReversed == bool(entry.get("profile"))
-        return [self.message_row(m) for m in self.in_play_order(java, backwards)]
+        return [self.message_row(m) for m in turns(self.in_play_order(java, backwards, turns))]
 
     def current_index(self):
         """Where the playing song is among the rows; for another queue, the song it was left at."""
@@ -1219,16 +1233,23 @@ class QueueScreen:
         """The bars by the current song bounce only in the queue that plays; in another one it is where it was left."""
         self.call("setHere", JBoolean(self.shown_key is None or self.shown_key == self.store.active))
 
-    def pack(self, rows):
+    def pack(self, rows, turns=iter):
         """(what the list is filled with, the same as Java arrays) for rows in the order shown. On any thread."""
         String = jclass("java.lang.String")
         covers = self.music.covers
-        cover_paths = [covers.cached(r.path)[1] if r.path else None for r in rows]
-        sent = [(r.title, r.artist, r.album, r.seconds, r.path or r.key(), c) for r, c in zip(rows, cover_paths)]
-        texts = [jarray(String)([r.title for r in rows]), jarray(String)([r.artist for r in rows]),
-                 jarray(String)([r.album for r in rows]), jarray(String)([clock(r.seconds) for r in rows]),
-                 jarray(String)(cover_paths)]
-        return sent, texts, jarray(jclass("java.lang.Object"))([r.message if r.path is None else None for r in rows])
+        cover_paths = [covers.cached(r.path)[1] if r.path else None for r in turns(rows)]
+        sent = [(r.title, r.artist, r.album, r.seconds, r.path or r.key(), c) for r, c in turns(zip(rows, cover_paths))]
+
+        def array(kind, items):
+            made = jarray(kind)(len(items))
+            for i in turns(range(0, len(items), PACKED)):
+                made[i:i + PACKED] = items[i:i + PACKED]
+            return made
+
+        texts = [array(String, [r.title for r in rows]), array(String, [r.artist for r in rows]),
+                 array(String, [r.album for r in rows]), array(String, [clock(r.seconds) for r in rows]),
+                 array(String, cover_paths)]
+        return sent, texts, array(jclass("java.lang.Object"), [r.message if r.path is None else None for r in rows])
 
     def show_rows(self, current=None, scroll=False, checking=False, pack=None):
         """pack: the rows packed ahead (read_aside), all of them in their own order."""

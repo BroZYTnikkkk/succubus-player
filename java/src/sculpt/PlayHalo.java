@@ -47,10 +47,11 @@ public final class PlayHalo {
         }
         Halo halo = current instanceof Halo ? (Halo) current : new Halo(view);
         halo.beat = beat;
-        if (halo.color != color) {
-            halo.color = color;
+        Tint.to("play halo", halo == current ? halo.color : color, color, now -> {
+            halo.color = now;
             halo.shader = null;
-        }
+            halo.invalidateSelf();
+        });
         if (current != halo) {
             view.setBackground(halo);
         }

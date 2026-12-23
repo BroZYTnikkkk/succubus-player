@@ -1,6 +1,9 @@
 // Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 package sculpt;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,6 +26,9 @@ import org.telegram.messenger.MessageObject;
  * no song then and hides the bar by itself, with its own animation and with a call or a location in its place. Voice
  * messages keep it: the popup does not show them. Once no song is on, the
  * floating button on the chat list (Fab) is told. Everything runs on the UI thread, where the bar reads the song.
+ *
+ * While the open player hides the chats, a bar looks for the song LATE_MS after the last change: it took 25 of the
+ * 200 ms in which the player stands still at a change of song (P-220).
  */
 public final class ChatBar {
     private static final Set<View> BARS = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -32,6 +38,21 @@ public final class ChatBar {
     private static boolean hidden;
     private static MessageObject held;
     private static int depth;
+    private static final long LATE_MS = 1200, LOOK_MS = 150;
+    private static final Set<View> LATE = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static long lateAt;
+    private static boolean putOff;
+    private static final Runnable CATCH_UP = new Runnable() {
+        @Override
+        public void run() {
+            if (SystemClock.uptimeMillis() - lateAt < LATE_MS && Behind.covers()) {
+                MAIN.postDelayed(this, LOOK_MS);
+            } else {
+                catchUp();
+            }
+        }
+    };
 
     private ChatBar() {
     }
@@ -50,6 +71,16 @@ public final class ChatBar {
                 @Override
                 public void beforeHookedMethod(MethodHookParam param) {
                     BARS.add((View) param.thisObject);
+                    if (depth == 0 && !catching && Boolean.FALSE.equals(param.args[0]) && Behind.covers()) {
+                        lateAt = SystemClock.uptimeMillis();
+                        if (LATE.isEmpty()) {
+                            MAIN.postDelayed(CATCH_UP, LOOK_MS);
+                        }
+                        LATE.add((View) param.thisObject);
+                        putOff = true;
+                        param.setResult(null);
+                        return;
+                    }
                     if (depth++ == 0 && hidden) {
                         take();
                     }
@@ -57,6 +88,10 @@ public final class ChatBar {
 
                 @Override
                 public void afterHookedMethod(MethodHookParam param) {
+                    if (putOff) {
+                        putOff = false;
+                        return;
+                    }
                     if (--depth <= 0) {
                         depth = 0;
                         giveBack();
@@ -70,7 +105,30 @@ public final class ChatBar {
         }
     }
 
+    private static boolean catching;
+
+    private static void catchUp() {
+        MAIN.removeCallbacks(CATCH_UP);
+        ArrayList<View> bars = new ArrayList<>(LATE);
+        LATE.clear();
+        catching = true;
+        try {
+            for (View bar : bars) {
+                if (bar != null && bar.isAttachedToWindow()) {
+                    check.invoke(bar, false);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w("SculptPlayer", "chat bar: " + e);
+        } finally {
+            catching = false;
+        }
+    }
+
     public static void uninstall() {
+        if (check != null) {
+            catchUp();
+        }
         show(true, null);
         if (hook != null) {
             try {

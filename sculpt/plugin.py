@@ -78,6 +78,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.transitions = None  # transitions.Transitions: crossfades between songs
         self.next_info = None  # preload.NextInfo: the next song's tags and cover read ahead
         self.frame = None  # frame.FrameLink: the player's frame drawn in Java, with no Python on the way
+        self.spread = None  # spread.Spread: what of a new song may come a few frames later
         self.lyrics_next = None  # lyrics_next.LyricsNext: the next song's text ahead, and through a crossfade
         self.endless = None  # endless.Endless: similar songs join the end of the queue
         self.smart = None  # smart_shuffle.SmartShuffle: the next few songs of a shuffle line up (off by default)
@@ -206,7 +207,9 @@ class SculptPlayerPlugin(BasePlugin):
 
             self.remember(self.hook_all_constructors(sheet, ConstructorHook(self, "constructor")))
             from .frame import FrameLink
+            from .spread import Spread
             self.frame = FrameLink(self)
+            self.spread = Spread(self)
             self.frame.begin()  # the hooks of the player's frames go in through it, in Java where it can
             self.install(layout, "computeGeometry", (i,), LayoutHook(self, "computeGeometry", lambda p, a: p.geometry(int(a.args[0]))))
             self.install(layout, "onMeasure", (i, i), LayoutHook(self, "onMeasure", lambda p, a: p.measure()))
@@ -260,6 +263,15 @@ class SculptPlayerPlugin(BasePlugin):
                     self.install(cls, name, types, hook)
                 except Exception as e:
                     _log("area colors %s: %s" % (name, type(e).__name__))  # it then keeps the cover's colors
+            unseen = sculpt_method("sculpt.Unseen", "install")
+            if unseen is not None:
+                try:
+                    why = str(unseen.invoke(None, _java_class("com.exteragram.messenger.player.ui.PlayerQueueView")))
+                except Exception as e:
+                    why = type(e).__name__
+                if why:
+                    _log("the client's queue: %s" % why)  # it then works unseen, as before
+            self.install_tint(sheet)
             try:
                 self.frame.hook("play", controls, "drawPlay", (_java_class("android.graphics.Canvas"), _java_class("android.graphics.RectF"), f),
                                 RoundPlayHook(self, "drawPlay"))
@@ -860,7 +872,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.popup.remove_bar()
             song_words.release()
             from .hooks import clear_full_cover
-            clear_full_cover()
+            clear_full_cover(unload=True)
             # an update reloads the plugin: the open player closes with the old code, so the new one does not
             # start over views the old one left in its sheet
             if player is not None:
@@ -882,6 +894,8 @@ class SculptPlayerPlugin(BasePlugin):
                 ("sculpt.Leave", "uninstall"),
                 ("sculpt.Touch", "uninstall"),
                 ("sculpt.CoverTouch", "uninstall"),
+                ("sculpt.Unseen", "uninstall"),
+                ("sculpt.Tint", "uninstall"),
                 ("sculpt.TabLight", "release"),
                 ("sculpt.LyricsFx", "release"),
                 ("sculpt.Slide", "release"),
@@ -903,6 +917,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.next_info.stop()
         if self.frame is not None:
             self.frame.stop()
+            self.spread.drop()
         if self.transitions is not None:
             self.transitions.stop()  # a fading old song is released, the new one gets its normal volume
         if self.video_still():
@@ -1083,6 +1098,29 @@ class SculptPlayerPlugin(BasePlugin):
             return
         _log("predictive back: no callback class found")
 
+    def install_tint(self, sheet):
+        """The client's views that sculpt.Tint leads from one song's colors to the next one's."""
+        ui = "com.exteragram.messenger.player.ui."
+        types, names = [sheet], ["setBackgroundColor"]
+        for view, name in (("RhythmBackground", "setColors"), ("WavySeekBar", "setColors"),
+                           ("PlayerControlsView", "setColors"), ("LyricsView", "setColors"),
+                           ("PlayerCoverView", "setColors"), ("CanvasBackground", "setScrimColor")):
+            try:
+                types.append(_java_class(ui + view))
+                names.append(name)
+            except Exception as e:
+                _log("tint %s: %s" % (view, type(e).__name__))
+        install = sculpt_method("sculpt.Tint", "install")
+        if install is None:
+            return
+        try:
+            missing = str(install.invoke(None, jarray(jclass("java.lang.Class"))(types),
+                                         jarray(jclass("java.lang.String"))(names)))
+            if missing:
+                _log("tint: no %s" % missing)  # those take the new song's colors at once
+        except Exception as e:
+            _log("tint: %s" % type(e).__name__)
+
     def install(self, cls, name, types, handler):
         handler = profiler.wrap_hook(name, handler)
         method = cls.getDeclaredMethod(name, *types)
@@ -1257,9 +1295,9 @@ class SculptPlayerPlugin(BasePlugin):
         if self.transitions is not None:
             self.transitions.song_started()
         if self.next_info is not None:
-            self.next_info.song_started()
+            self.spread.later("next info", self.next_info.song_started)
         if self.lyrics_next is not None:
-            self.lyrics_next.song_started()
+            self.lyrics_next.song_started()  # at once: the words of the old song may stand on the screen
         if self.stats is not None:
             self.stats.new_run()  # the next seconds of playing are a new run, toward one more play
         controller = jclass(MEDIA_CONTROLLER).getInstance()
@@ -1283,22 +1321,25 @@ class SculptPlayerPlugin(BasePlugin):
 
     def song_settled(self, token):
         """The rest of song_started, a moment later; of several songs skipped through, only for the last one."""
-        if token is not getattr(self, "_settled", None):
-            return
-        try:
+
+        def order():
             if self.smart is not None:
                 self.smart.arrange()  # before the snapshot: the queue is kept in the order it will play
+
+        def queue():
             if self.queues is not None:
                 self.queues.snapshot()  # the queue comes back at this song after a restart
                 self.queues.save()
+
+        def player():
             if self.player is not None:
                 self.player.flush_bind()
                 self.morph.soon(self.player)
-            self.update_pill()
-            self.warm_neighbors()
-            self.want_passports()
-        except Exception as e:
-            self.report("song_settled", e)
+
+        # one after another in the next frames: in one go they stopped the visualizer a second after every swipe
+        for name, work in (("order", order), ("queue", queue), ("player", player), ("pill", self.update_pill),
+                           ("neighbors", self.warm_neighbors), ("passports", self.want_passports)):
+            self.spread.later("settled " + name, lambda work=work: token is self._settled and work())
 
     def want_passports(self):
         """The playing song and the next one get their passports on the go, if they have none."""
@@ -1313,7 +1354,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.passports.want([_file(playing), _file(following) if following is not None else None])
 
     def warm_neighbors(self):
-        """The covers a swipe would show, read from the files now: the next and the previous song, mixed or not."""
+        """What a swipe would need, read from the files now: the covers and the tags of the next and the previous song,
+        mixed or not."""
         player = self.player
         if player is None:
             return
@@ -1322,12 +1364,15 @@ class SculptPlayerPlugin(BasePlugin):
             if delegate is None:
                 return
             paths = []
-            for side in (1, -1):
-                path = local_path(delegate.getNeighbor(side))
+            songs = [delegate.getNeighbor(side) for side in (1, -1)]
+            for song in songs:
+                path = local_path(song)
                 if path is not None:
                     paths.append(path)
             if paths:
                 self.music.covers.warm(paths)
+            if self.next_info is not None:
+                self.next_info.read(songs)
         except Exception as e:
             self.report("warm_neighbors", e)
 

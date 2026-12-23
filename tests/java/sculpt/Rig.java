@@ -4,9 +4,11 @@ import android.animation.ValueAnimator;
 import android.graphics.RectF;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AnimationUtils;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -145,6 +147,8 @@ public final class Rig {
                     }
                     return out + "shift=" + Frame.shift + ";morph=" + (Morph.now ? Morph.share : "-") + ";light=" + TabLight.at;
                 }
+                case "pace":
+                    return pace(Double.parseDouble(words[1]), Long.parseLong(words[2]));
                 case "do":
                     return shown(call(VIEWS.get(words[1]).getClass(), VIEWS.get(words[1]), words[2], words, 3));
                 case "call":
@@ -233,5 +237,36 @@ public final class Rig {
             throw new IllegalArgumentException("no view " + name);
         }
         return view;
+    }
+
+    /** A second of a screen of hz with a view that draws itself every least ms: "frames, the longest wait in vsyncs, the
+     * shortest". */
+    private static String pace(double hz, long least) {
+        final Pace pace = new Pace();
+        final int[] drawn = {0};
+        View view = new View() {
+            @Override
+            public void invalidate() {
+                drawn[0]++;
+                pace.next(this, Pace.frame(), least);
+            }
+        };
+        int last = 0, longest = 0, shortest = 1000;
+        for (int vsync = 0; vsync <= hz; vsync++) {
+            long nanos = 5_000_000_000L + (long) (vsync * 1e9 / hz);
+            AnimationUtils.frame = nanos / 1000000L;
+            int before = drawn[0];
+            if (vsync == 0) {
+                view.invalidate();
+            } else {
+                Choreographer.getInstance().frame(nanos);
+            }
+            if (drawn[0] > before && vsync > 0) {
+                longest = Math.max(longest, vsync - last);
+                shortest = Math.min(shortest, vsync - last);
+                last = vsync;
+            }
+        }
+        return (drawn[0] - 1) + " " + longest + " " + shortest;
     }
 }

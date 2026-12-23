@@ -17,6 +17,7 @@ from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
 from .common import _log, sculpt_method
+from .styles import ReadOnce
 
 # sculpt.Frame's request bits
 REQ_RESYNC, REQ_PARTS, REQ_BACKDROP_FAILED, REQ_GLASS_FAILED = 1, 2, 4, 8
@@ -76,24 +77,52 @@ class Follow(dynamic_proxy(jclass("java.lang.Runnable"))):
                 self.link.in_follow = False
 
 
-class Colors(dynamic_proxy(jclass("java.lang.Runnable"))):
-    """applyColors: the Java hook leaves out the steps of a change of colors that come too soon, and runs this for
-    the others (moving) and for the last one."""
+class Colors(dynamic_proxy(jclass("java.util.function.IntConsumer"))):
+    """applyColors: the Java hook leaves out the steps of a change of colors and paints once, in the new ones;
+    sculpt.Tint leads what shows there from the old colors. Python's part of it comes one piece a frame."""
 
-    def __init__(self, link, moving):
+    ALL, BEGIN, FIRST, NEXT, END = range(5)  # sculpt.Frame's COLORS_*
+
+    def __init__(self, link):
         super().__init__()
         self.link = link
-        self.moving = moving
+        self.steps = []
+        self.of = None  # the player they paint
+        self.reads = None
 
-    def run(self):
+    def accept(self, part):
+        if part == self.BEGIN:
+            self.reads = ReadOnce()  # the client's own pass calls the plugin's hooks some 20 times
+            self.reads.__enter__()
+            return
+        if part == self.END:
+            if self.reads is not None:
+                self.reads.__exit__()
+                self.reads = None
+            return
         plugin = self.link.plugin
         player = plugin.player
         if player is None:
+            self.steps = []
             return
         try:
-            player.apply_colors(self.link.method("colors").invoke(None), self.moving)
+            if part == self.ALL:
+                self.steps = []
+                player.apply_colors(self.link.method("colors").invoke(None))
+                return
+            if part == self.FIRST:
+                self.of, self.steps = player, player.color_steps(self.link.method("colors").invoke(None))
+            elif player is not self.of:
+                self.steps = []
+            if self.steps:
+                with ReadOnce():
+                    self.steps.pop(0)()
         except Exception as e:
             plugin.report("applyColors", e)
+        if self.steps:
+            self.link.method("colorsMore").invoke(None)
+        else:
+            self.of = None
 
 
 class ModeButtons(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -137,7 +166,7 @@ class FrameLink:
         self.in_follow = False
         self.follow = None
         self.video = None
-        self.colors = None  # (step, last, mode buttons) Runnables for attachColors
+        self.colors = None  # (Colors, ModeButtons) for attachColors
 
     # -- install
 
@@ -248,13 +277,17 @@ class FrameLink:
                 self.video = VideoSwipe(self)
             self.method("attachVideo").invoke(None, self.video)
             if self.colors is None:
-                self.colors = (Colors(self, True), Colors(self, False), ModeButtons(self))
+                self.colors = (Colors(self), ModeButtons(self))
             self.method("attachColors").invoke(None, *self.colors)
             self.attached = player
             self.push()
             self.start_thread()
         except Exception as e:
             self.fallback("attach: %s" % e)
+
+    def painting(self):
+        """Parts of the player's new colors are still to come, one a frame (Colors)."""
+        return self.colors is not None and bool(self.colors[0].steps)
 
     def mode_slot(self, player):
         """The design placed the mode buttons (a layout pass): the frames of a press put them there in Java."""

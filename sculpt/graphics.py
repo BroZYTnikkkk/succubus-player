@@ -8,10 +8,11 @@ A level is a set of cuts plus a few numbers. The cuts are the flags every effect
 (cut_vis, cut_glow, ...): PowerSaver.refresh merges the level's cuts with power saving's, so an effect turns off
 through the one path it always had. The numbers go to the DEX once per change (apply_java), never per frame.
 
-No "Max": the bars are laid out 41 times a second and their fall is counted per layout, so drawing them on every
-vsync would show nothing new (agy's review, 2026-12-16)."""
+No "Max": the sound's levels come about 40 times a second, so more than 60 frames of bars would show nothing new."""
 
 import weakref
+
+from java.lang import Boolean as JBoolean, Integer as JInteger, Long as JLong
 
 from .common import _log, sculpt_method
 
@@ -60,10 +61,11 @@ CUTS = {
     HIGH: frozenset(),
 }
 
-# redraw delay after a frame, ms: 0 = every vsync; 10 = the next vsync after 10 ms (60 fps on 120 Hz, the bars as
-# they always were); 33 = about 30 fps. Bars: sculpt.Bars (the player), mini: sculpt.MiniViz (its motion goes by dt)
-BARS_FRAME_MS = {LOW: 33, MEDIUM: 33, HIGH: 10}
-MINI_FRAME_MS = {LOW: 33, MEDIUM: 33, HIGH: 0}
+# the shortest time between two frames, ms, from vsync to vsync (sculpt.Pace): 0 = every vsync; 10 = 60 fps on 60 and
+# 120 Hz; SLOW_MS = 30 fps on 60, 90 and 120 Hz. Bars: sculpt.Bars (the player), mini: sculpt.MiniViz
+SLOW_MS = 30
+BARS_FRAME_MS = {LOW: SLOW_MS, MEDIUM: SLOW_MS, HIGH: 10}
+MINI_FRAME_MS = {LOW: SLOW_MS, MEDIUM: SLOW_MS, HIGH: 0}
 # the playing cover read from its file (hooks.load_full_cover): times the screen's short side; 0 = the big cover size
 FULL_COVER_SCALE = {LOW: 0, MEDIUM: 0, HIGH: 1.8}
 
@@ -147,7 +149,7 @@ def own_set(plugin, saving):
         values[flag] = (flag in CUTS[base]) if saved is None else bool(saved)
     if not saving:
         fps = get("gfx_viz_fps", None)
-        values["fps"] = (60 if BARS_FRAME_MS[base] < 33 else 30) if fps is None else int(fps)
+        values["fps"] = (60 if BARS_FRAME_MS[base] < SLOW_MS else 30) if fps is None else int(fps)
         hd = get("gfx_cover_hd", None)
         values["hd"] = bool(FULL_COVER_SCALE[base]) if hd is None else bool(hd)
     return values
@@ -197,7 +199,7 @@ def numbers(plugin, current):
     if current == CUSTOM:
         own = own_set(plugin, False)
         fast = int(own["fps"]) >= 60
-        return (BARS_FRAME_MS[HIGH] if fast else 33, MINI_FRAME_MS[HIGH] if fast else 33,
+        return (BARS_FRAME_MS[HIGH] if fast else SLOW_MS, MINI_FRAME_MS[HIGH] if fast else SLOW_MS,
                 FULL_COVER_SCALE[HIGH] if own["hd"] else 0)
     return BARS_FRAME_MS[current], MINI_FRAME_MS[current], FULL_COVER_SCALE[current]
 
@@ -257,7 +259,6 @@ def apply_java(frames, plugin=None):
             if method is None:
                 continue
             try:
-                from java.lang import Long as JLong
                 method.invoke(None, JLong(frame_ms))
                 _applied[key] = frame_ms
             except Exception as e:
@@ -280,7 +281,6 @@ def apply_java(frames, plugin=None):
     set_cuts = sculpt_method("sculpt.LyricsFx", "setM3ePowerCuts")
     if set_cuts is not None:
         try:
-            from java.lang import Boolean as JBoolean
             set_cuts.invoke(None, JBoolean(cut_blur), JBoolean(cut_motion))
             _applied["m3e_lyrics_cuts"] = (cut_blur, cut_motion)
         except Exception as e:
@@ -294,7 +294,6 @@ def apply_java(frames, plugin=None):
             if cut_glow:
                 set_surf = sculpt_method("sculpt.Frame", "setM3eSurface")
                 if set_surf is not None:
-                    from java.lang import Integer as JInteger
                     set_surf.invoke(None, JInteger(1), JInteger(0))  # Frame.M3E_SURFACE_FLAT
                 if style is not None and hasattr(style, "_m3e_surface_state"):
                     style._m3e_surface_state = None

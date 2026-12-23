@@ -58,10 +58,13 @@ public final class TabLight {
     /** color: ARGB of the light (its alpha is ignored); slot: one tab's width, px. */
     public static void style(int color, float slot) {
         if (light != null) {
-            light.color = color & 0x00ffffff;
-            light.slot = Math.max(1f, slot);
-            light.shaderKey = Float.NaN;
-            light.invalidate();
+            Light view = light;
+            view.slot = Math.max(1f, slot);
+            Tint.to("tab light", view.color, color & 0x00ffffff, now -> {
+                view.color = now;
+                view.shaderKey = Float.NaN;
+                view.invalidate();
+            });
         }
     }
 

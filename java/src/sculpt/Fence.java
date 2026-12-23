@@ -49,11 +49,23 @@ public class Fence extends ScrollView {
     public static View inner(ViewGroup holder) {
         for (int i = 0; i < holder.getChildCount(); i++) {
             View child = holder.getChildAt(i);
-            if (child instanceof Fence && ((Fence) child).getChildCount() > 0) {
-                return ((Fence) child).getChildAt(0);
+            if ((child instanceof Fence || child instanceof Box) && ((ViewGroup) child).getChildCount() > 0) {
+                return ((ViewGroup) child).getChildAt(0);
             }
         }
         return null;
+    }
+
+    /**
+     * A place for a tab's screens inside its root: a screen put there, or a word changed in it, lays out the tab alone. A
+     * tab made ahead of its opening laid out the whole player three times (28 ms each), seen in whatever moved (P-221).
+     */
+    public static FrameLayout pages(ViewGroup root) {
+        Box box = new Box(root.getContext());
+        FrameLayout pages = new FrameLayout(root.getContext());
+        box.addView(pages, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(box, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return pages;
     }
 
     /** Scrolls the fence in holder to y (smooth: animated), as ScrollView.scrollTo / smoothScrollTo would. */

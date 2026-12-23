@@ -4,6 +4,8 @@ Java Spring1D config sync, and segmented-list background helpers (ROADMAP P-148)
 
 import functools
 
+from java.lang import Boolean as JBoolean
+
 from .common import _dp, _log, sculpt_method
 from .i18n import tr
 
@@ -593,7 +595,6 @@ def apply_java(plugin, force=False):
     if method is None:
         return False
     try:
-        from java.lang import Boolean as JBoolean
         params = None
         try:
             params = len(method.getParameterTypes())

@@ -558,6 +558,8 @@ public final class Frame {
 
     public static void detach() {
         modeLyrics = modeQueue = null;
+        Tint.finish();
+        colorsDue = false;
         layoutRef = new WeakReference<>(null);
         sheet = null;
         cover = null;
@@ -577,7 +579,7 @@ public final class Frame {
     public static void setM3eSurface(int mode, int glowColor) {
         m3eSurfaceMode = mode == M3E_SURFACE_GLOW ? M3E_SURFACE_GLOW
                 : (mode == M3E_SURFACE_FLAT ? M3E_SURFACE_FLAT : M3E_SURFACE_OFF);
-        m3eGlowColor = glowColor;
+        Tint.to("m3e glow", m3eGlowColor, glowColor, color -> m3eGlowColor = color);
         View layout = layoutRef.get();
         if (layout != null) {
             layout.postInvalidateOnAnimation();
@@ -1674,7 +1676,7 @@ public final class Frame {
 
     /** PlayerLayout.onDraw and what is drawn along with it read the sheet's colors: for that time they are these. */
     private static void ownBackground(Object owner) {
-        Object own = backdropColors;
+        Object own = Tint.colors() != null ? Tint.colors() : backdropColors;
         if (own == null || sheetColors != null || sheet == null || owner != layoutRef.get()) {
             return;
         }
@@ -1816,22 +1818,20 @@ public final class Frame {
 
     // -- the mode buttons and the colors (attachColors, modeSlot)
 
-    private static final long COLOR_STEP_MS = 32;  // the shortest time between two steps of a change of colors
 
-    private static volatile Runnable colorsStep, colorsLast, modeButtons;
+    private static volatile java.util.function.IntConsumer colorsWork;
+    private static volatile Runnable modeButtons;
     private static Object colorsNow;
-    private static boolean colorsGo, colorsMoving, noAnimator;
-    private static long colorsAt;
+    private static boolean colorsGo, colorsDue, colorsMore, colorsOnce, noAnimator;
     private static View modeLyrics, modeQueue;
     private static int modeLeft, modeTop, modeRight, modeBottom;
     private static boolean modeFollows;
     private static float modeDx, modeDy;
 
-    /** What Python does with new colors (ColorsHook: a step of a change, its last one) and with the mode buttons
-     *  before it has sent their place (ModeSegmentsHook). */
-    public static void attachColors(Runnable step, Runnable last, Runnable buttons) {
-        colorsStep = step;
-        colorsLast = last;
+    /** What Python does with new colors (ColorsHook) and with the mode buttons before it has sent their place
+     *  (ModeSegmentsHook). */
+    public static void attachColors(java.util.function.IntConsumer work, Runnable buttons) {
+        colorsWork = work;
         modeButtons = buttons;
         modeLyrics = modeQueue = null;
     }
@@ -1892,12 +1892,13 @@ public final class Frame {
         }
     }
 
-    /** applyColors, every frame of a change of colors: a step sooner than COLOR_STEP_MS after the last one is left
-     *  out (the last step never is), and Python follows the others (ColorsHook). */
+    /** applyColors. The client calls it on each frame of a change of colors; the whole player with Python after it
+     *  took 15 to 30 ms a time, right as a swiped cover lands. Its steps are left out: in the next frame everything is
+     *  painted once in the new colors (COLORS_ONCE), and Tint leads what shows there from the old ones. */
     private static void colorsBefore(XC_MethodHook.MethodHookParam param) {
         colorsGo = false;
         Object owner = param.thisObject;
-        if (owner != sheet || owner == null || colorsStep == null) {
+        if (owner != sheet || owner == null || colorsWork == null) {
             return;
         }
         boolean moving = false;
@@ -1909,14 +1910,81 @@ public final class Frame {
                 Log.w(TAG, "frame: no colorAnimator: " + e);
             }
         }
-        long now = SystemClock.uptimeMillis();
-        if (moving && now - colorsAt < COLOR_STEP_MS) {
+        if (moving) {
             param.setResult(null);
+            if (!colorsDue) {
+                colorsDue = true;
+                android.view.Choreographer.getInstance().postFrameCallback(COLORS_ONCE);
+            }
             return;
         }
-        colorsAt = now;
-        colorsMoving = moving;
+        colorsDue = false;
+        colorsMore &= colorsOnce;
         colorsGo = true;
+    }
+
+    private static final int COLORS_ALL = 0, COLORS_BEGIN = 1, COLORS_FIRST = 2, COLORS_NEXT = 3, COLORS_END = 4;  // frame.Colors
+
+    private static final android.view.Choreographer.FrameCallback COLORS_ONCE = nanos -> {
+        Object owner = sheet;
+        View layout = layoutRef.get();
+        java.util.function.IntConsumer work = colorsWork;
+        boolean more = colorsMore;
+        colorsMore = false;
+        if (owner == null || layout == null || work == null) {
+            colorsDue = false;
+            return;
+        }
+        if (!colorsDue) {
+            if (more) {  // the next part of Python's
+                Tint.open(layout);
+                try {
+                    work.accept(COLORS_NEXT);
+                } finally {
+                    Tint.close();
+                }
+                if (colorsMore) {
+                    android.view.Choreographer.getInstance().postFrameCallback(Frame.COLORS_ONCE);
+                }
+            }
+            return;
+        }
+        colorsDue = false;
+        try {
+            android.animation.ValueAnimator way = (android.animation.ValueAnimator) field(owner, "colorAnimator").get(owner);
+            if (way == null) {
+                return;
+            }
+            Object was = drawnColors(owner);
+            Tint.open(layout);
+            colorsOnce = true;
+            try {
+                work.accept(COLORS_BEGIN);
+                way.cancel();  // its end is one applyColors with the new colors
+            } finally {
+                colorsOnce = false;
+                work.accept(COLORS_END);
+                Tint.lead(was, backdropColors != null ? backdropColors : field(owner, "colors").get(owner));
+                Tint.close();
+                if (colorsMore) {
+                    android.view.Choreographer.getInstance().postFrameCallback(Frame.COLORS_ONCE);
+                }
+            }
+        } catch (Throwable e) {
+            fail("colors", e);
+        }
+    };
+
+    /** Python has parts of the change of colors left: the next one comes in the next frame. */
+    public static void colorsMore() {
+        colorsMore = true;
+    }
+
+    /** A copy of the PlayerColors the player's background shows now. */
+    private static Object drawnColors(Object owner) throws Exception {
+        Object own = Tint.colors() != null ? Tint.colors() : backdropColors != null ? backdropColors
+                : field(owner, "colors").get(owner);
+        return own == null ? null : own.getClass().getMethod("copy").invoke(own);
     }
 
     private static void colorsAfter(XC_MethodHook.MethodHookParam param) {
@@ -1924,13 +1992,13 @@ public final class Frame {
             return;
         }
         colorsGo = false;
-        Runnable run = colorsMoving ? colorsStep : colorsLast;
-        if (run == null) {
+        java.util.function.IntConsumer work = colorsWork;
+        if (work == null) {
             return;
         }
         colorsNow = param.args[0];
         try {
-            run.run();
+            work.accept(colorsOnce ? COLORS_FIRST : COLORS_ALL);
         } catch (Throwable e) {
             fail("applyColors", e);
         } finally {

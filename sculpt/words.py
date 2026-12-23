@@ -199,6 +199,15 @@ def capture_pill(plugin, new_text):
     return True
 
 
+def set_text(view, text):
+    """New words that change nothing but the view itself (sculpt.Words.setText)."""
+    quietly = _method("setText")
+    if quietly is None:
+        view.setText(text)
+    else:
+        quietly.invoke(None, view, text)
+
+
 def after_bind(plugin, sheet, new_album):
     """Kick off the single Java Choreographer wave for every view whose text actually changed."""
     plugin._suppress_switcher = False
@@ -249,7 +258,7 @@ def after_bind(plugin, sheet, new_album):
             add_text.invoke(None, player.album, old["album"], new_album, JInteger(slot * STAGGER_MS), JInteger(0))
             slot += 1
         elif _text_of(player.album) != new_album:
-            player.album.setText(new_album)
+            set_text(player.album, new_album)
 
     # 4. Quality pill (single TextView, only when updated synchronously during bindMessage)
     quality = getattr(player, "quality", None)

@@ -100,52 +100,122 @@ final class MorphScene {
 
     // -- keeping the player
 
-    static void keep(ViewGroup layout, View[] views, int[] kinds, final String file, String look, String song, int accent,
+    static void keep(ViewGroup layout, View[] views, int[] kinds, String file, String look, String song, int accent,
                      float left, float top, float side, float radius) {
+        if (keeping != null) {
+            keeping.stopped = true;
+        }
+        keeping = null;
         int[] at = new int[2];
         layout.getLocationOnScreen(at);
-        final int width = layout.getResources().getDisplayMetrics().widthPixels;
-        final int height = layout.getRootView().getHeight();
+        int width = layout.getResources().getDisplayMetrics().widthPixels, height = layout.getRootView().getHeight();
         if (at[1] != 0 || width <= 0 || height < width) {  // being dragged, or on its side
             return;
         }
-        final Bitmap made = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(made);
+        Keeping made = keeping = new Keeping(layout, views, kinds, file, width, height);
+        made.text.append(look).append('\n').append(song).append('\n');
+        made.text.append(String.format(Locale.US, "%d %.1f %.1f %.1f %.1f\n", accent, left + at[0], top, side, radius));
+        aside(made::begin);
+    }
+
+    private static void aside(Runnable work) {
+        Thread thread = new Thread(work, "succubus-morph-keep");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.start();
+    }
+
+    private static Keeping keeping;
+
+    /**
+     * The picture being taken, a view or two in each frame. All of them in one go stopped the player for 30 to 140 ms, two
+     * seconds into every song (P-221).
+     */
+    private static final class Keeping implements Runnable {
+        private static final long FRAME_NS = 3_000_000L;  // of a frame: a view begun within it is the last one
+
+        final ViewGroup layout;
+        final View[] views;
+        final int[] kinds;
+        final String file;
+        final int width, height;
         final StringBuilder text = new StringBuilder();
-        text.append(look).append('\n').append(song).append('\n');
-        text.append(String.format(Locale.US, "%d %.1f %.1f %.1f %.1f\n", accent, left + at[0], top, side, radius));
         final List<int[]> found = new ArrayList<>();
-        for (int i = 0; i < views.length; i++) {
-            View view = views[i];
+        final int[] at = new int[2];
+        volatile boolean stopped;
+        private Bitmap made;
+        private Canvas canvas;
+        private int next;
+
+        Keeping(ViewGroup layout, View[] views, int[] kinds, String file, int width, int height) {
+            this.layout = layout;
+            this.views = views;
+            this.kinds = kinds;
+            this.file = file;
+            this.width = width;
+            this.height = height;
+        }
+
+        /** On a thread of its own: ten megabytes to clear. */
+        void begin() {
+            try {
+                made = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            } catch (OutOfMemoryError e) {
+                return;
+            }
+            canvas = new Canvas(made);
+            layout.postOnAnimation(this);
+        }
+
+        @Override
+        public void run() {
+            layout.getLocationOnScreen(at);
+            if (stopped || Morph.active() || !layout.isAttachedToWindow() || at[1] != 0) {  // it moves, or closed
+                made.recycle();
+                return;
+            }
+            long started = System.nanoTime();
+            while (next < views.length && System.nanoTime() - started < FRAME_NS) {
+                add(views[next], kinds[next]);
+                next++;
+            }
+            if (next < views.length) {
+                layout.postOnAnimation(this);
+                return;
+            }
+            keeping = null;
+            aside(() -> write(made, found, text, file));
+        }
+
+        private void add(View view, int kind) {
             if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() < 0.05f || view.getWidth() <= 0
                     || view.getHeight() <= 0 || view.getHeight() > height / 2) {
-                continue;
+                return;
             }
             int x = Math.round(at[0] + view.getLeft() + view.getTranslationX());
             int y = Math.round(view.getTop() + view.getTranslationY());
-            if (kinds[i] == TITLE || kinds[i] == ARTIST) {
+            if (kind == TITLE || kind == ARTIST) {
                 TextView words = words(view);
                 if (words != null) {
                     float[] stands = line(view, words);
-                    text.append(String.format(Locale.US, "%d %.1f %.1f %.1f %.1f %d %d\n", kinds[i], words.getTextSize(),
+                    text.append(String.format(Locale.US, "%d %.1f %.1f %.1f %.1f %d %d\n", kind, words.getTextSize(),
                             y + stands[0], x + stands[1], (float) view.getWidth(), words.getCurrentTextColor(), (int) stands[2]));
-                    if (kinds[i] == TITLE) {
+                    if (kind == TITLE) {
                         titlePaint = new TextPaint(words.getPaint());
                     } else {
                         artistPaint = new TextPaint(words.getPaint());
                     }
                 }
-                continue;
+                return;
             }
             boolean seek = false;
-            int over = kinds[i] == CONTROLS ? Math.round(12 * layout.getResources().getDisplayMetrics().density) : 0;  // the glow
+            int over = kind == CONTROLS ? Math.round(12 * layout.getResources().getDisplayMetrics().density) : 0;  // the glow
             int layer = canvas.saveLayerAlpha(x, y - over, x + view.getWidth(), y + view.getHeight() + over, (int) (255 * Math.min(1f, view.getAlpha())));
             canvas.translate(x - view.getScrollX(), y - view.getScrollY());  // centered words are scrolled to their middle
             try {
                 view.draw(canvas);
-                found.add(new int[]{kinds[i], Math.max(0, x), Math.max(0, y - over), Math.min(width, x + view.getWidth()),
+                found.add(new int[]{kind, Math.max(0, x), Math.max(0, y - over), Math.min(width, x + view.getWidth()),
                         Math.min(height, y + view.getHeight() + over), over});
-                seek = kinds[i] == ACCENT;
+                seek = kind == ACCENT;
             } catch (Throwable e) {  // a hardware bitmap in it: the player shows it itself when it comes
                 Log.w("SculptPlayer", "morph keep: " + e);
             }
@@ -158,14 +228,6 @@ final class MorphScene {
                 }
             }
         }
-        Thread writer = new Thread("succubus-morph-keep") {
-            @Override
-            public void run() {
-                write(made, found, text, file);
-            }
-        };
-        writer.setPriority(Thread.MIN_PRIORITY);
-        writer.start();
     }
 
     /** Where the words stand in view: their line, their left edge or middle, and 1 when it is the middle. */

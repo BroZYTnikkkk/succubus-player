@@ -4,7 +4,11 @@
 package sculpt;
 
 import android.animation.ValueAnimator;
+import android.media.audiofx.AudioEffect;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.PresetReverb;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 
@@ -51,20 +55,90 @@ public final class Crossfade {
         boolean seeked, aligned, volumeDone;
         long alignedAt;
         float userSpeed = 1f, pitch = 1f, rateNow = 1f, wetNow;
-        Object eq, reverb;
+        Sound sound; // EFFECT_* or the bass cut on the old song
         // AutoMix on the song passport (P-84)
         int curve; // CURVE_*
         float outGain = 1f; // the old song goes down to this while it fades (it was louder)
         float inGain = 1f; // the new song starts this much quieter (it is louder), back to 1 over RECOVERY
         float inGainNow = 1f;
         boolean swap; // bass swap: the old song's bass goes and the new one's comes in the middle of the fade
-        Object inEq;
-        boolean inEqTried;
+        Sound inSound;
+        boolean inTried;
         float inWetNow = -1f;
         // the switch in the middle (P-84)
         boolean leading; // in is the lead player, out is still the client's
         boolean outMulti; // the old player's allowMultipleInstances before the lead started
         float outNow = 1f; // the old player's volume last set
+    }
+
+    /**
+     * A system effect on a player's audio session. Every step of its life is several calls into the audio server, a new one
+     * takes 45 ms: they run on a thread of their own, in order. On the UI thread they stopped the visualizer a few seconds
+     * before the end of every song (P-221).
+     */
+    private static final class Sound {
+        static final int BASS = 0, HIGHS = 1, ECHO = 2; // what is taken away, or the reverb
+        private static Handler thread;
+        private final int kind;
+        private AudioEffect effect;
+
+        Sound(final int kind, final int session) {
+            this.kind = kind;
+            post(() -> effect = kind == ECHO ? new PresetReverb(0, session) : new Equalizer(0, session));
+            if (kind == ECHO) {
+                post(() -> ((PresetReverb) effect).setPreset(PresetReverb.PRESET_LARGEHALL));
+            }
+        }
+
+        private static void post(final Runnable work) {
+            if (thread == null) {
+                HandlerThread made = new HandlerThread("succubus-fade-fx");
+                made.start();
+                thread = new Handler(made.getLooper());
+            }
+            thread.post(() -> {
+                try {
+                    work.run();
+                } catch (Throwable ignored) { // no such effect on this phone, or its session is gone
+                }
+            });
+        }
+
+        /** How much of it is heard, 0..1. */
+        void wet(final float wet) {
+            post(() -> {
+                if (effect instanceof Equalizer) {
+                    Equalizer eq = (Equalizer) effect;
+                    short low = eq.getBandLevelRange()[0];
+                    short bands = eq.getNumberOfBands();
+                    for (short b = 0; b < bands; b++) {
+                        int hz = eq.getCenterFreq(b) / 1000;
+                        boolean cut = kind == HIGHS ? hz > 1200 : hz < 260;
+                        eq.setBandLevel(b, (short) (cut ? low * wet : 0));
+                    }
+                }
+                if (effect != null) {
+                    effect.setEnabled(wet > (kind == ECHO ? 0.05f : 0.01f));
+                }
+            });
+        }
+
+        void release() {
+            post(() -> {
+                if (effect != null) {
+                    effect.release();
+                    effect = null;
+                }
+            });
+        }
+
+        /** Nothing fades any more, the plugin goes: what was posted still runs. */
+        static void end() {
+            if (thread != null) {
+                thread.getLooper().quitSafely();
+                thread = null;
+            }
+        }
     }
 
     /** The fade's shape: equal power all the way, equal power on an S (both hold longer), a quick switch mid-way. */
@@ -460,13 +534,10 @@ public final class Crossfade {
     private static void dropLead(Fade fade, boolean restore) {
         fade.leading = false;
         releaseIn(fade);
-        release(fade.in);
+        retire(fade.in);
         fade.in = null;
         fade.inDone = true;
-        for (Object fx : new Object[]{fade.eq, fade.reverb}) {
-            call(fx, "release", new Class<?>[0]);
-        }
-        fade.eq = fade.reverb = null;
+        releaseSound(fade);
         try {
             fade.out.getClass().getField("allowMultipleInstances").setBoolean(fade.out, fade.outMulti);
         } catch (Throwable ignored) {
@@ -528,7 +599,7 @@ public final class Crossfade {
             }
             pending = null;
             audioPlayer.set(mc, lead);
-            release(fresh);
+            retire(fresh);
             fade.leading = false;
             fade.outFrom = pendingFrom;
             log("crossfade: switched in the middle, %d ms in, the new song at %d ms",
@@ -629,13 +700,16 @@ public final class Crossfade {
                 dropLead(fade, true);
                 continue;
             }
-            release(fade);
+            releaseSound(fade);
+            release(fade.out);
+            fade.out = null;
             releaseIn(fade);
             if (fade.in != null && !fade.inDone && fade.rateNow != 1f) {
                 speed(fade, 1f);
             }
         }
         fades.clear();
+        Sound.end();
         restoreVolume();
     }
 
@@ -643,20 +717,36 @@ public final class Crossfade {
         call(player, "releasePlayer", new Class<?>[]{boolean.class}, true);
     }
 
-    private static void releaseIn(Fade fade) {
-        if (fade.inEq != null) {
-            call(fade.inEq, "release", new Class<?>[0]);
-            fade.inEq = null;
+    /**
+     * Silent at once, let go a moment later (the client's own way with its videos). A release waits for the player's thread:
+     * 30 to 60 ms on the UI thread while it still plays, next to nothing once it has stopped.
+     */
+    private static void retire(Object player) {
+        if (player == null) {
+            return;
+        }
+        volume(player, 0f);
+        try {
+            player.getClass().getMethod("releasePlayerDeferred", long.class).invoke(player, RETIRE_MS);
+        } catch (Throwable e) {
+            release(player);
         }
     }
 
-    private static void release(Fade fade) {
-        for (Object fx : new Object[]{fade.eq, fade.reverb}) {
-            call(fx, "release", new Class<?>[0]);
+    private static final long RETIRE_MS = 400;
+
+    private static void releaseIn(Fade fade) {
+        if (fade.inSound != null) {
+            fade.inSound.release();
+            fade.inSound = null;
         }
-        fade.eq = fade.reverb = null;
-        release(fade.out);
-        fade.out = null;
+    }
+
+    private static void releaseSound(Fade fade) {
+        if (fade.sound != null) {
+            fade.sound.release();
+            fade.sound = null;
+        }
     }
 
     // -- AutoMix: the new song's start and speed, the old song's sound
@@ -801,14 +891,8 @@ public final class Crossfade {
             if (session == 0) {
                 return;
             }
-            if (fade.effect == EFFECT_ECHO) {
-                android.media.audiofx.PresetReverb reverb = new android.media.audiofx.PresetReverb(0, session);
-                reverb.setPreset(android.media.audiofx.PresetReverb.PRESET_LARGEHALL);
-                fade.reverb = reverb;
-            } else {
-                android.media.audiofx.Equalizer eq = new android.media.audiofx.Equalizer(0, session);
-                fade.eq = eq;
-            }
+            fade.sound = new Sound(fade.effect == EFFECT_ECHO ? Sound.ECHO : fade.effect == EFFECT_MUFFLED ? Sound.HIGHS
+                    : Sound.BASS, session);
         } catch (Throwable ignored) {
         }
     }
@@ -819,23 +903,7 @@ public final class Crossfade {
             return;
         }
         fade.wetNow = wet;
-        try {
-            if (fade.reverb != null) {
-                ((android.media.audiofx.PresetReverb) fade.reverb).setEnabled(wet > 0.05f);
-            }
-            if (fade.eq != null) {
-                android.media.audiofx.Equalizer eq = (android.media.audiofx.Equalizer) fade.eq;
-                short low = eq.getBandLevelRange()[0];
-                short bands = eq.getNumberOfBands();
-                for (short b = 0; b < bands; b++) {
-                    int hz = eq.getCenterFreq(b) / 1000;
-                    boolean cut = fade.effect == EFFECT_MUFFLED ? hz > 1200 : hz < 260;
-                    eq.setBandLevel(b, (short) (cut ? low * wet : 0));
-                }
-                eq.setEnabled(wet > 0.01f);
-            }
-        } catch (Throwable ignored) {
-        }
+        fade.sound.wet(wet);
     }
 
     /** Where the fade stands on its curve (0..1) at time t (0..1). */
@@ -858,31 +926,22 @@ public final class Crossfade {
 
     /** The new song's bass held back (wet 1) until the swap. */
     private static void shapeIn(Fade fade, float wet) {
-        if (!fade.inEqTried) {
-            fade.inEqTried = true;
+        if (!fade.inTried) {
+            fade.inTried = true;
             try {
                 int session = session(fade.in);
                 if (session != 0) {
-                    fade.inEq = new android.media.audiofx.Equalizer(0, session);
+                    fade.inSound = new Sound(Sound.BASS, session);
                 }
                 log("automix: bass swap, new song's session %d", session);
             } catch (Throwable ignored) {
             }
         }
-        if (fade.inEq == null || Math.abs(wet - fade.inWetNow) < 0.04f && wet > 0f && wet < 1f) {
+        if (fade.inSound == null || Math.abs(wet - fade.inWetNow) < 0.04f && wet > 0f && wet < 1f) {
             return;
         }
         fade.inWetNow = wet;
-        try {
-            android.media.audiofx.Equalizer eq = (android.media.audiofx.Equalizer) fade.inEq;
-            short low = eq.getBandLevelRange()[0];
-            for (short b = 0; b < eq.getNumberOfBands(); b++) {
-                int hz = eq.getCenterFreq(b) / 1000;
-                eq.setBandLevel(b, (short) (hz < 260 ? low * wet : 0));
-            }
-            eq.setEnabled(wet > 0.01f);
-        } catch (Throwable ignored) {
-        }
+        fade.inSound.wet(wet);
     }
 
     private static void restoreVolume() {
@@ -965,14 +1024,16 @@ public final class Crossfade {
             }
             if (fade.out != null) {
                 if (finished) {
-                    release(fade);
+                    releaseSound(fade);
+                    retire(fade.out);
+                    fade.out = null;
                 } else {
                     float a = along(fade, t);
                     float down = 1f + (fade.outGain - 1f) * Math.min(1f, t * 2f); // leveled in the first half
                     // under a lead the old player is still the client's: its volume follows the client's (focus, duck)
                     fade.outNow = (fade.leading ? level : fade.outFrom) * down * (float) Math.cos(a * Math.PI / 2);
                     volume(fade.out, fade.outNow);
-                    if (fade.eq != null || fade.reverb != null) {
+                    if (fade.sound != null) {
                         shape(fade, fade.swap ? swapAt(t) : t * t * (3 - 2 * t));
                     }
                 }
@@ -993,7 +1054,7 @@ public final class Crossfade {
                         }
                         volume(fade.in, level * gain);
                     } else if (!fade.volumeDone) {
-                        if (fade.inEq != null) {
+                        if (fade.inSound != null) {
                             shapeIn(fade, 0f);
                             releaseIn(fade);
                         }

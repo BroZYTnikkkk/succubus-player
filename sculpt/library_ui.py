@@ -11,13 +11,14 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
 from . import m3e, notices, profiler
-from .common import add_own_view, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
+from .common import add_own_view, fenced_pages, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
 # lets go of its views, and a module first imported then is the new version's, or fails to load at all
 from .kit import _apply_row_radii, apply_segmented_group, loader_pill, release_sliders, split_button
 from .icons import drawn as drawn_icon
+from .spread import run
 
 
 def _is_m3e_look(look):
@@ -125,13 +126,13 @@ def release_on_dismiss(menu, runs):
     menu that holds it. When the menu closes, the Runnables let go of everything they captured."""
 
     def release():
-        for run in runs:
+        for item in runs:
             # a view of the menu's own (a header with a button) lets go of its listener here too
-            cleanup = getattr(run, "cleanup", None)
+            cleanup = getattr(item, "cleanup", None)
             if cleanup is not None:
-                run.cleanup = None
+                item.cleanup = None
                 cleanup()
-            run.action = None
+            item.action = None
 
     closer = Run(release)
     runs.append(closer)
@@ -301,6 +302,8 @@ def _next_batch(owner):
 class Screen:
     """One level of the library: a header and a body. It stays alive under the next one, so going back keeps its place."""
 
+    gone = False  # disposed: a row still being filled then takes no listeners, nobody would let go of them
+
     def __init__(self, owner, title, subtitle=""):
         self.owner = owner
         self.tints = []
@@ -314,6 +317,7 @@ class Screen:
         self.lines = []  # (view, start): rows with a hairline under them, painted again with the colors
         self.sliders = []  # kit.slider_row's sliders and their listeners
         self.look = look_now()  # the design's look when the screen was built (looks.py)
+        self.parts = None  # what is left to build of a screen that is made slowly, ahead of its opening (spread.py)
 
     def guarded(self, action, *args):
         try:
@@ -322,11 +326,15 @@ class Screen:
             self.owner.plugin.report("library", e)
 
     def click(self, view, action, *args):
+        if self.gone:
+            return
         listener = OnClickListener(lambda _: self.guarded(action, *args))
         self.keep.append((view, "click"))
         view.setOnClickListener(listener)
 
     def long_click(self, view, action):
+        if self.gone:
+            return
         listener = LongClick(lambda v: self.guarded(action, v))
         self.keep.append((view, "long"))
         view.setOnLongClickListener(listener)
@@ -337,6 +345,7 @@ class Screen:
         A Python listener held by a Java view, whose closure holds this screen and its views, is a cycle that
         Chaquopy never collects: a screen left like that stays in memory with all its views and covers.
         """
+        self.gone = True
         for view, kind in self.keep:
             try:
                 if kind == "click":
@@ -377,20 +386,42 @@ class Screen:
 
     morphs = ()  # plates with springs, made by playlist_looks
 
+    def raise_up(self, slowly):
+        """building(): the whole screen now, or in parts left for whoever asked for it slowly."""
+        if slowly:
+            self.parts = self.building()
+        else:
+            run(self.building())
+
+    def refreshing(self):
+        """refresh() in parts."""
+        self.refresh()
+        return
+        yield
+
     def retint(self):
+        run(self.retinting())
+
+    def retinting(self):
+        """retint() in parts."""
         owner = self.owner
         if self.morphs:
             from .playlist_looks import retint
             retint(self)
-        for is_text, view, role in self.tints:
+            yield
+        for index, (is_text, view, role) in enumerate(list(self.tints)):
+            if index % 8 == 7:
+                yield
             if is_text:
                 view.setTextColor(owner.color(role))
             else:
                 owner.tint(view, owner.color(role))
-        for view, role, radius in self.backs:
+        for view, role, radius in list(self.backs):
+            yield
             view.setBackground(plate_for(owner, role, radius))
-        for view, start in self.lines:
+        for view, start in list(self.lines):
             view.setBackground(owner.lined(start))
+        yield
         icon_plates = getattr(self, "_m3e_icon_plates", None)
         if icon_plates and _is_m3e_look(self.look):
             pal = m3e.tonal_palette(owner.colors)
@@ -1995,8 +2026,12 @@ class RootScreen(Screen):
     """The first level: places to go. The rows of recent covers moved to Home (home_ui), which borrows preview and
     fill from here."""
 
-    def __init__(self, owner):
+    def __init__(self, owner, slowly=False):
         super().__init__(owner, tr("Медиатека"))
+        self.raise_up(slowly)
+
+    def building(self):
+        owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         context = owner.context
@@ -2008,6 +2043,7 @@ class RootScreen(Screen):
         self.content.setPadding(0, 0, 0, _dp(16))
         self.scroll = fenced_scroll(context, self.content)  # covers added frame by frame lay out the page alone
         page.addView(self.scroll, Params(-1, 0, 1.0))
+        yield
 
         self.message = self.label(15, "textSecondary")
         self.message.setGravity(17)
@@ -2026,6 +2062,7 @@ class RootScreen(Screen):
         self.notice.addView(self.button, button_at)
         page.addView(self.notice, Params(-1, 0, 1.0))
         self.view = page
+        yield
 
         self.counts = {}
         self.tile_views = []
@@ -2048,44 +2085,70 @@ class RootScreen(Screen):
         self.switch_views = []
         if _is_m3e_look(self.look):
             self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
+            yield
             self._build_m3e_actions()
+            yield
             self.switch_row = self.source_switch()
+            yield
             self._build_m3e_albums()
             g1 = self._make_m3e_group()
+            yield
             self.nav("all", ("su_all_songs", "su_headphones", "msg_played"), tr("Все песни"), owner.open_all, container=g1)
+            yield
             self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites, container=g1)
+            yield
             self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats, container=g1)
+            yield
             self.week = self.week_preview()
             g2 = self._make_m3e_group()
+            yield
             for kind, title, icons in self.GROUPS:
                 self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t), container=g2)
+                yield
             self.nav(None, ("su_playlists", "msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists, container=g2)
+            yield
             self.nav("sources", ("msg_channel", "msg_groups", "msg_contacts"), tr("Каналы и чаты"), owner.open_sources, container=g2)
+            yield
             self.colors_changed()
-            self.refresh()
+            yield
+            yield from self.refreshing()
             return
         if groups == "chips":
             self.chips()  # filters first, under the title, the way the services start their libraries
+            yield
         self.search_pill(self.content, tr("Искать в медиатеке"), owner.open_search)
+        yield
         self.switch_row = self.source_switch()  # under the search, over "All songs" (BroNik)
+        yield
         grid = self.look.previews == "grid"
         if not grid:
             self.albums_row = self.albums_preview()
+            yield
         self.nav("all", ("su_all_songs", "su_headphones", "msg_played"), tr("Все песни"), owner.open_all)
+        yield
         self.nav("favorites", ("media_like",), tr("Любимые"), owner.open_favorites)
+        yield
         self.nav("stats", ("msg_stats",), tr("Статистика"), owner.open_stats)
+        yield
         self.week = self.week_preview()
+        yield
         if groups == "rows":
             for kind, title, icons in self.GROUPS:
                 self.nav(None, icons, title, lambda k=kind, t=title: owner.open_groups(k, t))
+                yield
         elif groups == "tiles":
             self.tiles()
+            yield
         self.nav(None, ("su_playlists", "msg_list", "files_music"), tr("Плейлисты"), owner.open_playlists)
+        yield
         self.nav("sources", ("msg_channel", "msg_groups", "msg_contacts"), tr("Каналы и чаты"), owner.open_sources)
+        yield
         if grid:  # covers two in a row are tall: under the places to go
             self.albums_row = self.albums_preview()
+            yield
         self.colors_changed()
-        self.refresh()
+        yield
+        yield from self.refreshing()
 
     def albums_preview(self):
         """Recent albums in the design's own row of covers: a tap opens the album, the head all of them."""
@@ -2100,12 +2163,15 @@ class RootScreen(Screen):
         return block
 
     def fill_albums(self):
+        run(self.filling_albums())
+
+    def filling_albums(self):
         block = self.albums_row
         if block is None:
             return
         shown = bool(self.owner.plugin.get_setting("library_albums", True))
         albums = self.owner.data.recent_albums() if shown else []
-        self.fill(block, albums, "")
+        yield from self.filling(block, albums, "")
         block["head"].setVisibility(0 if albums else 8)
         block["hint"].setVisibility(8)
 
@@ -2209,6 +2275,9 @@ class RootScreen(Screen):
         self.m3e_albums_row = row
 
     def fill_m3e_albums(self):
+        run(self.filling_m3e_albums())
+
+    def filling_m3e_albums(self):
         if self.m3e_albums_head is None:
             return
         owner = self.owner
@@ -2220,6 +2289,7 @@ class RootScreen(Screen):
             Params = jclass("android.widget.LinearLayout$LayoutParams")
             tiles = self.m3e_album_tiles
             for idx, album in enumerate(ordered):
+                yield
                 if idx == len(tiles):
                     held = {"album": album}
                     t = self.tile(None, "", "", lambda h=held: owner.open_group("albums", h["album"]), size=124)
@@ -2241,6 +2311,9 @@ class RootScreen(Screen):
         self.m3e_albums_scroller.setVisibility(vis)
 
     def _apply_m3e_groups(self):
+        run(self._applying_m3e_groups())
+
+    def _applying_m3e_groups(self):
         if not _is_m3e_look(self.look) or not self.m3e_nav_groups:
             return
         c = m3e.cfg(self.owner.plugin)
@@ -2256,6 +2329,7 @@ class RootScreen(Screen):
                         lp.height = row_h
                         child.setLayoutParams(lp)
             apply_segmented_group(group, self.look, self.owner.colors, compact=compact, flat=flat)
+            yield
         week = getattr(self, "week", None)
         if week is not None and week.get("row") is not None:
             wrow = week["row"]
@@ -2617,6 +2691,9 @@ class RootScreen(Screen):
         """The row keeps its tiles and gives them new songs: a song heard every half minute would otherwise mean
         twenty new tiles, with their listeners, each time. A block of something else than songs has its own "facts"
         (an item's cover, title and second line) and "open" (a tap on an item by its index)."""
+        run(self.filling(block, tracks, empty))
+
+    def filling(self, block, tracks, empty):
         block["tracks"] = tracks
         facts, opens = block.get("facts") or song_facts, block.get("open")
         grid = self.look.previews == "grid"
@@ -2648,6 +2725,7 @@ class RootScreen(Screen):
                             later_batch(self.owner, lambda: self.fill_rest(block, empty))
                         break
                     made += 1
+                    yield
                     if opens:
                         tiles.append(self.tile(None, "", "", lambda i=index: opens(i), None, size))
                     else:
@@ -2692,6 +2770,9 @@ class RootScreen(Screen):
         return max(96, int((min(width, 600) - 40 - 16) / 2))
 
     def refresh(self):
+        run(self.refreshing())
+
+    def refreshing(self):
         data = self.owner.data
         library = getattr(self.owner.plugin, "tg_library", None)
         saved = library.count() if library is not None else 0
@@ -2715,11 +2796,14 @@ class RootScreen(Screen):
         self.counts["all"].setText(str(len(self.owner.library_tracks())))
         favorites = data.favorite_tracks()
         self.counts["favorites"].setText(str(len(favorites)) if favorites else "")
+        yield
         self.fill_week()
-        self.fill_albums()
+        yield
+        yield from self.filling_albums()
         if _is_m3e_look(self.look):
-            self.fill_m3e_albums()
-            self._apply_m3e_groups()
+            yield from self.filling_m3e_albums()
+            yield
+            yield from self._applying_m3e_groups()
             if self._m3e_loader_set is not None:
                 self._m3e_loader_set(bool(data.scanning), tr("Сканирую…") if data.scanning else tr("Обновить"))
 
@@ -2899,6 +2983,9 @@ def shaped(radius):
     return max(1.0, radius * SHAPE["scale"])
 
 
+FILLED_S = 60  # a hidden tab filled within this time gets only the colors of a new song
+
+
 class LibraryView:
     """The media library tab of one open player: a stack of screens above the bottom panel.
 
@@ -2933,6 +3020,9 @@ class LibraryView:
         self.visible = False
         self.fresh = False  # made ahead by prepare(), and nothing changed since
         self.fresh_till = None  # as fresh only until then (time.monotonic): what tells of no change may have changed
+        self.making = None  # prepare()'s work under way
+        self.filled_at = None  # when the hidden tab was last filled; None: the library changed since
+        self.news = 0  # changes of the library while the tab is hidden
         self.messages_asked = set()  # songs from Telegram whose message was asked for (want_message)
         self.messages_wanted = []
         self.messages_posted = False
@@ -2945,6 +3035,8 @@ class LibraryView:
         self.bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
         self.regular = jclass("android.graphics.Typeface").DEFAULT
         self.root = jclass("android.widget.FrameLayout")(context)
+        self.root.setBackgroundColor(0)  # the first background of a view lays out all around it
+        self.pages = fenced_pages(self.root)  # the screens
         swallow_touches(self.root)
         self.root.setVisibility(8)
         add_own_view(player.layout, self.root)
@@ -3419,7 +3511,7 @@ class LibraryView:
     def place(self, view):
         """view becomes the only screen on the tab: whatever else is still there goes (B34: after a design change a
         screen stayed under the new first screen, both drawn at once)."""
-        root = self.root
+        root = self.pages
         keep = view.hashCode()
         for i in range(root.getChildCount() - 1, -1, -1):
             child = root.getChildAt(i)
@@ -3450,7 +3542,7 @@ class LibraryView:
         if len(self.stack) > 1:
             gone = self.stack.pop()
             gone.view.animate().cancel()
-            self.root.removeView(gone.view)
+            self.pages.removeView(gone.view)
             gone.dispose()
             top = self.stack[-1]
             self.place(top.view)
@@ -3470,7 +3562,7 @@ class LibraryView:
             return
         while len(self.stack) > 1:
             gone = self.stack.pop()
-            self.root.removeView(gone.view)
+            self.pages.removeView(gone.view)
             gone.dispose()
         top = self.stack[0]
         self.place(top.view)
@@ -3504,17 +3596,49 @@ class LibraryView:
         self.begin()
         self.shown()
 
-    def prepare(self, seconds=None):
-        """Built, filled and laid out while nobody sees it (Fold.ready_tab): under a finger it only appears.
-        seconds: opened later than that, it is filled again (ahead.py)."""
-        if self.visible or self.fresh:
-            return
-        self.begin()
-        for screen in self.stack:
-            screen.guarded(screen.refresh)
-        self.root.setVisibility(4)
-        self.fresh = True
-        self.fresh_till = time.monotonic() + seconds if seconds else None
+    def prepare(self, seconds=None, done=None):
+        """Built, filled and laid out while nobody sees it (Fold.ready_tab): under a finger it only appears. It goes on
+        a few ms a frame: at once it stood on the UI thread for up to 0.25 s, seen in whatever moved (P-221).
+        seconds: opened later than that, it is filled again (ahead.py); done: called when it is ready."""
+        if self.making is None and not self.visible and not self.fresh:
+            self.making = self.preparing(seconds)
+            next(self.making)
+            self.plugin.spread.slowly(self.making, done)
+        elif done is not None:
+            self.plugin.spread.slowly(iter(()), done)  # after what is under way
+
+    def preparing(self, seconds):
+        try:
+            self.root.setVisibility(4)  # in the same layout as the tab's coming in
+            yield
+            news, old = self.news, list(self.stack)
+            filled = self.filled_at is not None and time.monotonic() - self.filled_at < FILLED_S
+            yield from self.beginning()
+            for index, screen in enumerate(list(self.stack)):
+                # one just built is full; the first screen needs only the new song's colors, the lists over it mark the song
+                if screen in old and (index or not filled):
+                    yield
+                    try:
+                        yield from screen.refreshing()
+                    except Exception as e:
+                        self.plugin.report("library", e)
+            self.fresh = True
+            self.fresh_till = time.monotonic() + seconds if seconds else None
+            if news == self.news and not (filled and old):
+                self.filled_at = time.monotonic()
+            if news != self.news or self.colors_dirty:
+                self.stale()
+        finally:
+            self.making = None
+
+    def finish_making(self):
+        """The tab is opened before all of it was made: the rest at once."""
+        if self.making is not None:
+            try:
+                run(self.making)
+            except Exception as e:
+                self.plugin.report("library", e)
+            self.making = None
 
     def stale(self):
         """The library or the colors changed since prepare(): it is done again once the player over it has stood a while."""
@@ -3524,6 +3648,7 @@ class LibraryView:
 
     def appear(self):
         """show() under a finger: what was made ahead as it is; show() itself comes when the tab has come."""
+        self.finish_making()
         if not self.fresh:
             self.show()
             return
@@ -3532,11 +3657,16 @@ class LibraryView:
 
     def begin(self):
         """The first screen is there, of this design and in these colors."""
+        self.finish_making()
+        run(self.beginning(slowly=False))
+
+    def beginning(self, slowly=True):
+        """begin() in parts."""
         if self.stack and getattr(self.stack[0], "look", None) is not look_now():
             # the design changed since these screens were built: the tab starts again from its first screen
             while self.stack:
                 gone = self.stack.pop()
-                self.root.removeView(gone.view)
+                self.pages.removeView(gone.view)
                 gone.dispose()
         if not self.stack:
             if self.colors is None:
@@ -3544,13 +3674,35 @@ class LibraryView:
                 self.colors = theme_colors.source(self.plugin.sheet_fields.get(self.player.sheet, "colors"), self.plugin, "tabs")
                 self.color_cache = {}
             self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.is_m3e(self.plugin) else tab_scrim(self.colors))
-            self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
-            self.push(self.first_screen())
+            if self.root.getWidth() == 0:  # later Player.fit_tab keeps them: any change here lays the whole player out
+                self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
+            colors, screen = self.colors, self.first_screen(slowly)
+            if screen.parts is not None:
+                parts, screen.parts = screen.parts, None
+                try:
+                    for _ in parts:
+                        if screen.view is not None and screen.view.getParent() is None:
+                            self.place(screen.view)  # what comes in later is measured a little at a time
+                        yield
+                except BaseException:  # the player closed (GeneratorExit), or it cannot be built
+                    if screen.view is not None:
+                        self.pages.removeView(screen.view)
+                    screen.guarded(screen.dispose)
+                    raise
+            if slowly:
+                self.stack.append(screen)
+                self.place(screen.view)
+            else:
+                self.push(screen)
+            yield
+            if self.colors is not colors:  # another song came meanwhile
+                yield from self.painting()
         elif self.colors_dirty:
-            self.apply_colors()
+            yield from self.painting()
 
-    def first_screen(self):
-        return RootScreen(self)
+    def first_screen(self, slowly=False):
+        """The tab's own first screen; slowly: one that can be built in parts leaves them to the caller (Screen.parts)."""
+        return RootScreen(self, slowly)
 
     def catch_up(self):
         """data_changed(), unless prepare() has done it and nothing changed since."""
@@ -3566,6 +3718,7 @@ class LibraryView:
 
     def hide(self):
         self.visible = self.fresh = False
+        self.filled_at = None
         self.root.animate().cancel()
         self._reset_m3e_press(self.root)
         self.root.setVisibility(4)  # not 8: to and from there Android lays the whole player out, 50 to 140 ms (P-215)
@@ -3577,6 +3730,10 @@ class LibraryView:
     def dispose(self):
         """The player closed: every screen lets go of its listeners, so all of it can be collected."""
         self.visible = False
+        self.view_jobs = []  # tiles still to come (later_batch)
+        if self.making is not None:
+            self.making.close()
+            self.making = None
         for screen in self.stack:
             screen.dispose()
         self.stack = []
@@ -3588,6 +3745,8 @@ class LibraryView:
 
     def data_changed(self):
         if not self.visible:
+            self.filled_at = None
+            self.news += 1
             self.stale()
             return
         for screen in self.stack:
@@ -3611,13 +3770,21 @@ class LibraryView:
             run_on_ui_thread(self.apply_colors, int(COLORS_SECONDS * 1000))
 
     def apply_colors(self):
+        run(self.painting())
+
+    def painting(self):
+        """apply_colors() in parts."""
         self.colors_waiting = False
         self.colors_dirty = False
         self.colors_at = time.monotonic()
         try:
             self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.is_m3e(self.plugin) else tab_scrim(self.colors))
-            for screen in self.stack:
-                screen.retint()
+            for screen in list(self.stack):
+                yield
+                if type(screen).retint is Screen.retint:
+                    yield from screen.retinting()
+                else:
+                    screen.retint()
         except Exception as e:
             self.plugin.report("library colors", e)
 
@@ -3638,7 +3805,7 @@ class LibraryView:
             search.leaving = False
             return
         gone = self.stack.pop()
-        self.root.removeView(gone.view)
+        self.pages.removeView(gone.view)
         gone.dispose()
         screen = self.all_screen()
         self.push(screen)

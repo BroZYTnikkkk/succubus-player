@@ -10,7 +10,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
-from .styles import DESIGN_M3E
+from .styles import DESIGN_M3E, ReadOnce
 from .common import add_own_view, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
@@ -1045,14 +1045,30 @@ class Player:
         if self.queue_screen is None:
             self.queue_screen = QueueScreen(self, self.context)
             self.queue_screen.set_colors(self.plugin.sheet_fields.get(self.sheet, "colors"))
+            self.queue_screen.root.setVisibility(4)  # in the same layout as its coming in, not under the finger that opens it
             self.layout.requestLayout()
         self.queue_screen.prepare()
 
-    def ready_tab(self, index, seconds=None):
+    def ready_tab(self, index, seconds=None, done=None):
         """The tab a fold leads to, or another of the panel's, made ahead of its opening (fold.py, ahead.py)."""
-        stack = self.ensure_stack(index, self.plugin.sheet_fields.get(self.sheet, "colors"))
-        if stack is not None:
-            stack.prepare(seconds)
+        colors = self.plugin.sheet_fields.get(self.sheet, "colors")
+        stack = self.ensure_stack(index, colors)
+        if stack is None:
+            return
+        for panel in self.dock:  # empty, all of them now: each coming in lays the whole player out
+            other = self.ensure_stack(panel, colors)
+            if other is not None and other.root.getVisibility() == 8:
+                other.root.setVisibility(4)
+        stack.prepare(seconds, done)
+        self.lift_over_tabs()
+
+    def lift_over_tabs(self):
+        """A tab added on top: what lies over the tabs goes back there in the same layout, not in another one."""
+        if self.mini is not None and self.mini.root is not None:
+            self.mini.to_front()
+        self.selection.raise_up()
+        if self._is_m3e():
+            self._raise_m3e_dock_chrome()
 
     def ready_lyrics(self):
         """What LyricFy lays over the lyrics, made ahead of them (its PaneLink.ready, LyricFy 1.9.5 on)."""
@@ -2954,11 +2970,31 @@ class Player:
             self.plugin.report("backdrop color", e)
 
     def apply_colors(self, colors, moving=False):
-        """moving: a step on the way to the new colors, with more to come: only what shows, and cheaply."""
+        """moving: a step on the way to the new colors, with more to come: only what shows, and cheaply (the Python
+        hook alone, when the Java frame is off; with it on, sculpt.Tint leads everything to its last color)."""
+        with ReadOnce():
+            for step in self.color_steps(colors, moving):
+                step()
+
+    def color_steps(self, colors, moving=False):
+        """apply_colors in parts, what shows first: a new song's colors come one part a frame (frame.Colors)."""
         if self.album is None or colors is None:
-            return
+            return []
         covered = self.active_tab != PANEL_ACTIVE
-        self.paint_backdrop_color(colors)
+        over = [lambda: self._color_dock(colors, moving)]
+        over += [lambda s=stack: s.set_colors(colors) for _, stack in self.stacks()
+                 if stack is not None and (not moving or stack.visible)]
+        big = [lambda: self._color_tools(colors), lambda: self._color_design(colors),
+               lambda: self._color_play(colors, moving)]
+        if self._is_m3e() and not moving:
+            big.append(lambda: self._color_m3e(colors))
+            (over if self.mode() == MODE_PLAYER else big).append(lambda: self._color_m3e_lyrics(colors))
+        if covered and moving:
+            return over  # the big player is under a tab: its views get the final colors when the fade ends
+        return over + big if covered else big + over
+
+    def _color_dock(self, colors, moving):
+        from . import theme_colors
         self.paint_tabs(colors, moving)
         if self.mini is not None:
             self.mini.colors(colors, moving)
@@ -2966,16 +3002,23 @@ class Player:
             self.selection.colors(colors)
         if self.queue_visible():
             self.queue_screen.set_colors(colors)
-        for _, stack in self.stacks():
-            if stack is not None and (not moving or stack.visible):
-                stack.set_colors(colors)
         if self._is_m3e() and not moving:
             notices.recolor_snackbar(self, colors)
-        if covered and moving:
-            return  # the big player is under a tab: its views get the final colors when the fade ends
+        if self.divider is not None and not moving:
+            tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
+            div_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
+            div_key = (int(theme_colors.source(colors, self.plugin, "tabs").text), div_accent)
+            if self._divider_colors != div_key:
+                self._divider_colors = div_key
+                self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))
+                self.indicator.setBackgroundColor(div_key[1])
+
+    def _color_tools(self, colors):
+        """The background, the lines under the title and the buttons that are the plugin's own."""
+        from . import theme_colors
+        self.paint_backdrop_color(colors)
         if getattr(self, "quality", None) is not None:
             self.quality.colors(colors)
-        from . import theme_colors
         tg = theme_colors.palette(colors, plugin=self.plugin, area="controls")
         sec = int(tg["textSecondary"]) if tg is not None else int(colors.textSecondary)
         if self._album_color != sec:
@@ -2997,29 +3040,15 @@ class Player:
             if self._add_ring_color != icon_c:
                 self._add_ring_color = icon_c
                 self.add_ring.setStroke(_dp(1.5), icon_c)
-        if self.divider is not None and not moving:
-            tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
-            div_accent = int(tg_tabs["accent"]) if tg_tabs is not None else int(colors.accent)
-            div_key = (int(theme_colors.source(colors, self.plugin, "tabs").text), div_accent)
-            if self._divider_colors != div_key:
-                self._divider_colors = div_key
-                self.divider.setBackgroundColor(_color_utils().setAlphaComponent(div_key[0], 30))
-                self.indicator.setBackgroundColor(div_key[1])
         if self.visualizer is not None:
             self.visualizer.set_colors(colors)
+
+    def _color_design(self, colors):
         self.style.decorate(colors)
         if self._is_m3e():
             self._enforce_m3e_glow_cut()
-            if not moving:
-                self._check_m3e_song_changed()
-                self._paint_m3e_carousel(colors)
-                if self.m3e_lyrics is not None:
-                    self.m3e_lyrics.on_colors(colors)
-                if self.effects is not None:
-                    try:
-                        self.effects.sync_m3e(colors=colors)
-                    except Exception:
-                        pass
+
+    def _color_play(self, colors, moving):
         self.apply_play(colors)
         self.apply_halo(colors, moving)
         try:
@@ -3027,6 +3056,19 @@ class Player:
                 self.style.lyrics_background(colors)
         except Exception as e:
             self.plugin.report("lyrics_background", e)
+
+    def _color_m3e(self, colors):
+        self._check_m3e_song_changed()
+        self._paint_m3e_carousel(colors)
+        if self.effects is not None:
+            try:
+                self.effects.sync_m3e(colors=colors)
+            except Exception:
+                pass
+
+    def _color_m3e_lyrics(self, colors):
+        if self.m3e_lyrics is not None:
+            self.m3e_lyrics.on_colors(colors)
 
     def album_text(self):
         album = None
@@ -3053,12 +3095,9 @@ class Player:
         text = self.album_text()
         old = str(self.album.getText() or "")
         if old != text:
-            if animate:
-                from . import words
-                if not words.animate_album_late(self.plugin, self, old, text):
-                    self.album.setText(text)
-            else:
-                self.album.setText(text)
+            from . import words
+            if not animate or not words.animate_album_late(self.plugin, self, old, text):
+                words.set_text(self.album, text)
             self.recenter()
         elif not animate:
             self.recenter()

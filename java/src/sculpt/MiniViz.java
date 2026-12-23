@@ -6,7 +6,6 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
-import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -32,7 +31,8 @@ public final class MiniViz {
     private static final float CORNER = 0.3f;  // VIS_CORNER
 
     private static Strip strip;
-    private static volatile long frameMs;  // 0: every vsync; the graphics level sets more (graphics.py)
+    private static volatile long frameMs;  // 0: every vsync; the graphics level sets more (graphics.py, Pace)
+    private static final Pace PACE = new Pace();
     private static int barCount = 48;
     private static float fill = 1f;  // how much of the view's height the loudest bar takes
     private static int[] colors = {0xffffffff, 0xffcccccc, 0xff999999};  // the layers, front first
@@ -238,7 +238,7 @@ public final class MiniViz {
         @Override
         protected void onDraw(Canvas canvas) {
             int count = barCount;
-            long nowMs = SystemClock.uptimeMillis();
+            long nowMs = Pace.frame();
             float dt = last == 0 ? 0.016f : Math.min(0.1f, (nowMs - last) / 1000f);
             last = nowMs;
             boolean playing = spread(bands());
@@ -254,7 +254,7 @@ public final class MiniViz {
                 if (delay <= 0) {
                     postInvalidateOnAnimation();
                 } else {
-                    postInvalidateDelayed(delay);  // the motion goes by dt: a slower level only draws fewer frames
+                    PACE.next(this, nowMs, delay);  // the motion goes by dt: a slower level only draws fewer frames
                 }
             } else {
                 last = 0;

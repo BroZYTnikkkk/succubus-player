@@ -50,7 +50,9 @@ import org.telegram.messenger.MessageObject;
 import java.util.Arrays;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The songs of one queue, as Musicolet shows them: a handle to drag, the cover, title, author and album, the
@@ -76,11 +78,18 @@ public class QueueList extends RecyclerView {
             return value.getByteCount();
         }
     };
-    private static final ExecutorService DECODER = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "suc-queue-cover");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService DECODER = decoder();
+
+    /** One thread that ends when no cover was asked for in a while: a static one stayed after each reload of the plugin. */
+    private static ExecutorService decoder() {
+        ThreadPoolExecutor made = new ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            Thread thread = new Thread(r, "suc-queue-cover");
+            thread.setDaemon(true);
+            return thread;
+        });
+        made.allowCoreThreadTimeOut(true);
+        return made;
+    }
 
     private final Handler.Callback events;
     private final Handler main = new Handler(Looper.getMainLooper());

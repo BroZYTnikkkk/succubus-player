@@ -338,16 +338,17 @@ class Fold:
             player = self.player
             return turn == self.waits and player.plugin.player is player and self.still() and not self.dragging()
 
+        spread = self.player.plugin.spread
+
         def tab():
             if waited():
-                self.player.ready_tab(self.home())
-                run_on_ui_thread(lambda: self.player.guarded_menu(picture), 50)
+                self.player.ready_tab(self.home(), done=lambda: spread.later("mini", mini))
 
-        def picture():
+        def mini():
             if waited():
-                if self.player.mini is not None:
-                    self.player.mini.ready()
-                self.ready_picture()
+                card = self.player.mini
+                spread.slowly(card.readying() if card is not None else iter(()),
+                              lambda: spread.later("picture", self.ready_picture))
 
         run_on_ui_thread(lambda: self.player.guarded_menu(tab), wait)
 

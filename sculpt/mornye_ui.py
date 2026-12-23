@@ -343,9 +343,9 @@ class MornyeView(LibraryView):
     (modules_ui.ModulesTab), the module mornye_search's screens over them. An opener of a module that is not there
     leads to its row in Settings -> Modules."""
 
-    def first_screen(self):
+    def first_screen(self, slowly=False):
         from .modules_ui import ModulesTab
-        return ModulesTab(self)
+        return ModulesTab(self, slowly=slowly)
 
     def shown(self):
         if self.fresh_till is None:
@@ -425,11 +425,11 @@ class DownloadsView(MornyeView):
     the services' search and the extensions on top). Without the module the tab is not in the panel; an old stack
     falls back to the modules' menus."""
 
-    def first_screen(self):
+    def first_screen(self, slowly=False):
         opener = self.mornye_search("downloads_root")
         if opener is None:
             from .modules_ui import ModulesTab
-            return ModulesTab(self)
+            return ModulesTab(self, slowly=slowly)
         return opener(self)
 
     def shown(self):
@@ -444,9 +444,9 @@ class SearchView(MornyeView):
     """The Home tab in the middle of the dock (home_ui.HomeScreen): the library's search and its recent rows; with
     the module mornye_search the same words go to the services, whose search screens open on top."""
 
-    def first_screen(self):
+    def first_screen(self, slowly=False):
         from .home_ui import HomeScreen
-        return HomeScreen(self)
+        return HomeScreen(self, slowly)
 
     def shown(self):
         self.data.look()

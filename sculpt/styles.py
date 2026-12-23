@@ -10,7 +10,7 @@ Sources for the designs are listed in REDESIGN.md next to the plugin.
 """
 
 from java import jarray, jclass, jint
-from java.lang import Integer as JInteger
+from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, MornyeWebLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
@@ -1342,7 +1342,6 @@ class ExpressiveStyle(_BaseStartStyle):
     def m3e_update_top_right(self, colors=None):
         """Updates the top-right configurable button icon, description, and bare-at-rest / tonal-active styling."""
         from . import m3e
-        from java.lang import Boolean as JBoolean
         p = self.p
         if p.context is None:
             return
@@ -1399,7 +1398,6 @@ class ExpressiveStyle(_BaseStartStyle):
 
     def m3e_decorate_transport(self, colors=None):
         """Pushes M3E reactive transport config (play shape + tonal container palette) to sculpt.M3eControls."""
-        from java.lang import Boolean as JBoolean
         p = self.p
         cfg = self._m3e_cfg()
         pal = self._m3e_palette(colors)
@@ -1532,7 +1530,6 @@ class ExpressiveStyle(_BaseStartStyle):
 
     def m3e_apply_tray(self, colors=None):
         """Wires and updates the 4-button Connected Button Group action tray (shuffle, like, repeat, more)."""
-        from java.lang import Boolean as JBoolean
         p = self.p
         if p.context is None:
             return
@@ -1610,7 +1607,6 @@ class ExpressiveStyle(_BaseStartStyle):
             self._tint_view("tray_" + name, btn, tint)
 
     def _apply_lyrics_button(self, pal):
-        from java.lang import Boolean as JBoolean
         p = self.p
         btn = p.lyricsButton
         if btn is None:
@@ -1713,7 +1709,6 @@ class ExpressiveStyle(_BaseStartStyle):
             method = sculpt_method("sculpt.Frame", "setM3ePauseScale")
             if method is not None:
                 try:
-                    from java.lang import Float as JFloat
                     method.invoke(None, JFloat(float(pause_scale)))
                     self._m3e_pause_scale = pause_scale
                 except Exception as e:
@@ -1744,7 +1739,6 @@ class ExpressiveStyle(_BaseStartStyle):
 
     def m3e_cleanup(self):
         """Releases M3E Java spring animators and restores client backgrounds when leaving M3E or detaching."""
-        from java.lang import Boolean as JBoolean, Float as JFloat
         p = self.p
         tray = getattr(p, "m3e_tray", None)
         if tray is not None:
@@ -3187,12 +3181,33 @@ STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_SUCCUBUS: SuccubusStyle, DESIGN_M3E
           DESIGN_SPOTIFY: SpotifyStyle, DESIGN_YTMUSIC: YouTubeMusicStyle, DESIGN_APPLE: AppleMusicStyle}
 
 
+class ReadOnce:
+    """with ReadOnce(): design_of and theme_get ask the client for each setting once. One look takes 0.15 ms, a change
+    of the player's colors makes a hundred of them. UI thread, for one piece of work: never across frames."""
+
+    kept = None  # {(design or None, key): value} while one is on
+
+    def __enter__(self):
+        self.outer = ReadOnce.kept
+        if self.outer is None:
+            ReadOnce.kept = {}
+
+    def __exit__(self, *_):
+        ReadOnce.kept = self.outer
+
+
 def design_of(plugin):
+    kept = ReadOnce.kept
+    if kept is not None and "design" in kept:
+        return kept["design"]
     try:
         value = int(plugin.get_setting("player_design", DESIGN_SCULPT))
     except Exception:
         value = DESIGN_SCULPT
-    return value if value in STYLES else DESIGN_SCULPT
+    value = value if value in STYLES else DESIGN_SCULPT
+    if kept is not None:
+        kept["design"] = value
+    return value
 
 
 def make_style(player):
@@ -3258,11 +3273,15 @@ def theme_get(plugin, key, default=None, design=None):
     d = d if d in STYLES else DESIGN_SCULPT
     if key not in THEMED_KEYS:
         return default if plugin is None else plugin.get_setting(key, default)
-    fb = theme_default(d, key, default)
     if plugin is None:
-        return fb
-    val = plugin.get_setting(theme_key(d, key), _SENTINEL)
-    return fb if val is _SENTINEL else val
+        return theme_default(d, key, default)
+    kept = ReadOnce.kept
+    val = kept.get((d, key), kept) if kept is not None else kept
+    if val is kept:
+        val = plugin.get_setting(theme_key(d, key), _SENTINEL)
+        if kept is not None:
+            kept[(d, key)] = val
+    return theme_default(d, key, default) if val is _SENTINEL else val
 
 
 def theme_set(plugin, key, value, design=None):
@@ -3271,6 +3290,8 @@ def theme_set(plugin, key, value, design=None):
         return
     d = design_of(plugin) if design is None else int(design)
     d = d if d in STYLES else DESIGN_SCULPT
+    if ReadOnce.kept is not None:
+        ReadOnce.kept.pop((d, key), None)
     plugin.set_setting(theme_key(d, key), value)
     if key == "lyrics_align":
         mirror_align(plugin)

@@ -202,7 +202,10 @@ public final class M3eDock {
         void setStyle(int nextColor, boolean isVertical, int wDp, int hDp, int topOffsetDp, boolean snap) {
             boolean orientChanged = vertical != isVertical;
             vertical = isVertical;
-            color = nextColor;
+            Tint.to("m3e dock pill", color, nextColor, now -> {
+                color = now;
+                invalidate();
+            });
             float targetW = Math.max(4f, (wDp > 0 ? wDp : (isVertical ? 56 : 64)) * dp);
             float targetH = Math.max(4f, (hDp > 0 ? hDp : 32) * dp);
             if (snap || orientChanged) {

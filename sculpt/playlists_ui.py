@@ -12,6 +12,7 @@ from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
 from .ext_ui import ExtScreen
 from .home_ui import MixScreen
 from .library_ui import Filter, LibraryView, SongsScreen, format_time, songs_label
+from .spread import run
 
 NAME_MAX = 100
 CARD_EDGE = 16  # dp from the screen's sides to the playlist cards
@@ -31,8 +32,12 @@ class PlaylistsRoot(Filter, ExtScreen):
     FILTER_FROM = 8
     FILTER_WAIT_MS = 250
 
-    def __init__(self, owner):
+    def __init__(self, owner, slowly=False):
         super().__init__(owner, tr("Плейлисты"))
+        self.raise_up(slowly)
+
+    def building(self):
+        owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         page = LinearLayout(owner.context)
@@ -49,11 +54,13 @@ class PlaylistsRoot(Filter, ExtScreen):
         self.arts = []
         scroll.addView(self.content)
         page.addView(scroll, Params(-1, 0, 1.0))
-        self.view = page
         self.start_body()
-        self.refresh()
+        yield
+        yield from self.refreshing()
+        self.view = page
 
     arts = []
+    fills = 0  # refresh() calls so far
 
     def create(self):
         store = self.owner.plugin.playlists
@@ -62,6 +69,12 @@ class PlaylistsRoot(Filter, ExtScreen):
     def refresh(self):
         """Cards two in a row (BroNik 2026-12-09, option B4): the playlist's covers in a tilted grid on the right
         half of a card in the cover's color, the name over it on the left (mix_art.py draws the picture)."""
+        self.fills += 1
+        run(self.refreshing())
+
+    def refreshing(self):
+        """refresh() in parts; the cards made at once meanwhile are the newer ones."""
+        fills = self.fills
         self.clear_body()
         self.arts = []
         store = self.owner.plugin.playlists
@@ -92,6 +105,9 @@ class PlaylistsRoot(Filter, ExtScreen):
             row = Linear(self.owner.context)
             row.setOrientation(0)
             for index, make in enumerate(cards[first:first + cols]):
+                yield
+                if fills != self.fills:
+                    return
                 place = Params(_dp(width), _dp(height))
                 if index:
                     place.setMarginStart(_dp(CARD_GAP))
@@ -318,8 +334,8 @@ class TelegramSongsScreen(SongsScreen):
 
 class PlaylistsView(LibraryView):
 
-    def first_screen(self):
-        return PlaylistsRoot(self)
+    def first_screen(self, slowly=False):
+        return PlaylistsRoot(self, slowly)
 
     def open_telegram(self):
         self.push(TelegramSongsScreen(self))

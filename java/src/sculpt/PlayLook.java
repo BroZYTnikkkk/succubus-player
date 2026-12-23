@@ -83,9 +83,9 @@ public final class PlayLook {
     /** The look and its colors: fill = the accent, onFill = the icon on it, text = the player's text color. */
     public static void set(int chosen, int fillColor, int onFillColor, int textColor, int chosenOptions) {
         look = chosen;
-        fill = fillColor;
-        onFill = onFillColor;
-        text = textColor;
+        Tint.to("play fill", fill, fillColor, color -> fill = color);
+        Tint.to("play icon", onFill, onFillColor, color -> onFill = color);
+        Tint.to("play text", text, textColor, color -> text = color);
         options = chosenOptions;
         shimmer = null;
     }

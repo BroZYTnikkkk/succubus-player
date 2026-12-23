@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace")
 
 
 class Rig:
@@ -195,7 +195,9 @@ class Player:
         self.collapseButton = None
         self.landscape = False
         self.visual = None
-        self.plugin = types.SimpleNamespace(player=self, get_setting=lambda key, default=None: {"no_player_tab": on}.get(key, default),
+        self.plugin = types.SimpleNamespace(player=self, spread=types.SimpleNamespace(
+                                                later=lambda name, work: work(), slowly=lambda parts, done: (list(parts), done())),
+                                            get_setting=lambda key, default=None: {"no_player_tab": on}.get(key, default),
                                             report=self.report, morph=morph and Morph(rig, True) or Morph(rig, False))
         self.mini = types.SimpleNamespace(root=made("mini", 30, 2000, 1020, 150), base_top=2000, offset=40.0, shown=True,
                                           gesture=None, tab_changed=lambda index: None)
@@ -227,6 +229,7 @@ class Player:
     def library_visible(self): return bool(self.open - {PANEL_QUEUE})
     def queue_visible(self): return PANEL_QUEUE in self.open
     def ready_queue(self): pass
+    def ready_tab(self, index, seconds=None, done=None): done and done()
     def ready_lyrics(self): pass
     def set_mode(self, mode): self.log.append("mode %d" % mode)
     def hide_panel(self): self.log.append("panel %s" % ("hidden" if self.fold.whole() else "shown"))
@@ -802,6 +805,15 @@ def check_mini(world, bad):
     world.rig.asked.clear()
     swipe(world, "card", (500, 2050), (150, 2060), 10)
     want(bad, "a song still slides", (said, world.rig.asked), ([], []))
+
+
+def check_pace(world, bad):
+    """What draws itself does it evenly: 60 or 30 a second as asked, on every screen, each wait as long as the last one."""
+    from sculpt import graphics
+    for hz, least, frames, waits in ((60, graphics.SLOW_MS, 30, 2), (90, graphics.SLOW_MS, 30, 3), (120, graphics.SLOW_MS, 30, 4),
+                                     (60, 10, 60, 1), (120, 10, 60, 2), (60, 0, 60, 1), (120, 0, 120, 1)):
+        want(bad, "%d Hz, every %d ms" % (hz, least), world.rig.send("pace %d %d" % (hz, least)),
+             "%d %d %d" % (frames, waits, waits))
 
 
 CHECKS = [value for name, value in list(globals().items()) if name.startswith("check_")]

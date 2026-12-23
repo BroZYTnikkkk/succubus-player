@@ -15,6 +15,7 @@ from .kit import apply_segmented_group
 from .music import format_time, songs_label, sort_text
 from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, _is_m3e_look, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
 from .looks import current as look_now
+from .spread import run
 from .rows import EditorAction
 
 FOUND_ROWS = 6  # songs of the library shown under the field; the rest are one tap away
@@ -458,10 +459,11 @@ class HomeScreen(Screen):
 
     preview = RootScreen.preview
     fill = RootScreen.fill
+    filling = RootScreen.filling
     fill_rest = RootScreen.fill_rest
     grid_size = RootScreen.grid_size
 
-    def __init__(self, owner):
+    def __init__(self, owner, slowly=False):
         super().__init__(owner, tr("Главная"))
         self.query = ""
         self.found = []
@@ -473,13 +475,20 @@ class HomeScreen(Screen):
         self.providers_asked = False
         self.extra = []  # listeners of views remade with each answer: let go before the next
         self.alive = True
+        self.field = self.watcher = self.action = None
+        self.raise_up(slowly)
+
+    def building(self):
+        owner = self.owner
         LinearLayout = jclass("android.widget.LinearLayout")
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         context = owner.context
         page = LinearLayout(context)
         page.setOrientation(1)
         page.addView(self.header(True))
+        yield
         page.addView(self.search_field(), self.field_place())
+        yield
         holder = LinearLayout(context)
         holder.setOrientation(1)
         holder.setPadding(0, 0, 0, _dp(16))
@@ -503,8 +512,11 @@ class HomeScreen(Screen):
         self.mixes_done = 0
         self.mixes_later = False
         self.mix_cards = []
+        yield
         self.added_row = self.preview(tr("Недавно добавленные"), owner.open_added)
+        yield
         self.played_row = self.preview(tr("Недавно сыгранные"), owner.open_played)
+        yield
         self.m3e_albums_head = None
         self.m3e_albums_scroller = None
         self.m3e_albums_row = None
@@ -512,6 +524,7 @@ class HomeScreen(Screen):
         self._m3e_albums_shown = None
         if _is_m3e_look(self.look):
             self._build_m3e_albums()
+            yield
 
         # the answers: the library's songs, then the services
         self.answers = LinearLayout(context)
@@ -542,9 +555,11 @@ class HomeScreen(Screen):
         self.online_body = LinearLayout(context)
         self.online_body.setOrientation(1)
         self.online.addView(self.online_body, Params(-1, -2))
+        yield
 
         self.colors_changed()
-        self.refresh()
+        yield
+        yield from self.refreshing()
 
     # -- the field
 
@@ -650,6 +665,9 @@ class HomeScreen(Screen):
     # -- the start
 
     def refresh(self):
+        run(self.refreshing())
+
+    def refreshing(self):
         data = self.owner.data
         self.set_hint()
         if not data.tracks:
@@ -665,11 +683,15 @@ class HomeScreen(Screen):
             self.message.setVisibility(0)
         else:
             self.message.setVisibility(8)
-        self.fill_mixes()
-        self.fill(self.added_row, data.recently_added(), "")
-        self.fill(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
+        yield
+        yield from self.filling_mixes()
+        yield
+        yield from self.filling(self.added_row, data.recently_added(), "")
+        yield
+        yield from self.filling(self.played_row, data.history_tracks(), tr("Здесь появятся песни, которые ты слушаешь. Песня попадёт сюда после 30 секунд."))
         if _is_m3e_look(self.look):
-            self._sync_m3e_carousels()
+            yield
+            yield from self._syncing_m3e_carousels()
         if self.query:
             self.show_answers(False)
 
@@ -703,6 +725,9 @@ class HomeScreen(Screen):
         self.m3e_albums_row = row
 
     def _sync_m3e_carousels(self):
+        run(self._syncing_m3e_carousels())
+
+    def _syncing_m3e_carousels(self):
         if not _is_m3e_look(self.look):
             return
         owner = self.owner
@@ -720,6 +745,7 @@ class HomeScreen(Screen):
             Params = jclass("android.widget.LinearLayout$LayoutParams")
             tiles = self.m3e_album_tiles
             for idx, album in enumerate(ordered):
+                yield
                 if idx == len(tiles):
                     held = {"album": album}
                     t = self.tile(None, "", "", lambda h=held: owner.open_group("albums", h["album"]), size=124)
@@ -751,6 +777,9 @@ class HomeScreen(Screen):
     # -- the mixes (mixes.py): cards that scroll sideways, each a page of its songs
 
     def fill_mixes(self):
+        run(self.filling_mixes())
+
+    def filling_mixes(self):
         data = self.owner.data
         keeper = getattr(data, "mixes", None)
         if keeper is None:
@@ -787,6 +816,7 @@ class HomeScreen(Screen):
                         later_batch(self.owner, self.fill_mixes_rest)
                     break
                 made += 1
+                yield
                 if own:
                     from .playlist_looks import mix_card
                     self.mix_cards.append(mix_card(self, self.open_mix, self.play_mix))
