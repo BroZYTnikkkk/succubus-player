@@ -405,7 +405,6 @@ class Player:
         self.artistView.setIsCenter()
 
         self.album = TextView(context)
-        self.album.setTextSize(2, 14.0)
         self.album.setSingleLine(True)
         self.album.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
         self.album.setGravity(Gravity.CENTER)

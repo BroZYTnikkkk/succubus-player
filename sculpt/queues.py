@@ -532,11 +532,11 @@ class QueueStore:
             entry["profile"] = True
             entry["title"] = self.profile_title(message)
         old = self.find(key)
-        if self.guard_enabled() and old is not None and old.get("guest") and self.guest_heard_out():
-            entry.pop("guest", None)  # another song of the guest chat started after one was heard to its end
-            _log("queues: %s kept, a song was heard to its end" % key)
-        elif self.guard_enabled() and (old is None or old.get("guest")):
+        if self.guard_enabled() and (old is None or old.get("guest")):
             entry["guest"] = True
+            if old is not None and self.active == key:
+                self.put(entry)  # another song picked in the guest's own chat: guest_tick goes on adding up its seconds
+                return
             current = self.find(self.active)
             if current is not None and not current.get("guest"):
                 self.guest_back = self.active

@@ -15,7 +15,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 from .i18n import tr
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, MornyeWebLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_APPLE, SEEK_H, SEEK_LINE,
-                     SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, sculpt_method)
+                     SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, fit_line, sculpt_method)
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
 TEXT_TAB_H = 40  # dp: a word of text_tabs
@@ -136,10 +136,13 @@ class ClassicStyle:
                     label.setTextSize(1, float(size))
                     if title:
                         label.setTypeface(_title_face(self.title_bold))
+                    fit_line(label, _dp(TITLE_H))
                 switcher.setTranslationX(0.0)
                 switcher.requestLayout()
             except Exception as e:
                 p.plugin.report("style.apply", e)
+        p.album.setTextSize(2, 14.0)
+        fit_line(p.album, _dp(ALBUM_H))
         p.album.setVisibility(0 if self.shows_album else 8)
         p.album.setTranslationX(0.0)
         p.album.setTranslationY(0.0)
@@ -260,6 +263,7 @@ class ClassicStyle:
                 label = TextView(p.context)
                 label.setTextSize(1, 11.0)
                 label.setTypeface(jclass("org.telegram.messenger.AndroidUtilities").bold())
+                fit_line(label, _dp(self.NAME_H))
                 label.setSingleLine(True)
                 label.setEllipsize(jclass("android.text.TextUtils$TruncateAt").END)
                 label.setGravity(17)  # center

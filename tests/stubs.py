@@ -77,6 +77,9 @@ class FakeView:
     def setText(self, s, *a): self.text = s
     def getText(self): return self.text
     def setTextSize(self, *a): pass
+    def getPaint(self):
+        metrics = types.SimpleNamespace(top=-21, ascent=-19, descent=5, bottom=6)
+        return types.SimpleNamespace(measureText=lambda s: 100.0, getFontMetricsInt=lambda: metrics, getTextSize=lambda: 20.0)
     def setTypeface(self, *a): pass
     def setLetterSpacing(self, *a): pass
     def setAllCaps(self, *a): pass

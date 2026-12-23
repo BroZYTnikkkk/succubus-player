@@ -612,6 +612,31 @@ def text_grow():
         return 1.0
 
 
+def fit_line(view, slot):
+    """One line of text, its size just set, stays whole in a box slot px high, whatever the phone's font (P-223). Android
+    starts a line under the font's own spare room: a font with much of it put the letters' bottoms past the box's edge.
+    Where they fit nothing moves; else that room goes, and what still does not fit gets smaller."""
+    try:
+        view.setFallbackLineSpacing(False)  # Android 9+: a letter from another font must not push the line down
+    except Exception:
+        pass
+    paint = view.getPaint()
+    metrics = paint.getFontMetricsInt()
+    room = int(slot) - view.getPaddingBottom()
+    fits = metrics.descent - metrics.top <= room
+    view.setIncludeFontPadding(fits)
+    above = 0
+    if not fits:
+        size = float(paint.getTextSize())
+        while metrics.descent - metrics.ascent > room and size > 2.0:  # twice at most: the numbers are rounded
+            size = min(size - 1.0, size * room / (metrics.descent - metrics.ascent))
+            view.setTextSize(0, size)
+            metrics = paint.getFontMetricsInt()
+        above = max(0, room - (metrics.descent - metrics.ascent))  # as low as it was, but whole
+    if view.getPaddingTop() != above:
+        view.setPadding(view.getPaddingLeft(), above, view.getPaddingRight(), view.getPaddingBottom())
+
+
 def advanced(plugin):
     """Whether the details of sound and the tools for the curious are shown (Settings → Sound)."""
     return bool(plugin.get_setting("advanced_mode", False))

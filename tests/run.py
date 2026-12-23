@@ -966,11 +966,119 @@ def check_covers_thread():
     return bad
 
 
+def check_own_calls():
+    """self.something() that no class of ours has fails only when it runs: a second song from a chat did, for nine betas
+    (P-222). Names are looked for in the whole package: parts of a class may stand in other files."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sculpt")
+    client = {"hook_method", "unhook_method", "hook_all_methods", "hook_all_constructors", "add_menu_item", "remove_menu_item",
+              "get_setting", "set_setting"}  # BasePlugin's
+    have, calls = set(client), []
+    for name in sorted(os.listdir(root)):
+        if not name.endswith(".py"):
+            continue
+        with open(os.path.join(root, name), encoding="utf-8") as file:
+            tree = ast.parse(file.read())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.arg)):
+                have.add(getattr(node, "name", None) or getattr(node, "arg", None))
+            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store):
+                have.add(node.id if isinstance(node, ast.Name) else node.attr)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "self":
+                calls.append((name, node.lineno, node.func.attr))
+    return ["%s:%d: nothing has %s()" % call for call in calls if call[2] not in have]
+
+
+def check_guest():
+    """A chat's music is a guest until it is listened to long enough: another song picked in the same chat goes on
+    counting its seconds, and does not start a new guest (P-222)."""
+    from sculpt import queues
+    bad = []
+    playing = MagicMock()
+    playing.getDialogId.return_value, playing.getId.return_value = -5, 1
+    plugin = MagicMock()
+    plugin.get_setting = lambda key, default=None: default
+    plugin.music._load.return_value = {}
+    store = queues.QueueStore(plugin)
+    store.chat_key, store.chat_title = lambda message: "chat", lambda message: "Chat"
+    store.from_profile, store.changed = lambda message: False, lambda: None
+    store.entries, store.active = [{"key": "own", "kind": "library", "paths": ["a"]}], "own"
+    controller = MagicMock()
+    controller.getInstance.return_value.getPlayingMessageObject.return_value = playing
+    controller.getInstance.return_value.isMessagePaused.return_value = False
+    later = []
+    with patch.object(queues, "jclass", lambda name: controller), patch.object(queues, "local_path", lambda message: None), \
+            patch.object(queues, "run_on_ui_thread", lambda run, delay=0: later.append(run)), \
+            patch.object(queues.time, "monotonic", lambda: clock[0]):
+        clock = [0.0]
+        store.after_playlist()
+        if not store.guest_on() or store.guest_back != "own":
+            bad.append("a chat's first song is no guest")
+        song, step = 1, queues.GUEST_STEP_MS / 1000.0
+        while store.guest_on() and clock[0] < 10 * queues.GUEST_SECONDS:
+            clock[0] += step
+            later.pop()()
+            if store.guest_total() > queues.GUEST_SECONDS / 2.0 and song == 1:
+                song, half = 2, store.guest_total()
+                playing.getId.return_value = 2
+                store.after_playlist()
+                if not store.guest_on() or store.guest_back != "own" or store.guest_total() < half:
+                    bad.append("another song of the chat: guest %s, back to %s, %s s" % (
+                        store.guest_on(), store.guest_back, store.guest_total()))
+        if song != 2 or store.guest_on() or clock[0] > 2 * queues.GUEST_SECONDS + 4 * step:
+            bad.append("the chat did not become a queue by its songs' common time: %s s" % clock[0])
+    return bad
+
+
+def check_line():
+    """A line of text stays whole in its box with any font, and moves only where it was cut (P-223)."""
+    bad = []
+
+    class Label:
+        """What Android does with one line: its baseline stands under the font's top, or its ascent without padding."""
+
+        def __init__(self, font, size, bottom=0):
+            self.font, self.size, self.spare, self.pad = font, size, True, [0, 0, 0, bottom]
+
+        def getPaint(self): return self
+        def getTextSize(self): return self.size
+        def getFontMetricsInt(self):
+            top, ascent, descent = (int(round(part * self.size)) for part in self.font)
+            return types.SimpleNamespace(top=-top, ascent=-ascent, descent=descent)
+        def setTextSize(self, unit, size): self.size = size
+        def setIncludeFontPadding(self, on): self.spare = on
+        def setFallbackLineSpacing(self, on): pass
+        def getPaddingLeft(self): return self.pad[0]
+        def getPaddingTop(self): return self.pad[1]
+        def getPaddingRight(self): return self.pad[2]
+        def getPaddingBottom(self): return self.pad[3]
+        def setPadding(self, *pad): self.pad = list(pad)
+        def ends(self):
+            metrics = self.getFontMetricsInt()
+            return self.pad[1] - (metrics.top if self.spare else metrics.ascent) + metrics.descent
+
+    fonts = {"usual": (1.056, 0.928, 0.244), "round": (1.2, 0.881, 0.234), "tall": (1.9, 1.3, 0.6)}  # top, ascent, descent
+    for name, font in fonts.items():
+        for size, slot, bottom in ((60, 84, 0), (69, 84, 0), (48, 84, 3), (42, 66, 0), (63, 66, 0), (33, 42, 0)):
+            label = Label(font, size, bottom)
+            before = label.ends()
+            for _ in range(2):  # the design is put on again: the size first, then this
+                label.setTextSize(1, size)
+                common.fit_line(label, slot)
+                if label.ends() > slot - bottom:
+                    bad.append("%s %s in %s: the line ends at %s" % (name, size, slot, label.ends()))
+            if before <= slot - bottom and (label.ends() != before or label.size != size):
+                bad.append("%s %s in %s: a line that fits moved from %s to %s" % (name, size, slot, before, label.ends()))
+            if name != "tall" and size != 63 and label.size != size:
+                bad.append("%s %s in %s: smaller letters for nothing" % (name, size, slot))
+    return bad
+
+
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_covers_thread):
+                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line):
         try:
             bad = check()
         except Exception:
