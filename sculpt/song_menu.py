@@ -21,7 +21,7 @@ TITLE_MAX_DP = 220
 
 
 def add_more(menu, later, icon, items):
-    """What a song's menu is rarely opened for, on a page behind "More" (BroNik 2026-12-23: up to fifteen rows were too
+    """What a song's menu is rarely opened for, on a page behind "More" (BroNik 2026-12-23: up to fourteen rows were too
     many; P-225). items: (icon, text, action). A row of such a page does not close the menu by itself."""
     page = menu.makeSwipeback()
     page.add(icon("ic_ab_back"), tr("Назад"), later(menu.closeSwipeback))
