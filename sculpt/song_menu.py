@@ -588,9 +588,8 @@ class PlayerSongMenu(SongMenu):
         # "Stop after this song" lives in the sleep timer here as "Until the song ends" (BroNik 2026-12-15)
         self.sleep_items(menu, later)
         self.popup_item(menu, later)
+        # deleting stays in the lists: here it is one tap from the song that plays (BroNik 2026-12-24)
         add_more(menu, later, self.icon, self.rare_items())
-        if on_phone:
-            add_delete(menu, later, self.icon, self.delete)
         # exteraGram's own menu, with whatever other plugins put there: people will look for its settings
         menu.addGap()
         menu.add(self.icon("msg_settings"), tr("Настройки плеера и плагины"), later(self.player.open_stock_menu))

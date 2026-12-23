@@ -1348,7 +1348,7 @@ def check_line():
 
 def check_song_menus():
     """The ⋯ of a song: what is done often in sight, the rest behind "More", nothing lost, the way to delete a song of
-    the phone in every one, and a row of the inner page closes the menu (P-224, P-225)."""
+    the phone in the lists' menus but not in the player's, and a row of the inner page closes the menu (P-224, P-225)."""
     from sculpt import library_ui, preview, sheets, song_info, song_menu, tags
     from sculpt import player as player_module
     bad = []
@@ -1376,7 +1376,7 @@ def check_song_menus():
         "library": ["HEAD", "Играть следующей", "В конец очереди", "В плейлист", "Отправить в чат…", "Ещё", "Удалить навсегда"],
         "queue": ["HEAD", "Играть после текущей", "Убрать из этой очереди", "Добавить в очередь", "В плейлист",
                   "Остановиться после этой песни", "Отправить в чат…", "Ещё", "Удалить навсегда"],
-        "player": ["HEAD", "Отправить в чат…", "Таймер сна", "Попап-плеер", "Ещё", "Удалить навсегда", "Настройки плеера и плагины"],
+        "player": ["HEAD", "Отправить в чат…", "Таймер сна", "Попап-плеер", "Ещё", "Настройки плеера и плагины"],
         "queue, a chat's": ["HEAD", "Играть после текущей", "Убрать из этой очереди", "В медиатеку", "Остановиться после этой песни",
                             "Отправить в чат…", "Ещё"],
         "player, a chat's": ["HEAD", "Сохранить в…", "Показать в чате", "Таймер сна", "Попап-плеер", "Ещё", "Настройки плеера и плагины"],
@@ -1442,7 +1442,7 @@ def check_song_menus():
             page.rows[1][1]()
             if menu.closed != 1:
                 bad.append("%s: a row of More does not close the menu" % name)
-            if not chat:
+            if name in ("library", "queue"):
                 last = next(r for r in menu.rows if r[0] == "Удалить навсегда")
                 last[1]()
                 if asked != [["a"]] or last[2] is None or questions != ["Удалить «Song»?"]:
