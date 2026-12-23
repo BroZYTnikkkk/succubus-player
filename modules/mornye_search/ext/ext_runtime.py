@@ -383,6 +383,7 @@ class CallContext:
         self.item_id = item_id
         self.cancelled = False
         self.cancelled_at = 0.0
+        self.search = None  # ahead.Search while this is a search
         self.grants = []
         self.status = ""
         self.on_progress = on_progress
@@ -510,6 +511,8 @@ class JsRuntime:
         self.start()
         lane = self._lane(ext, lane_name)
         with lane.lock:
+            if ctx is not None and ctx.cancelled:
+                raise ExtError("download cancelled")  # it waited behind another call, and nobody wants it now
             if not lane.loaded:
                 lane.generation += 1
                 lane.dead = None
@@ -863,7 +866,14 @@ class HostApi:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def h_request(self, m, ctx, url, method, body, headers, default_json, user_agent, fetch):
+    def h_request(self, m, ctx, *args):
+        if ctx.search is not None and not ctx.cancelled:
+            early = ctx.search.answer(args, m.network_timeout or 30)
+            if early is not None:
+                return early
+        return self.request(m, ctx, *args)
+
+    def request(self, m, ctx, url, method, body, headers, default_json, user_agent, fetch):
         url = str(url)
         denied = self.check_url(m, url)
         if denied:

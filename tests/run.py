@@ -1652,6 +1652,54 @@ def check_unread_tags():
         bad.append("a song with a title and no cover is dropped")
     if run(None, info(failed=True))[0] is not None or run(None, info(cover=None, title=None))[0] is not None:
         bad.append("a file nobody can read has an answer")
+
+
+def check_search_ahead():
+    """An extension's search: the second one asks for all its addresses at once, a different address goes the usual way,
+    and an extension whose addresses never come true is left alone (mornye_search, P-237)."""
+    import importlib.util
+    import time
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search", "ext", "ahead.py")
+    spec = importlib.util.spec_from_file_location("mornye_ahead", path)
+    ahead = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ahead)
+    bad, asked = [], []
+
+    def ask(args):
+        asked.append(args[0])
+        time.sleep(0.1)
+        return {"error": "down"} if "broken" in args[0] else {"body": args[0]}
+
+    def search(store, query, addresses):
+        """What an extension does: one address after another; (seconds, the answers)."""
+        started, one = time.time(), store.begin(("x", None), query, ask)
+        got = []
+        for address in addresses:
+            args = (address, "GET", None, {"A": "1"}, True, "UA", False)
+            got.append((one.answer(args, 5) or ask(args)).get("body"))
+        store.end(one)
+        return time.time() - started, got
+
+    def addresses(words):
+        return ["https://api.host/search/%s?q=%s" % (kind, words) for kind in ("track", "album", "artist", "list")]
+
+    store = ahead.Ahead()
+    slow, _ = search(store, "a b", addresses("a%20b"))
+    fast, got = search(store, "c & d", addresses("c%20%26%20d"))
+    if slow < 0.35 or fast > 0.25 or got != addresses("c%20%26%20d") or len(asked) != 8:
+        bad.append("the second search: %.2f s after %.2f s, %d requests, %s" % (fast, slow, len(asked), got))
+    _, got = search(store, "e", addresses("e")[:3] + ["https://api.host/other?q=e"])
+    if got[3] != "https://api.host/other?q=e":
+        bad.append("another address: %s" % got)
+    if ahead.template("https://api.host/v1/x?q=y", "api") or ahead.template("https://api.host/song?q=song", "song"):
+        bad.append("words that are something else in the address are taken for the query")
+    store, count = ahead.Ahead(), []
+    for turn in range(6):
+        del asked[:]
+        search(store, "word%d" % turn, ["https://api.host/s?q=word%d&t=%d" % (turn, turn)])
+        count.append(len(asked))
+    if count != [1, 2, 2, 1, 1, 1]:
+        bad.append("addresses that never come true: %s requests" % count)
     return bad
 
 
@@ -1843,7 +1891,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

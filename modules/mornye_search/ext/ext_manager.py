@@ -5,6 +5,7 @@
 """Extension manager: registries, packages, settings, provider calls."""
 
 import collections
+import copy
 import hashlib
 import json
 import os
@@ -18,8 +19,10 @@ from urllib.parse import urlsplit
 from ..player import part
 
 tr = part("i18n").tr
+from .ahead import Ahead
 from .logs import log
 from .ext_runtime import (
+    CallContext,
     ExtError,
     ExtTimeout,
     HostApi,
@@ -31,6 +34,8 @@ from .ext_runtime import (
     _ci,
 )
 from .ext_sessions import SignedSessions
+
+ANSWER_KEEP, ANSWERS = 600, 30  # seconds a search's answer is kept, and how many
 
 
 # -- extension manager (port of extensions/src/manager, repository, package) ----
@@ -135,6 +140,8 @@ class ExtensionManager:
         self.sessions = SignedSessions(root)
         self.api = HostApi(self)
         self.runtime = JsRuntime(self)
+        self.ahead = Ahead()
+        self.answers = collections.OrderedDict()  # searches of the last minutes: (service, its start, filter, words)
         self.registry_cache = {}
         self.load_all()
 
@@ -624,11 +631,33 @@ class ExtensionManager:
 
     # -- search helpers used by the UI
 
-    def search(self, query, filter_id=None, provider=None):
+    def answer_key(self, provider, filter_id, query):
+        lane = self.runtime.lanes.get((provider, "main"))
+        return provider, lane.generation if lane is not None else 0, filter_id, query  # new settings start it again
+
+    def search(self, query, filter_id=None, provider=None, ctx=None):
+        """(service, results). ctx: a CallContext, to give the search up when another one is wanted."""
         provider = provider or self.search_provider()
         if provider:
-            items = self.provider_call(provider, "customSearch", [query, {"filter": filter_id} if filter_id else {}])
-            return provider, items if isinstance(items, list) else []
+            kept = self.answers.get(self.answer_key(provider, filter_id, query))
+            if kept is not None and time.time() - kept[0] < ANSWER_KEEP:
+                return provider, copy.deepcopy(kept[1])
+            ctx = ctx or CallContext()
+            manifest = self.manifests.get(provider)
+            ctx.search = self.ahead.begin((provider, filter_id), query,
+                                          lambda args: self.api.request(manifest, CallContext(), *args))
+            try:
+                items = self.provider_call(provider, "customSearch", [query, {"filter": filter_id} if filter_id else {}],
+                                           ctx=ctx)
+            finally:
+                if not ctx.cancelled:
+                    self.ahead.end(ctx.search)
+            items = items if isinstance(items, list) else []
+            if items and not ctx.cancelled:
+                self.answers[self.answer_key(provider, filter_id, query)] = (time.time(), copy.deepcopy(items))
+                while len(self.answers) > ANSWERS:
+                    self.answers.popitem(last=False)
+            return provider, items
         ids = self.priorities("metadata")
         for ext in ids:
             try:
