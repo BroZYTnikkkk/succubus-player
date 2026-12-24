@@ -1056,7 +1056,7 @@ class LookScreen(ExtScreen):
     def show(self):
         from .kit import slider_row, release_sliders
         from .looks import current as look_now
-        from .styles import BACKDROP_LABELS, BACKDROP_STYLE, BACKDROPS_FIXED, DESIGN_CHOICES, DESIGN_M3E, DESIGN_SCULPT, STYLES, design_of
+        from .styles import BACKDROP_LABELS, BACKDROP_STYLE, BACKDROPS_FIXED, DESIGN_CHOICES, DESIGN_M3E, DESIGN_SCULPT, design_of, style_of
         self.look = look_now()
         release_sliders(self)
         self.clear_body()
@@ -1067,11 +1067,16 @@ class LookScreen(ExtScreen):
                     values=[value for value, _ in DESIGN_CHOICES], current=design, gear=m3e_gear)
         self.note(self.body, tr("Дизайн меняет и вкладки: заголовки, строки, обложки, кнопки, очередь и нижнюю "
                                 "панель. Вкладка обновится, когда откроешь её снова."))
+        from .devmode import feature
+        if feature(self.plugin, "themes"):
+            from .themes_ui import theme_name
+            self.item_row(self.body, tr("Свои темы"), theme_name(), self.owner.open_themes, icons=("msg_palette", "msg_theme"),
+                          trailing=self._chevron(), link="themes")
         self.section(self.body, tr("Фон"))
         self.choice("backdrop", tr("Фон и размытие"), [tr(label) for label in BACKDROP_LABELS], 0)
         drawn = int(get("backdrop", BACKDROP_STYLE))
         if drawn == BACKDROP_STYLE:
-            drawn = STYLES[design_of(self.plugin)].backdrop
+            drawn = style_of(self.plugin).backdrop
         if drawn not in BACKDROPS_FIXED:
             slider_row(self, self.body, tr("Сила размытия"), 0, 100, 1, float(get("blur_strength", 50)),
                        lambda v: "%d%%" % v, lambda v: self.save("blur_strength", int(v)), link="blur_strength")
@@ -1097,14 +1102,14 @@ class LookScreen(ExtScreen):
                     values=SEEK_VALUES)
         seek = int(get("seek_style", SEEK_BY_DESIGN))
         if seek == SEEK_BY_DESIGN:
-            seek = getattr(STYLES[design], "seek", None)
+            seek = getattr(style_of(self.plugin), "seek", None)
         if seek == SEEK_ONE_UI or seek in SEEK_OLD_ONE_UI:  # the version only means something for that wave
             self.choice("oneui_wave", tr("Волна One UI какой версии"), list(ONE_UI_WAVES), ONE_UI_LATEST)
         self.note(self.body, tr("По дизайну: в Succubus — комета, в Material 3 Expressive — волна, в остальных — "
                                 "линия."))
         self.toggle("time_left", tr("Сколько осталось"),
                     tr("Справа от полоски — время до конца песни. Нажатие на время тоже переключает."),
-                    default=bool(STYLES[design].time_left))
+                    default=bool(style_of(self.plugin).time_left))
         self.section(self.body, tr("Кнопка плея"))
         from .common import PLAY_BY_DESIGN, PLAY_STYLES
         self.choice("play_style", tr("Вид кнопки плея"), [tr(label) for label, _ in PLAY_STYLES], PLAY_BY_DESIGN,
@@ -1170,6 +1175,9 @@ class LookScreen(ExtScreen):
             from .vibes import set_mix_mode
             set_mix_mode(self.plugin, value)
         else:
+            if key == "player_design":
+                from . import themes
+                themes.leave(self.plugin)
             from .styles import DESIGN_M3E, THEMED_KEYS, design_of, theme_set
             if key in THEMED_KEYS:
                 design = design_of(self.plugin)
@@ -2414,7 +2422,8 @@ class PresetScreen(LookScreen):
                 icons=("msg_customize", "msg_palette", "msg_theme"), long_text=True)
 
     def apply_preset(self, preset):
-        from . import presets
+        from . import presets, themes
+        themes.leave(self.plugin)  # the preset's look, not the theme's
         presets.apply(preset)
         plugin = self.plugin
         plugin.power.refresh(notify=False)
@@ -2999,6 +3008,10 @@ class SettingsView(MornyeView):
 
     def open_m3e(self):
         self.push(M3eSettingsScreen(self))
+
+    def open_themes(self):
+        from .themes_ui import ThemesScreen
+        self.push(ThemesScreen(self))
 
     def open_cover_colors(self):
         self.push(CoverColorsScreen(self))

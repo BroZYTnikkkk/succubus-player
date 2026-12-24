@@ -6,7 +6,7 @@ from java import jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
 from .common import JINTS, PANEL_H, _dp, _log, sculpt_method
-from .styles import STYLES, design_of, theme_get, BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
+from .styles import style_of, theme_get, BACKDROP_COLOROS, BACKDROP_FROST, BACKDROP_GLOW, BACKDROP_GRADIENT, BACKDROP_LIQUID, BACKDROP_MUTED, \
     BACKDROP_STYLE
 
 PLATES = (BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS)  # kinds with a glass plate under the tab bar
@@ -21,7 +21,7 @@ def kind_of(plugin, own=None):
     except Exception:
         value = BACKDROP_STYLE
     if value == BACKDROP_STYLE:
-        value = STYLES[design_of(plugin)].backdrop if own is None else own
+        value = style_of(plugin).backdrop if own is None else own
     if plugin.power.cut_blur and value not in (BACKDROP_GRADIENT, BACKDROP_MUTED):  # no blur in them
         value = BACKDROP_GLOW
     return value

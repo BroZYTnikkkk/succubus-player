@@ -285,12 +285,12 @@ class Popup(SongCover):
         """The settings as the card takes them: its own, or the player's when it follows the player ("popup_like")."""
         from .common import (ONE_UI_LATEST, PLAY_BEATS, PLAY_BY_DESIGN, PLAY_GLOW, PLAY_MOTION, SEEK_BY_DESIGN,
                              SEEK_OLD_ONE_UI, SEEK_ONE_UI)
-        from .styles import DESIGN_M3E, STYLES, design_of
+        from .styles import DESIGN_M3E
         get, power = self.plugin.get_setting, self.plugin.power
         like = follows(get)
-        from .styles import BACKDROP_STYLE, design_of, STYLES, theme_get
+        from .styles import BACKDROP_STYLE, design_of, style_of, theme_get
         design = design_of(self.plugin)
-        style = STYLES[design]
+        style = style_of(self.plugin, design)
         pget = lambda k, d=None: theme_get(self.plugin, k, d, design=design)
 
         def own(key, born, players):

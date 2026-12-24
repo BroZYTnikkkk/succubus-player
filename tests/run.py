@@ -1281,6 +1281,91 @@ def check_busy_threads():
     return bad
 
 
+def check_themes():
+    """A theme (themes.py): every design survives the way into a text and back, a broken text breaks nothing and names
+    its lines, one value changes without the rest of the text, and a design stays as it was while a theme is on."""
+    import tempfile
+    import time
+    from sculpt import looks, styles, themes
+    bad = []
+    for design in styles.STYLES:
+        theme = themes.of_design(design, "T")
+        again = themes.read(theme.text)
+        if again.base != design or again.values != theme.values or again.notes or themes.write(again) != theme.text:
+            bad.append("%s: not the same after the text: %s" % (themes.BASE_WORDS[design], again.notes[:3]))
+        own, drawn = styles.STYLES[design], again.style()
+        for (selector, name), value in again.values.items():
+            field = themes.FIELDS[selector][name]
+            if field.place == "set":
+                continue
+            was, now = ((own, drawn) if field.place == "style" else (own.look, drawn.look))
+            if getattr(was, field.attr) != getattr(now, field.attr):
+                bad.append("%s: %s %s is %r, was %r" % (own.__name__, selector, name, getattr(now, field.attr), getattr(was, field.attr)))
+        if drawn.key != own.key or drawn.look.key != own.look.key or not issubclass(drawn, own):
+            bad.append("%s: the theme is not of its design" % own.__name__)
+    for selector, names in themes.FIELDS.items():  # the attributes are really there
+        for name, field in names.items():
+            if field.place == "set" and field.attr not in styles.THEMED_KEYS or field.place == "look" and not hasattr(looks.Look, field.attr) \
+                    or field.place == "style" and not hasattr(styles.ClassicStyle, field.attr):
+                bad.append("%s %s: there is no %s" % (selector, name, field.attr))
+    text = '/* mine { */\n@theme "A \\ B" from Spotify;\ntitle { size: 99sp; weight: fat }\nwindow { x: 1; }\n' \
+           'cover { radius: 12; /* round: 3; */ colour: red;\n  shadow: off }\nrow { height: 60dp'
+    theme = themes.read(text)
+    if (theme.base, theme.name) != (styles.DESIGN_SPOTIFY, "A \\ B") or [line for line, _ in theme.notes] != [3, 4, 5, 7] or theme.values != {
+            ("title", "size"): 24.0, ("cover", "radius"): 12, ("cover", "shadow"): False, ("row", "height"): 60}:
+        bad.append("a broken text: %s %s %s" % (theme.name, theme.values, theme.notes))
+    started = time.monotonic()
+    for junk in ("a " * 40000, "}" * 70000, "{" * 70000, ";" * 70000, "title {" * 9000, "/*" * 40000, "", "{", "}{", "@theme", '@theme "x" from y;', "a" * 200000, "/*", "title { size", None, "{{{{}}}}", ";;;:::"):
+        themes.read(junk).style()
+    if time.monotonic() - started > 3.0:
+        bad.append("a pasted text holds the player for %.1f s" % (time.monotonic() - started))
+    changed = themes.change(text, "cover", "radius", "20dp")
+    if changed != text.replace("radius: 12;", "radius: 20dp;"):
+        bad.append("one value changed more: %r" % changed)
+    for more in (themes.change(text, "title", "weight", "bold"), themes.change("x", "queue", "cover", "40dp"),
+                 themes.change(themes.change(text, "cover", "quality", "none"), "cover", "quality", "corner")):
+        got = themes.read(more)
+        if not {("title", "weight"): True, ("queue", "cover"): 40, ("cover", "quality"): 2}.items() & got.values.items():
+            bad.append("a value put in is not read: %r" % more)
+    # in use: the settings screens write into the theme, the design keeps its own
+    settings = {"player_design": styles.DESIGN_SPOTIFY, "d4_vis_top": False}
+    plugin = MagicMock()
+    plugin.get_setting = lambda key, fallback=None: settings.get(key, fallback)
+    plugin.set_setting = settings.__setitem__
+    with tempfile.TemporaryDirectory() as folder, patch.object(themes, "store", lambda plugin: themes.Store(folder)):
+        try:
+            name = themes.copy_current(plugin, 'My "own"')
+            themes.use(plugin, name)
+            if styles.theme_get(plugin, "vis_top", True) is not False or styles.active_theme.name != "My own":
+                bad.append("the copy is not what was on the screen")
+            styles.theme_set(plugin, "cover_radius_dp", 33)
+            if styles.theme_get(plugin, "cover_radius_dp") != 33 or not styles.theme_has(plugin, "cover_radius_dp") or "d4_cover_radius_dp" in settings:
+                bad.append("a setting changed with a theme on: %s" % settings)
+            if themes.store(plugin).load(name).values["cover", "radius"] != 33 or styles.theme_get(plugin, "cover_radius_dp", design=styles.DESIGN_APPLE) != 10:
+                bad.append("the theme's file did not take the change, or another design did")
+            if not issubclass(styles.style_of(plugin), styles.SpotifyStyle) or styles.style_of(plugin) is styles.SpotifyStyle:
+                bad.append("the player is not drawn by the theme")
+            settings["player_design"] = styles.DESIGN_APPLE
+            themes.sync(plugin)
+            if styles.active_theme is not None or settings[themes.CHOSEN] or styles.style_of(plugin) is not styles.AppleMusicStyle:
+                bad.append("another design is picked and the theme stays")
+            if themes.use(plugin, "99") is not None or themes.store(plugin).load("../x") is not None:
+                bad.append("a theme that is not there is in use")
+        finally:
+            styles.active_theme = None
+    return bad
+
+
+def check_album_line():
+    """The album's line stays empty for a single, whose album is the song's name again."""
+    from sculpt.common import album_repeats
+    same = (("D.VASTATION! (feat. $CORPIO!)", "D.VASTATION!"), ("Numb", "numb"), ("Song", "Song - Single"), ("Song", "Song (Single)"),
+            ("Песня", "Песня - Сингл"), ("Song ft. Other", "Song - EP"), ("!!!", "!!!"))
+    other = (("Numb", "Meteora"), ("Numb", ""), ("Numb", None), ("Song 2", "Song"), ("???", "!!!"), (None, "Album"), ("One", "One More Light"))
+    return ["%s / %s: taken for a repeat: %s" % (title, album, got) for pairs, want in ((same, True), (other, False))
+            for title, album in pairs for got in [album_repeats(title, album)] if got != want]
+
+
 def check_unread_tags():
     """A song whose tags the client's reader gives up on: the other reader's answer, with the words the file holds; what
     was read stays, and a file nobody can read stays unread (P-238)."""
@@ -1506,7 +1591,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_themes, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

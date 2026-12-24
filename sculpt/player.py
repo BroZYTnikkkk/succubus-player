@@ -11,7 +11,7 @@ from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
 from .styles import DESIGN_M3E, ReadOnce
-from .common import add_own_view, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
+from .common import add_own_view, album_repeats, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -3076,15 +3076,17 @@ class Player:
             self.m3e_lyrics.on_colors(colors)
 
     def album_text(self):
-        album = None
+        album = title = None
         try:
             controller = jclass("org.telegram.messenger.MediaController").getInstance()
             # a song from the phone: the library's album, read with its odd letters intact (Telegram's own tag
             # reader turns letters outside the basic plane into "?")
-            track = self.plugin.music.by_path.get(local_path(controller.getPlayingMessageObject()))
+            message = controller.getPlayingMessageObject()
+            track = self.plugin.music.by_path.get(local_path(message))
             if track is not None:
-                album = track.get("album") or None
+                album, title = track.get("album") or None, track.get("title")
             else:
+                title = message.getMusicTitle() if message is not None else None
                 info = controller.getAudioInfo()
                 album = info.getAlbum() if info is not None else None
         except Exception:
@@ -3092,6 +3094,8 @@ class Player:
         text = str(album) if album else ""
         if "??" in text or text.count("?") >= 3:
             text = ""  # question marks for letters say nothing: no album line rather than that
+        if album_repeats(title, text):
+            text = ""  # a single's album is the song's own name again (BroNik 2026-12-24)
         return text
 
     def update_album(self, animate=True):

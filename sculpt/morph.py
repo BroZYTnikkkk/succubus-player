@@ -151,11 +151,11 @@ class Morph:
     def backdrop(self):
         """What lies behind the player: Backdrop.kind (and Morph.SHADE, when the design darkens it), without a player to ask."""
         from .backdrop import kind_of
-        from .styles import BACKDROP_GLOW, STYLES, design_of, theme_get
+        from .styles import BACKDROP_GLOW, style_of, theme_get
         kind = kind_of(self.plugin)
         if kind <= BACKDROP_GLOW:
             kind = 0
-        elif STYLES[design_of(self.plugin)].shade:
+        elif style_of(self.plugin).shade:
             kind |= 64
         return kind, max(0.0, min(100.0, float(theme_get(self.plugin, "blur_strength", 50)))) / 100.0
 

@@ -143,6 +143,7 @@ class ClassicStyle:
                 p.plugin.report("style.apply", e)
         p.album.setTextSize(2, 14.0)
         fit_line(p.album, _dp(ALBUM_H))
+        p.album.setGravity(17 if self.centered else 8388627)  # the middle; the start, in the middle of its height
         p.album.setVisibility(0 if self.shows_album else 8)
         p.album.setTranslationX(0.0)
         p.album.setTranslationY(0.0)
@@ -552,7 +553,8 @@ class ClassicStyle:
 
     def text_start(self):
         """Where a title at the start begins: the quality pill over it starts there too."""
-        return self.edges()[0]
+        left, right, _ = self.edges()
+        return left + (right - left - self.text_width(right - left)) // 2
 
     def cover_radius(self, chosen):
         """The big cover's corners in dp: the user's slider, or the one the design is drawn with."""
@@ -1001,6 +1003,9 @@ class _BaseStartStyle(ClassicStyle):
 
     def text_width(self, full):
         return full - _dp(BUTTON) - _dp(8)
+
+    def text_start(self):
+        return self.edges()[0]
 
     def seek_width(self, full):
         return full
@@ -2744,7 +2749,8 @@ class SuccubusStyle(MornyeWebStyle):
         for switcher in (self.p.titleView, self.p.artistView):
             label = switcher.getTextView()
             if label is not None and label.getWidth() > 0:
-                switcher.setTranslationX(float(middle - (switcher.getLeft() + label.getLeft() + label.getWidth() / 2.0)))
+                at = middle - label.getWidth() / 2.0 if self.centered else self.text_start() - label.getPaddingLeft()
+                switcher.setTranslationX(float(at - switcher.getLeft() - label.getLeft()))
 
     def faded_in_lyrics(self):
         return (self.p.like,) + tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
@@ -3214,8 +3220,17 @@ def design_of(plugin):
     return value
 
 
+active_theme = None  # the person's own theme in use (themes.Theme): its numbers go over its design's
+
+
+def style_of(plugin, design=None):
+    """The class of the design in use, or of the theme grown from it."""
+    design = design_of(plugin) if design is None else design
+    return STYLES[design] if active_theme is None or active_theme.base != design else active_theme.style()
+
+
 def make_style(player):
-    return STYLES[design_of(player.plugin)](player)
+    return style_of(player.plugin)(player)
 
 
 THEMED_KEYS = frozenset({
@@ -3268,6 +3283,8 @@ def theme_has(plugin, key, design=None):
         return False
     d = design_of(plugin) if design is None else int(design)
     d = d if d in STYLES else DESIGN_SCULPT
+    if active_theme is not None and active_theme.base == d:
+        return active_theme.has_setting(key)
     return plugin.get_setting(theme_key(d, key), _SENTINEL) is not _SENTINEL
 
 
@@ -3279,6 +3296,8 @@ def theme_get(plugin, key, default=None, design=None):
         return default if plugin is None else plugin.get_setting(key, default)
     if plugin is None:
         return theme_default(d, key, default)
+    if active_theme is not None and active_theme.base == d:
+        return active_theme.setting(key, theme_default(d, key, default))
     kept = ReadOnce.kept
     val = kept.get((d, key), kept) if kept is not None else kept
     if val is kept:
@@ -3296,7 +3315,11 @@ def theme_set(plugin, key, value, design=None):
     d = d if d in STYLES else DESIGN_SCULPT
     if ReadOnce.kept is not None:
         ReadOnce.kept.pop((d, key), None)
-    plugin.set_setting(theme_key(d, key), value)
+    if active_theme is not None and active_theme.base == d:
+        from . import themes
+        themes.put(plugin, key, value)
+    else:
+        plugin.set_setting(theme_key(d, key), value)
     if key == "lyrics_align":
         mirror_align(plugin)
 

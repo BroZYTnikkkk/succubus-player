@@ -11,7 +11,7 @@ import re
 import urllib.parse
 import urllib.request
 
-from .common import _log
+from .common import FEAT, _log
 
 ITUNES = "https://itunes.apple.com/search"
 DEEZER = "https://api.deezer.com/search/track"
@@ -24,7 +24,6 @@ _EXT = re.compile(r"\.(mp3|m4a|flac|ogg|opus|wav|aac|wma|alac|ape)$", re.I)
 _NUMBER = re.compile(r"^\d{1,3}\s*[.\-_)]\s+")
 _NOISE = re.compile(r"\s*[(\[][^)\]]*(official|video|audio|lyric|clip|клип|remaster|visuali[sz]er|\bhq\b|\bhd\b|\bmv\b)"
                     r"[^)\]]*[)\]]", re.I)
-_FEAT = re.compile(r"\s*[(\[]\s*(feat\.?|ft\.?|featuring|при уч\.?)\s[^)\]]*[)\]]|\s+(feat\.?|ft\.?|featuring)\s.*$", re.I)
 _DASH = re.compile(r"\s+[-–—]\s+")
 _FIRST_ARTIST = re.compile(r"\s*(?:,|;|&|\s/\s|\s\+\s|\s(?:feat\.?|ft\.?|featuring|vs\.?|x)\s)\s*", re.I)
 
@@ -39,7 +38,7 @@ def clean(title, artist, unknown=""):
         parts = _DASH.split(_NUMBER.sub("", title), 1)
         if len(parts) == 2:
             artist, title = parts
-    title = _FEAT.sub("", _NOISE.sub("", _NUMBER.sub("", title))).strip()
+    title = FEAT.sub("", _NOISE.sub("", _NUMBER.sub("", title))).strip()
     artist = _FIRST_ARTIST.split(artist)[0].strip() if artist else ""
     return title, artist
 
@@ -63,7 +62,7 @@ def _pick(hits, title, artist, duration):
     """The picture url of the best hit: [(title, author, seconds, url)] -> url or None."""
     best = None
     for hit_title, hit_artist, seconds, url in hits:
-        if not url or not _same(_FEAT.sub("", _NOISE.sub("", hit_title)), title):
+        if not url or not _same(FEAT.sub("", _NOISE.sub("", hit_title)), title):
             continue
         if artist and not _same(hit_artist, artist):
             continue

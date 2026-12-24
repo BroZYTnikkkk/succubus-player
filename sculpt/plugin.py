@@ -158,6 +158,13 @@ class SculptPlayerPlugin(BasePlugin):
             mirror_align(self)
         except Exception as e:
             _log("lyrics align: %s" % e)
+        try:
+            from . import themes
+            from .devmode import feature
+            if feature(self, "themes"):
+                themes.start(self)
+        except Exception as e:
+            _log("themes: %s: %s" % (type(e).__name__, e))
         from . import theme_colors
         theme_colors.bind(self)
         self.power.start()
@@ -1695,6 +1702,11 @@ class SculptPlayerPlugin(BasePlugin):
     def settings_changed(self):
         self.invalidate_visual_cache()
         self.read_canvas_place()
+        try:
+            from . import themes
+            themes.sync(self)
+        except Exception as e:
+            self.report("themes", e)
         try:
             from .styles import mirror_align
             mirror_align(self)  # another design may have its own

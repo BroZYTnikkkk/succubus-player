@@ -19,7 +19,7 @@ M3E_KEYS = frozenset(m3e.ALL_PRESET_KEYS)
 # the phone's own state, not a choice of look
 OWN_KEYS = {
     "adopted_from", "settings_tab", "search_history", "mornye_imported", "permission_asked", "modules_enabled",
-    "modules_debug", "advanced_mode", "download_direct", "download_folder", "mini_quiet",
+    "modules_debug", "player_theme", "advanced_mode", "download_direct", "download_folder", "mini_quiet",
 }
 OWN_PREFIXES = ("link_", "sort_", "mod_", "adopted_", "speed_", "power_", "gfx_")  # power_, gfx_: per phone
 # anything that may be a secret or point somewhere

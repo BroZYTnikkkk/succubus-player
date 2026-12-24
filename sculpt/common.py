@@ -236,6 +236,18 @@ PLAYER_COVERS = "com.exteragram.messenger.player.PlayerCovers"
 UNKNOWN_ARTIST = tr("Неизвестный исполнитель")
 # Android names a file with no album tag after its folder: these names say nothing about an album
 GENERIC_FOLDERS = {"music", "download", "downloads", "audio", "telegram", "telegram audio", "0", "bluetooth", "recordings", "mornye"}
+FEAT = re.compile(r"\s*[(\[]\s*(feat\.?|ft\.?|featuring|при уч\.?)\s[^)\]]*[)\]]|\s+(feat\.?|ft\.?|featuring)\s.*$", re.I)
+SINGLE = re.compile(r"\s*(?:[-–—]\s*|[(\[]\s*)(?:single|ep|сингл)\s*[)\]]?\s*$", re.I)
+
+
+def album_repeats(title, album):
+    """Whether the album only says the song's name again, as a single's does: "Song - Single", "Song" for "Song (feat. X)"."""
+    def bare(text):
+        text = SINGLE.sub("", FEAT.sub("", str(text or ""))).casefold()
+        return re.sub(r"[\W_]+", "", text) or text.strip()
+    return bool(album) and bare(title) == bare(album)
+
+
 ARTIST_SEP = re.compile(r"\s*(?:,|;|&|\s/\s|\s\+\s|\s(?:feat\.?|ft\.?|featuring|vs\.?|x)\s)\s*", re.I)
 NO_TRACK_NUMBER = 1 << 30
 COVER_SIZE = 640  # px of a cached cover
