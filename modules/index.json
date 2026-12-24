@@ -68,8 +68,8 @@
     },
     {
      "name": "lyricfy_py/search.py",
-     "sha256": "c5bb6072205965811182e7765ee75d7c0cd923a4dfcc8c18443617f7b80d9f1c",
-     "size": 37376
+     "sha256": "70d2c0dc454059641907a9836c95a53505256c73efcdf569571d1b0bb91bbdbb",
+     "size": 37698
     },
     {
      "name": "lyricfy_py/settings.py",
@@ -102,7 +102,7 @@
      "size": 35936
     }
    ],
-   "signature": "MEUCIBeaqaTNFelEnu1SXUme1rKHOA/ypiwBYLYgTnyWjg0XAiEApDdTHywoThTfb0GhyUpiPYHRlLIOzUIwKu/wzZFksCo="
+   "signature": "MEYCIQCs68KJv7DoievRWLZtrw+SvF77R+q6MV7q0mVicC76tAIhANIW00Q5VA59mnFyq/eyZ/TUpCpGwrwRx1vb3v5encSo"
   },
   {
    "id": "mornye_link",

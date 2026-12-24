@@ -2230,6 +2230,20 @@ def check_lyrics_search():
     for one, other, same in (("Скриптонит", "Scriptonite", True), ("Макс Корж", "Max Korzh", True), ("Каста", "Basta", False)):
         if (text.artist_match(one, other) >= 0.5) != same:
             bad.append("%s and %s: %s" % (one, other, text.artist_match(one, other)))
+    # the code in the tags: believed by the length, or when Deezer names the same one; else passed over
+    ttml = {name: model.to_ttml(song("words", length)) for name, length in (("fits", 200.0), ("far", 260.0), ("none", 0.0))}
+    for name, tagged, deezer, expected in (("the tags' code fits", "fits", [], "words"), ("another recording's code", "far", [], None),
+                                           ("no length, Deezer says the same", "none", ["USUG11904206"], "words"),
+                                           ("no length, nobody confirms", "none", [], None),
+                                           ("another recording's code, Deezer says the same", "far", ["USUG11904206"], None)):
+        answer = lambda url, **k: types.SimpleNamespace(status_code=200 if "USUG" in url else 404, text=ttml[tagged], json=dict)  # noqa: E731
+        track = text.Track("Song", "Artist", 200)
+        track.isrc = "USUG11904206"
+        with patch.object(search, "get", answer), patch.object(search, "_isrcs", lambda t: [{"isrc": i, "title": "Song", "artist": "Artist"} for i in deezer]):
+            got = search.binilyrics(track)
+        if (got and "words") != expected:
+            bad.append("%s: %s" % (name, got))
+
     kept = model.parse_ttml(model.to_ttml(song("words", 201.5)))
     if abs(kept.length - 201.5) > 0.01 or not kept.words:
         bad.append("the length is lost in the cache: %s" % kept.length)

@@ -269,11 +269,15 @@ def binilyrics(track):
     def hits_by_isrc():
         if track.isrc:
             yield {"isrc": track.isrc, "title": track.title, "artist": track.display_artist, "tag": True}
-        for hit in _isrcs(track):
-            if hit["isrc"] != track.isrc:
-                yield hit
+        yield from _isrcs(track)
 
+    in_doubt = None  # by the code in the tags, with no length to check it by: Deezer naming the same code will do
     for hit in hits_by_isrc():
+        if hit["isrc"] == track.isrc and not hit.get("tag"):
+            lines_only = lines_only or in_doubt
+            if in_doubt is not None and in_doubt.words:
+                return in_doubt
+            continue
         url = "https://lrc.red/s/%s.ttml" % hit["isrc"]
         response = get(url, headers=headers, retries=1)
         if response is not None and response.status_code == 429:
@@ -283,7 +287,8 @@ def binilyrics(track):
             continue
         song = _song(model.parse_ttml(response.text), "binilyrics", hit["title"], hit["artist"], url)
         if song is not None and hit.get("tag") and track.duration and not (song.length and fits(track, song.length)):
-            continue  # nothing but the length tells a wrong code in the tags
+            in_doubt = None if song.length else song  # nothing but the length tells a wrong code in the tags
+            continue
         if song is not None and song.words:
             return song
         lines_only = lines_only or song
