@@ -511,13 +511,18 @@ def show_notice(plugin, text, animation="info", action_label=None, action=None, 
         return True
     if plugin is not None and player is not None and getattr(player, "sheet", None) is not None:
         if action_label and action is not None:
-            plugin.bulletin_undo(player.sheet, text, action)
+            plugin.bulletin_button(player.sheet, animation, text, action_label, action, duration_ms)
         else:
             plugin.bulletin(player.sheet, animation, text)
         return True
     try:
         from ui.bulletin import BulletinHelper
-        BulletinHelper.show_info(str(text))
+        if action_label and action is not None:
+            from .send_chat import _raw
+            BulletinHelper.show_with_button(str(text), _raw("info", "error"), action_label, on_click=action,
+                                            duration=int(duration_ms or BulletinHelper.DURATION_PROLONG))
+        else:
+            BulletinHelper.show_info(str(text))
     except Exception:
         pass
     return False

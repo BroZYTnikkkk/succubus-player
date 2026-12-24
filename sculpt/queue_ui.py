@@ -1598,6 +1598,7 @@ class QueueScreen:
         notices.show_notice(
             self.plugin,
             tr("Очередь «%s» убрана.") % tr(entry["title"]),
+            animation="ic_delete",
             action_label=tr("Отменить"),
             action=lambda: self.guarded(undo),
         )

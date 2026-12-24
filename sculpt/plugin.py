@@ -102,6 +102,7 @@ class SculptPlayerPlugin(BasePlugin):
         self.sheet_methods = {}
         self.split_wanted = []  # modules to ask about once the player is open (ask_split_modules)
         self.extensions = None  # the module mornye_search puts its extensions.Extensions here
+        self.checks = None  # checks.py: its downloads that wait for a service's check
         self.plain_colors = None  # the song's colors before the theme's own went over them (OwnColorsHook)
         self.dressed = False
         self.modules = None  # modules/host.py: LyricFy and other parts installed on their own
@@ -591,8 +592,11 @@ class SculptPlayerPlugin(BasePlugin):
 
     def start_modules(self):
         try:
+            from .checks import CheckWatch
             from .modules.host import ModuleHost
             self.modules = ModuleHost(self)
+            self.checks = CheckWatch(self)
+            self.modules.listeners.append(self.checks.attach)
         except Exception as e:
             self.report("modules", e)
             return
@@ -1006,6 +1010,8 @@ class SculptPlayerPlugin(BasePlugin):
                 release.invoke(None)
             except Exception:
                 pass
+        if self.checks is not None:
+            self.checks.detach()
         if self.extensions is not None:
             self.extensions.close()
 
@@ -1487,14 +1493,14 @@ class SculptPlayerPlugin(BasePlugin):
         resource = context.getResources().getIdentifier(animation, "raw", context.getPackageName())
         self.sheet_method("bulletins").invoke(sheet).createSimpleBulletin(resource, text).show()
 
-    def bulletin_undo(self, sheet, text, action):
-        """A message with an "Undo" button, for what is easy to do by mistake."""
+    def bulletin_button(self, sheet, animation, text, label, action, duration_ms=None):
+        """A message with a button: "Undo" for what is easy to do by mistake, or the way to what the message asks for."""
         context = _ctx()
-        resource = context.getResources().getIdentifier("ic_delete", "raw", context.getPackageName())
+        resource = context.getResources().getIdentifier(animation, "raw", context.getPackageName())
         run = Run(action)
         factory = self.sheet_method("bulletins").invoke(sheet)
         # long enough to read and reach the button: the default short one is gone in under three seconds
-        factory.createSimpleBulletin(resource, text, tr("Отменить"), run).setDuration(5000).show()
+        factory.createSimpleBulletin(resource, text, label, run).setDuration(int(duration_ms or 5000)).show()
 
     def flashed(self):
         """A video flashed and stands still now (sculpt.Flashes, P-234). Said once in a run: it is no fault of the player."""

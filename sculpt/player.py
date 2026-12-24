@@ -848,12 +848,15 @@ class Player:
         counts[self.badge_tab()] += extensions.active_count() if extensions is not None else 0
         counts[self.modules_tab()] += self.notice_counts[0]
         counts[PANEL_SETTINGS] += self.notice_counts[1]
+        checks = getattr(self.plugin, "checks", None)
+        waits = self.badge_tab() if checks is not None and checks.needed() else None  # "!": a service asks for its check
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         for index, badge in badges.items():
             count = counts[index]
             title = PANEL_TABS[index][0]
-            self.tabs[index].setContentDescription("%s, %d" % (title, count) if count > 0 else title)
-            if count <= 0:
+            said = tr("нужна проверка") if index == waits else str(count) if count > 0 else ""
+            self.tabs[index].setContentDescription("%s, %s" % (title, said) if said else title)
+            if not said:
                 badge.setVisibility(8)
                 continue
             if colors is not None:
@@ -866,7 +869,7 @@ class Player:
                     own = theme_colors.source(colors, self.plugin, "tabs")
                     badge.setBackground(self.rounded_plate(own.accent, _dp(8)))
                     badge.setTextColor(own.onAccent)
-            badge.setText(str(count) if count < 100 else "99+")
+            badge.setText("!" if index == waits else str(count) if count < 100 else "99+")
             badge.setVisibility(0)
         self.layout.requestLayout()
 

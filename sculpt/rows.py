@@ -18,6 +18,7 @@ from android_utils import run_on_ui_thread
 from .ext_ui import ExtScreen
 from .library_ui import TextChanged, card_plate, chip_colors, field_radius, field_roles, shaped
 from . import popularity
+from .checks import service_name
 
 URL = re.compile(r"^https?://", re.I)
 SPLIT = re.compile(r",|&|;| feat\.| ft\.", re.I)
@@ -625,8 +626,7 @@ class RemoteRows(ExtScreen):
         """Every download service wants its session check first: the check, then the song again."""
         from .sheets import confirm
         extensions = self.owner.plugin.extensions
-        manager = getattr(extensions, "manager", None)
-        label = getattr(manager.manifest(service) if manager is not None else None, "display_name", None) or service
+        label = service_name(extensions, service)
         confirm(self.owner.context, tr("Нужна проверка"),
                 tr("«%s» просит пройти проверку, прежде чем отдать песню. Страница сервиса откроется здесь же.") % label,
                 tr("Пройти проверку"), lambda: extensions.verify_service(service, self.say, then or (lambda: self.listen(item))),

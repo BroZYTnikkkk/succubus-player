@@ -420,8 +420,8 @@ def fetch_to_chat(plugin, item, choice, service=None, quality=None):
         service = result.get("service")
         if result.get("error_type") == "verification_required" and service \
                 and getattr(extensions, "verify_service", None) is not None:
-            manager = getattr(extensions, "manager", None)
-            label = getattr(manager.manifest(service) if manager is not None else None, "display_name", None) or service
+            from .checks import service_name
+            label = service_name(extensions, service)
             BulletinHelper.show_with_button(
                 tr("«%s» просит пройти проверку, чтобы отдать «%s».") % (label, name),
                 _raw("info", "error"), tr("Пройти"),

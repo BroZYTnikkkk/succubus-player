@@ -1055,6 +1055,73 @@ def check_module_owner():
     return bad
 
 
+def check_waiting_checks():
+    """A download that waits for its service's check: one message a run of the queue, none for what was there before, the
+    mark after a restart, and every waiting song again once the check is passed (P-248)."""
+    from sculpt import checks, notices
+    bad, said, kept, clicks = [], [], {}, []
+    item = lambda n, service="deezer", status="failed", kind="verification_required", added=None: {
+        "id": n, "title": "Song %s" % n, "service": service, "status": status, "error_type": kind, "added": added or __import__("time").time() + 5}
+    plugin = MagicMock()
+    plugin.get_setting = lambda key, default=None: kept.get(key, default)
+    plugin.set_setting = lambda key, value: kept.__setitem__(key, value)
+    plugin.player = None
+    source, retried = types.SimpleNamespace(listeners=[], queue=None, manager=None), []
+    source.active_count = lambda: sum(1 for i in source.queue.items if i["status"] in ("queued", "running"))
+    source.work = lambda task, done=None, failed=None: task(None)
+    source.downloads = lambda: source.queue
+    source.verify_service = lambda service, say, then: clicks.append(service) or then()
+    queue = types.SimpleNamespace(lock=threading.Lock(), items=[], retry=retried.append)
+    plugin.extensions = source
+    show, notices.show_notice = notices.show_notice, lambda plugin, text, **more: said.append((text, more))
+    try:
+        kept[checks.KEPT] = "deezer"
+        watch = checks.CheckWatch(plugin)
+        if watch.needed():
+            bad.append("the mark stands without the module")
+        watch.attach()
+        watch.attach()
+        if len(source.listeners) != 1 or not watch.needed():
+            bad.append("after a restart: %d listeners, mark %s" % (len(source.listeners), watch.needed()))
+        source.queue = queue
+        queue.items = [item("old", added=1.0), item("new", status="running", kind="")]
+        source.listeners[0]()
+        if said:
+            bad.append("an old download is told of")
+        queue.items[1] = item("new")
+        queue.items.append(item("next", status="queued", kind=""))
+        source.listeners[0]()
+        queue.items[2] = item("next")
+        source.listeners[0]()
+        source.listeners[0]()
+        if len(said) != 1 or "Song new" not in said[0][0]:
+            bad.append("an album asks %d times" % len(said))
+        queue.items += [item("a", "qobuz"), item("b", "qobuz"), item("c", kind="timeout")]
+        source.listeners[0]()
+        if len(said) != 2 or "2" not in said[-1][0] or kept[checks.KEPT] != "deezer,qobuz":
+            bad.append("two songs at once: %r, kept %r" % (said[1:], kept[checks.KEPT]))
+        said[0][1]["action"]()
+        if clicks != ["deezer"] or retried != ["old", "new", "next"]:
+            bad.append("the button: %r, %r" % (clicks, retried))
+        queue.items.append(item("open"))
+        screen = types.SimpleNamespace(needs_check=lambda item: True)
+        plugin.player = types.SimpleNamespace(stacks=lambda: ((7, types.SimpleNamespace(visible=True, stack=[screen])), (3, None)))
+        source.listeners[0]()
+        if len(said) != 2:
+            bad.append("told over the open Downloads")
+        queue.items = []
+        source.listeners[0]()
+        if watch.needed() or kept[checks.KEPT]:
+            bad.append("the mark stays")
+        plugin.extensions = None
+        watch.attach()
+        if source.listeners:
+            bad.append("it listens to a module that is gone")
+    finally:
+        notices.show_notice = show
+    return bad
+
+
 def check_covers_thread():
     """All the covers are read by one thread; only one that hangs is replaced, and let go."""
     from sculpt import music
@@ -1842,7 +1909,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
