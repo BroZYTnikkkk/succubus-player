@@ -12,7 +12,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
 from . import m3e, notices, profiler
-from .common import add_own_view, fenced_pages, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, tab_scrim
+from .common import add_own_view, fenced_pages, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, drop_picture, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -3276,7 +3276,7 @@ class LibraryView:
         image_id = image.hashCode()
         if path is None:
             self.slots[image_id] = None
-            image.getImageReceiver().clearImage()
+            drop_picture(image)
             return
         if self.slots.get(image_id) == path and image.getImageReceiver().hasImageSet():
             return
@@ -3285,7 +3285,7 @@ class LibraryView:
         if jpg is not None:
             image.setImage(jpg, "%d_%d" % (size, size), None)
             return
-        image.getImageReceiver().clearImage()
+        drop_picture(image)
         if not known:
             self.waiters.setdefault(path, []).append((image, size))
             self.data.covers.warm([path], first=True)
@@ -4037,7 +4037,7 @@ class LibraryView:
                 jclass(PLAYER_COVERS).setCover(image.getImageReceiver(), message, 48, True)
         else:
             holder["chat_cover"] = None
-            image.getImageReceiver().clearImage()
+            drop_picture(image)
             self.want_message(track["chat"], screen)
         self.show_badge(holder, True)
 

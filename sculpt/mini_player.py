@@ -22,7 +22,7 @@ from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger,
 
 from . import m3e
 from .i18n import tr
-from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PANEL_QUEUE, QUEUE_LIST_TAG, _dp, sculpt_method
+from .common import add_own_view, FENCE_TAG, MEDIA_CONTROLLER, PANEL_ACTIVE, PANEL_QUEUE, QUEUE_LIST_TAG, _dp, drop_picture, sculpt_method
 from .gestures import Asked
 from .looks import Look, current as current_look
 from .music import local_path
@@ -165,6 +165,14 @@ class SongCover:
     """The playing song's cover in a BackupImageView (self.cover): the mini player's and the popup's (popup.py)."""
 
     cover_dp = Look.mini_cover
+    cover_missing = None  # the song's file has no cover; one may still come from the internet
+
+    def no_cover(self):
+        """The playing song has no cover."""
+
+    def cover_awaited(self, path):
+        """Whether this file's cover, just read or found online, is the one the view stands without."""
+        return self.cover is not None and path in (self.cover_wanted, self.cover_missing)
 
     def bind_song_cover(self, message):
         if message is not None:
@@ -182,19 +190,25 @@ class SongCover:
             known, jpg = covers.cached(path)
             if jpg is not None:
                 self.cover.setImage(jpg, size, None)
-                self.cover_wanted = None
+                self.cover_wanted = self.cover_missing = None
             elif not known:
                 if self.cover_wanted != path:
+                    drop_picture(self.cover)
                     covers.warm([path], first=True)
                 self.cover_wanted = path  # read on the covers' thread; a later tick picks it up
             else:
                 self.cover_wanted = None  # the file has no cover: the plain tile stays
+                self.cover_missing = path
+                drop_picture(self.cover)
+                self.no_cover()
             return
-        self.cover_wanted = None
+        self.cover_wanted = self.cover_missing = None
         try:
             document = message.getDocument()
             thumbs = document.thumbs if document is not None else None
             if thumbs is None or thumbs.isEmpty():
+                drop_picture(self.cover)
+                self.no_cover()
                 return
             thumb = jclass("org.telegram.messenger.FileLoader").getClosestPhotoSizeWithSize(thumbs, 320)
             location = jclass("org.telegram.messenger.ImageLocation").getForDocument(thumb, document)
@@ -1742,6 +1756,13 @@ class MiniPlayer(SongCover):
             return self.controller().getPlayingMessageObject()
         except Exception:
             return None
+
+    def cover_ready(self, path):
+        """A cover found online for a file that had none: the card's, if that song still plays."""
+        if not self.disposed and self.cover_awaited(path):
+            message = self.message()
+            if message is not None:
+                self.bind_song_cover(message)
 
     def update(self, force=False, palette=True):
         if self.disposed or self.root is None:

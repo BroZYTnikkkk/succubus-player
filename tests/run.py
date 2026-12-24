@@ -1055,6 +1055,39 @@ def check_module_owner():
     return bad
 
 
+def check_no_cover_left():
+    """The card over other apps and the mini player: a song without a cover takes the last one's away, picture and colors,
+    and one found online later still comes (P-251)."""
+    from sculpt import mini_player, popup
+    bad, asked = [], []
+    covers = MagicMock()
+    known = {"has.mp3": (True, "/kept/has.jpg"), "none.mp3": (True, None), "new.mp3": (False, None)}
+    covers.cached = lambda path: known[path]
+    for kind in (popup.Popup, mini_player.MiniPlayer):
+        card = object.__new__(kind)
+        card.plugin, card.cover, card._cover_wanted, card.clock = MagicMock(), MagicMock(), None, None
+        card.plugin.music.covers = covers
+        state = lambda: (card.cover.getImageReceiver().clearImage.call_count, card.cover.invalidate.call_count, card.cover.setImage.call_count)
+        del asked[:]
+        with patch.object(popup, "_invoke", lambda name, *args: asked.append(name)):
+            seen = []
+            for path in ("has.mp3", "none.mp3", "new.mp3"):
+                card.cover_wanted = None
+                card.bind_cover(MagicMock(), path)
+                seen.append(state() + (card.cover_awaited(path),))
+            if seen != [(0, 0, 1, False), (1, 1, 1, True), (2, 2, 1, True)]:
+                bad.append("%s: %s" % (kind.__name__, seen))
+            chat = MagicMock()
+            chat.getDocument().thumbs.isEmpty.return_value = True
+            with patch("sculpt.hooks.audio_file", lambda message: None):
+                card.bind_cover(chat, None)
+            if state() != (3, 3, 1) or card.cover_awaited("new.mp3"):
+                bad.append("%s, a chat's song: %s" % (kind.__name__, state()))
+        if asked != (["noCover"] * 2 if kind is popup.Popup else []):
+            bad.append("%s asked Java for %s" % (kind.__name__, asked))
+    return bad
+
+
 def check_waiting_checks():
     """A download that waits for its service's check: one message a run of the queue, none for what was there before, the
     mark after a restart, and every waiting song again once the check is passed (P-248)."""
@@ -2102,7 +2135,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()

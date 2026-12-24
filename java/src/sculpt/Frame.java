@@ -1511,7 +1511,8 @@ public final class Frame {
         if (mode > 0f) {
             return;
         }
-        float alpha = (f & IN_COVER) != 0 ? 1f : 1f - canvasAmount(f) * (1f - canvasCoverAlpha);
+        float video = (f & IN_COVER) != 0 ? 0f : canvasAmount(f);
+        float alpha = video <= 0.01f ? 1f : 1f - video * (1f - CanvasFx.solid(cover, layoutRef.get(), canvasCoverAlpha));
         if (Math.abs(cover.getAlpha() - alpha) > 0.004f) {
             cover.setAlpha(alpha);
         }

@@ -11,7 +11,7 @@ from . import m3e, notices
 from .i18n import tr
 from .icons import drawn as drawn_icon
 from .styles import DESIGN_M3E, ReadOnce
-from .common import add_own_view, album_repeats, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, _log, sculpt_method
+from .common import add_own_view, album_repeats, CONFIG, dock_order, main_tab, ALBUM_H, CANVAS_FIELDS, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, MARGIN, MEDIA_CONTROLLER, MODE_LYRICS, MODE_PLAYER, MODE_QUEUE, PANEL_ACTIVE, PANEL_H, PANEL_LIBRARY, PANEL_DOWNLOADS, PANEL_MORNYE, PANEL_PLAYLISTS, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS, PANEL_STACKS, PANEL_TABS, LYRICS_SHIFT, PLAYER_COVERS, SEEK_H, SEEK_LINE, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, JINTS, _dp, drop_picture, _log, sculpt_method
 from .visualizer import Visualizer
 from .peeks import Peeks
 from .player_taps import Taps
@@ -4469,7 +4469,7 @@ class Player:
                 if jpg is not None:
                     img.setImage(jpg, "240_240", None)
                     return
-                img.getImageReceiver().clearImage()
+                drop_picture(img)
                 if not known:
                     self.plugin.music.covers.warm([path], first=True)
                     run_on_ui_thread(lambda: self._refresh_m3e_carousel_covers(force=True) if self._is_m3e() else None, 450)
@@ -4477,7 +4477,7 @@ class Player:
             try:
                 jclass(PLAYER_COVERS).setCover(img.getImageReceiver(), msg, 240, True)
             except Exception:
-                img.getImageReceiver().clearImage()
+                drop_picture(img)
 
         bind(self.m3e_peek_prev, self.m3e_peek_prev_img, prev_msg)
         bind(self.m3e_peek_next, self.m3e_peek_next_img, next_msg)

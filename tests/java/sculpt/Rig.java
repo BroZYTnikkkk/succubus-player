@@ -149,6 +149,8 @@ public final class Rig {
                 }
                 case "pace":
                     return pace(Double.parseDouble(words[1]), Long.parseLong(words[2]));
+                case "nocover":
+                    return noCover(words);
                 case "flicker":
                     return flicker(words[1], Integer.parseInt(words[2]));
                 case "do":
@@ -244,6 +246,17 @@ public final class Rig {
     /** A second of a screen of hz with a view that draws itself every least ms: "frames, the longest wait in vsyncs, the
      * shortest". */
     /** Six seconds of a made video, 30 frames a second, hz: flashes (or passes of the bright stripe) a second. */
+    private static String noCover(String[] words) {
+        NoCover share = new NoCover();
+        StringBuilder out = new StringBuilder();
+        long now = 1000;
+        for (int i = 1; i < words.length; i += 4) {
+            now += Long.parseLong(words[i + 3]);
+            out.append(share.at(words[i].equals("1"), words[i + 1].equals("1"), Float.parseFloat(words[i + 2]), now)).append(' ');
+        }
+        return out.toString().trim();
+    }
+
     private static String flicker(String video, int hz) {
         Flicker flicker = new Flicker();
         int[] colors = new int[Flicker.W * Flicker.H];

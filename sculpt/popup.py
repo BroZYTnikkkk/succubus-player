@@ -62,7 +62,7 @@ SKIPS_ALWAYS, SKIPS_NOT_AT_REST, SKIPS_ROOM = range(3)
 FOCUS_SECONDS = (2, 4, 7, 12, 0)  # 0: until a touch outside
 ROWS = (0, 3, 4, 5, 6, 7, 8, 10)  # lines of the lyrics in sight, 0 by the size
 
-ICONS = {"lyrics": ("msg_message", "msg_text_outline"), "queue": ("player_new_queue", "msg_list"),
+ICONS = {"note": ("player_cover_placeholder", "files_music", "msg_played"), "lyrics": ("msg_message", "msg_text_outline"), "queue": ("player_new_queue", "msg_list"),
          "fav": ("media_like", "msg_fave"), "shuffle": ("player_new_shuffle", "msg_shuffle"),
          "sleep": ("msg_mute_period", "msg_timer", "msg_autodelete"), "speed": ("msg_speed", "msg_settings"),
          "menu": ("ic_ab_other", "msg_settings"), "back10": ("msg_go_up", "msg_arrow_back"),
@@ -650,8 +650,11 @@ class Popup(SongCover):
 
     def cover_ready(self, path):
         """A cover was read from its file: the card's, if it waits for this one."""
-        if self.cover is not None and path == self.cover_wanted:
+        if self.cover_awaited(path):
             self.bind_song_cover(jclass(MEDIA_CONTROLLER).getInstance().getPlayingMessageObject())
+
+    def no_cover(self):
+        _invoke("noCover")
 
     # -- out
 

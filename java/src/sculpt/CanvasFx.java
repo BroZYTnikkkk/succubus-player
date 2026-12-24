@@ -780,6 +780,35 @@ public final class CanvasFx {
         cfgCoverAlpha = coverAlpha;
     }
 
+    private static final NoCover NO_COVER = new NoCover();
+    private static boolean noTiles;  // another client's cover view: the tile stays as solid as a cover
+
+    /** How solid the big cover stands over a Canvas video: `chosen`, and nothing at all for a song without a cover: its
+     *  grey tile hid the only picture there is (P-251). An animated cover is a cover too. */
+    static float solid(Object cover, View layout, float chosen) {
+        if (noTiles) {
+            return chosen;
+        }
+        try {
+            boolean[] tiles = (boolean[]) getObj(cover, "placeholders");
+            String[] motion = (String[]) getObj(cover, "motionPaths");
+            int here = getInt(cover, "current");
+            int next = getInt(cover, "neighbor");
+            float page = next < 0 ? 0f : callFloat(cover, "getPageWidth");
+            float gone = page <= 0f ? 0f : clamp01(Math.abs(getFloat(cover, "offset")) / page);
+            float share = NO_COVER.at(tiles[here] && motion[here] == null, next >= 0 && tiles[next] && motion[next] == null,
+                    gone, android.os.SystemClock.uptimeMillis());
+            if (layout != null && NO_COVER.moves()) {
+                layout.postInvalidateOnAnimation();  // the video may stand still: nothing else would draw the rest
+            }
+            return chosen * (1f - share);
+        } catch (Throwable t) {
+            noTiles = true;
+            why = "no cover: " + t;
+            return chosen;
+        }
+    }
+
     public static void setDockBox(int left, int top, int right, int bottom) {
         dockLeft = left;
         dockTop = top;
@@ -802,8 +831,9 @@ public final class CanvasFx {
             float mode = clamp01(getFloat(sheet, "modeProgress"));
             float canvasProgress = clamp01(getFloat(sheet, "canvasProgress"));
             float canvasAmount = videoCut ? 0f : (swipeShown >= 0f ? swipeShown : canvasProgress);
+            float solid = videoCut || inCover || canvasAmount <= 0.01f ? cfgCoverAlpha : solid(cover, (View) layout, cfgCoverAlpha);
             if (mode <= 0f) {
-                float targetAlpha = inCover ? 1f : (1f - canvasAmount * (1f - cfgCoverAlpha));
+                float targetAlpha = inCover ? 1f : (1f - canvasAmount * (1f - solid));
                 View coverView = (View) cover;
                 if (Math.abs(coverView.getAlpha() - targetAlpha) > 0.004f) {
                     coverView.setAlpha(targetAlpha);
@@ -875,7 +905,7 @@ public final class CanvasFx {
                         Paint shade = (Paint) swScrim.get(background);
                         boolean shaded = shade.getShader() != null;
                         // the copy lies over the player's shade and the grain: both again, or the square is brighter than the video around it
-                        if (blurBehind(background, canvas, rect, there, cfgBlurRadiusPx, scrimColor, shaded ? 0f : 0.35f, cfgCoverAlpha)) {
+                        if (blurBehind(background, canvas, rect, there, cfgBlurRadiusPx, scrimColor, shaded ? 0f : 0.35f, solid)) {
                             if (shaded) {
                                 shade.setAlpha(Math.round(255 * Math.min(1f, there)));
                                 canvas.drawRect(rect, shade);

@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover")
 
 
 class Rig:
@@ -824,6 +824,21 @@ def check_flashes(world, bad):
         at = float(world.rig.send("flicker %s %d" % (video, hz)))
         if not least <= at <= most:
             bad.append("%s, %d a second: stopped at %s" % (video, hz, at))
+
+
+def check_no_cover(world, bad):
+    """Over a Canvas video the grey tile of a song without a cover goes away (sculpt.NoCover, P-251): not while its cover may
+    still come, in step with a swipe, and without a blink when the swipe ends. "nocover <tile> <next> <gone> <ms>..." gives
+    the share after each step."""
+    ask = lambda *steps: [round(float(x), 2) for x in world.rig.send("nocover " + " ".join("%d %d %s %d" % s for s in steps)).split()]
+    for name, steps, right in (
+            ("a cover", [(0, 0, 0, 16)] * 3, [0, 0, 0]),
+            ("a cover read in time", [(1, 0, 0, 16), (1, 0, 0, 300), (0, 0, 0, 16)], [0, 0, 0]),
+            ("none at all", [(1, 0, 0, 16), (1, 0, 0, 400)] + [(1, 0, 0, 50)] * 4, [0, 0.3, 0.5, 0.7, 0.9, 1]),
+            ("swiped to one without", [(0, 1, 0.5, 16), (0, 1, 1, 16), (1, 0, 0, 16), (1, 0, 0, 16)], [0.5, 1, 1, 1]),
+            ("swiped away from it", [(0, 1, 1, 16), (1, 0, 0, 16), (1, 0, 0.25, 16), (1, 0, 1, 16), (0, 0, 0, 16)], [1, 1, 0.75, 0, 0]),
+            ("two without", [(0, 1, 1, 16), (1, 0, 0, 16), (1, 1, 0.5, 16)], [1, 1, 1])):
+        want(bad, name, [round(x, 1) for x in ask(*steps)], [round(x, 1) for x in right])
 
 
 CHECKS = [value for name, value in list(globals().items()) if name.startswith("check_")]

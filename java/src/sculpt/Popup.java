@@ -215,8 +215,10 @@ public final class Popup extends FrameLayout {
     private View lyricFitOf;
     final PopupPane.Queue queue;
 
-    private int back = 0xFF1C1B1F;
-    private int accent = 0xFFFFFFFF;
+    private static final int PLAIN_BACK = 0xFF1C1B1F;  // the card of a song without a cover
+    private static final int PLAIN_ACCENT = 0xFFFFFFFF;
+    private int back = PLAIN_BACK;
+    private int accent = PLAIN_ACCENT;
     private float oldWide;  // dp: the width the spots in `old` stand for
     private static int lastBack;  // the colors of the card before this one: it opens in them
     private static int lastAccent;
@@ -423,6 +425,20 @@ public final class Popup extends FrameLayout {
             if (active.menu != null) {
                 active.menu.invalidate();
             }
+        }
+    }
+
+    /** The song has no cover: neither the colors nor the background of the last one's stay (P-251). */
+    public static void noCover() {
+        Popup popup = active;
+        if (popup != null && !popup.closed) {
+            popup.colorsOf = 0;
+            popup.behindWanted++;  // a background still being made is the last song's
+            popup.behind = null;
+            popup.behindShader = null;
+            popup.line.freeCover = null;
+            popup.tint(PLAIN_BACK, PLAIN_ACCENT);
+            popup.invalidate();
         }
     }
 
@@ -1509,14 +1525,16 @@ public final class Popup extends FrameLayout {
             return;
         }
         colorsOf = System.identityHashCode(bitmap);
-        final ArgbEvaluator colors = new ArgbEvaluator();
         int main = Bars.vividParts(Bars.coverPalette(bitmap))[1] | 0xFF000000;
-        final int fromBack = back;
-        final int fromAccent = accent;
-        final int toBack = mix(main, 0xFF121214, 0.72f);
-        final int toAccent = mix(main, 0xFFFFFFFF, 0.45f);
         line.freeCover = bitmap;
         makeBehind(bitmap);
+        tint(mix(main, 0xFF121214, 0.72f), mix(main, 0xFFFFFFFF, 0.45f));
+    }
+
+    private void tint(final int toBack, final int toAccent) {
+        final ArgbEvaluator colors = new ArgbEvaluator();
+        final int fromBack = back;
+        final int fromAccent = accent;
         if (recolor != null) {
             recolor.cancel();
         }
@@ -1800,6 +1818,7 @@ public final class Popup extends FrameLayout {
         listen(!paused && (vis || focused ? vis || (opt("play_options", 0) & PlayLook.BEATS) != 0 || moves(opt("seek", 0))
                 : opt("rest_moves", 1) != 0 && moves(opt("rest_seek", -1))));
         boolean again = vis && drawViz(canvas, width, height, dt);
+        drawNote(canvas);
         drawTitle(canvas);
         again |= drawPane(canvas, width);
         again |= drawExtras(canvas);
@@ -1842,6 +1861,19 @@ public final class Popup extends FrameLayout {
         fill.setColor(0xFF0E0E10);  // a light cover must not swallow the white buttons and words
         fill.setAlpha(Math.round(solid * between(opt("back_dim", 40), 0, 90) / 100f));
         canvas.drawRoundRect(box, radius, radius, fill);
+    }
+
+    /** The cover's place while there is no picture in it: a tile with a note. */
+    private void drawNote(Canvas canvas) {
+        ImageReceiver receiver = cover.getImageReceiver();
+        float size = at[COVER_S] * dp;
+        if (size < 4f * dp || receiver == null || receiver.getBitmap() != null) {
+            return;
+        }
+        float left = at[COVER_X] * dp;
+        float top = at[COVER_Y] * dp - size / 2f;
+        plate(canvas, left, top, left + size, top + size, size * between(opt("cover_round", 25), 0, 50) / 100f, 1f);
+        icon(canvas, "note", left + size / 2f, top + size / 2f, size * 0.5f, lit(0.7f));
     }
 
     /** Light along the edge, fading inwards: the card looks rounded there, as glass does. */

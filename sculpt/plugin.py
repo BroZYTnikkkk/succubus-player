@@ -1238,6 +1238,8 @@ class SculptPlayerPlugin(BasePlugin):
             # note after a swipe or the next song made it the current one
             run_on_ui_thread(lambda: self.refresh_cover(path))
         player = self.player
+        if player is not None and player.mini is not None and player.mini.cover_missing == path:
+            run_on_ui_thread(lambda: player.mini.cover_ready(path) if player.mini is not None else None)
         if player is not None and player.queue_visible():
             screen = player.queue_screen
             run_on_ui_thread(lambda: screen.guarded(screen.cover_ready, path))

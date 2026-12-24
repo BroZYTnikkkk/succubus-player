@@ -155,7 +155,7 @@ class ChatFab(SongCover):
 
     def cover_ready(self, path):
         """A cover was read from its file: the button's, if it waits for this one."""
-        if self.cover is not None and path == self.cover_wanted:
+        if self.cover_awaited(path):
             self.paint()
 
     def back(self):

@@ -623,6 +623,13 @@ _pixels = {}  # dp -> pixels at the density below
 _screen = [None, 0.0, 0.0]  # AndroidUtilities, the density, when it was last looked at
 
 
+def drop_picture(view):
+    """Takes the picture off a BackupImageView. The client's clearImage asks for no drawing: the last picture stayed on
+    the screen until something else had the view drawn (P-251)."""
+    view.getImageReceiver().clearImage()
+    view.invalidate()
+
+
 def _dp(value):
     """The client's own dp(), each size asked for once: every call into Java may wait for another thread's Python, and
     one layout of the player has a hundred of them (P-195). The density is looked at once a second."""

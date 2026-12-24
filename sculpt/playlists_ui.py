@@ -8,7 +8,7 @@ from java import jclass
 
 from .i18n import tr
 from . import chat_songs
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, drop_picture
 from .ext_ui import ExtScreen
 from .home_ui import MixScreen
 from .library_ui import Filter, LibraryView, SongsScreen, format_time, songs_label
@@ -284,11 +284,10 @@ class TelegramSongsScreen(SongsScreen):
         track = self.tracks[position]
         owner.bind_more(holder, position)
         message = self.found.get(track["key"])
-        receiver = holder["image"].getImageReceiver()
         if message is not None:
-            jclass("com.exteragram.messenger.player.PlayerCovers").setCover(receiver, message, 48, True)
+            jclass("com.exteragram.messenger.player.PlayerCovers").setCover(holder["image"].getImageReceiver(), message, 48, True)
         else:
-            receiver.clearImage()
+            drop_picture(holder["image"])
         holder["title"].setText(track["title"])
         holder["subtitle"].setText(track["artist"])
         holder["time"].setText(format_time(track["duration"]))
