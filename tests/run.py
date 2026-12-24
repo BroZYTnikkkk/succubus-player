@@ -1020,6 +1020,41 @@ def check_standing_threads():
     return bad
 
 
+def check_module_owner():
+    """Every file of a module says whose code it is, from its first line on, late imports too: Quanta's permission guard
+    took a download for a plugin named after the service (P-247)."""
+    import tempfile
+    from sculpt.modules import host
+    bad, before = [], list(sys.meta_path)
+    with tempfile.TemporaryDirectory() as folder:
+        os.makedirs(os.path.join(folder, "ext"))
+        for name, text in (("ext/__init__.py", "SEEN = __id__\n"), ("ext/deep.py", "from . import SEEN\nMINE = __id__\n"),
+                           ("late.py", "MINE = __id__\n"),
+                           ("entry.py", "from .ext import deep\ndef late():\n    from . import late\n    return late.MINE\n"),
+                           ("module.json", '{"id": "try_me", "version": "1", "entry": "entry.py"}')):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        made = object.__new__(host.ModuleHost)
+        made.lock, made.loaded, made.listeners, made.provided = threading.RLock(), {}, [], {}
+        made.log, made.plugin = (lambda text: None), MagicMock()
+        made.folder = lambda module_id: folder
+        made.manifest = lambda module_id: {"id": "try_me", "version": "1", "entry": "entry.py"}
+        record = made.load("try_me")
+        if record.error:
+            return ["the module did not load: %s" % record.error]
+        deep = sys.modules["succubus_mod_try_me.ext.deep"]
+        if {record.entry["__id__"], deep.MINE, deep.SEEN, record.entry["late"]()} != {"succubus_player"}:
+            bad.append("a file does not know whose it is")
+        sys.modules.pop("colorsys", None)
+        import colorsys
+        if hasattr(colorsys, "__id__"):
+            bad.append("a foreign module is marked")
+        made.unload_all()
+        if sys.meta_path != before or [n for n in sys.modules if n.startswith("succubus_mod_try_me")]:
+            bad.append("something stays after the unload")
+    return bad
+
+
 def check_covers_thread():
     """All the covers are read by one thread; only one that hangs is replaced, and let go."""
     from sculpt import music
@@ -1807,7 +1842,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_standing_threads, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()

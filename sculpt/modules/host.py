@@ -23,8 +23,10 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import threading
 import zipfile
+from importlib.machinery import PathFinder, SourceFileLoader
 
 from ..common import VERSION, _log
 from ..storage import data_dir
@@ -38,6 +40,8 @@ INDEX_URL = RAW + "modules/index.json"
 MAX_FILE = 32 * 1024 * 1024
 DEBUG_HINTS = ("diagnostics",)  # file names of debug add-ons in modules made before the manifest's "debug" list
 ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
+PACKAGE = "succubus_mod_"
+OWNER = "succubus_player"  # __id__ in the globals of a module's every file: whose code it is
 
 
 def _version_tuple(text):
@@ -87,15 +91,38 @@ def _check_manifest(manifest):
     return module_id
 
 
+class _Loader(SourceFileLoader):
+    def exec_module(self, module):
+        module.__id__ = OWNER
+        super().exec_module(module)
+
+
+class _Finder:
+    """Marks the files a module imports as the player's own code. Quanta's permission guard looks for a plugin's name in
+    the calling frames: __id__ of the globals, the path of the plugins' folder, then the id of the frame's self. With
+    the first two missing it took a download for a plugin named "amazon" and gave it no network (P-247)."""
+
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if path is None or not name.startswith(PACKAGE):
+            return None
+        spec = PathFinder.find_spec(name, path, target)
+        if spec is not None and type(spec.loader) is SourceFileLoader:
+            spec.loader = _Loader(spec.loader.name, spec.loader.path)
+        return spec
+
+
 def _package(module_id, folder):
     """The module's folder as the package succubus_mod_<id>, so its entry can import its other files."""
-    import sys
     import types
-    name = "succubus_mod_" + module_id
+    name = PACKAGE + module_id
     package = types.ModuleType(name)
     package.__path__ = [folder]
     package.__package__ = name
+    package.__id__ = OWNER
     sys.modules[name] = package
+    if _Finder not in sys.meta_path:
+        sys.meta_path.insert(0, _Finder)
     return name
 
 
@@ -284,7 +311,7 @@ class ModuleHost:
                 if manifest.get("entry"):
                     path = os.path.join(folder, _safe_name(manifest["entry"]))
                     package = _package(module_id, folder)
-                    namespace = {"__file__": path, "__name__": package + "._entry", "__package__": package}
+                    namespace = {"__file__": path, "__name__": package + "._entry", "__package__": package, "__id__": OWNER}
                     with open(path, encoding="utf-8") as f:
                         exec(compile(f.read(), path, "exec"), namespace)
                     record.entry = namespace
@@ -317,7 +344,6 @@ class ModuleHost:
                 except Exception as e:
                     self.log("%s unload: %s" % (plugin_id, e))
                 instance._release()
-            import sys
             for name in [n for n in sys.modules if n.startswith("succubus_mod_%s_" % module_id)
                          or n == "succubus_mod_" + module_id or n.startswith("succubus_mod_%s." % module_id)]:
                 sys.modules.pop(name, None)
@@ -326,6 +352,8 @@ class ModuleHost:
     def unload_all(self):
         for module_id in list(self.loaded):
             self.unload(module_id)
+        if _Finder in sys.meta_path:
+            sys.meta_path.remove(_Finder)
         try:
             from . import compat
             compat._shims.pop(id(self), None)
