@@ -411,7 +411,6 @@ class _Lane:
         self.ext = ext
         self.name = name
         self.key = "%s/%s" % (ext, name)
-        self.jobs = queue.Queue()
         self.lock = threading.RLock()
         self.loaded = False
         self.generation = 0
@@ -420,7 +419,8 @@ class _Lane:
 
 
 class JsRuntime:
-    """One hidden WebView page; one Web Worker per (extension, lane)."""
+    """One hidden WebView page; one Web Worker per (extension, lane). The page alone waits on the bridge (ctl) and hands
+    the jobs to the workers: an idle one costs no connection, of which a browser gives six to an address (P-250)."""
 
     def __init__(self, manager):
         self.manager = manager
@@ -455,6 +455,7 @@ class JsRuntime:
             if not self.page_started or stale:
                 if stale:
                     self._reset_lanes("extension page stopped responding")
+                    self.ctl = queue.Queue()  # what the page that is gone did not take
                 self.page_ready.clear()
                 self.page_started = time.time()
                 PLATFORM.start_page(self.page_url)
@@ -500,11 +501,6 @@ class JsRuntime:
         lane.loaded = False
         lane.generation += 1
         lane.dead = reason
-        try:
-            while True:
-                lane.jobs.get_nowait()
-        except queue.Empty:
-            pass
         self.ctl.put({"op": "kill", "key": lane.key})
 
     def call(self, ext, lane_name, job, timeout, ctx=None):
@@ -531,7 +527,7 @@ class JsRuntime:
         slot = {"event": threading.Event(), "result": None, "lane": lane}
         self.results[job["id"]] = slot
         lane.ctx = ctx or CallContext()
-        lane.jobs.put(job)
+        self.ctl.put({"op": "job", "key": lane.key, "job": job})  # behind its own spawn, before a later kill
         deadline = time.time() + timeout
         try:
             while not slot["event"].wait(0.25):
@@ -570,15 +566,6 @@ class JsRuntime:
             pass
         self.page_seen = time.time()
         return commands
-
-    def on_next(self, ext, name, generation):
-        lane = self.lanes.get((ext, name))
-        if lane is None or str(lane.generation) != str(generation):
-            return {"op": "stop"}
-        try:
-            return lane.jobs.get(timeout=20)
-        except queue.Empty:
-            return {"op": "noop"} if str(lane.generation) == str(generation) else {"op": "stop"}
 
     def on_result(self, message):
         logs = message.get("g")
@@ -662,8 +649,6 @@ def _bridge_handler(rt):
             try:
                 if name == "ctl":
                     return self._send(200, json.dumps(rt.on_ctl()))
-                if name == "next":
-                    return self._send(200, json.dumps(rt.on_next(params.get("e", ""), params.get("l", ""), params.get("g", ""))))
                 if name == "result":
                     rt.on_result(unpack(body))
                     return self._send(200, "{}")

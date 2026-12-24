@@ -237,7 +237,7 @@ class DownloadPlanner:
         tried = set()
         last = None
         failures = []
-        checks = []  # with skip_checks (listening): services passed over for their session check
+        checks = []  # with skip_checks: services passed over for their session check
         for ext, direct in attempts:
             ctx.check()
             if not ext or (ext, direct) in tried or (not direct and (ext, True) in tried and ext == source):
@@ -565,7 +565,8 @@ class DownloadQueue:
         request = self._request(track, service, quality)
         item = {"id": secrets.token_hex(6), "request": request, "track": track, "title": request["track_name"],
                 "artist": request["artist_name"], "cover": request["cover_url"], "status": "queued",
-                "progress": 0.0, "stage": "", "error": "", "error_type": "", "path": "", "ctx": None, "added": time.time()}
+                "progress": 0.0, "stage": "", "error": "", "error_type": "", "path": "", "ctx": None, "added": time.time(),
+                "picked": [service, quality]}
         with self.lock:
             self.items.append(item)
             self.wake.notify()
@@ -587,8 +588,9 @@ class DownloadQueue:
             for item in self.items:
                 if item["id"] == item_id and item["status"] in ("failed", "cancelled"):
                     if item.get("track"):
-                        item["request"] = self._request(item["track"])
-                    item.update({"status": "queued", "progress": 0.0, "error": "", "error_type": ""})
+                        item["request"] = self._request(item["track"], *(item.get("picked") or (None, None)))
+                    asked = item.get("service") if item.get("error_type") == "verification_required" else ""
+                    item.update({"status": "queued", "progress": 0.0, "error": "", "error_type": "", "asked": asked or ""})
                     self.wake.notify()
         self._changed()
 
@@ -607,7 +609,7 @@ class DownloadQueue:
 
     def snapshot(self):
         with self.lock:
-            return [{k: v for k, v in i.items() if k not in ("ctx", "request", "track")} for i in self.items]
+            return [{k: v for k, v in i.items() if k not in ("ctx", "request", "track", "picked", "asked")} for i in self.items]
 
     def _load(self):
         """Restore the list after a restart; unfinished items go back in the queue."""
@@ -649,6 +651,18 @@ class DownloadQueue:
             except Exception:
                 pass
 
+    def _order(self, item):
+        """The request to run (P-250). A fallback service that wants its check is passed over while another may have the
+        song; the one whose check was just passed goes first, as the others had their turn before it asked."""
+        asked, request = item.get("asked"), item["request"]
+        try:
+            manifest = self.manager.manifest(asked) if asked and item.get("track") else None
+            if manifest is not None and self.manager.sessions.client(manifest, self.manager.api).status()["authenticated"]:
+                request = self._request(item["track"], asked, (item.get("picked") or (None, None))[1])
+        except Exception as e:
+            log("[Mornye] after the check of %s: %s" % (asked, e))
+        return dict(request, skip_checks=True)
+
     def _loop(self):
         while True:
             with self.lock:
@@ -667,7 +681,7 @@ class DownloadQueue:
                 item["ctx"] = CallContext(item["id"], on_progress=progress)
             self._changed()
             try:
-                result = DownloadPlanner(self.manager, self.output_dir_fn()).run(dict(item["request"]), item["ctx"])
+                result = DownloadPlanner(self.manager, self.output_dir_fn()).run(self._order(item), item["ctx"])
             except Exception as e:
                 result = _failure("", "download cancelled" if item["ctx"].cancelled else str(e),
                                   "cancelled" if item["ctx"].cancelled else "")

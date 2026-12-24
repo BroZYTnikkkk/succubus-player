@@ -1707,6 +1707,98 @@ def check_session_page():
     return bad
 
 
+def mornye_part(package, name):
+    """A file of the module's engine under a package name of its own; the caller drops it from sys.modules."""
+    import importlib
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search")
+    for path, folder in ((package, root), (package + ".ext", os.path.join(root, "ext"))):
+        if path not in sys.modules:
+            sys.modules[path] = types.ModuleType(path)
+            sys.modules[path].__path__ = [folder]
+    importlib.import_module(package + ".player")._root["name"] = "sculpt"
+    sys.modules[package + ".ext.platform_android"] = types.SimpleNamespace(PLATFORM=MagicMock())
+    return importlib.import_module("%s.ext.%s" % (package, name))
+
+
+def check_extension_jobs():
+    """Ten extensions stay loaded: the page alone waits on the bridge and gets a worker's start before its job, a
+    worker holds no request of its own, and a retired one is started anew (mornye_search, P-250)."""
+    bad, seen = [], []
+    try:
+        runtime = mornye_part("mornye_jobs", "ext_runtime")
+        if "next?" in runtime.WORKER_JS or "nativeFetch" in runtime.WORKER_JS:
+            bad.append("a worker waits for its jobs on a request of its own")
+        rt = runtime.JsRuntime(MagicMock(runtime_settings=lambda ext: {}))
+        rt.start = lambda: None
+
+        def page():
+            while not rt.closed:
+                for command in rt.on_ctl():
+                    seen.append((command["op"], command["key"]))
+                    if command["op"] == "job":
+                        rt.on_result({"id": command["job"]["id"], "v": command["key"]})
+        threading.Thread(target=page, daemon=True).start()
+        for n in range(10):
+            if rt.call("e%d" % n, "main", {"op": "function", "m": "x", "a": []}, 3) != "e%d/main" % n:
+                bad.append("extension %d: another one's answer" % n)
+        if seen != [(op, "e%d/main" % n) for n in range(10) for op in ("spawn", "job", "job")]:
+            bad.append("the page got %s" % seen)
+        del seen[:]
+        rt.unload("e3")
+        rt.call("e3", "main", {"op": "function", "m": "x", "a": []}, 3)
+        rt.call("e4", "main", {"op": "function", "m": "x", "a": []}, 3)
+        if seen != [("kill", "e3/main"), ("spawn", "e3/main"), ("job", "e3/main"), ("job", "e3/main"), ("job", "e4/main")]:
+            bad.append("after a reload the page got %s" % seen)
+        rt.closed = True
+        rt.ctl.put({"op": "kill", "key": ""})  # lets the page go
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_jobs")]:
+            sys.modules.pop(name)
+    return bad
+
+
+def check_download_again():
+    """A download tried again keeps the picked service and quality; once the check it stopped at is passed, that service
+    goes first; other services that want a check are passed over (mornye_search, P-250)."""
+    import shutil
+    import tempfile
+    bad, runs, passed, folder = [], [], [], tempfile.mkdtemp()
+    ran = threading.Semaphore(0)
+    try:
+        downloads = mornye_part("mornye_again", "downloads")
+
+        class Planner:
+            def __init__(self, *args):
+                pass
+
+            def run(self, request, ctx):
+                runs.append((request["service"], request["quality"], request.get("skip_checks")))
+                return {"success": False, "service": "qobuz", "error_type": "verification_required", "error": "x"}
+
+        manager = MagicMock(root=folder)
+        manager.sessions.client.side_effect = lambda manifest, api: MagicMock(status=lambda: {"authenticated": bool(passed)})
+        with patch.object(downloads, "DownloadPlanner", Planner), patch.object(downloads, "request_for", lambda m, track, service, quality: {
+                "service": service or "own", "quality": quality or "usual", "track_name": "", "artist_name": "", "cover_url": ""}):
+            queue = downloads.DownloadQueue(manager, lambda: folder, on_done=lambda item, result: ran.release())
+            item = queue.add({"name": "x"}, "tidal", "HI_RES")
+            if not ran.acquire(timeout=3):
+                bad.append("the download did not start")
+            queue.retry(item["id"])
+            ran.acquire(timeout=3)
+            passed.append(True)
+            queue.retry(item["id"])
+            ran.acquire(timeout=3)
+        if runs != [("tidal", "HI_RES", True), ("tidal", "HI_RES", True), ("qobuz", "HI_RES", True)]:
+            bad.append("asked for %s" % runs)
+        if any(k in queue.snapshot()[0] for k in ("picked", "asked", "track")):
+            bad.append("the list on the screen got %s" % sorted(queue.snapshot()[0]))
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_again")]:
+            sys.modules.pop(name)
+        shutil.rmtree(folder, ignore_errors=True)
+    return bad
+
+
 def check_search_ahead():
     """An extension's search: the second one asks for all its addresses at once, a different address goes the usual way,
     and an extension whose addresses never come true is left alone (mornye_search, P-237)."""
@@ -1944,7 +2036,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:
