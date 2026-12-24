@@ -57,6 +57,7 @@ class Track:
         self.artist = first_artist(self.display_artist)
         self.duration = float(duration or 0)
         self.query_fallback = clean(query_fallback)
+        self.isrc = ""  # the recording's code from the song's own tags (filetags.py), when its file is on the phone
         if not self.title and self.query_fallback:
             self.title = from_filename(self.query_fallback)
 
@@ -71,7 +72,9 @@ class Track:
         return normalize_key("lrclib", "gapnotes_v7", self.artist, self.title, self.query_fallback)
 
     def variant(self, title, artist):
-        return Track(title, artist, self.duration, self.query_fallback)
+        track = Track(title, artist, self.duration, self.query_fallback)
+        track.isrc = self.isrc
+        return track
 
     def __repr__(self):
         return "%s - %s" % (self.artist, self.title)
@@ -224,7 +227,7 @@ def _same_sound(a, b):
         return 0.0
     if x == y:
         return 1.0
-    return 0.8 if min(len(x), len(y)) >= 5 and _levenshtein_ratio(x, y) >= 0.8 else 0.0
+    return 0.8 if _levenshtein_ratio(x, y) >= 0.85 else 0.0  # Каста and Basta are two artists
 
 
 def artist_match(a, b):

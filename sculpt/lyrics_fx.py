@@ -434,9 +434,11 @@ class LyricsEffects:
         self.save_button = button
 
     def save_text(self, button, path, lyrics):
-        from .lyrics_save import shown_text
+        from .lyrics_save import shown_text, with_source
         found = shown_text(lyrics) or {}
-        text = found.get("lrc") or found.get("plain") or ""
+        service = str(lyrics.provider or "")
+        text = with_source(found.get("lrc") or found.get("plain") or "",
+                           "" if service.startswith("LyricFy") else service)  # LyricFy saves its own (it knows whose)
         if not text:
             return
         button.setText(tr("Сохраняю…"))

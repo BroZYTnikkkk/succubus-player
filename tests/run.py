@@ -2161,12 +2161,176 @@ def check_song_menus():
     return bad
 
 
+def lyricfy(name):
+    """A file of LyricFy's search, loaded without the module's entry (which wants the phone)."""
+    import importlib
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "lyricfy")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    return importlib.import_module("lyricfy_py." + name)
+
+
+def check_lyrics_search():
+    """LyricFy's search (P-252): a text timed for another length waits for one that fits and never beats it, the server
+    is asked again while it still looks, the ISRC comes from the song's own tags, wide brackets are backing vocals."""
+    search, model, text = lyricfy("search"), lyricfy("model"), lyricfy("text")
+    voices, filetags = lyricfy("voices"), lyricfy("filetags")
+    bad = []
+
+    def song(kind, length=0.0):
+        word = [(1.0, 1.5, 0, 3), (1.5, 2.0, 4, 7)] if kind == "words" else []
+        made = model.Song([model.Line(1.0, "one two", word, 3.0)], kind != "plain", title="Song", artist="Artist")
+        made.length = length
+        return made
+
+    def race(answers, tier=None, server=()):
+        """answers: {service: (seconds, song)}. The winner's service, or ask_again's after a text of this tier."""
+        said = list(server)
+
+        def service(name):
+            def ask(track, *rest):
+                import time
+                if name == "server" and said:
+                    more, found = said.pop(0)
+                    rest[1]["more"] = more
+                    return found
+                time.sleep(answers[name][0])
+                return answers[name][1]
+            return ask
+
+        services = {name: service(name) for name in answers}
+        with patch.object(search, "SERVICES", services), patch.object(search, "OTHER_LENGTH_WAIT", 0.5), \
+                patch.object(search, "SERVER_AGAIN", (0.05, 0.05, 0.05)), \
+                patch.object(search, "server", services.get("server")):
+            one = search.Race(text.Track("Song", "Artist", 200), list(answers), 0.0)
+            found = one.run()
+            if tier is not None:
+                again = one.ask_again(tier)
+                return again and (again[0], search._tier(again[1])), len(said)
+            return found and found[0]
+
+    for name, answers, winner in (
+            ("words of a remix over lines that fit", {"a": (0, song("words", 260)), "b": (0.2, song("lines", 201))}, "b"),
+            ("a remix when nobody has better", {"a": (0, song("words", 260)), "b": (0.1, None)}, "a"),
+            ("a remix waits for ever", {"a": (0, song("words", 260)), "b": (3, song("words", 200))}, "a"),
+            ("plain text over a remix's times", {"a": (0, song("lines", 211)), "b": (0, song("plain"))}, "a"),
+            ("a length nobody knows", {"a": (0, song("words")), "b": (0.3, song("words", 200))}, "a")):
+        got = race(answers)
+        if got != winner:
+            bad.append("%s: %s, not %s" % (name, got, winner))
+    for name, tier, server, expected in (
+            ("the server finds words later", 1, [(True, song("lines")), (True, song("lines")), (False, song("words"))], (("server", 2), 0)),
+            ("the server has nothing more", 1, [(True, None), (False, None), (False, song("words"))], (None, 1)),
+            ("the server had finished", 1, [(False, song("lines")), (False, song("words"))], (None, 1)),
+            ("words are shown already", 2, [(True, song("lines")), (False, song("words"))], (None, 1))):
+        got = race({"server": (0, None)}, tier, server)
+        if got != expected:
+            bad.append("%s: %s, not %s" % (name, got, expected))
+
+    for one, other, same in (("Скриптонит", "Scriptonite", True), ("Макс Корж", "Max Korzh", True), ("Каста", "Basta", False)):
+        if (text.artist_match(one, other) >= 0.5) != same:
+            bad.append("%s and %s: %s" % (one, other, text.artist_match(one, other)))
+    kept = model.parse_ttml(model.to_ttml(song("words", 201.5)))
+    if abs(kept.length - 201.5) > 0.01 or not kept.words:
+        bad.append("the length is lost in the cache: %s" % kept.length)
+
+    class Frame:
+        text = ["us-ug1-19-04206"]
+
+    for name, tags, expected in (("MP3", {"TIT2": Frame(), "TSRC": Frame()}, "USUG11904206"),
+                                 ("FLAC", {"title": ["x"], "isrc": ["USUG11904206"]}, "USUG11904206"),
+                                 ("M4A", {"----:com.apple.iTunes:ISRC": [b"USUG11904206"]}, "USUG11904206"),
+                                 ("not a code", {"isrc": ["unknown"]}, ""), ("no tags", None, "")):
+        mutagen = MagicMock()
+        mutagen.File.return_value.tags = tags
+        with patch.dict(sys.modules, {"mutagen": mutagen}):
+            got = filetags.isrc_in("song")
+        if got != expected:
+            bad.append("ISRC in %s: %r" % (name, got))
+
+    line = model.Line(1.0, "你好（世界）", [(1.0, 1.5, 0, 2), (1.5, 2.0, 2, 6)], 3.0)
+    made = voices.apply(model.Song([line], True))
+    if [(one.text, one.bg) for one in made.lines] != [("你好", False), ("(世界)", True)]:
+        bad.append("wide brackets: %s" % [(one.text, one.bg) for one in made.lines])
+    return bad
+
+
+def check_saved_source():
+    """P-187: a saved text says which service gave it. One edited anywhere, or without the line, is the listener's own
+    and is never replaced; a service's own steps back for a better one LyricFy has, and only then."""
+    import importlib
+    import tempfile
+    from sculpt import lyrics_more, lyrics_save
+    model, cache, text = lyricfy("model"), lyricfy("cache"), lyricfy("text")
+    bad = []
+    plain, lrc = "One\n\nTwo [x2]\nThree", "[00:01.00]One two\n[00:03.00]Three\n"
+    words = "[00:01.00]<00:01.00>One <00:02.00>two<00:03.00>\n"
+    for name, body, tier in (("plain", plain, 0), ("lines", lrc, 1), ("words", words, 2)):
+        saved = lyrics_save.with_source(body, "lrc.red")
+        for how, kept, expected in (("as written", saved, ("lrc.red", tier)), ("a tag's line ends", saved.replace("\n", "\r\n") + "\r\n", ("lrc.red", tier)),
+                                    ("one letter changed", saved.replace("One", "Ono"), None), ("a line added", saved + "\nmore", None),
+                                    ("no mark", body, None), ("the mark over another text", saved.split("\n")[0] + "\nOther", None), ("empty", "", None)):
+            got = lyrics_save.source_of(kept)
+            if got != expected:
+                bad.append("%s, %s: %s, not %s" % (name, how, got, expected))
+        shown = model.parse_any(saved, "")
+        if shown is None or "Succubus" in shown.plain() or shown.plain() != model.parse_any(body, "").plain():
+            bad.append("%s: LyricFy shows the mark" % name)
+    if lyrics_save.with_source(lrc, "") != lrc:
+        bad.append("a text of nobody knows whom is marked")
+
+    # the tags' text is passed over only when the module says it has a better one
+    for name, tags_text, said, expected in (("a better one", lyrics_save.with_source(lrc, "KuGou"), True, True),
+                                            ("nothing better", lyrics_save.with_source(lrc, "KuGou"), False, False),
+                                            ("edited", lyrics_save.with_source(lrc, "KuGou").replace("One", "Uno"), True, False),
+                                            ("the listener's own", lrc, True, False)):
+        java = MagicMock()
+        java.forMessage.return_value.duration.return_value = 200
+        java.getPlayingAudioInfo.return_value.getLyrics.return_value = tags_text
+        upgrade = object.__new__(lyrics_more.Upgrade)
+        upgrade.forced, upgrade.ready, upgrade.key_of = set(), lambda: True, lambda query: "key"
+        upgrade.plugin = MagicMock()
+        upgrade.plugin.modules.get = lambda what: {"lyrics_chosen": lambda *a: False, "lyrics_better": lambda *a: said}.get(what)
+        param = MagicMock()
+        with patch.object(lyrics_more, "jclass", lambda what: java):
+            upgrade.skip_tags(param)
+        if bool(param.setResult.call_count) != expected:
+            bad.append("the tags, %s: %s" % (name, "passed over" if param.setResult.call_count else "shown"))
+
+    # what LyricFy answers, from the head of its cache's file
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.append(root)
+    entry = importlib.import_module("modules.lyricfy.succubus")
+    track = text.Track("Song", "Artist", 200)
+    with tempfile.TemporaryDirectory() as folder:
+        for name, kind, length, tier, expected in (("words over lines", "words", 201, 1, True), ("words of a remix", "words", 260, 1, False),
+                                                   ("lines over lines", "lines", 200, 1, False), ("lines over plain", "lines", 0, 0, True),
+                                                   ("the file has words", "words", 200, 2, False), ("nothing kept", None, 0, 0, False)):
+            shelf = cache.Cache(os.path.join(folder, name))
+            if kind:
+                timed = [(1.0, 1.5, 0, 3), (1.5, 2.0, 4, 7)] if kind == "words" else []
+                song = model.Song([model.Line(1.0, "one two", timed, 3.0)], True, title="Song", artist="Artist")
+                song.length = float(length)
+                shelf.put(track.cache_key, song)
+            looked = []
+            one = object.__new__(entry.LyricFy)
+            one.cache, one.closed, one.setting, one.maybe_upgrade_cache = shelf, False, lambda key: True, lambda *a: looked.append(a)
+            got = one.better_than_saved("Song", "Artist", 200, tier)
+            for thread in threading.enumerate():
+                if thread.name == "lyricfy-saved":
+                    thread.join(2)
+            if got != expected or bool(looked) != (not expected and tier < 2):
+                bad.append("%s: %s, looked for %s" % (name, got, len(looked)))
+    return bad
+
+
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
         try:
             bad = check()
         except Exception:

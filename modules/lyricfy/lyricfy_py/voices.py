@@ -13,7 +13,8 @@ import re
 
 from .model import Line
 
-_BRACKET = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]")
+_BRACKET = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|（([^（）]*)）")  # the last: Chinese and Japanese texts
+_NO_BRACKETS = str.maketrans("()[]（）", " " * 6)
 _NO_SPACE_BEFORE = set(",.!?;:、。，．？！；：")
 
 
@@ -112,7 +113,7 @@ def _brackets(lines):
         main, mapping = _clean(text, groups)
         if not main.strip():
             # all brackets: they go, the words stay on the line
-            joined, mapping = _clean(text.replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " "), [])
+            joined, mapping = _clean(text.translate(_NO_BRACKETS), [])
             line.text = joined
             line.words = _map_words(line.words, mapping)
             out.append(line)

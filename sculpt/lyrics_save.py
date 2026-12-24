@@ -6,7 +6,9 @@ The line under the lyrics saves the text on the screen at once (save_shown), in 
 asks for them (choose_shown). The module's own text ("lyrics_export") is for open_save, which has no text on screen."""
 
 import os
+import re
 import time
+import zlib
 
 from android_utils import run_on_ui_thread
 from java import jclass
@@ -22,6 +24,36 @@ PLACES = (("tags", tr("В теги файла"), tr("Текст едет вме�
 KIND_KEY = "lyrics_save_kind"
 PLACE_KEY = "lyrics_save_place"
 MENU_GONE_MS = 380  # the song menu fades out first: the sheet's blurred backdrop must not catch it
+
+
+_SOURCE = re.compile(r"\[re:Succubus Player; (.+); ([0-9a-f]{8})\]")
+
+
+def _checksum(rows):
+    """Of the words and times alone: a container's own line ends and blank lines do not count."""
+    return "%08x" % zlib.crc32("\n".join(row for row in rows if row).encode("utf-8"))
+
+
+def with_source(text, service):
+    """A service's text with a line on top saying so: this player, the service, a checksum of the rest (P-187). LRC's
+    own form for "made with": the client, LyricFy and other LRC readers pass over it, in a plain text too."""
+    if not text or not service:
+        return text
+    rows = [row.strip() for row in text.splitlines()]
+    return "[re:Succubus Player; %s; %s]\n%s" % (re.sub(r"[\[\]\r\n]", "", service), _checksum(rows), text)
+
+
+def source_of(text):
+    """(service, 2 times by words / 1 by lines / 0 none) of a text saved from a service and not touched since: a better
+    one may stand in for it. None for the listener's own, for one edited anywhere, and for one without the line."""
+    rows = [row.strip() for row in (text or "").splitlines()]
+    while rows and not rows[0]:
+        rows.pop(0)
+    found = _SOURCE.fullmatch(rows[0]) if rows else None
+    if found is None or found.group(2) != _checksum(rows[1:]):
+        return None
+    body = "\n".join(rows[1:])
+    return found.group(1), 2 if re.search(r"<\d+:\d", body) else 1 if re.search(r"^\[\d+:\d", body, re.M) else 0
 
 
 def exporter(plugin):
@@ -50,7 +82,7 @@ def _marked(text, words):
 
 def shown_text(lyrics, extras=None):
     """The client's Lyrics on the screen as texts to keep: {"plain", "lrc", "words", "source"}, None for a form it has
-    no times for. Backing vocals go into brackets at their line's end, as texts write them (LyricFy reads them back).
+    no times for; LyricFy adds "service", the source when it is an online one (with_source). Backing vocals go into brackets at their line's end, as texts write them (LyricFy reads them back).
     extras: what 13.1's lines do not hold, a line each: [voice, [[start, end, from, to]], backing, its words] or None."""
     if lyrics is None:
         return None
@@ -264,7 +296,7 @@ class SaveSheet:
     # -- writing
 
     def text(self):
-        return self.result.get(self.kind) or self.result.get("plain") or ""
+        return with_source(self.result.get(self.kind) or self.result.get("plain") or "", self.result.get("service"))
 
     def save(self):
         if self.place == "tags":

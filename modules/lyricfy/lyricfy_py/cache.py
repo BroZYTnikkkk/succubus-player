@@ -37,6 +37,22 @@ class Cache:
             song = self.ram.get(key)
         return copy.copy(song) if song is not None else None
 
+    def level(self, key):
+        """(tier, length) of a kept text from the head of its file, without reading it all: quick enough for the UI
+        thread. Tier as search._tier has it, 2 for syllables too; None without a text."""
+        try:
+            with open(self.path(key), encoding="utf-8") as f:
+                head = f.read(3000)
+        except (OSError, UnicodeDecodeError):
+            return None
+        timing = re.search(r'itunes:timing="(\w+)"', head)
+        saved_at = re.search(r"<itunes:saved_at>(\d+)<", head)
+        if timing is None or saved_at is None or \
+                self.ttl_days is not None and time.time() - int(saved_at.group(1)) > self.ttl_days * 86400:
+            return None
+        length = re.search(r'<body dur="([\d.]+)s"', head)
+        return {"Word": 2, "Line": 1}.get(timing.group(1), 0), float(length.group(1)) if length else 0.0
+
     def get(self, key):
         with self.lock:
             song = self.ram.get(key)

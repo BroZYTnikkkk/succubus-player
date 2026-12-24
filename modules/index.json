@@ -4,8 +4,8 @@
   {
    "id": "lyricfy",
    "name": "LyricFy",
-   "version": "1.9.7",
-   "description": "Синхронизированный текст песен: поиск в восьми сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
+   "version": "1.9.8",
+   "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
    "authors": [
     "@mrtwentis",
     "@Beefba",
@@ -13,10 +13,10 @@
    ],
    "translations": {
     "uk": {
-     "description": "Синхронізований текст пісень: пошук у восьми сервісах одразу, караоке за словами, анімації рядків, заливка, розмиття, .lrc зі Збереженого. LyricFy, переписаний модулем плеєра."
+     "description": "Синхронізований текст пісень: пошук у семи сервісах одразу, караоке за словами, анімації рядків, заливка, розмиття, .lrc зі Збереженого. LyricFy, переписаний модулем плеєра."
     },
     "en": {
-     "description": "Synced lyrics: a search in eight services at once, karaoke by words, line animations, sweep, blur, .lrc from Saved Messages. LyricFy rewritten as a module of the player."
+     "description": "Synced lyrics: a search in seven services at once, karaoke by words, line animations, sweep, blur, .lrc from Saved Messages. LyricFy rewritten as a module of the player."
     }
    },
    "path": "modules/lyricfy",
@@ -28,13 +28,13 @@
     },
     {
      "name": "module.json",
-     "sha256": "56b278fe6f097cb6d347e7da8ddd023e529a363a33918a73e9b0deb501592e10",
-     "size": 1173
+     "sha256": "a4484f955e8db8aca93f773b9406384425a4cf6379493a433e1cc28ca5eba103",
+     "size": 1165
     },
     {
      "name": "succubus.py",
-     "sha256": "15f7735580ca5b2f1e12c2179df09d30a584e7f330f7fdac82451b778f2e3154",
-     "size": 104873
+     "sha256": "3a37533d78c5485366aec0b5d0b1a08dd5c624f585107956f1d7a86a62969730",
+     "size": 109320
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -43,8 +43,8 @@
     },
     {
      "name": "lyricfy_py/cache.py",
-     "sha256": "6e909a0e9a21e62261ab5f5c6265960f2129279197aaab45f13df7ef152bf1d5",
-     "size": 5060
+     "sha256": "bfb19ecd5e3484a5174d992c5107056e0159e14c118b5f22fe6d890170f9103f",
+     "size": 5943
     },
     {
      "name": "lyricfy_py/choices.py",
@@ -52,9 +52,14 @@
      "size": 4285
     },
     {
+     "name": "lyricfy_py/filetags.py",
+     "sha256": "6a3425de8c55756e4c5b102bae02a90d7858adaa88648183bba6ee7b3527b6e6",
+     "size": 1037
+    },
+    {
      "name": "lyricfy_py/model.py",
-     "sha256": "c903eae9bc951a3632ac7699662cd5007ea31470afed76b127df73eca8a06761",
-     "size": 29494
+     "sha256": "c6d1b93fdca045b0657344e9fee3ea691ec146a3c445755df013525f31d82d4f",
+     "size": 30030
     },
     {
      "name": "lyricfy_py/saved.py",
@@ -63,8 +68,8 @@
     },
     {
      "name": "lyricfy_py/search.py",
-     "sha256": "ddbff5c9e82f2234c15c1b121ed494650c6229b5a6b89e52575b4c469b26aa5c",
-     "size": 35331
+     "sha256": "c5bb6072205965811182e7765ee75d7c0cd923a4dfcc8c18443617f7b80d9f1c",
+     "size": 37376
     },
     {
      "name": "lyricfy_py/settings.py",
@@ -78,8 +83,8 @@
     },
     {
      "name": "lyricfy_py/text.py",
-     "sha256": "9daa14b137c07f5451290dbade924874383640de5ed46bc361d67fa4ff6c7d50",
-     "size": 10047
+     "sha256": "8d5ff1fef6cdd5282ffa75a095091b43b2874ca04777a7e1e2eb48fe91a2eac1",
+     "size": 10229
     },
     {
      "name": "lyricfy_py/tokens.py",
@@ -88,16 +93,16 @@
     },
     {
      "name": "lyricfy_py/voices.py",
-     "sha256": "49a905b8e6f2db90156c1697f222d136ad9b2ae80e404b8290f418276e44d238",
-     "size": 6059
+     "sha256": "e86585fbc8fe6035ddee1798f388b6a9520771b49ae28768cd10e5b3df7faa18",
+     "size": 6122
     },
     {
      "name": "lyricfy_py/words.py",
-     "sha256": "bc134c4142241f94f3f29b9e26d589a4d275295a0035511ee05ba959e439cd8f",
-     "size": 36074
+     "sha256": "fe6f56dd7bf585dc7e0a928a1556e62e2c976b0e1f95732fd670372a56718acb",
+     "size": 35936
     }
    ],
-   "signature": "MEYCIQD0H4+iu/6FFSXv5J1hxOfPLngUPZMoKHqZ2NplFbbWCQIhAOeA0KtlJfCGYoWUF9M1hPIiXiS71tiDc8cMe06koO5Y"
+   "signature": "MEUCIBeaqaTNFelEnu1SXUme1rKHOA/ypiwBYLYgTnyWjg0XAiEApDdTHywoThTfb0GhyUpiPYHRlLIOzUIwKu/wzZFksCo="
   },
   {
    "id": "mornye_link",

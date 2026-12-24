@@ -1,4 +1,4 @@
-"""Looking lyrics up on the internet: eight services raced on a thread pool, the best sure answer kept.
+"""Looking lyrics up on the internet: seven services raced on a thread pool, the best sure answer kept.
 
 What LFy Lyric Search 0.5.8 did, written anew: its services, its matching rules and numbers, its order of services
 (the user's), the late upgrade (a better text found after a quick one was shown) and the retries in the background
@@ -20,14 +20,17 @@ from .words import tr
 
 TIMEOUT = 6
 SURE = 0.72  # match confidence from which an answer counts as this song
+SAME_LENGTH = 4.0  # seconds the text's recording may differ by: a radio edit or a remaster has its own times
+OTHER_LENGTH = 0.5  # the tier of a timed text made for another length: over plain text, under any that fits
+OTHER_LENGTH_WAIT = 4.0  # seconds such a text waits for one that fits before it is shown
 RACE_DEADLINE = 40.0
 LATE_UPGRADE = 25.0
 RETRY_DELAYS = (5, 15, 30, 60, 120, 180)
+SERVER_AGAIN = (6, 15, 30)  # seconds between asks of LyricFy's server while it still looks for words
 SERVER_URL = "http://107.175.89.165:8000"  # LyricFy's own server (its author's)
 
-ORDER = ("unison", "server", "binilyrics", "binimum", "kugou", "lrclib", "netease", "genius")
+ORDER = ("unison", "server", "binilyrics", "kugou", "lrclib", "netease", "genius")
 LABELS = {"server": "Сервер LyricFy", "kugou": "KuGou (по словам)", "binilyrics": "lrc.red (по словам)",
-          "binimum": "Binimum (по словам и строкам)",
           "unison": "Unison (по словам)", "lrclib": "LRCLIB (по словам и строкам)", "netease": "NetEase",
           "genius": "Genius (только текст)"}
 NAMES = {"server": "LyricFy", "kugou": "KuGou", "binilyrics": "lrc.red", "binimum": "Binimum", "unison": "Unison", "lrclib": "LRCLIB",
@@ -146,9 +149,14 @@ def _pick(track, items, min_title, min_artist, bonus=lambda item: 0):
     return best
 
 
-def _song(song, name, title="", artist="", url=""):
+def _song(song, name, title="", artist="", url="", length=0):
+    """length: seconds the recording lasts at the service; a TTML says it itself (model.parse_ttml)."""
     if song is None:
         return None
+    try:
+        song.length = song.length or float(length or 0)
+    except (TypeError, ValueError):
+        pass
     song.source = NAMES.get(name, name)
     song.source_url = url
     song.title = title
@@ -227,7 +235,7 @@ def lrclib(track):
             song = model.parse_lrc(best.get("syncedLyrics") or "")
     else:
         song = model.parse_plain(best.get("plainLyrics") or "")
-    return _song(song, "lrclib", best.get("trackName") or "", best.get("artistName") or "", url)
+    return _song(song, "lrclib", best.get("trackName") or "", best.get("artistName") or "", url, best.get("duration"))
 
 
 def _isrcs(track):
@@ -250,13 +258,22 @@ def _isrcs(track):
 
 
 def binilyrics(track):
-    """lrc.red. Its texts lie by ISRC, and its own search misses many songs it has (Russian ones above all), so the
-    ISRC is asked of Deezer first."""
+    """lrc.red. Its texts lie by ISRC, and its own search misses many songs it has (Russian ones above all): the ISRC
+    is taken from the song's tags, else asked of Deezer. Binimum's search hands out the same texts and is not asked:
+    of 28 songs it had none that lrc.red missed (2026-12-24)."""
     if _cooling("binilyrics"):
         return None
     headers = {"User-Agent": UA_APP}
     lines_only = None
-    for hit in _isrcs(track):
+
+    def hits_by_isrc():
+        if track.isrc:
+            yield {"isrc": track.isrc, "title": track.title, "artist": track.display_artist, "tag": True}
+        for hit in _isrcs(track):
+            if hit["isrc"] != track.isrc:
+                yield hit
+
+    for hit in hits_by_isrc():
         url = "https://lrc.red/s/%s.ttml" % hit["isrc"]
         response = get(url, headers=headers, retries=1)
         if response is not None and response.status_code == 429:
@@ -265,6 +282,8 @@ def binilyrics(track):
         if response is None or response.status_code != 200:
             continue
         song = _song(model.parse_ttml(response.text), "binilyrics", hit["title"], hit["artist"], url)
+        if song is not None and hit.get("tag") and track.duration and not (song.length and fits(track, song.length)):
+            continue  # nothing but the length tells a wrong code in the tags
         if song is not None and song.words:
             return song
         lines_only = lines_only or song
@@ -282,39 +301,6 @@ def binilyrics(track):
         return lines_only
     song = _song(model.parse_ttml(response.text), "binilyrics", best.get("title") or "", best.get("artist") or "", url)
     return song if song is not None and (song.words or lines_only is None) else lines_only
-
-
-def binimum(track):
-    """lyrics-api.binimum.org: Apple-style TTML, by words for many western songs and by lines for many Russian ones.
-    exteraGram 13.2 asks it itself (LyricsSources.requestBinimum); 13.1 (AyuGram) has only LyricFy for it."""
-    if _cooling("binimum") or not track.artist:
-        return None
-    headers = {"User-Agent": UA_MOBILE, "Accept": "application/json"}
-    params = {"track": track.title, "artist": track.artist}
-    if track.duration:
-        params["duration"] = int(round(track.duration))
-    response = get("https://lyrics-api.binimum.org/", params=params, headers=headers)
-    if response is not None and response.status_code == 429:
-        _cooldown["binimum"] = time.time() + 120
-        return None
-    items = []
-    for hit in (_json(response) or {}).get("results") or []:
-        if not isinstance(hit, dict):
-            continue
-        url = str(hit.get("lyricsUrl") or "")
-        timing = str(hit.get("timing_type") or "").lower()
-        if url.startswith("https://") and timing in ("word", "line"):
-            items.append({"title": hit.get("track_name"), "artist": hit.get("artist_name"),
-                          "duration": hit.get("duration"), "url": url, "words": timing == "word"})
-    best = _pick(track, items, 0.65, 0.35, bonus=lambda item: 15 if item["words"] else 0)
-    if best is None:
-        return None
-    response = get(best["url"], headers={"User-Agent": UA_MOBILE,
-                                         "Accept": "application/ttml+xml, application/xml;q=0.9, */*;q=0.5"})
-    if response is None or response.status_code != 200 or "<tt" not in response.text[:2000]:
-        return None
-    return _song(model.parse_ttml(response.text), "binimum", best.get("title") or "", best.get("artist") or "",
-                 best["url"])
 
 
 def kugou(track):
@@ -349,7 +335,7 @@ def kugou(track):
         text = model.krc_decrypt(base64.b64decode(content))
         song = model.parse_krc(text, title=best["title"], artist=best["artist"]) if text else None
         if song is not None and song.words:
-            return _song(song, "kugou", best["title"], best["artist"])
+            return _song(song, "kugou", best["title"], best["artist"], length=duration or best.get("duration"))
     return None
 
 
@@ -403,7 +389,7 @@ def unison(track):
         return None
     body, fmt = data["lyrics"], str(data.get("format") or "").lower()
     song = model.parse_ttml(body) if fmt == "ttml" else model.parse_any(body)
-    return _unison_credit(_song(song, "unison", title, artist), data)
+    return _unison_credit(_song(song, "unison", title, artist, length=data.get("duration")), data)
 
 
 def netease(track):
@@ -422,14 +408,15 @@ def netease(track):
             if conflict or t_sim < 0.6 or (track.artist and a_sim < 0.3) or \
                     (track.duration and duration and abs(duration - track.duration) > 15):
                 continue
-            scored.append((t_sim * 2 + a_sim, item, name, who))
+            far = max(0.0, abs(duration - track.duration) - SAME_LENGTH) if track.duration and duration else 0.0
+            scored.append((t_sim * 2 + a_sim - far / 15.0, item, name, who))
         for _, item, name, who in sorted(scored, key=lambda s: -s[0])[:2]:
             lyric = _json(get("https://music.163.com/api/song/lyric",
                               params={"id": item.get("id"), "lv": 1, "kv": 1, "tv": -1}, headers=headers))
             text = ((lyric or {}).get("lrc") or {}).get("lyric") or ""
             song = model.parse_lrc(text) if model.is_lrc(text) else None
             if song is not None:
-                return _song(song, "netease", name, who)
+                return _song(song, "netease", name, who, length=float(item.get("duration") or 0) / 1000.0)
     return None
 
 
@@ -541,19 +528,26 @@ def _from_lyricfy_model(data):
     return model._finish(lines, "LyricFy")
 
 
-def server(track, url=SERVER_URL):
+def server(track, url=SERVER_URL, note=None):
+    """note: a dict that gets "more": True when the server answered before all its sources did; it goes on looking and
+    has the rest a little later (Race.ask_again)."""
     if _cooling("server") or not url:
         return None
     url = re.sub(r"/(search|health)?/*$", "", url.strip())
+    params = {"artist": track.artist, "track": track.title, "duration": int(round(track.duration))}
+    if track.isrc:
+        params["isrc"] = track.isrc
     try:
-        response = _http().get(url + "/search", params={"artist": track.artist, "track": track.title,
-                                                        "duration": int(round(track.duration))}, timeout=15)
+        response = _http().get(url + "/search", params=params, timeout=15)
         data = response.json() if response.status_code == 200 else None
     except Exception:
         _cooldown["server"] = time.time() + 15
         return None
     if not isinstance(data, dict):
         return None
+    if note is not None:
+        note["more"] = data.get("word_search_complete") is False or \
+            (data.get("source") == "not_found" and data.get("line_search_complete") is False)
     song = None
     if isinstance(data.get("model"), dict):
         song = _from_lyricfy_model(data["model"])
@@ -570,8 +564,7 @@ def server(track, url=SERVER_URL):
     return _song(song, "server", data.get("matched_title") or track.title, data.get("matched_artist") or track.artist)
 
 
-SERVICES = {"server": server, "kugou": kugou, "binilyrics": binilyrics, "binimum": binimum,
-            "unison": unison, "lrclib": lrclib,
+SERVICES = {"server": server, "kugou": kugou, "binilyrics": binilyrics, "unison": unison, "lrclib": lrclib,
             "netease": netease, "genius": genius}
 
 
@@ -602,9 +595,20 @@ def _tier(song):
     return 3 if timed_lines > 0 and syl_lines * 5 >= timed_lines else 2
 
 
-def judge(track, song):
-    """(sure, tier, score): tier 3 syllables, 2 words, 1 lines, 0 plain text."""
+def fits(track, length):
+    """False when a text's times are of a recording of another length; True when nobody knows."""
+    return not (track.duration and length) or abs(length - track.duration) <= SAME_LENGTH
+
+
+def tier_for(track, song):
+    """_tier, or OTHER_LENGTH for times made for another recording."""
     tier = _tier(song)
+    return tier if not tier or fits(track, song.length) else OTHER_LENGTH
+
+
+def judge(track, song):
+    """(sure, tier, score): tier 3 syllables, 2 words, 1 lines, 0.5 times of another recording, 0 plain text."""
+    tier = tier_for(track, song)
     value = confidence(track, song.title or track.title, song.artist or track.artist, song.synced)
     if song.source == "Genius":
         value -= 0.1
@@ -623,6 +627,7 @@ class Race:
         self.server_url = server_url
         self.started = time.time()
         self.results = {}  # name -> Song or None
+        self.note = {}  # what the server said besides the text (server)
         self.done = threading.Event()
         self.lock = threading.Condition()
         self.delivered = None
@@ -633,7 +638,7 @@ class Race:
     def _run(self, name):
         try:
             if name == "server":
-                song = server(self.track, self.server_url)
+                song = server(self.track, self.server_url, self.note)
             else:
                 song = SERVICES[name](self.track)
         except Exception:
@@ -685,6 +690,11 @@ class Race:
                     name, song, sure = found
                     position = self.order.index(name)
                     higher = [n for n in self.pending() if self.order.index(n) < position]
+                    if sure and tier_for(self.track, song) == OTHER_LENGTH:
+                        if time.time() - first_hit >= OTHER_LENGTH_WAIT or not self.pending():
+                            break
+                        self.lock.wait(0.1)
+                        continue
                     if position == 0 and sure:
                         break
                     if sure and not higher:
@@ -722,7 +732,7 @@ class Race:
         if self.delivered is None:
             return None
         d_name, d_song, _ = self.delivered
-        d_tier = _tier(d_song)
+        d_tier = tier_for(self.track, d_song)
         d_position = self.order.index(d_name)
 
         def better():
@@ -745,6 +755,33 @@ class Race:
                 if not self.pending() or time.time() - self.started > LATE_UPGRADE - 0.5:
                     return None
                 self.lock.wait(1.0)
+
+    def ask_again(self, tier, stopped=lambda: False):
+        """The server answered before all its sources did: it is asked again while it looks on. ("server", song) once
+        it has a text over `tier`, else None. Blocks up to a minute."""
+        if tier >= 2:
+            return None
+        until = self.started + 16  # its first answer (server's own timeout)
+        while "server" in self.pending() and time.time() < until and not stopped():
+            time.sleep(0.2)
+        if not self.note.get("more"):
+            return None
+        for delay in SERVER_AGAIN:
+            until = time.time() + delay
+            while time.time() < until:
+                if stopped():
+                    return None
+                time.sleep(0.25)
+            note = {}
+            song = server(self.track, self.server_url, note)
+            if song is not None and song.rank():
+                from .choices import fingerprint
+                sure, got, _ = judge(self.track, song)
+                if sure and got > tier and fingerprint(song) not in self.skip:
+                    return "server", song
+            if not note.get("more"):
+                return None
+        return None
 
 
 def retry_variants(track):

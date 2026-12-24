@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ElementTree
 from java import jclass
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
-from .common import _java_class, _log
+from .common import PLAYER_COVERS, _java_class, _log
 from .storage import data_dir
 
 LYRICS = "com.exteragram.messenger.player.lyrics.Lyrics"
@@ -315,7 +315,8 @@ class Upgrade:
     def skip_tags(self, param):
         """Before LyricsRepository.fromTags(message) (UI thread): a text written in the file's tags is shown before
         any search, so LyricFy's buttons could never replace it. Once the listener used them for this song (or
-        LyricFy asked to show it again), LyricFy's text is shown instead."""
+        LyricFy asked to show it again), LyricFy's text is shown instead. So it is over a text a service gave and
+        nobody edited (lyrics_save.source_of), when LyricFy has it by words or lines and the file does not."""
         message = param.args[0] if param.args else None
         if message is None or self.ready() is None:
             return
@@ -325,6 +326,15 @@ class Upgrade:
         title, artist = str(query.title() or ""), str(query.artist() or "")
         chosen = self.plugin.modules.get("lyrics_chosen") if self.plugin.modules is not None else None
         if self.key_of(query) in self.forced or (chosen is not None and chosen(title, artist, int(query.duration()))):
+            param.setResult(None)
+            return
+        better = self.plugin.modules.get("lyrics_better") if self.plugin.modules is not None else None  # LyricFy 1.9.8 on
+        if better is None:
+            return
+        from .lyrics_save import source_of
+        info = jclass(PLAYER_COVERS).getPlayingAudioInfo(message)
+        kept = source_of(str(info.getLyrics() or "")) if info is not None else None
+        if kept is not None and better(title, artist, int(query.duration()), kept[1]):
             param.setResult(None)
 
     def refresh(self, title, artist):

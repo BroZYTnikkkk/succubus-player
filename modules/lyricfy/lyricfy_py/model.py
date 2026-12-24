@@ -63,6 +63,8 @@ class Song:
         self.saved_at = saved_at or time.time()
         self.credit = ""  # who made the timings, and their page (Unison asks to show both with links)
         self.credit_url = ""
+        self.length = 0.0  # seconds the recording these times were made for lasts; 0: the service does not say
+        self.service = ""  # a .lrc file's text: the service it was saved from, when nobody edited it since
 
     @property
     def words(self):
@@ -249,7 +251,7 @@ def shifted(song, seconds):
     lines = [Line(move(line.time), line.text, [(move(a), move(b), c, d) for a, b, c, d in line.words], move(line.end),
                   line.voice, line.bg, line.group) for line in song.lines]
     moved = Song(lines, song.synced, song.source, song.source_url, song.title, song.artist, song.saved_at)
-    moved.credit, moved.credit_url = song.credit, song.credit_url
+    moved.credit, moved.credit_url, moved.length = song.credit, song.credit_url, song.length
     return moved
 
 def parse_plain(text, source=""):
@@ -266,6 +268,7 @@ def parse_plain(text, source=""):
 # -- TTML
 
 _P = re.compile(r"<p\b([^>]*)>(.*?)</p>", re.DOTALL)
+_BODY_DUR = re.compile(r"<body\b[^>]*\bdur=\"([^\"]+)\"")
 _ATTR = re.compile(r"([\w:-]+)\s*=\s*\"([^\"]*)\"")
 _TAG = re.compile(r"<(/?)(\w+:?\w*)\b([^>]*?)(/?)>")
 _AGENT = re.compile(r"<ttm:agent\b([^>]*?)(?:/>|>(.*?)</ttm:agent>|>)", re.IGNORECASE | re.DOTALL)
@@ -392,7 +395,11 @@ def parse_ttml(text, source=""):
             line.words = []
         lines = [line for line in lines if not line.bg]
         return Song(lines, False, source) if lines else None
-    return _finish([line for line in lines if line.time is not None], source)
+    song = _finish([line for line in lines if line.time is not None], source)
+    if song is not None:
+        length = _BODY_DUR.search(text or "")
+        song.length = (ttml_time(length.group(1)) or 0.0) if length else 0.0
+    return song
 
 
 # -- KRC, QRC, YRC, LYS, Musixmatch
@@ -716,14 +723,15 @@ def to_ttml(song):
       <itunes:synced>%s</itunes:synced>
     </metadata>
   </head>
-  <body>
+  <body%s>
     <div>
 %s
     </div>
   </body>
 </tt>""" % (timing, html.escape(song.title or "Unknown"), "\n".join(agents), html.escape(song.source or "LyricFy"),
             html.escape(song.source_url or ""), html.escape(song.credit or ""), html.escape(song.credit_url or ""),
-            int(song.saved_at), "true" if song.synced else "false", body)
+            int(song.saved_at), "true" if song.synced else "false",
+            ' dur="%.3fs"' % song.length if song.length else "", body)
 
 
 def read_meta(text):

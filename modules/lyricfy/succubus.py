@@ -9,6 +9,8 @@ lyrics_source(title, artist, duration, cache_only=False): the lyrics for the pla
     tried again in the background, in other forms of the name, for six minutes.
 lyrics_chosen(title, artist, duration): True when the listener used the buttons under the lines for this song
     (another text, keep, wrong text): the player then shows LyricFy's text over the one written in the file's tags.
+lyrics_better(title, artist, duration, tier): asked about a text in the tags that a service gave and nobody edited; True
+    when LyricFy has a better one than this tier (2 words, 1 lines, 0 plain).
 lyrics_pane: the lines drawn by lyricfy.Pane (the module's DEX) over the client's own, every frame in Java.
 lyrics_viewer: the same pane full screen ("Свой экран").
 settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_py/settings.py): effects on and off, search,
@@ -22,6 +24,7 @@ import threading
 import time
 
 from .lyricfy_py import cache as cache_module, model, saved, search, tokens, voices, words
+from .lyricfy_py.filetags import isrc_in
 from .lyricfy_py.choices import Choices, fingerprint, parse_shift, shift_label, shift_steps, shift_value
 from .lyricfy_py.text import Track
 from .lyricfy_py.words import tr
@@ -187,6 +190,7 @@ def setup(api):
     api.provide("lyrics_chosen", lyricfy.has_choice)
     api.provide("lyrics_stamp", lyricfy.stamp)  # players 0.99.1 on: texts kept with another shift are asked for again
     api.provide("lyrics_export", lyricfy.export)  # players 0.82 on: "Save the lyrics into the song"
+    api.provide("lyrics_better", lyricfy.better_than_saved)  # players 0.99.1-beta.16 on: over a service's text in the tags
     link = _state["link"] = PaneLink(api, lyricfy)
     api.provide("lyrics_pane", link)
     _state["small"] = SmallPane(api, lyricfy)
@@ -457,7 +461,8 @@ class LyricFy:
         if song is None:
             return None
         return {"plain": song.plain(), "lrc": model.to_lrc(song) if song.synced else None,
-                "words": model.to_lrc(song, words=True) if song.words else None, "source": song.source or ""}
+                "words": model.to_lrc(song, words=True) if song.words else None, "source": song.source or "",
+                "service": _service(song.source)}
 
     def song(self, title, artist, duration, cache_only=False):
         """The lyrics as the player shows them (voices, the shift in time), a model.Song; None without any."""
@@ -473,6 +478,14 @@ class LyricFy:
         from_cache = False
         if song is None:
             song = self.file_text(track, key)
+            if song is not None and song.service and self.setting("cache_upgrade"):
+                # saved from a service and not edited since: a better one may stand in for it
+                kept, tier = self.cache.get(key), search.tier_for(track, song)
+                if kept is not None and search.tier_for(track, kept) > tier and \
+                        fingerprint(kept) not in self.choices.blocked(key):
+                    song, from_cache = kept, True
+                elif tier < 2 and not cache_only:
+                    self.maybe_upgrade_cache(track, tier)
         if song is None:
             song = self.cache.get(key)
             from_cache = song is not None
@@ -483,10 +496,22 @@ class LyricFy:
         if song is None and not cache_only:
             song = self.look(track)
         elif from_cache and not cache_only and self.setting("cache_upgrade") and not self.choices.chosen(key):
-            tier = search._tier(song)
+            tier = search.tier_for(track, song)
             if tier < 2:
                 self.maybe_upgrade_cache(track, tier)
         return self._prepare_song(song, track, key)
+
+    def better_than_saved(self, title, artist, duration, tier):
+        """The song's tags hold a text a service gave and nobody edited, of this tier (the player asks, UI thread).
+        True: LyricFy has a better one and shows it. Else one is looked for behind, once a day, and shown when found."""
+        if tier >= 2 or self.closed or not title or not self.setting("cache_upgrade"):
+            return False
+        track = Track(title, artist or "", duration)
+        kept = self.cache.level(track.cache_key)
+        if kept is not None and kept[0] > tier and search.fits(track, kept[1]):
+            return True
+        threading.Thread(target=self.maybe_upgrade_cache, args=(track, tier), name="lyricfy-saved", daemon=True).start()
+        return False
 
     def file_text(self, track, key):
         """The .lrc beside the playing song, unless the listener turned it down or took another text over it."""
@@ -514,6 +539,9 @@ class LyricFy:
                 if song is None or song.rank() == 0:
                     return None
                 song.source, song.title, song.artist = "Файл .lrc", track.title, track.display_artist
+                saver = _state["link"].saver() if _state.get("link") is not None else None
+                if hasattr(saver, "source_of"):  # players 0.99.1-beta.16 on
+                    song.service = (saver.source_of(text) or ("",))[0]
                 return song
         except Exception as e:
             self.api.log("lrc beside the song: %s" % e)
@@ -620,6 +648,16 @@ class LyricFy:
                 self.running.pop(key, None)
             event.set()
 
+    def with_isrc(self, track):
+        """track, with the ISRC from the song's own tags when its file is on the phone. Reads the disk."""
+        if not track.isrc:
+            try:
+                path = _file_of(self.api.plugin, track)
+                track.isrc = isrc_in(path) if path else ""
+            except Exception as e:
+                self.api.log("isrc: %s" % e)
+        return track
+
     def _look(self, track):
         started = time.time()
         blocked = self.choices.blocked(track.cache_key)
@@ -631,6 +669,7 @@ class LyricFy:
                     return song
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
+        self.with_isrc(track)
         race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
                            str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
         found = race.run()
@@ -651,7 +690,7 @@ class LyricFy:
         name, song = found
         self.api.log("%s: %s, rank %d in %.1f s" % (track, song.source, song.rank(), time.time() - started))
         self.keep(track, song)
-        if race.pending():
+        if race.pending() or race.note.get("more"):
             threading.Thread(target=self.late, args=(race, track), name="lyricfy-late", daemon=True).start()
         return song
 
@@ -664,20 +703,24 @@ class LyricFy:
             self.api.log("cache: %s" % e)
 
     def late(self, race, track):
-        """A better text from a service that was still looking when the first one was shown."""
-        try:
-            found = race.upgrade()
-        except Exception as e:
-            self.api.log("late upgrade: %s" % e)
-            return
-        if found is None or self.closed:
-            return
-        if self.choices.chosen(track.cache_key):
-            return  # the listener picked or kept a text for this song: it stays
-        name, song = found
-        self.api.log("%s: late upgrade to %s (rank %d)" % (track, song.source, song.rank()))
-        self.keep(track, song)
-        self.show_again(track)
+        """A better text from a service that was still looking when the first one was shown, then from LyricFy's
+        server, which goes on looking after it has answered."""
+        tier = search.tier_for(track, race.delivered[1])
+        for ask in (race.upgrade, lambda: race.ask_again(tier, lambda: self.closed)):
+            try:
+                found = ask()
+            except Exception as e:
+                self.api.log("late upgrade: %s" % e)
+                return
+            if self.closed or self.choices.chosen(track.cache_key):
+                return  # the listener picked or kept a text for this song: it stays
+            if found is None:
+                continue
+            name, song = found
+            tier = search.tier_for(track, song)
+            self.api.log("%s: late upgrade to %s (rank %d)" % (track, song.source, song.rank()))
+            self.keep(track, song)
+            self.show_again(track)
 
     def show_again(self, track):
         upgrade = getattr(self.api.plugin, "lyrics_upgrade", None)
@@ -748,6 +791,7 @@ class LyricFy:
                 if self.closed or self.choices.chosen(key):
                     return
                 blocked = self.choices.blocked(key)
+                self.with_isrc(track)
                 race = search.Race(track, services, float(self.setting("race_wait") or 0),
                                    str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
                 found = race.run()
@@ -781,8 +825,14 @@ class LyricFy:
                         cand, tier = later
                         if fingerprint(cand[1]) not in self.choices.blocked(key):
                             self.api.log("%s: late cache upgrade to %s (tier %d -> %d)" % (track, cand[1].source, delivered_tier, tier))
+                            delivered_tier = tier
                             self.keep(track, cand[1])
                             self.show_again(track)
+                again = race.ask_again(delivered_tier, lambda: self.closed)
+                if again is not None and not self.closed and not self.choices.chosen(key):
+                    self.api.log("%s: cache upgrade to %s, asked again" % (track, again[1].source))
+                    self.keep(track, again[1])
+                    self.show_again(track)
             except Exception as e:
                 self.api.log("cache upgrade: %s" % e)
             finally:
@@ -847,7 +897,7 @@ class LyricFy:
         epoch = self.retry_epoch
 
         def run():
-            variants = search.retry_variants(track)
+            variants = search.retry_variants(self.with_isrc(track))
             for attempt, delay in enumerate(search.RETRY_DELAYS):
                 until = time.time() + delay
                 while time.time() < until:
@@ -902,7 +952,7 @@ class LyricFy:
                     candidates.append(("saved", song))
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
-        race = search.Race(track, self.order(), 0.0, str(self.setting("server_url") or ""),
+        race = search.Race(self.with_isrc(track), self.order(), 0.0, str(self.setting("server_url") or ""),
                            bool(self.setting("server")))
         candidates += race.everything()
         now = time.time()
@@ -1260,7 +1310,10 @@ class PaneLink:
                 try:
                     result = saver.shown_text(lyrics, extras)
                     if result is not None:
-                        result["source"] = str(lyrics.provider or "").replace("LyricFy · ", "")
+                        provider = str(lyrics.provider or "")
+                        result["source"] = provider.replace("LyricFy · ", "")
+                        mine = provider.startswith("LyricFy")
+                        result["service"] = _service(result["source"]) if mine else provider
                 except Exception as e:
                     self.api.log("save lyrics: %s" % e)
                     return
@@ -1468,6 +1521,25 @@ def _playing_file(track):
         return attach
     found = jclass("org.telegram.messenger.FileLoader").getInstance(playing.currentAccount).getPathToMessage(owner)
     return str(found.getAbsolutePath()) if found is not None and found.exists() else None
+
+
+def _service(source):
+    """The source when it is an online service; "" for the listener's own texts (a .lrc file, Saved Messages)."""
+    return source if source in search.NAMES.values() else ""
+
+
+def _file_of(plugin, track):
+    """The song's file on the phone: the playing one, else the library's song with this very name, artist and length
+    (the next song's text is looked for ahead); None without one."""
+    path = _playing_file(track)
+    if path is not None:
+        return path
+    name, artist = track.title.lower(), track.display_artist.lower()
+    for one in list(getattr(getattr(plugin, "music", None), "tracks", None) or ()):
+        if str(one.get("title") or "").strip().lower() == name and str(one.get("artist") or "").strip().lower() == artist \
+                and abs(float(one.get("duration") or 0) - track.duration) <= 2 and os.path.isfile(one["path"]):
+            return one["path"]
+    return None
 
 
 _legacy = []

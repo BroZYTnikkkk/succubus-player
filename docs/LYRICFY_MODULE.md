@@ -121,11 +121,25 @@ viewer showed the cover, vignette and grain and followed the player; scrubbing s
 and flat lines; the settings page shows every new section. Not seen yet: a swipe (it would change the song), the
 bracket split and AutoSync on a real song, syllable lighting.
 
-## Sources (1.9.6, 2026-12-22)
+## Sources (1.9.6 to 1.9.8, 2026-12-24)
 
 - **lrc.red** (`binilyrics`): its texts lie by ISRC and its own search misses many songs it has, so the ISRC is asked
   of Deezer's open search first (name, artist and ±4 s must match: its first hit can be a cover), then `/s/<ISRC>.ttml`.
-  It writes many Russian artists in Latin letters (Scriptonite): `text._same_sound` compares names across alphabets.
+  It writes many Russian artists in Latin letters (Scriptonite): `text._same_sound` compares names across alphabets
+  (0.85 at least: at 0.8 "Каста" was Basta). Since 1.9.8 the ISRC in the song's own tags goes first (`filetags.py`:
+  the playing file, else the library's song of the same name, artist and length); a wrong one there is told only by
+  the length in the TTML's `<body dur>`.
+- **Binimum** is not asked any more (1.9.8): its answers are links to lrc.red. Of 28 songs it had none lrc.red missed;
+  one ("Numb") it gave by syllables and lrc.red by words. `NAMES` keeps it for texts already in the cache.
+- **Length** (1.9.8): `Song.length` is the recording's own. A timed text over 4 s off gets the tier `OTHER_LENGTH`
+  (0.5: over plain text, under any that fits) and waits 4 s for one that fits. Nothing is thrown away for it.
+- **LyricFy's server** answers before all its sources did (`word_search_complete: false`) and goes on looking:
+  `Race.ask_again` asks it again after 6, 15 and 30 s until it is done. It gets the ISRC too (`isrc=`).
+- **A text saved from a service says so** (P-187, the player's `sculpt/lyrics_save.py`): the first line is
+  `[re:Succubus Player; <service>; <crc32 of the rest>]`. The client (`Lyrics.META`) and LyricFy pass over it, in a
+  plain text too. `source_of` gives None for a text edited anywhere or without the line: that one is the listener's
+  and nothing replaces it. A service's own steps back when LyricFy has a better one (`lyrics_better` for the tags,
+  `LyricFy.song` for a .lrc beside the song); the file itself is never written without a tap.
 - **LRCLIB**: `/api/search` already carries `hasWordSync` and `lyricsfile` (YAML), read by `model.parse_lyricsfile`.
 - **Every text names its source** (1.9.7): `PaneLink.source_line` from `Lyrics.provider` ("the song's file" for source 0), drawn by
   `Pane.creditY` after the song's own last line, in an endless text over the next song's name; the last song keeps its line

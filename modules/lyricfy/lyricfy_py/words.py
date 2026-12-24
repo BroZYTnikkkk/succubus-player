@@ -211,7 +211,6 @@ WORDS = {
     "Сервер LyricFy": ("Сервер LyricFy", "LyricFy server"),
     "KuGou (по словам)": ("KuGou (за словами)", "KuGou (by words)"),
     "lrc.red (по словам)": ("lrc.red (за словами)", "lrc.red (by words)"),
-    "Binimum (по словам и строкам)": ("Binimum (за словами й рядками)", "Binimum (by words and lines)"),
     "Unison (по словам)": ("Unison (за словами)", "Unison (by words)"),
     "LRCLIB (по словам и строкам)": ("LRCLIB (за словами й рядками)", "LRCLIB (by words and lines)"),
     "Текст из Unison": ("Текст з Unison", "Lyrics from Unison"),
