@@ -103,7 +103,7 @@ def sheet_width(avail_width, margin_dp=0.0, cap_dp=FLOAT_MAX, dp=None):
 
 def player_geometry(content_top, usable_height, stage_left, stage_width, pane_left, pane_width, *,
                     shows_album=True, tools_above_seek=False, inline_times=False,
-                    has_tool_labels=False, pill=False, bars=(0, 0), dock_h=None, bars_floor=None, dp=None):
+                    has_tool_labels=False, pill=False, bars=(0, 0), dock_h=None, bars_floor=None, text_grown=0, dp=None):
     """Two-pane landscape layout for all 8 player designs.
 
     Left pane (stage): square cover between header and dock, with room over and under it for the visualizer's bars
@@ -114,6 +114,7 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     goes to the cover's corner ("pill": False). The controls always stay.
     dock_h: the height of the tab bar at the bottom, px (None: the compact one; 0: the bar stands at a side).
     bars_floor: how far down the visualizer may go, px (None: the tab bar's top).
+    text_grown: how much taller than usual the title's line is, dp (large letters in a theme).
     """
     d = _scale(dp)
     header_h = d(HEADER_H)
@@ -134,8 +135,8 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     cover_top = ceiling + max(0.0, floor - ceiling - cover_size) / 2.0
 
     # Right pane: control blocks and adaptive vertical gaps.
-    text_no_album = d(56)   # TITLE_H (28) + ARTIST_OFFSET (28)
-    text_with_album = d(76) # TEXT_BLOCK (54 + 22)
+    text_no_album = d(56 + text_grown)  # TITLE_H (28) + ARTIST_OFFSET (28)
+    text_with_album = d(76 + text_grown)  # TEXT_BLOCK (54 + 22)
     times_h = d(18)
     transport_h = d(72)
     button_h = d(40)

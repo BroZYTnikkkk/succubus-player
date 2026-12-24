@@ -103,6 +103,7 @@ def page(design, width, height, fold, remote, lying=False, **settings):
         setattr(player, name, FakeView())
     player.remote_button.setVisibility(0 if remote else 8)
     player.collapseButton.layout(4 * D, 32 * D, 44 * D, 72 * D)
+    player.controlsView.mh = 72 * D  # the client measures it itself where a design leaves its width alone
     style = player.style = styles.STYLES[design](player)
     style.apply()
     (style.landscape_geometry if lying else style.geometry)(h)
@@ -116,7 +117,7 @@ def shown(player):
     found = {}
     for name in BUTTONS:
         view = getattr(player, name, None)
-        if view is not None and view.getVisibility() == 0 and view.getWidth() > 0 and view.getHeight() > 0:
+        if view is not None and view.getVisibility() == 0 and view.getWidth() > 0 and view.getHeight() > 0 and view.getRight() > 0:
             found[name] = (view.getLeft(), view.getTop(), view.getRight(), view.getBottom())
     return found
 
@@ -1312,7 +1313,7 @@ def check_themes():
            'cover { radius: 12; /* round: 3; */ colour: red;\n  shadow: off }\nrow { height: 60dp'
     theme = themes.read(text)
     if (theme.base, theme.name) != (styles.DESIGN_SPOTIFY, "A \\ B") or [line for line, _ in theme.notes] != [3, 3, 4, 5, 7] or theme.values != {
-            ("title", "size"): 24.0, ("cover", "radius"): 12, ("cover", "shadow"): False, ("row", "height"): 60}:
+            ("title", "size"): 36.0, ("cover", "radius"): 12, ("cover", "shadow"): False, ("row", "height"): 60}:
         bad.append("a broken text: %s %s %s" % (theme.name, theme.values, theme.notes))
     started = time.monotonic()
     for junk in ("a " * 40000, "}" * 70000, "{" * 70000, ";" * 70000, "title {" * 9000, "/*" * 40000, "", "{", "}{", "@theme", '@theme "x" from y;', "a" * 200000, "/*", "title { size", None, "{{{{}}}}", ";;;:::"):
@@ -1382,6 +1383,7 @@ def check_theme_editor():
             for block, prop, field in editor.fields_of(part[0], design):
                 kind = field.kind
                 for value in ([kind.low, kind.high] if isinstance(kind, themes.Size) else [True, False] if isinstance(kind, themes.Switch)
+                              else [styles.STYLES[design].blocks[::-1]] if isinstance(kind, themes.Blocks)
                               else [0xFF12AB9F, None] if isinstance(kind, themes.Color) else list(kind.values.values())):
                     value = int(value) if getattr(kind, "whole", False) else value
                     theme.put(block, prop, value)
@@ -1401,6 +1403,116 @@ def check_theme_editor():
     theme.put_setting("cover_colors_custom", False)
     if theme.setting("cover_colors_custom") or theme.setting("cover_col_tabs", None) is not None:
         bad.append("the areas' own sources stay when they are turned off")
+    return bad
+
+
+def themed_page(theme, *args, **settings):
+    with patch.dict(styles.STYLES, {theme.base: theme.style()}):
+        return page(theme.base, *args, **settings)
+
+
+def check_blocks():
+    """The blocks of the page in any order a theme may give (P-242): each stands where the order says, over nothing, on the
+    page; the cover keeps a place; with the lyrics open what stays is clear of them, and there is a way back."""
+    import itertools
+    from sculpt import themes, themes_edit as editor
+    bad = []
+
+    def look(theme, width, height, fold):
+        player = themed_page(theme, width, height, fold, True)
+        style, lay = player.style, player.plugin.layout_fields.store
+        order, where = style.order(), "%s %dx%d fold=%s %s: " % (themes.BASE_WORDS[theme.base], width, height, fold, " ".join(style.order()))
+        cover = lay["coverTop"], lay["coverTop"] + lay["coverSize"]
+        spans = [cover if name == "cover" else style.span(name) for name in order]
+        for i, (one, two) in enumerate(zip(spans, spans[1:])):
+            if one[1] > two[0] + D:
+                bad.append(where + "%s runs into %s by %d dp" % (order[i], order[i + 1], (one[1] - two[0]) // D))
+        if spans[0][0] < lay["contentTop"] + 56 * D or spans[-1][1] > player.page_floor:
+            bad.append(where + "the blocks leave the page: %s" % spans)
+        if lay["coverSize"] < 95 * D:
+            bad.append(where + "the cover is %d dp" % (lay["coverSize"] // D))
+
+        def touch(when):
+            spots = [(name, box) for name, box in sorted(shown(player).items()) if getattr(player, name).getAlpha() > 0.05]
+            for i, (one, a) in enumerate(spots):
+                view = getattr(player, one)
+                a = a[0] + view.tx, a[1] + view.ty, a[2] + view.tx, a[3] + view.ty
+                if a[0] < 0 or a[1] < 0 or a[2] > width * D or a[3] > height * D:
+                    bad.append(where + "%s: %s off the page" % (when, one))
+                for other, b in spots[i + 1:]:
+                    view = getattr(player, other)
+                    if min(a[2], b[2] + view.tx) - max(a[0], b[0] + view.tx) > D and min(a[3], b[3] + view.ty) - max(a[1], b[1] + view.ty) > D:
+                        bad.append(where + "%s: %s over %s" % (when, one, other))
+        touch("cover")
+        hidden = [name for name in style.ROW if "tools" not in order and name in shown(player)]
+        if hidden:
+            bad.append(where + "a hidden row shows %s" % hidden)
+        if theme.base == styles.DESIGN_M3E:
+            return  # its lyrics have a screen of their own
+        for name in run_views:
+            view = getattr(player, name)
+            view.setTranslationY(0.0)
+            view.setAlpha(1.0)
+        player.plugin.sheet_fields.store["modeProgress"] = 1.0
+        style.recenter(1.0)
+        style.lyrics_layout(1.0)
+        touch("lyrics")
+        text = lay["stageTop"], lay["stageBottom"] + style.lyrics_more
+        for name in order:
+            if name == "cover" or name in style.FADES:
+                continue
+            top, bottom = style.span(name)
+            drop = style.drop(name) * D
+            if min(bottom + drop, text[1]) - max(top + drop, text[0]) > D:
+                bad.append(where + "the lyrics %s lie on %s %s" % (text, name, (top + drop, bottom + drop)))
+        if text[1] - text[0] < 80 * D:
+            bad.append(where + "%d dp for the lyrics" % ((text[1] - text[0]) // D))
+        back = player.lyricsButton
+        if not style.text_tabs_shown() and (back.getWidth() == 0 or back.getAlpha() < 0.9 or back.getVisibility() != 0):
+            bad.append(where + "no way back from the lyrics")
+
+    run_views = ("titleView", "artistView", "like", "add", "speedButton", "seekBar", "timeView", "durationView", "controlsView",
+                 "shuffleButton", "repeatButton", "lyricsButton")
+    for design, style in styles.STYLES.items():
+        rest = [name for name in style.blocks if name != "cover"]
+        orders = [style.blocks] + list(itertools.permutations(style.blocks))[::7 if len(rest) < 5 else 41]
+        for gone in (("tools",), ("volume",), ("words",), ("tools", "volume")):
+            orders += [order for order in (tuple(name for name in orders[i] if name not in gone) for i in (0, 3, 8, 12))]
+        for i, wanted in enumerate(orders):
+            order = styles.whole_order(design, wanted)
+            if styles.whole_order(design, order) != order or set(style.KEPT) - set(order):
+                bad.append("%s: %s is not whole: %s" % (themes.BASE_WORDS[design], wanted, order))
+            theme = themes.of_design(design, "T")
+            theme.put("page", "blocks", order)
+            if i % 3 == 1:
+                theme.put("title", "size", 36.0)
+            look(theme, *((360, 780), (412, 915))[i % 2], i % 4 < 2)
+        theme = themes.of_design(design, "T")  # gaps as large as they go: they give way to the cover
+        for name, field in themes.FIELDS["page"].items():
+            if field.attr in themes.GAPS and design not in field.skip:
+                theme.put("page", name, field.kind.high)
+        look(theme, 360, 780, True)
+        lying = themed_page(theme, 915, 412, True, True, lying=True)
+        for name in style.ROW:
+            if name in shown(page(design, 915, 412, True, True, lying=True)) and name not in shown(lying):
+                bad.append("%s lying down: no %s" % (themes.BASE_WORDS[design], name))
+        # hidden buttons are in the ⋯
+        theme = themes.of_design(design, "T")
+        theme.put("page", "blocks", styles.whole_order(design, [name for name in style.blocks if name != "tools"]))
+        player = themed_page(theme, 412, 915, True, True)
+        there = shown(player)
+        for button, key in styles.IN_MENU:
+            if button in shown(page(design, 412, 915, True, True)) and button not in there and key not in player.style.tools_in_menu():
+                bad.append("%s without its tools: %s is nowhere" % (themes.BASE_WORDS[design], button))
+        if set(editor.BLOCKS) != set(themes.Blocks.NAMES) or not set(style.blocks) <= set(editor.BLOCKS):
+            bad.append("the editor's blocks: %s" % sorted(editor.BLOCKS))
+    order = styles.STYLES[styles.DESIGN_SUCCUBUS].blocks
+    works = [name for name, field in themes.FIELDS["page"].items() if field.attr in themes.GAPS and editor.gap_works(field.attr, order)]
+    if works != ["bottom", "cover-gap", "tools-gap", "seek-gap", "play-gap"]:
+        bad.append("gaps that do something in Succubus: %s" % works)
+    theme = themes.read('@theme "x" from succubus;\npage { blocks: title cover volume title; }\npage { blocks: a b }')
+    if theme.values["page", "blocks"] != ("title", "cover", "seek", "play") or [line for line, _ in theme.notes] != [2, 2, 3]:
+        bad.append("a written order: %s %s" % (theme.values, theme.notes))
     return bad
 
 
@@ -1639,7 +1751,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

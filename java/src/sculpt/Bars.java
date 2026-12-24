@@ -134,6 +134,7 @@ public final class Bars {
     private static float cfgBarsTop = -1f;
     private static float cfgBarsBottom = -1f;
     private static float cfgStripShiftDp = LYRICS_SHIFT_DP;  // the design's: how far under the title's top the strip stands
+    private static float cfgPageTop;  // pageTop
     private static volatile float cfgStripTopPx;  // optional explicit Y anchor for top-edge lyrics visualizer strip
 
     /** Sets explicit top Y anchor (px) for the top-edge lyrics visualizer strip (0 = client headerBottom + 4dp). */
@@ -248,6 +249,14 @@ public final class Bars {
     public static void stripShift(float dp) {
         if (cfgStripShiftDp != dp) {
             cfgStripShiftDp = dp;
+            needBuild = true;
+        }
+    }
+
+    /** Where the first block under the cover begins, px: the bars there end over it. 0: at the title. */
+    public static void pageTop(float px) {
+        if (cfgPageTop != px) {
+            cfgPageTop = px;
             needBuild = true;
         }
     }
@@ -755,7 +764,7 @@ public final class Bars {
         float ceiling = (cfgLandscape && !strip && cfgBarsTop >= 0f)
                 ? cfgBarsTop : (getInt(layout, "headerBottom") + 4f * cfgDensity);
         float floor = (cfgLandscape && !strip && cfgBarsBottom >= 0f)
-                ? cfgBarsBottom : (getInt(layout, "titleTop") - 4f * cfgDensity);
+                ? cfgBarsBottom : ((cfgPageTop > 0f ? cfgPageTop : getInt(layout, "titleTop")) - 4f * cfgDensity);
         float above = showTop ? Math.max(0f, Math.min(wanted, fullTop - ceiling)) : 0f;
         float below = showBottom ? Math.max(0f, Math.min(wanted, floor - (fullTop + fullSize))) : 0f;
         updateShader(paint, fullLeft, fullSize, fullTop, above, below);
@@ -1300,6 +1309,7 @@ public final class Bars {
         lastTime = 0;
         builtAt = 0;
         builtLeft = builtSize = builtTop = builtMode = builtScale = -1f;
+        cfgPageTop = 0f;
         configured = false;
         needBuild = true;
         shaderDirty = true;

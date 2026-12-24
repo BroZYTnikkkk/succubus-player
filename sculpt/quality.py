@@ -164,6 +164,8 @@ class QualityPill:
             return False
         where = self.where()
         land = self.player.land if getattr(self.player, "landscape", False) else None
+        if where == UNDER and land is None and not self.player.style.under_cover():
+            return True  # a theme with every block over the cover
         return where == CORNER or (where == UNDER and land is not None and not land["pill"])
 
     def build(self, layout):

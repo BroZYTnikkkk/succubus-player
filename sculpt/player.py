@@ -3494,7 +3494,11 @@ class Player:
     def update_remote_button(self):
         """Shown with a paired computer, or always when the active design includes it (Mornye)."""
         if getattr(self, "remote_button", None) is not None:
-            show = self.link_remote() is not None or bool(getattr(getattr(self, "style", None), "always_remote", False))
+            style = getattr(self, "style", None)
+            show = self.link_remote() is not None or bool(getattr(style, "always_remote", False))
+            if show and style is not None and "remote_button" in style.ROW and style.tools_gone():
+                self.remote_button.setVisibility(4)  # its row is hidden by a theme
+                return
             self.remote_button.setVisibility(0 if show else 8)
 
     def open_link_remote(self):
@@ -3656,7 +3660,7 @@ class Player:
                     start, end, _ = self.style.edges()
                     over = (start if self.style.centered else self.style.text_start(), end, self.style.centered)
                 self.quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
-                                   f.int(lay, "titleTop"), over=over)
+                                   self.style.page_top, over=over)
                 pill = self.quality.view
                 if not self.landscape and not self.style.centered and pill is not None and self.quality.where() != 2:
                     put(pill, self.style.text_start(), pill.getTop())  # over a title at the start, the pill starts there too

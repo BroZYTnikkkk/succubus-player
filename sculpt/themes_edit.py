@@ -28,6 +28,7 @@ ON_PLAYER, ON_LYRICS, ON_HOME, ON_SONGS, ON_QUEUE = range(5)  # what the small p
 # (part, its name, the page it is seen on, the blocks of the theme's text it is made of)
 PARTS = (
     ("cover", "Обложка", ON_PLAYER, ("cover",)),
+    ("page", "Расположение", ON_PLAYER, ("page",)),
     ("title", "Название", ON_PLAYER, ("title",)),
     ("author", "Автор", ON_PLAYER, ("author",)),
     ("background", "Фон", ON_PLAYER, ("background",)),
@@ -35,7 +36,6 @@ PARTS = (
     ("seek", "Полоска", ON_PLAYER, ("seek",)),
     ("play", "Кнопка плея", ON_PLAYER, ("play",)),
     ("bars", "Визуализатор", ON_PLAYER, ("bars",)),
-    ("page", "Страница", ON_PLAYER, ("page", "corners")),
     ("lyrics", "Текст песни", ON_LYRICS, ("lyrics",)),
     ("tabs", "Нижняя панель", ON_HOME, ("tabs",)),
     ("header", "Заголовки", ON_HOME, ("header",)),
@@ -43,14 +43,21 @@ PARTS = (
     ("field", "Поле поиска", ON_HOME, ("field",)),
     ("mini", "Мини-плеер", ON_HOME, ("mini",)),
     ("row", "Строки песен", ON_SONGS, ("row",)),
-    ("button", "Кнопки и карточки", ON_SONGS, ("button", "chip", "card")),
+    ("button", "Кнопки и карточки", ON_SONGS, ("button", "chip", "card", "corners")),
     ("queue", "Очередь", ON_QUEUE, ("queue",)),
 )
+# the player's blocks (P-242) by name; a tap on one that is no part of its own opens "Расположение"
+BLOCKS = {"cover": "Обложка", "title": "Название и автор", "tools": "Ряд инструментов", "seek": "Полоска и время", "play": "Плей и перемотка",
+          "volume": "Громкость", "words": "Далее и Текст"}
+PLAIN = ("tools", "volume", "words")
 PART = {part[0]: part for part in PARTS}
 BLOCK_PART = {block: part[0] for part in PARTS for block in part[3]}
 
 # what a property is called: by (block, property), else by the property alone
 NAMES = {
+    ("page", "blocks"): "Порядок блоков", ("page", "bottom"): "Отступ снизу", ("page", "cover-gap"): "Отступ у обложки",
+    ("page", "title-gap"): "Отступ над названием", ("page", "tools-gap"): "Отступ над инструментами", ("page", "seek-gap"): "Отступ над полоской",
+    ("page", "play-gap"): "Отступ над кнопками", ("page", "volume-gap"): "Отступ над громкостью", ("page", "words-gap"): "Отступ над словами внизу",
     ("page", "margin"): "Отступ от краёв", ("page", "align"): "Выравнивание", ("corners", "scale"): "Скругление кнопок и плашек",
     ("cover", "quality"): "Качество песни", ("cover", "shadow"): "Тень", ("background", "style"): "Вид фона",
     ("background", "blur"): "Сила размытия", ("background", "shade"): "Затемнение снизу", ("background", "under-tabs"): "Свечение под вкладками",
@@ -116,6 +123,16 @@ def fields_of(part, base):
     return [(block, prop, field) for block in PART[part][3] for prop, field in themes.FIELDS[block].items() if base not in field.skip]
 
 
+def gap_works(attr, order):
+    """Whether a gap does something with this order: the first block next to the cover stands by the cover's own gap, and
+    the topmost by the header."""
+    over = themes.GAPS.get(attr)
+    if over is None or over == "cover":
+        return True
+    at = order.index(over) if over in order else 0
+    return at > 0 and order[at - 1] != "cover"
+
+
 class _Run(dynamic_proxy(jclass("java.lang.Runnable"))):
     def __init__(self, action):
         super().__init__()
@@ -152,6 +169,7 @@ class ThemeEditor:
         self.light_at = 0.0
         self.page = ON_PLAYER
         self.part = "cover"
+        self.marked = None  # the block framed while "Расположение" is open: the one tapped or moved
         self.screen = self.stage = self.panel = self.root = self.dialog = self.insets = self.keys = None
         self.runs = []
         self.edges = (0, 0)  # the status bar and what is at the bottom: the navigation bar or the keyboard
@@ -361,6 +379,7 @@ class ThemeEditor:
             line = self.box(player.seekBar)
             if line is not None:
                 found.append(("seek", (line[0], line[1] + _dp(38), line[2], line[3])))
+            found += [(name, self.block_box(name)) for name in PLAIN]
             if self.page == ON_LYRICS:
                 found.append(("lyrics", self.box(player.lyricsView)))
             else:
@@ -384,6 +403,18 @@ class ThemeEditor:
             found.append(("tile" if self.page == ON_HOME else "row", (0.0, top + _dp(116), float(width), float(layout.getHeight()))))
         return [(part, box) for part, box in found if box is not None]
 
+    def block_box(self, name):
+        """A whole block's box: from edge to edge of the text, as high as the block is."""
+        style = self.player.style
+        if name == "cover":
+            cover = self.plugin.morph.place(self.player)
+            return None if cover is None else (cover[0], cover[1], cover[0] + cover[2], cover[1] + cover[2])
+        span = style.span(name)
+        if span is None:
+            return None
+        left, right, _ = style.edges()
+        return left - _dp(6), span[0], right + _dp(6), span[1]
+
     def place_parts(self):
         """The boxes a tap is told by, and the frame on the part chosen."""
         self.boxes = self.rects()
@@ -392,6 +423,8 @@ class ThemeEditor:
         box = next((box for part, box in self.boxes if part == self.part), None)
         if self.part in ("tile", "row", "queue", "lyrics"):
             box = None  # nearly the whole page: the frame would only cut it
+        elif self.part == "page" and self.marked is not None:
+            box = self.block_box(self.marked)
         sculpt_method("sculpt.Stage", "pick").invoke(None, self.stage, *(JFloat(float(v)) for v in (box or (0, 0, 0, 0))))
 
     def tapped(self):
@@ -404,6 +437,8 @@ class ThemeEditor:
 
     def choose(self, part):
         """A part tapped on the player or in the strip: its page comes up, its settings stand below."""
+        self.marked = part if part in PLAIN else None
+        part = "page" if part in PLAIN else part
         self.part = part
         page = PART[part][2]
         if page != self.page and not (part in ("title", "author", "seek", "play") and self.page == ON_LYRICS):
@@ -451,6 +486,8 @@ class ThemeEditor:
         if field.place == "style" and field.attr in ("margin", "title_sp", "artist_sp"):
             player.style.apply()
             player.layout.requestLayout()
+        elif field.attr in themes.GAPS:
+            player.layout.requestLayout()
         elif field.place == "color":
             plugin.dress_colors(player)
             colors = plugin.sheet_fields.get(player.sheet, "colors")
@@ -470,6 +507,16 @@ class ThemeEditor:
         self.theme.put(block, prop, value)
         self.keep(before)
         self.whole(themes.FIELDS[block][prop].place)
+
+    def reorder(self, name, order):
+        """The blocks in another order, or one of them hidden or back."""
+        whole = styles.whole_order(self.theme.base, order)
+        if whole == tuple(self.theme.style().blocks):
+            self.screen.say(tr("Без этого блока не открыть текст песни."))
+        else:
+            self.done("page", "blocks", whole)
+        self.marked = name if name in whole else None
+        self.screen.show_look_kept()
 
     def keep(self, before):
         """The text before a change goes to "undo", the one after it into the file."""
@@ -677,6 +724,8 @@ class EditorScreen(ExtScreen):
         for block, prop, field in fields_of(editor.part, theme.base):
             if (block, prop) == ("seek", "one-ui") and style != themes._SEEK.values["one-ui"]:
                 continue
+            if field.attr in themes.GAPS and not gap_works(field.attr, theme.style().blocks):
+                continue
             self.add(block, prop, field, theme)
         self.add_restore()
 
@@ -724,8 +773,39 @@ class EditorScreen(ExtScreen):
             self.item_row(self.body, name, None, trailing=switch)
         elif isinstance(kind, themes.Color):
             self.add_color(block, prop, name, value)
+        elif isinstance(kind, themes.Blocks):
+            self.add_blocks(name, tuple(value))
         else:
             self.add_words(block, prop, name, value, kind)
+
+    def add_blocks(self, name, order):
+        """The player's blocks as they stand, top to bottom: the arrows move one, the switch hides it."""
+        self.heading(name)
+        editor, design = self.editor, styles.STYLES[self.editor.theme.base]
+        LinearLayout = jclass("android.widget.LinearLayout")
+        for block in order + tuple(block for block in design.blocks if block not in order):
+            label, shown = tr(BLOCKS[block]), block in order
+            ways = LinearLayout(self.owner.context)
+            ways.setGravity(16)
+            for side, icon, where in ((-1, "msg_go_up", tr("Выше")), (1, "msg_go_down", tr("Ниже"))) if shown else ():
+                at = order.index(block)
+                usable = 0 <= at + side < len(order)
+
+                def move(at=at, side=side, block=block):
+                    moved = list(order)
+                    moved.insert(at + side, moved.pop(at))
+                    editor.reorder(block, moved)
+                button = self.icon_button((icon,), "%s: %s" % (label, where), move)
+                button.setEnabled(usable)
+                button.setAlpha(1.0 if usable else 0.3)
+                ways.addView(button, self.owner.params(44, 44))
+            if block in design.KEPT:
+                ways.addView(jclass("android.view.View")(self.owner.context), self.owner.params(52 if design.key == styles.DESIGN_M3E else 46, 1))
+            else:
+                def show(on, block=block):
+                    editor.reorder(block, styles.with_block(editor.theme.base, order, block) if on else [name for name in order if name != block])
+                ways.addView(self.switch(shown, show, label))
+            self.item_row(self.body, label, None, trailing=ways)
 
     def heading(self, name):
         label = self.label(16, "text")

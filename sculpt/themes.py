@@ -93,6 +93,21 @@ class Color:
         return "auto" if value is None else "#%06x" % (int(value) & 0xFFFFFF)
 
 
+class Blocks:
+    """The order of the player's blocks, top to bottom: words with spaces. One left out is hidden."""
+    NAMES = ("cover", "title", "tools", "seek", "play", "volume", "words")
+
+    def read(self, text):
+        names = tuple(re.split(r"[\s,]+", text.strip(" ,\n\t")))
+        for name in names:
+            if name not in self.NAMES:
+                raise ValueError(tr("можно: %s") % ", ".join(self.NAMES))
+        return tuple(dict.fromkeys(names))
+
+    def write(self, value):
+        return " ".join(value)
+
+
 def _short(value):
     return ("%.2f" % float(value)).rstrip("0").rstrip(".")
 
@@ -108,6 +123,13 @@ class Field:
 
 
 _M3E = (styles.DESIGN_M3E,)
+
+
+def _without(block):
+    """The designs that have no such block on their page."""
+    return tuple(design for design, style in styles.STYLES.items() if block not in style.blocks)
+
+
 _BACK = Words(by_design=0, glow=1, blur=2, vivid=3, frost=4, liquid=5, coloros=6, gradient=7, muted=8, live=9)
 _SEEK = Words(by_design=-1, wave=0, line=1, dot=2, capsule=3, beads=4, dashes=5, pulse=6, comet=7, cover=8, time=9, bars=10, one_ui=11)
 _PLAY = Words(by_design=0, extera=1, circle=2, square=3, cube=4, pill=5, flower=6, orbit=7, glass=8, neon=9, icon=10, morph=11,
@@ -122,11 +144,20 @@ _SP, _DP = "sp", "dp"
 # selector -> property -> Field. The order is the file's.
 FIELDS = {
     "page": {
+        "blocks": Field("style", "blocks", Blocks()),
+        "bottom": Field("style", "under", Size(0, 48, _DP)),
+        "cover-gap": Field("style", "cover_gap", Size(0, 60, _DP)),
+        "title-gap": Field("style", "over_title", Size(0, 60, _DP)),
+        "tools-gap": Field("style", "over_tools", Size(0, 60, _DP)),
+        "seek-gap": Field("style", "over_seek", Size(12, 60, _DP)),
+        "play-gap": Field("style", "over_play", Size(0, 60, _DP)),
+        "volume-gap": Field("style", "over_volume", Size(0, 60, _DP), skip=_without("volume")),
+        "words-gap": Field("style", "over_words", Size(0, 60, _DP), skip=_without("words")),
         "margin": Field("style", "margin", Size(8, 48, _DP), skip=_M3E),
         "align": Field("style", "centered", Words(center=True, start=False), skip=_M3E),
     },
     "title": {
-        "size": Field("style", "title_sp", Size(14, 24, _SP)),  # its line is 28 dp high: fit_line lets no more in
+        "size": Field("style", "title_sp", Size(14, 36, _SP)),
         "weight": Field("style", "title_bold", Words(bold=True, normal=False)),
     },
     "author": {"size": Field("style", "artist_sp", Size(11, 24, _SP))},
@@ -220,6 +251,8 @@ FIELDS = {
         "cover-radius": Field("look", "mini_cover_radius", Size(0, 30, _DP, True), skip=_M3E),
     },
 }
+GAPS = {"cover_gap": "cover", "under": None}  # a gap's attribute -> the block it stands over
+GAPS.update(("over_" + name, name) for name in Blocks.NAMES if name != "cover")
 BY_SETTING = {field.attr: (selector, name) for selector, names in FIELDS.items() for name, field in names.items() if field.place == "set"}
 
 
@@ -372,6 +405,14 @@ def read(text):
                 if isinstance(field.kind, Size) and field.kind.beyond(value):
                     note(here, "%s: %s" % (prop, tr("число от %s до %s, взято %s") % (
                         _short(field.kind.low), _short(field.kind.high), field.kind.write(values[selector, prop]))))
+                elif isinstance(field.kind, Blocks):
+                    said, values[selector, prop] = values[selector, prop], styles.whole_order(base, values[selector, prop])
+                    extra = [name for name in said if name not in values[selector, prop]]
+                    back = [name for name in values[selector, prop] if name not in said]
+                    if extra:
+                        note(here, "%s: %s" % (prop, tr("в этом дизайне нет: %s") % ", ".join(extra)))
+                    if back:
+                        note(here, "%s: %s" % (prop, tr("нельзя убрать: %s") % ", ".join(back)))
             except ValueError as e:
                 note(here, "%s: %s" % (prop, e))
     if bare.strip() and "{" not in bare:
@@ -433,7 +474,7 @@ def of_design(design, name, chosen=None):
                 value = styles.theme_default(design, field.attr, field.born) if value is None else value
             else:
                 value = getattr(style if field.place == "style" else style.look, field.attr, None)
-            word = field.kind.write(value) if isinstance(value, (bool, int, float, str)) or value is None and _takes_none(field.kind) else None
+            word = field.kind.write(value) if isinstance(value, (bool, int, float, str, tuple)) or value is None and _takes_none(field.kind) else None
             if word is not None:
                 values[selector, prop] = field.kind.read(word)
     theme = Theme(clean_name(name), design, values)

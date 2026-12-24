@@ -60,6 +60,7 @@ class FakeView:
     def getMeasuredHeight(self): return self.mh
     def getWidth(self): return self.r - self.l
     def getHeight(self): return self.b - self.t
+    def equals(self, other): return self is other
     def setVisibility(self, v): self.vis = v
     def getVisibility(self): return self.vis
     def setAlpha(self, a): self.alpha = float(a)

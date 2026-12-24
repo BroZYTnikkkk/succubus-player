@@ -292,8 +292,11 @@ class Visualizer:
         strip_h = float(land["strip_h"]) if landscape and land is not None else 0.0
         bars_top = float(land["bars_top"]) if landscape and land is not None else -1.0
         bars_bottom = float(land["bars_bottom"]) if landscape and land is not None else -1.0
-        shift = float(getattr(getattr(self.player, "style", None), "strip_shift", LYRICS_SHIFT))
-        state = (bool(landscape), float(panel_top), strip_h, bars_top, bars_bottom, shift)
+        style = getattr(self.player, "style", None)
+        shift = float(getattr(style, "strip_shift", LYRICS_SHIFT))
+        # the bars under the cover end over the first block there, which in a theme may be another than the title
+        floor = float(getattr(style, "page_top", 0)) if not landscape else 0.0
+        state = (bool(landscape), float(panel_top), strip_h, bars_top, bars_bottom, shift, floor)
         if state == self._sent_layout:
             return
         self._sent_layout = state
@@ -302,6 +305,9 @@ class Visualizer:
         strip_shift = sculpt_method("sculpt.Bars", "stripShift")
         if strip_shift is not None:
             strip_shift.invoke(None, JFloat(shift))
+        page_top = sculpt_method("sculpt.Bars", "pageTop")
+        if page_top is not None:
+            page_top.invoke(None, JFloat(floor))
 
     def reset(self):
         """Resets Java state when the player sheet is dismissed."""
@@ -375,7 +381,7 @@ class Visualizer:
         land = self.player.land if getattr(self.player, "landscape", False) and not strip else None
         if land is not None:
             return land["bars_top"], land["bars_bottom"]
-        return f.int(lay, "headerBottom") + _dp(4), f.int(lay, "titleTop") - _dp(4)
+        return f.int(lay, "headerBottom") + _dp(4), self.player.style.page_top - _dp(4)
 
     def _shader(self, left, size, top, height_top, height_bottom):
         """The paint for the bars: solid colors per layer in the three-layer mode, a gradient in the others."""

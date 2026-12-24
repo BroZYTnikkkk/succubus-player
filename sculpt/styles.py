@@ -9,6 +9,8 @@ lyrics_layout. Every style sets all it changes in apply(), so switching styles l
 Sources for the designs are listed in REDESIGN.md next to the plugin.
 """
 
+import math
+
 from java import jarray, jclass, jint
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
 
@@ -19,6 +21,11 @@ from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYR
 
 SWITCHER = "org.telegram.ui.Components.AudioPlayerAlert$ClippingTextViewSwitcher"
 TEXT_TAB_H = 40  # dp: a word of text_tabs
+VOLUME_H = 36  # dp: the volume line's row
+TIMES_H, TIMES_HALF = 18, 9  # dp: the times beside the line
+LEAST_COVER = 96  # dp
+OVER_FIRST = 8.0  # dp from the header to a block over the cover
+IN_MENU = (("queue_tool", "queue"), ("lyricsButton", "lyrics"), ("add", "add"), ("speedButton", "speed"), ("equalizer", "equalizer"))
 
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
 BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
@@ -63,8 +70,27 @@ class ClassicStyle:
 
     key = DESIGN_CLASSIC
     margin = MARGIN
-    lyrics_shift = LYRICS_SHIFT  # how far the title drops with the lyrics open, into the place of the icon row
+    # the page's blocks, top to bottom (P-242): the title with its row's buttons, the tools, the line with the times, the
+    # transport, and where the design has them the volume line and the words of text_tabs. A theme gives another order;
+    # a block left out of it is hidden. Those in KEPT always stay (whole_order)
+    blocks = ("cover", "title", "tools", "seek", "play")
+    KEPT = ("cover", "title", "seek", "play")
+    under = 4.0  # dp under the last block
+    cover_gap = 12.0  # between the cover and what stands next to it
+    over_title, over_tools, over_seek, over_play = 12.0, 8.0, 24.0, 11.0  # dp over a block that is not the first; the
+    over_volume, over_words = 6.0, 8.0  # seek line's is counted to the line itself
+    TIMES_GAP = None  # dp from the line down to the times; None: they stand at its ends
+    TOOLS_H = (BUTTON,)  # the tools' height, in dp
+    FREED = {"tools": BUTTON, "title": ALBUM_H}  # dp of a block that go with the lyrics open: those over them drop as far
+    FADES = ("tools",)  # the blocks that go as a whole then
+    PLAY_ROW = ("controlsView", "volume", "equalizer")
+    ROW = ("like", "add", "lyricsButton", "speedButton", "repeatButton", "shuffleButton")  # the tools' buttons
     strip_shift = LYRICS_SHIFT  # with the lyrics open the visualizer's strip stands this far under the title's top
+    strip_over = 0.0  # dp between that strip's floor and the text under it, more than usual
+    page_top = 0  # px: where the first block under the cover begins
+    volume_top = words_top = None
+    lyrics_more = 0  # px: the lyrics reach this much further down than the cover's place
+    lyrics_there = False  # the lyrics button is out, in a page whose tools are hidden (park_lyrics)
     lyrics_follows = False  # whether place_mode_buttons moves the lyrics button with the mode change
     lyrics_edges = None  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut
     centered = True
@@ -120,6 +146,60 @@ class ClassicStyle:
     def __init__(self, player):
         self.p = player
         self.stood = {}  # a button's name -> whether the row has it now (stand)
+        self._drops = (None, {})
+        self.spots = {}  # a block's name -> its top, px (put_numbers)
+
+    # -- the blocks' order
+
+    def order(self):
+        """The blocks on the page, top to bottom."""
+        return self.blocks
+
+    def under_cover(self):
+        order = self.order()
+        return order[order.index("cover") + 1:]
+
+    def tools_gone(self):
+        """A theme hid the tools' row. Lying down the page has its own order, with every button."""
+        return not self.p.landscape and "tools" not in self.order()
+
+    def drop(self, name):
+        """dp a block goes down with the lyrics open: what fades under it leaves its place (FREED)."""
+        order = self.order()
+        if self._drops[0] is not order:
+            drops, freed = {}, 0.0
+            for block in reversed(self.under_cover()):
+                freed += self.FREED.get("title", 0.0) if block == "title" else 0.0  # the author goes into the album's line
+                drops[block] = freed
+                freed += self.FREED.get(block, 0.0) if block != "title" else 0.0
+            self._drops = (order, drops)
+        return self._drops[1].get(name, 0.0)
+
+    def title_h(self):
+        """dp of the title's line: letters larger than 24 sp make it taller."""
+        return max(TITLE_H, math.ceil(self.title_sp * TITLE_H / 24.0))
+
+    def grown(self):
+        return self.title_h() - TITLE_H
+
+    def author_top(self):
+        """px from the title's top to the author."""
+        return _dp(ARTIST_OFFSET + self.grown())
+
+    def album_top(self):
+        return _dp(ALBUM_OFFSET + self.grown())
+
+    def beside_title(self, size):
+        """The top of a button size px high in the title's row: level with the title and the author."""
+        return self.p.plugin.layout_fields.int(self.p.layout, "titleTop") + (self.author_top() + _dp(TITLE_H) - size) // 2
+
+    def tools_in_menu(self):
+        """What the ⋯ has instead of the page: the design's own choice, and the buttons of a hidden row."""
+        had = tuple(self.menu_tools)
+        if self.tools_gone():
+            row = self.ROW + (("queue_tool",) if (self.queue_tool or self.p.fold.on) and not self.header_queue else ())
+            had += tuple(key for name, key in IN_MENU if name in row and key not in had)
+        return had
 
     # -- what the style sets on the views
 
@@ -136,7 +216,7 @@ class ClassicStyle:
                     label.setTextSize(1, float(size))
                     if title:
                         label.setTypeface(_title_face(self.title_bold))
-                    fit_line(label, _dp(TITLE_H))
+                    fit_line(label, _dp(self.title_h() if title else TITLE_H))
                 switcher.setTranslationX(0.0)
                 switcher.requestLayout()
             except Exception as e:
@@ -176,6 +256,9 @@ class ClassicStyle:
                 p.headerSubtitle.requestLayout()
             if p.layout is not None:
                 p.layout.requestLayout()
+        p.moreButton.setAlpha(1.0)  # the design before may have faded it over the open lyrics (recenter)
+        p.moreButton.setEnabled(True)
+        p._more_alpha = None
         p.lyricsButton.setAlpha(1.0)  # YouTubeMusicStyle shows it only with the lyrics open
         p.lyricsButton.setEnabled(True)
         tool = getattr(p, "queue_tool", None)
@@ -218,7 +301,9 @@ class ClassicStyle:
 
     def queue_shown(self):
         p = self.p
-        return getattr(p, "queue_tool", None) is not None and (self.queue_tool or (p.fold.on and not self.text_tabs_shown()))
+        if getattr(p, "queue_tool", None) is None or not self.header_queue and self.tools_gone():
+            return False
+        return self.queue_tool or (p.fold.on and not self.text_tabs_shown())
 
     def queue_in_header(self):
         return self.header_queue and self.queue_shown()
@@ -395,8 +480,7 @@ class ClassicStyle:
         if quality.where() == 2:
             f = p.plugin.layout_fields
             lay = p.layout
-            quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"),
-                          f.int(lay, "titleTop"))
+            quality.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"), self.page_top)
             return
         pill = quality.view
         left, right, _ = self.edges()
@@ -500,11 +584,13 @@ class ClassicStyle:
             p.lyricsButton.performClick()
 
     def stow(self, views):
-        """Buttons this design keeps elsewhere (the ⋯): no place and no icon. A turned phone shows them again
-        (Player.measure_page), so place_page calls this every time."""
+        """Buttons this design keeps elsewhere (the ⋯): past the screen's edge and not shown. A turned phone shows them
+        again (Player.measure_page), so place_page calls this every time; and the client does after the lyrics
+        (setPanel), where one of no size at 0,0 drew a corner of its icon at the screen's top left."""
+        size = _dp(BUTTON)
         for view in views:
             if view is not None:
-                view.layout(0, 0, 0, 0)
+                view.layout(-2 * size, 0, -size, size)
                 if view.getVisibility() != 4:
                     view.setVisibility(4)
 
@@ -609,13 +695,66 @@ class ClassicStyle:
     # -- layout
 
     def geometry(self, height):
-        """All the numbers PlayerLayout.onLayout and applyTransitions read, built from the bottom up."""
-        p = self.p
-        transport_top = p.page_floor - _dp(4) - _dp(TRANSPORT_H)
-        line_center = transport_top - _dp(20)
-        toolbar_top = line_center - _dp(24) - _dp(BUTTON)
-        title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
-        self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(12))
+        """All the numbers PlayerLayout.onLayout and applyTransitions read: the blocks under the cover from the page's
+        floor up, those over it from the header down, and the cover in what is left."""
+        order = self.order()
+        at = order.index("cover")
+        content_top = self.p.plugin.layout_fields.int(self.p.layout, "contentTop")
+        for air in (1.0, 0.75, 0.5, 0.25, 0.0):  # gaps a theme made too large give way: the cover stays to be seen
+            spots, floor = self.stack_up(order[at + 1:], air)
+            header, stage = self.stack_down(order[:at], content_top + _dp(HEADER_H), spots, air)
+            if floor - header - _dp(8) - _dp(self.cover_gap * air) >= _dp(LEAST_COVER):
+                break
+        self.put_numbers(spots, header, stage, floor, _dp(self.cover_gap * air))
+
+    def block_h(self, name):
+        """A block's height in dp, in the parts it is made of. The line has its own rule (stack_up)."""
+        if name == "title":
+            return ((TEXT_BLOCK if self.shows_album else ARTIST_OFFSET + TITLE_H) + self.grown(),)
+        return {"tools": self.TOOLS_H, "play": (TRANSPORT_H,), "volume": (VOLUME_H,), "words": (TEXT_TAB_H,)}[name]
+
+    def span(self, name):
+        """(top, bottom) of a block as it stands on the page, px; None for a hidden one."""
+        if name not in self.spots:
+            return None
+        if name == "seek":
+            half = _dp(TIMES_HALF)
+            return self.spots["seek"] - half, max(self.spots["seek"] + half, self.spots["times"] + _dp(TIMES_H))
+        return self.spots[name], self.spots[name] + sum(_dp(part) for part in self.block_h(name))
+
+    def stack_up(self, blocks, air):
+        """({block: its top}, the top of the first) of the blocks under the cover; seek: the line's middle."""
+        spots, below, gap = {}, self.p.page_floor, self.under
+        for name in reversed(blocks):
+            if name != "seek":
+                below -= _dp(gap * air) + sum(_dp(part) for part in self.block_h(name))
+            elif self.TIMES_GAP is None:
+                below -= _dp(gap * air + TIMES_HALF)
+                spots["times"] = below - _dp(TIMES_HALF)
+            else:
+                spots["times"] = below - _dp(gap * air) - _dp(TIMES_H)
+                below = spots["times"] - _dp(self.TIMES_GAP)
+            spots[name] = below
+            gap = getattr(self, "over_" + name)
+        if not blocks:
+            return spots, below - _dp(self.under)
+        return spots, below - (_dp(TIMES_HALF) if blocks[0] == "seek" else 0)
+
+    def stack_down(self, blocks, header, spots, air):
+        """The blocks over the cover, into spots. (where they end, where the lyrics may begin: over what fades)."""
+        end = stage = header
+        for name in blocks:
+            gap = getattr(self, "over_" + name) if end != header else OVER_FIRST
+            if name != "seek":
+                spots[name] = end + _dp(gap * air)
+                end = spots[name] + sum(_dp(part) for part in self.block_h(name))
+            else:
+                spots[name] = end + _dp(max(gap * air, TIMES_HALF))
+                spots["times"] = spots[name] + (-_dp(TIMES_HALF) if self.TIMES_GAP is None else _dp(self.TIMES_GAP))
+                end = spots["times"] + _dp(TIMES_H)
+            if name not in self.FADES:
+                stage = end
+        return end, stage
 
     def landscape_geometry(self, height):
         """Two-pane landscape numbers: cover in the client's left stage pane, controls in the right pane."""
@@ -641,6 +780,7 @@ class ClassicStyle:
             dock_h=None if p.dock_side == "bottom" and not p.fold.on else 0,
             # beside a bar at a side the visualizer may use the strip of the system's gestures too
             bars_floor=None if p.dock_side == "bottom" and not p.fold.on else height + p.nav_bottom(),
+            text_grown=self.grown(),
             dp=_dp,
         )
         p.land = g
@@ -656,34 +796,41 @@ class ClassicStyle:
         f.set_int(lay, "lineCenter", g["line_center"])
         f.set_int(lay, "timesTop", g["times_top"])
         f.set_int(lay, "transportTop", g["transport_top"])
+        self.page_top = g["title_top"]
         if not f.bool(lay, "keyboardLayout"):
             # the visualizer's bars stand under the lyrics here, not over their last line and LyricFy's buttons
             strip = g["strip_h"] if p.bars_under_lyrics() else 0
             f.set_int(lay, "stageBottom", g["stage_bottom"] - strip)
 
-    def put_numbers(self, title_top, toolbar_top, line_center, times_top, transport_top, cover_gap):
-        """The cover takes what is left between the header and the text."""
+    def put_numbers(self, spots, header, stage, floor, cover_gap):
+        """The cover takes what is left between the header (or the blocks over it, down to header) and the blocks under it,
+        whose first begins at floor."""
         p = self.p
         f = p.plugin.layout_fields
         lay = p.layout
-        content_top = f.int(lay, "contentTop")
         content_left = f.int(lay, "contentLeft")
         content_width = f.int(lay, "contentWidth")
-        header = content_top + _dp(HEADER_H)
-        space = title_top - cover_gap - (header + _dp(8))
+        space = floor - cover_gap - (header + _dp(8))
         size = float(max(0, min(content_width - 2 * _dp(self.margin), space)))
-        f.set_int(lay, "headerBottom", header)
-        f.set_int(lay, "stageTop", header + _dp(8))
+        f.set_int(lay, "headerBottom", header)  # the visualizer's bars stay under it: the blocks over the cover count
+        f.set_int(lay, "stageTop", stage + _dp(8))
         f.set_float(lay, "coverSize", size)
         f.set_float(lay, "coverLeft", content_left + (content_width - size) / 2.0)
         f.set_float(lay, "coverTop", header + _dp(8) + (space - size) / 2.0)
-        f.set_int(lay, "titleTop", title_top)
-        f.set_int(lay, "toolbarTop", toolbar_top)
-        f.set_int(lay, "lineCenter", line_center)
-        f.set_int(lay, "timesTop", times_top)
-        f.set_int(lay, "transportTop", transport_top)
+        f.set_int(lay, "titleTop", spots["title"])
+        f.set_int(lay, "toolbarTop", spots.get("tools", p.page_floor))
+        f.set_int(lay, "lineCenter", spots["seek"])
+        f.set_int(lay, "timesTop", spots["times"])
+        f.set_int(lay, "transportTop", spots["play"])
+        self.spots = spots
+        self.page_top, self.volume_top, self.words_top = floor, spots.get("volume"), spots.get("words")
+        # with the lyrics open: they end over the first block that does not fade, where it stands then
+        stays = next((name for name in self.under_cover() if name not in self.FADES), None)
+        first = floor if stays is None or stays == self.under_cover()[0] else spots[stays] - (_dp(TIMES_HALF) if stays == "seek" else 0)
+        self.lyrics_more = first - floor + _dp(self.drop(stays))
+        self.strip_shift = (first - spots["title"]) * 1000.0 / _dp(1000) + self.drop(stays) - self.strip_over
         if not f.bool(lay, "keyboardLayout"):
-            f.set_int(lay, "stageBottom", title_top - _dp(16))
+            f.set_int(lay, "stageBottom", floor - _dp(16))
 
     def edges(self):
         f = self.p.plugin.layout_fields
@@ -707,7 +854,7 @@ class ClassicStyle:
         full = right - left
         text = self.text_width(full)
         p.plugin.layout_fields.set_int(p.layout, "textWidth", text)
-        measure(p.titleView, text, _dp(TITLE_H))
+        measure(p.titleView, text, _dp(self.title_h()))
         measure(p.artistView, text + 2 * _dp(self.artist_bleed), _dp(TITLE_H))
         measure(p.album, text, _dp(ALBUM_H))
         measure(p.seekBar, self.seek_width(full), _dp(SEEK_H))
@@ -726,7 +873,7 @@ class ClassicStyle:
         if controls is not None:
             measure(p.controlsView, controls, _dp(TRANSPORT_H))
         if not p.landscape:
-            measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.lyrics_shift))
+            measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + self.lyrics_more)
 
     def seek_width(self, full):
         return full - 2 * _dp(TIME_WIDTH + 4)
@@ -745,7 +892,29 @@ class ClassicStyle:
         left, _, _ = self.edges()
         return left + 2 * self.step()
 
+    def park_lyrics(self):
+        """The tools are hidden: the lyrics button is there only with the lyrics open, as the way back."""
+        p = self.p
+        size = _dp(BUTTON)
+        x, top = p.lyrics_slot = self.lyrics_home()
+        if not self.lyrics_there:
+            x = -2 * size  # past the edge: the client keeps it visible, and one of no size still draws its icon's corner
+        p.lyricsButton.layout(x, top, x + size, top + size)
+        p.queueButton.layout(0, 0, 0, 0)
+
+    def lyrics_home(self):
+        x, top = self.lyrics_back_spot()
+        return x, top + _dp(self.drop("title"))
+
+    def hide_tools(self):
+        """A hidden row's buttons, at the end of place_page."""
+        if self.tools_gone():
+            self.stow(tuple(getattr(self.p, name, None) for name in self.ROW if name != "lyricsButton"))
+
     def place_mode_buttons(self):
+        if self.tools_gone():
+            self.park_lyrics()
+            return
         p = self.p
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
         size = _dp(BUTTON)
@@ -757,11 +926,9 @@ class ClassicStyle:
 
     def more_spot(self):
         """Where the ⋯ belongs: beside the title and the author (Musicolet's place for it)."""
-        p = self.p
-        f = p.plugin.layout_fields
         _, right, _ = self.edges()
         size = _dp(BUTTON)
-        return right - size, f.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+        return right - size, self.beside_title(size)
 
     def lyrics_back_spot(self):
         """Where the lyrics button waits with the lyrics open: it is the way back."""
@@ -789,11 +956,11 @@ class ClassicStyle:
         size = _dp(BUTTON)
         inset = _dp(BUTTON)
         put(p.titleView, left + inset, title_top)
-        put(p.artistView, left + inset - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, left + inset - _dp(6), title_top + self.author_top())
         if p.landscape and p.land is not None and not p.land["show_album"]:
             p.album.layout(0, 0, 0, 0)
         else:
-            put(p.album, left + inset, title_top + _dp(ALBUM_OFFSET))
+            put(p.album, left + inset, title_top + self.album_top())
         put(p.moreButton, *self.more_spot())
         step = self.step()
         self.place_header_tools(put)
@@ -814,6 +981,7 @@ class ClassicStyle:
         put(p.volume, left, center_y)
         put(p.equalizer, right - size, center_y)
         put(p.controlsView, left + size + _dp(8), transport_top)
+        self.hide_tools()
 
     # -- the lyrics transition
 
@@ -878,7 +1046,7 @@ class ClassicStyle:
         return (self.p.queue_tool,) if self.queue_shown() and not self.header_queue else ()
 
     def lyrics_layout(self, progress):
-        """With the lyrics open the icon row goes, the title drops into its place (lyrics_shift), and the lyrics
+        """With the lyrics open the icon row goes, what stands over it drops into its place (drop), and the lyrics
         button stays where lyrics_back_spot says. Runs after applyTransitions, which has just set these views."""
         p = self.p
         if p.landscape:
@@ -891,10 +1059,15 @@ class ClassicStyle:
                     view.setEnabled(True)
             self.lyrics_button(progress)
             return
-        shift = _dp(self.lyrics_shift)
+        shift = _dp(self.drop("title"))
         if shift:
             for view in (p.titleView, p.artistView):
                 view.setTranslationY(view.getTranslationY() + shift * progress)
+        for name, views in (("seek", ("seekBar", "timeView", "durationView")), ("play", self.PLAY_ROW)):
+            shift = _dp(self.drop(name))
+            if shift:
+                for view in views:
+                    getattr(p, view).setTranslationY(float(shift * progress))
         fading = max(0.0, 1.0 - progress * 1.6)
         hidden = progress >= 0.5
         gone = getattr(self, "_lyrics_hid", None)
@@ -920,18 +1093,26 @@ class ClassicStyle:
     def lyrics_button(self, progress):
         """The lyrics button's offset from its slot in the icon row toward lyrics_back_spot. Alone, so a layout pass
         can set it again without the rest of lyrics_layout (which works on the values applyTransitions has just set)."""
-        dx, dy = self.lyrics_offset()
         lyrics = self.p.lyricsButton
+        if self.tools_gone():
+            if (progress > 0.0) != self.lyrics_there:
+                self.lyrics_there = progress > 0.0
+                getattr(self.p, "place_mode_buttons", self.place_mode_buttons)()  # the player's own tells Java too
+            lyrics.setTranslationX(0.0)
+            lyrics.setTranslationY(0.0)
+            lyrics.setAlpha(max(0.0, 2.0 * progress - 1.0))
+            return
+        dx, dy = self.lyrics_offset()
         lyrics.setTranslationX(dx * progress)
         lyrics.setTranslationY(dy * progress)
 
     def lyrics_offset(self):
         """How far the lyrics button goes from its slot with the lyrics open; lying down it stays."""
         p = self.p
-        if p.landscape:
+        if p.landscape or self.tools_gone():
             return 0.0, 0.0
         lyrics = p.lyricsButton
-        shift = _dp(self.lyrics_shift)
+        shift = _dp(self.drop("title"))
         # counted from the places worked out here, not read from the views: on the first opening the player's own
         # layout still holds the ⋯ in the header, and the button would follow it there
         x, top = getattr(p, "lyrics_slot", (lyrics.getLeft(), lyrics.getTop()))
@@ -948,14 +1129,8 @@ class SculptStyle(ClassicStyle):
     title_sp = 22.0
     cover_shadow = True
     header_queue = True
-
-    def geometry(self, height):
-        p = self.p
-        transport_top = p.page_floor - _dp(8) - _dp(TRANSPORT_H)
-        line_center = transport_top - _dp(20)
-        toolbar_top = line_center - _dp(24) - _dp(BUTTON)
-        title_top = toolbar_top - _dp(8) - _dp(TEXT_BLOCK)
-        self.put_numbers(title_top, toolbar_top, line_center, line_center - _dp(9), transport_top, _dp(16))
+    under = 8.0
+    cover_gap = 16.0
 
     def row_x(self, index, count=6):
         """Six buttons from edge to edge with equal gaps: heart, plus, lyrics | speed, repeat, shuffle."""
@@ -972,6 +1147,7 @@ class SculptStyle(ClassicStyle):
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
         for index, view in ((0, p.like), (1, p.add), (3, p.speedButton), (4, p.repeatButton), (5, p.shuffleButton)):
             put(view, self.row_x(index), top)
+        self.hide_tools()
 
 
 class _BaseStartStyle(ClassicStyle):
@@ -979,7 +1155,12 @@ class _BaseStartStyle(ClassicStyle):
     ExpressiveStyle can evolve independently without altering other designs."""
 
     margin = 20.0
-    lyrics_shift = 0.0
+    blocks = ("cover", "title", "seek", "play", "tools")
+    under, cover_gap = 12.0, 20.0
+    over_tools, over_play = 16.0, 10.0
+    TIMES_GAP = 14.0
+    FREED, FADES = {}, ()  # nothing moves with the lyrics open: they end over the text
+    PLAY_ROW = ("controlsView", "shuffleButton", "repeatButton")
     centered = False
     title_sp = 22.0
     artist_sp = 16.0
@@ -991,15 +1172,6 @@ class _BaseStartStyle(ClassicStyle):
     tab_marker = "pill"
     land_tools_above_seek = False
     land_inline_times = False
-
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(12) - _dp(BUTTON)
-        transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(10) - _dp(18)
-        line_center = times_top - _dp(14)
-        title_top = line_center - _dp(24) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
 
     def text_width(self, full):
         return full - _dp(BUTTON) - _dp(8)
@@ -1066,7 +1238,9 @@ class ExpressiveStyle(_BaseStartStyle):
 
     key = DESIGN_M3E
     margin = 20.0  # exteraGram's own player gutter
-    lyrics_shift = 0.0
+    KEPT = ClassicStyle.KEPT + ("tools",)  # the ⋯ is in the tray
+    under = 16.0
+    over_seek, over_play = 20.0, 12.0
     strip_shift = 0.0
     title_sp = 22.0  # Title Large
     artist_sp = 16.0  # Body Large
@@ -1095,6 +1269,7 @@ class ExpressiveStyle(_BaseStartStyle):
     LYRICS_BTN = 44.0  # dp: lyrics toggle on the right of the metadata row
     TITLE_CENTER_PAD = 52.0  # dp: symmetric horizontal padding when title is centered (clears 44 dp lyrics button)
     TRAY_H = 48.0  # dp: 4-button Connected Button Group height
+    TOOLS_H = (TRAY_H,)
     TRAY_GAP = 4.0  # dp: gap between tray segments
     _m3e_refs = {}
 
@@ -1897,15 +2072,6 @@ class ExpressiveStyle(_BaseStartStyle):
         if p.layout is not None:
             p.layout.requestLayout()
 
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(16) - _dp(self.TRAY_H)
-        transport_top = toolbar_top - _dp(16) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(12) - _dp(18)
-        line_center = times_top - _dp(14)
-        title_top = line_center - _dp(20) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
-
     def landscape_geometry(self, height):
         """Two-pane landscape layout without extra pill height above the title (quality pill sits in times row)."""
         from . import landscape
@@ -1966,12 +2132,9 @@ class ExpressiveStyle(_BaseStartStyle):
         return False  # moreButton lives in the bottom action tray (handled by faded_in_lyrics)
 
     def lyrics_spot(self):
-        p = self.p
-        f = p.plugin.layout_fields
         _, right, _ = self.edges()
         size = _dp(self.LYRICS_BTN)
-        top = f.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
-        return right - size, top
+        return right - size, self.beside_title(size)
 
     def lyrics_back_spot(self):
         return self.lyrics_spot()
@@ -2114,7 +2277,7 @@ class ExpressiveStyle(_BaseStartStyle):
         text_left = left + _dp(self.TITLE_CENTER_PAD) if centered else left
         put(p.titleView, text_left, title_top)
         artist_x = text_left - _dp(self.artist_bleed if centered else 6)
-        put(p.artistView, artist_x, title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, artist_x, title_top + self.author_top())
         p.album.layout(0, 0, 0, 0)
         p.profileButton.layout(0, 0, 0, 0)
 
@@ -2218,18 +2381,12 @@ class MornyeWebStyle(_BaseStartStyle):
     backdrop = BACKDROP_VIVID
     cover_shadow = True
     more_in_header = True
+    under, cover_gap = 8.0, 18.0
+    over_tools, over_seek = 12.0, 22.0
+    TIMES_GAP = 12.0
 
     def cover_radius(self, chosen):
         return 22.0
-
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
-        transport_top = toolbar_top - _dp(12) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(10) - _dp(18)
-        line_center = times_top - _dp(12)
-        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(18))
 
     def controls_width(self, full):
         return full - 2 * (_dp(BUTTON) + _dp(4))
@@ -2250,10 +2407,9 @@ class MornyeWebStyle(_BaseStartStyle):
         return self.header_spot(0)
 
     def like_spot(self):
-        p = self.p
         _, right, _ = self.edges()
         size = _dp(BUTTON)
-        return right - size, p.plugin.layout_fields.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
+        return right - size, self.beside_title(size)
 
     def lyrics_back_spot(self):
         return self.like_spot()  # the heart fades with the lyrics open: the way back takes its place
@@ -2278,7 +2434,7 @@ class MornyeWebStyle(_BaseStartStyle):
         times_top = f.int(lay, "timesTop")
         transport_top = f.int(lay, "transportTop")
         put(p.titleView, left, title_top)
-        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, left - _dp(6), title_top + self.author_top())
         p.album.layout(0, 0, 0, 0)
         put(p.like, *self.like_spot())
         put(p.moreButton, *self.header_spot(0))
@@ -2343,17 +2499,9 @@ class MornyeStyle(MornyeWebStyle):
     menu_tools = ("add", "speed")
     ROW_SPAN = 0.72  # of the row's width, centered
     ROW_SPAN_4 = 0.80  # when Mornye Link's remote button joins the bottom row
-    VOLUME_H = 36  # dp: the volume line's row
-
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
-        self.volume_top = toolbar_top - _dp(6) - _dp(self.VOLUME_H)
-        transport_top = self.volume_top - _dp(4) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(10) - _dp(18)
-        line_center = times_top - _dp(12)
-        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(24))
+    ROW = ("lyricsButton", "equalizer", "remote_button", "queue_tool")
+    blocks = ("cover", "title", "seek", "play", "volume", "tools")
+    cover_gap, over_tools, over_volume = 24.0, 6.0, 4.0
 
     def controls_width(self, full):
         return full
@@ -2383,10 +2531,12 @@ class MornyeStyle(MornyeWebStyle):
         return self.tools_x(0)
 
     def lyrics_back_spot(self):
+        if self.tools_gone():
+            return self.like_spot()
         return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
 
     def faded_in_lyrics(self):
-        return ()
+        return (self.p.like,) if self.tools_gone() else ()  # the way back takes the heart's place
 
     def fades_more(self):
         return False  # the title's row stays with the lyrics open
@@ -2420,7 +2570,7 @@ class MornyeStyle(MornyeWebStyle):
         line = getattr(self.p, "volume_line", None)
         if line is not None:
             start, end = self.volume_box()
-            measure(line, end - start, _dp(self.VOLUME_H))
+            measure(line, end - start, _dp(VOLUME_H))
         handle = getattr(self.p, "mornye_handle", None)
         if handle is not None:
             measure(handle, _dp(self.HANDLE_W + 20), _dp(24))
@@ -2445,7 +2595,7 @@ class MornyeStyle(MornyeWebStyle):
             hy = f.int(lay, "contentTop") + _dp(8)
             put(handle, hx, hy)
         put(p.titleView, left, title_top)
-        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, left - _dp(6), title_top + self.author_top())
         p.album.layout(0, 0, 0, 0)
         put(p.like, *self.like_spot())
         put(p.moreButton, *self.more_spot())
@@ -2456,7 +2606,7 @@ class MornyeStyle(MornyeWebStyle):
         put(p.controlsView, left, transport_top)
         line = getattr(p, "volume_line", None)
         if line is not None:
-            top = getattr(self, "volume_top", None)
+            top = self.volume_top
             if p.landscape or top is None:
                 self.stow((line,))
             else:
@@ -2476,6 +2626,7 @@ class MornyeStyle(MornyeWebStyle):
         if getattr(p, "remote_button", None) is not None and "remote_button" not in tools:
             p.remote_button.layout(0, 0, 0, 0)
         self.stow((p.add, p.speedButton, p.volume, p.shuffleButton, p.repeatButton))
+        self.hide_tools()
 
 
 class SuccubusStyle(MornyeWebStyle):
@@ -2508,8 +2659,15 @@ class SuccubusStyle(MornyeWebStyle):
     tab_marker = "floor"
     land_tool_labels = True
     NAME_H = 14.0  # a name under its button
-    DROP = BUTTON + NAME_H - 6.0  # dp: with the lyrics open the line and the transport go down into the tools' row
-    lyrics_shift = ALBUM_H + DROP  # and the title and the author into the album's line, as far again
+    TOOLS_H = (NAME_H, BUTTON)
+    # with the lyrics open the line and the transport go down into the tools' row, and the title and the author into the
+    # album's line, as far again
+    FREED = {"tools": BUTTON + NAME_H - 6.0, "title": ALBUM_H}
+    FADES = ("tools",)
+    ROW = ("lyricsButton", "add", "speedButton", "volume", "equalizer")
+    under = 6.0  # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
+    over_tools, over_seek, over_play = 10.0, 18.0, 8.0
+    strip_shift, strip_over = LYRICS_SHIFT, 8.0
     lyrics_follows = True  # place_mode_buttons moves the lyrics button with the mode change (lyrics_button)
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
@@ -2524,16 +2682,6 @@ class SuccubusStyle(MornyeWebStyle):
     def tool_row(self):
         """The bottom row, start to end."""
         return tuple(name for name, _ in self.tool_names)
-
-    def geometry(self, height):
-        p = self.p
-        # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
-        toolbar_top = p.page_floor - _dp(6) - _dp(self.NAME_H) - _dp(BUTTON)
-        transport_top = toolbar_top - _dp(10) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(8) - _dp(18)
-        line_center = times_top - _dp(12)
-        title_top = line_center - _dp(18) - _dp(TEXT_BLOCK)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(18))
 
     def side(self):
         """Room the heart takes on the left of the text, and the ⋯ on its right."""
@@ -2554,8 +2702,7 @@ class SuccubusStyle(MornyeWebStyle):
 
     def title_row_top(self):
         """The heart and the ⋯ stand level with the title and the author's lines."""
-        p = self.p
-        return p.plugin.layout_fields.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - _dp(BUTTON)) // 2
+        return self.beside_title(_dp(BUTTON))
 
     def more_spot(self):
         _, right, _ = self.edges()
@@ -2566,6 +2713,9 @@ class SuccubusStyle(MornyeWebStyle):
         return self.edges()[0], self.title_row_top()
 
     def place_mode_buttons(self):
+        if self.tools_gone():
+            self.park_lyrics()
+            return
         p = self.p
         x = self.row_x(self.tool_row().index("lyricsButton"))
         top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
@@ -2682,7 +2832,7 @@ class SuccubusStyle(MornyeWebStyle):
                 pass
 
     def measure_page(self, measure):
-        MornyeWebStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_shift
+        MornyeWebStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_more
         p = self.p
         for label in (getattr(p, "tool_labels", None) or {}).values():
             measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
@@ -2705,11 +2855,11 @@ class SuccubusStyle(MornyeWebStyle):
         put(p.moreButton, right - size, row_top)
         text_left = self.text_start()
         put(p.titleView, text_left, title_top)
-        put(p.artistView, text_left - _dp(self.artist_bleed), title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, text_left - _dp(self.artist_bleed), title_top + self.author_top())
         if p.landscape and p.land is not None and not p.land["show_album"]:
             p.album.layout(0, 0, 0, 0)
         else:
-            put(p.album, text_left, title_top + _dp(ALBUM_OFFSET))
+            put(p.album, text_left, title_top + self.album_top())
         self.place_header_tools(put)
         p.profileButton.layout(0, 0, 0, 0)
         put(p.seekBar, left, line_center - _dp(SEEK_LINE))
@@ -2726,7 +2876,8 @@ class SuccubusStyle(MornyeWebStyle):
         self.stand("queue_tool", self.queue_shown())
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
-        show_tool_labels = not (p.landscape and p.land is not None and not p.land["show_tool_labels"])
+        self.hide_tools()
+        show_tool_labels = not (self.tools_gone() or p.landscape and p.land is not None and not p.land["show_tool_labels"])
         top = toolbar_top + size - _dp(2)
         for name, label in labels.items():
             if show_tool_labels and name in row:
@@ -2736,7 +2887,7 @@ class SuccubusStyle(MornyeWebStyle):
                     label.setVisibility(0)
             else:
                 label.layout(0, 0, 0, 0)
-                if name not in row and label.getVisibility() == 0:
+                if (name not in row or self.tools_gone()) and label.getVisibility() == 0:
                     label.setVisibility(4)  # a view of no size still draws its words
         self.recenter()
 
@@ -2753,6 +2904,8 @@ class SuccubusStyle(MornyeWebStyle):
                 switcher.setTranslationX(float(at - switcher.getLeft() - label.getLeft()))
 
     def faded_in_lyrics(self):
+        if self.tools_gone():
+            return (self.p.like,)
         return (self.p.like,) + tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
 
     def lyrics_layout(self, progress):
@@ -2760,7 +2913,7 @@ class SuccubusStyle(MornyeWebStyle):
         (in the header) stay: the heart, the album, the quality pill and the tools slide down and fade, the line and
         the transport go down into the tools' row, and the text block drops as far and into the album's line, so
         the lyrics get the room."""
-        _BaseStartStyle.lyrics_layout(self, progress)  # the title's drop (lyrics_shift)
+        _BaseStartStyle.lyrics_layout(self, progress)  # the blocks' drops
         p = self.p
         if p.landscape:
             # In landscape lyrics sit on the left; keep right-pane controls upright and just light the lyrics button.
@@ -2798,14 +2951,11 @@ class SuccubusStyle(MornyeWebStyle):
         for name, label in labels.items():  # the lyrics button's name too: the button goes up without it
             label.setTranslationY(leave)
             label.setAlpha(fading)
-        drop = float(_dp(self.DROP) * progress)
-        for view in (p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton, p.controlsView):
-            view.setTranslationY(drop)
         p.album.setTranslationY(leave)  # its alpha follows the lyrics already (TransitionsHook)
         quality = getattr(p, "quality", None)
         if quality is not None and quality.view is not None:
             quality.view.setTranslationY(leave if quality.where() != 2 else 0.0)
-        p.moreButton.setTranslationY(float(_dp(self.lyrics_shift) * progress))  # with the title's line
+        p.moreButton.setTranslationY(float(_dp(self.drop("title")) * progress))  # with the title's line
         self.light(progress)
 
 
@@ -2857,13 +3007,13 @@ class _StartRowStyle(_BaseStartStyle):
 
     def row_spot(self, index):
         """The index-th button from the end of the title's row."""
-        p = self.p
         _, right, _ = self.edges()
         size = _dp(BUTTON)
-        top = p.plugin.layout_fields.int(p.layout, "titleTop") + (_dp(ARTIST_OFFSET) + _dp(TITLE_H) - size) // 2
-        return right - size - index * (size + _dp(4)), top
+        return right - size - index * (size + _dp(4)), self.beside_title(size)
 
     def lyrics_back_spot(self):
+        if self.tools_gone() and "like" in self.title_row:
+            return self.row_spot(self.title_row.index("like"))
         return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
 
     def tool_x(self, index):
@@ -2880,7 +3030,7 @@ class _StartRowStyle(_BaseStartStyle):
         return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
 
     def faded_in_lyrics(self):
-        return ()
+        return (self.p.like,) if self.tools_gone() and "like" in self.title_row else ()  # the way back takes its place
 
     def place_page(self, put):
         p = self.p
@@ -2894,7 +3044,7 @@ class _StartRowStyle(_BaseStartStyle):
         times_top = f.int(lay, "timesTop")
         transport_top = f.int(lay, "transportTop")
         put(p.titleView, left, title_top)
-        put(p.artistView, left - _dp(6), title_top + _dp(ARTIST_OFFSET))
+        put(p.artistView, left - _dp(6), title_top + self.author_top())
         p.album.layout(0, 0, 0, 0)
         for index, name in enumerate(self.title_row):
             put(getattr(p, name), *self.row_spot(index))
@@ -2913,6 +3063,7 @@ class _StartRowStyle(_BaseStartStyle):
                 put(getattr(p, name), self.tool_x(index), toolbar_top)
         self.stand("queue_tool", self.queue_shown())
         self.place_mode_buttons()
+        self.hide_tools()
 
 
 class SpotifyStyle(_StartRowStyle):
@@ -2929,6 +3080,10 @@ class SpotifyStyle(_StartRowStyle):
     backdrop = BACKDROP_GRADIENT
     shape_scale = 0.35
     title_row = ("like", "add")
+    ROW = ("lyricsButton", "speedButton", "volume", "equalizer")
+    under, cover_gap = 8.0, 28.0
+    over_tools, over_seek, over_play = 8.0, 20.0, 6.0
+    TIMES_GAP = 10.0
 
     @property
     def tools(self):
@@ -2937,15 +3092,6 @@ class SpotifyStyle(_StartRowStyle):
 
     def cover_radius(self, chosen):
         return 8.0
-
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
-        transport_top = toolbar_top - _dp(8) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(6) - _dp(18)
-        line_center = times_top - _dp(10)
-        title_top = line_center - _dp(20) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(28))
 
 
 class YouTubeMusicStyle(_StartRowStyle):
@@ -2963,7 +3109,11 @@ class YouTubeMusicStyle(_StartRowStyle):
     backdrop = BACKDROP_GRADIENT
     shape_scale = 0.5
     title_row = ()
-    CHIPS = ("like", "add", "volume", "equalizer")
+    ROW = CHIPS = ("like", "add", "volume", "equalizer")
+    blocks = ("cover", "title", "tools", "seek", "play", "words")
+    under = 4.0
+    over_title, over_tools, over_seek, over_play = 10.0, 10.0, 20.0, 8.0
+    TIMES_GAP = 10.0
     CHIP_W = 56  # dp: a pill, the icon in its middle
     CHIP_H = 36
     spread_tools = False
@@ -2974,14 +3124,12 @@ class YouTubeMusicStyle(_StartRowStyle):
 
     @property
     def tools(self):
-        if not self.p.landscape:
-            return self.CHIPS
-        return self.CHIPS + ("lyricsButton",)
+        return self.CHIPS if self.text_tabs_shown() else self.CHIPS + ("lyricsButton",)
 
     text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))
 
     def text_tabs_shown(self):
-        return not self.p.landscape
+        return not self.p.landscape and "words" in self.order()
 
     def cover_radius(self, chosen):
         return 6.0
@@ -2998,10 +3146,12 @@ class YouTubeMusicStyle(_StartRowStyle):
         return left + index * step
 
     def place_mode_buttons(self):
-        """Standing, the words open the lyrics and close them: the button has no place. Lying down it is in the row."""
+        """Standing, the words open the lyrics and close them: the button has no place. Lying down, or with the words
+        hidden, it is in the row."""
         _StartRowStyle.place_mode_buttons(self)
-        if not self.p.landscape:
-            self.p.lyricsButton.layout(0, 0, 0, 0)
+        if self.text_tabs_shown():
+            size = _dp(BUTTON)
+            self.p.lyricsButton.layout(-2 * size, 0, -size, size)  # past the edge (park_lyrics)
             self.p.lyrics_slot = self.lyrics_back_spot()
 
     def lyrics_button(self, progress):
@@ -3020,22 +3170,12 @@ class YouTubeMusicStyle(_StartRowStyle):
             if view is not None:
                 measure(view, self.chip_w(), _dp(BUTTON))
 
-    def geometry(self, height):
-        p = self.p
-        tabs_top = p.page_floor - _dp(4) - _dp(TEXT_TAB_H)
-        transport_top = tabs_top - _dp(8) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(8) - _dp(18)
-        line_center = times_top - _dp(10)
-        toolbar_top = line_center - _dp(20) - _dp(BUTTON)  # the pills, between the text and the line
-        title_top = toolbar_top - _dp(10) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(20))
-
     def place_page(self, put):
         _StartRowStyle.place_page(self, put)
         p = self.p
         self.stow((p.speedButton,))
         tabs = self.text_tab_views()
-        if p.landscape:
+        if not self.text_tabs_shown():
             self.stow(tuple((getattr(p, "text_tabs", None) or {}).values()))
         for view in tabs:
             if view.getVisibility() != 0:
@@ -3043,9 +3183,8 @@ class YouTubeMusicStyle(_StartRowStyle):
         if tabs:
             left, right, _ = self.edges()
             width = (right - left) // len(tabs)
-            top = p.page_floor - _dp(4) - _dp(TEXT_TAB_H)
             for index, view in enumerate(tabs):
-                put(view, left + index * width, top)
+                put(view, left + index * width, self.words_top)
 
     def decorate(self, colors):
         """The pills: tonal capsules, as YouTube Music's action buttons under the title."""
@@ -3104,9 +3243,12 @@ class AppleMusicStyle(_StartRowStyle):
     queue_tool = True
     menu_tools = ("add", "speed", "equalizer")
     title_row = ("moreButton", "like")
-    tools = ("lyricsButton", "volume", "queue_tool")
+    ROW = tools = ("lyricsButton", "volume", "queue_tool")
+    blocks = ("cover", "title", "seek", "play", "volume", "tools")
+    under, cover_gap = 8.0, 24.0
+    over_tools, over_volume, over_play, over_seek = 6.0, 2.0, 6.0, 22.0
+    TIMES_GAP = 10.0
     ROW_SPAN = 0.8  # of the row's width, centered
-    VOLUME_H = 36  # dp: the volume line's row
     DISC = 30  # dp: the ⋯'s disc
 
     def cover_radius(self, chosen):
@@ -3128,16 +3270,6 @@ class AppleMusicStyle(_StartRowStyle):
     def fades_more(self):
         return False  # in the title's row, which stays with the lyrics open
 
-    def geometry(self, height):
-        p = self.p
-        toolbar_top = p.page_floor - _dp(8) - _dp(BUTTON)
-        self.volume_top = toolbar_top - _dp(6) - _dp(self.VOLUME_H)
-        transport_top = self.volume_top - _dp(2) - _dp(TRANSPORT_H)
-        times_top = transport_top - _dp(6) - _dp(18)
-        line_center = times_top - _dp(10)
-        title_top = line_center - _dp(22) - _dp(TITLE_H + ARTIST_OFFSET)
-        self.put_numbers(title_top, toolbar_top, line_center, times_top, transport_top, _dp(24))
-
     def volume_box(self):
         """The volume line's place: its speakers line up with the text's edges (VolumeLine draws them 9 dp in)."""
         left, right, _ = self.edges()
@@ -3148,7 +3280,7 @@ class AppleMusicStyle(_StartRowStyle):
         line = getattr(self.p, "volume_line", None)
         if line is not None:
             start, end = self.volume_box()
-            measure(line, end - start, _dp(self.VOLUME_H))
+            measure(line, end - start, _dp(VOLUME_H))
 
     def place_page(self, put):
         _StartRowStyle.place_page(self, put)
@@ -3157,7 +3289,7 @@ class AppleMusicStyle(_StartRowStyle):
         self.stow((p.add, p.speedButton, p.equalizer))
         line = getattr(p, "volume_line", None)
         if line is not None:
-            top = getattr(self, "volume_top", None)
+            top = self.volume_top
             if p.landscape or top is None:
                 self.stow((line,))  # lying down there is no row for it: the sound button stays
             else:
@@ -3189,6 +3321,26 @@ class AppleMusicStyle(_StartRowStyle):
 # ClassicStyle stays as the others' base, but is no longer a design of its own: its old value falls back to Sculpt
 STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_SUCCUBUS: SuccubusStyle, DESIGN_M3E: ExpressiveStyle, DESIGN_MORNYE: MornyeStyle,
           DESIGN_SPOTIFY: SpotifyStyle, DESIGN_YTMUSIC: YouTubeMusicStyle, DESIGN_APPLE: AppleMusicStyle}
+
+
+def whole_order(design, wanted):
+    """An order of blocks a person wrote, as this design can have it: only its own blocks, each once, and those that have
+    to stay put back where the design has them. Without both the words and the tools there is no way to the lyrics."""
+    style = STYLES[design]
+    order = [name for name in dict.fromkeys(wanted) if name in style.blocks]
+    kept = style.KEPT if "words" not in style.blocks or "words" in order or "tools" in order else style.KEPT + ("words",)
+    for name in style.blocks:
+        if name in kept and name not in order:
+            order = with_block(design, order, name)
+    return tuple(order)
+
+
+def with_block(design, order, name):
+    """The order with a block back in it: under all that stand over it in the design."""
+    blocks = STYLES[design].blocks
+    over = [order.index(other) for other in blocks[:blocks.index(name)] if other in order]
+    at = max(over) + 1 if over else 0
+    return list(order[:at]) + [name] + list(order[at:])
 
 
 class ReadOnce:

@@ -10,7 +10,7 @@ from java import jclass
 from java.lang import Integer as JInteger
 
 from .i18n import plural, tr
-from .common import profile_order, MEDIA_CONTROLLER, PANEL_LIBRARY, PANEL_QUEUE, _dp, _java_class, _log
+from .common import profile_order, MEDIA_CONTROLLER, MODE_LYRICS, PANEL_LIBRARY, PANEL_QUEUE, _dp, _java_class, _log
 from .library_ui import Run
 from .music import local_path
 
@@ -552,10 +552,10 @@ class PlayerSongMenu(SongMenu):
         return items + self.similar_item()
 
     def tool_items(self, menu, later):
-        """Designs with a short bottom row (Mornye, Apple Music) keep these tools here: style.menu_tools says which."""
+        """Designs with a short bottom row (Mornye, Apple Music) keep these tools here: style.menu_tools says which. So does a theme that hides the row."""
         player = self.player
         anchor = self.anchor
-        wanted = player.style.menu_tools
+        wanted = player.style.tools_in_menu()
 
         def add():
             # the menu of the add button, from the ⋯ once this menu has gone
@@ -563,6 +563,8 @@ class PlayerSongMenu(SongMenu):
 
         if "queue" in wanted:
             menu.add(self.icon("player_new_queue", "msg_list"), tr("Очередь"), later(lambda: player.tab_pressed(PANEL_QUEUE)))
+        if "lyrics" in wanted:
+            menu.add(self.icon("formatting_quote", "msg_message"), tr("Текст песни"), later(lambda: player.set_mode(MODE_LYRICS)))
         if "add" in wanted:
             menu.add(self.icon("msg_add"), tr("Добавить"), later(add))
         if "speed" in wanted:
@@ -576,7 +578,7 @@ class PlayerSongMenu(SongMenu):
         later = self.player.start_menu()
         on_phone = self.row.path is not None
         menu.addView(self.header())
-        if getattr(self.player.style, "menu_tools", ()):
+        if self.player.style.tools_in_menu():
             self.tool_items(menu, later)
             menu.addGap()
         # saving LyricFy's lyrics into the song: a line under the text itself (BroNik 2026-12-11)
