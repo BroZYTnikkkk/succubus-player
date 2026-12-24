@@ -171,7 +171,7 @@
   {
    "id": "mornye_search",
    "name": "Mornye: поиск и загрузки",
-   "version": "1.0.15",
+   "version": "1.0.16",
    "description": "Поиск песен, альбомов и исполнителей в сервисах через расширения Mornye, скачивание с выбором качества и папки, вкладка «Загрузки», каталог расширений, тексты и теги из расширений. Раньше была частью плеера.",
    "authors": [
     "@BroZYTnikkkk",
@@ -191,8 +191,8 @@
    "files": [
     {
      "name": "dl_ui.py",
-     "sha256": "e3e98adee8c92f8b4d596ff8fa6e24cb054b78bbc586c6676db39168fa3844bd",
-     "size": 65042
+     "sha256": "41ff7fd1a7e27e1511b1edffbebb23326c10a625a50e24c9129b11192601e0ec",
+     "size": 65509
     },
     {
      "name": "ext_screens.py",
@@ -211,7 +211,7 @@
     },
     {
      "name": "module.json",
-     "sha256": "1efc4ecda07041bcac2fb1c2fb559a894bd34f0a194e4f941575c1ec89909301",
+     "sha256": "ac910bf5535daa50fcdf3c5cf2f9d8ef733a4f563b5a19960a5ae18fe1c287b1",
      "size": 1510
     },
     {
@@ -231,13 +231,13 @@
     },
     {
      "name": "verify.py",
-     "sha256": "131e06c24c8b78921074b4c42720f1297bf09edb256de73f39e0185b582e31e1",
-     "size": 7998
+     "sha256": "68541d6aa14b7af8ca85951724a45ace45b223b75c3cce19baaf017052bd62d1",
+     "size": 12941
     },
     {
      "name": "assets/bridge.html",
-     "sha256": "91f7b6fc08d7db8a343415787da9703b116d701fd81555cdb1e84ff9b22b84b4",
-     "size": 1421
+     "sha256": "b57f4218cde6cdd8e1648887bebd0a426d460f992ff2ca9c55d162ace810eebd",
+     "size": 1650
     },
     {
      "name": "assets/prelude.js",
@@ -251,13 +251,18 @@
     },
     {
      "name": "assets/worker.js",
-     "sha256": "9967e52b9fbc04d8aeda82d2e12f7228dd1b0914ddc580191ef3ca85e910888f",
-     "size": 16930
+     "sha256": "d7e46208021a140cc9df17331255b4b0b3c0afce6619c0bbeaec72e1ddc366ee",
+     "size": 16613
     },
     {
      "name": "ext/__init__.py",
      "sha256": "0461dd9c55df1bb4986b5264d30511a1204b26ce7ccdbe3df990a07a82484324",
      "size": 421
+    },
+    {
+     "name": "ext/ahead.py",
+     "sha256": "397eb393aca67bde99b0848023f75b399605ea23a2f470051eb3f85a14201837",
+     "size": 3775
     },
     {
      "name": "ext/deps.py",
@@ -266,18 +271,18 @@
     },
     {
      "name": "ext/downloads.py",
-     "sha256": "0f015b7f28ffe7600e1c59475c7a2096a2a4928d4837b5f22f996867dd11476d",
-     "size": 33695
+     "sha256": "28768190411b53e14d857e49fbec57deb9f2ede090852a1a93c38f733b791b5e",
+     "size": 34713
     },
     {
      "name": "ext/ext_manager.py",
-     "sha256": "4714608e853c0192fa16d9a3808f38b145622a5f983fda872cb54b3fa9190378",
-     "size": 29550
+     "sha256": "6538d7b8d1f57fb029244f262a8d924e1b567f8237c78d6de7bea324d0209a6a",
+     "size": 31121
     },
     {
      "name": "ext/ext_runtime.py",
-     "sha256": "7689fab8a62aea8eb624d1b294cb3507f81efba1062debf6eecc4a76edf72f66",
-     "size": 61672
+     "sha256": "1f1ccc8e9152817267f8c5099a2ecc575d45355fee815ce44909777ee7cde42e",
+     "size": 61811
     },
     {
      "name": "ext/ext_sessions.py",
@@ -305,7 +310,7 @@
      "size": 910
     }
    ],
-   "signature": "MEUCIQCsQfNgw4HIKpbPj7exhl7hNCQDJ2JBhnrgA7oBhX9bDgIgBzAW0XuB6ETY+fbcjPHT4k/O/vi5K/Q02iMetPtPNBE="
+   "signature": "MEUCIBrq/KZXa/gk2k4bbKojQQzBQJorBnh0iVPPXU4tEsZPAiEAoOXEsLoHTHvPpBaIP4atHqUWYqHINsKWPgMWl0CnSis="
   }
  ]
 }
