@@ -1652,6 +1652,59 @@ def check_unread_tags():
         bad.append("a song with a title and no cover is dropped")
     if run(None, info(failed=True))[0] is not None or run(None, info(cover=None, title=None))[0] is not None:
         bad.append("a file nobody can read has an answer")
+    return bad
+
+
+def check_session_page():
+    """The page of a service's check: the grant it gives through its channel, or shows as a link, ends the check once; a
+    link of another check, and a clipboard with something else in it, end nothing (mornye_search, P-249)."""
+    import importlib
+    import json
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search")
+    package = types.ModuleType("mornye_page")
+    package.__path__ = [folder]
+    sys.modules["mornye_page"] = package
+    bad, done, told, clip = [], [], [], [""]
+    try:
+        importlib.import_module("mornye_page.player")._root["name"] = "sculpt"
+        page = importlib.import_module("mornye_page.verify")
+        pending = {"auth_url": "https://api.host/v2/challenge?id=1", "callback": "mornye://session-grant?state=S1", "state": "S1"}
+        link = "mornye://session-grant?cb_version=v2grant&state=%s&grant=%s"
+
+        def made():
+            del done[:]
+            one = page.Verification(MagicMock(), "deezer", pending, done.append)
+            one.toast = lambda activity, text: told.append(text)
+            one.view, one.handler, one.heard = MagicMock(), MagicMock(), object()
+            return one
+
+        one = made()
+        one.view.getUrl.return_value = "https://api.host/v2/challenge?id=1"
+        one.tick()
+        one.view.getUrl.return_value = "https://elsewhere.host/"
+        one.tick()
+        if one.view.evaluateJavascript.call_count != 1 or one.handler.postDelayed.call_count != 2:
+            bad.append("listens %d times in %d ticks" % (one.view.evaluateJavascript.call_count, one.handler.postDelayed.call_count))
+        for value in (None, "null", '""', "broken", json.dumps(link % ("S2", "gr_other")), json.dumps(link % ("S1", "gr_1")), json.dumps(link % ("S1", "gr_1"))):
+            one.answered(value)
+        if done != ["gr_1"]:
+            bad.append("through the channel: %r" % done)
+        activity = MagicMock()
+        activity.getSystemService.return_value.getPrimaryClip.return_value.getItemCount.return_value = 1
+        activity.getSystemService.return_value.getPrimaryClip.return_value.getItemAt.return_value.coerceToText = lambda _: clip[0]
+        launch, page.jclass = page.jclass, lambda name: types.SimpleNamespace(instance=activity)
+        try:
+            one = made()
+            for clip[0] in ("hello", link % ("S2", "gr_other"), " " + link % ("S1", "gr_2") + "\n"):
+                one.paste()
+        finally:
+            page.jclass = launch
+        if done != ["gr_2"] or len(told) != 2 or told[0] == told[1]:
+            bad.append("pasted: %r, told %r" % (done, told))
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_page")]:
+            sys.modules.pop(name)
+    return bad
 
 
 def check_search_ahead():
@@ -1891,7 +1944,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:
