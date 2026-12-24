@@ -151,6 +151,24 @@ class ColorsHook(_Hook):
             self.fail(e)
 
 
+class OwnColorsHook(_Hook):
+    """MusicPlayerSheet.animateColors(target, animated): the way every new set of colors comes in, a song's or the
+    theme's. The person's theme may have colors of its own (theme_colors.dress); what they went over is kept."""
+
+    def before_hooked_method(self, param):
+        try:
+            from . import theme_colors
+            plain = param.args[0]
+            if plain is None or self.plugin.player is not None and self.plugin.player.sheet != param.thisObject:
+                return
+            self.plugin.plain_colors = plain
+            made = theme_colors.dress(plain, self.plugin)
+            if made is not plain:
+                param.args[0] = made
+        except Exception as e:
+            self.fail(e)
+
+
 class SpeedColorsHook(_Hook):
     """applySpeedColors: the speed button is a plain label like its neighbours, without the outline, and gets a dot
     under it when the playing song has its own speed or tone."""

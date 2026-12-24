@@ -1296,7 +1296,7 @@ def check_themes():
         own, drawn = styles.STYLES[design], again.style()
         for (selector, name), value in again.values.items():
             field = themes.FIELDS[selector][name]
-            if field.place == "set":
+            if field.place in ("set", "color"):
                 continue
             was, now = ((own, drawn) if field.place == "style" else (own.look, drawn.look))
             if getattr(was, field.attr) != getattr(now, field.attr):
@@ -1311,7 +1311,7 @@ def check_themes():
     text = '/* mine { */\n@theme "A \\ B" from Spotify;\ntitle { size: 99sp; weight: fat }\nwindow { x: 1; }\n' \
            'cover { radius: 12; /* round: 3; */ colour: red;\n  shadow: off }\nrow { height: 60dp'
     theme = themes.read(text)
-    if (theme.base, theme.name) != (styles.DESIGN_SPOTIFY, "A \\ B") or [line for line, _ in theme.notes] != [3, 4, 5, 7] or theme.values != {
+    if (theme.base, theme.name) != (styles.DESIGN_SPOTIFY, "A \\ B") or [line for line, _ in theme.notes] != [3, 3, 4, 5, 7] or theme.values != {
             ("title", "size"): 24.0, ("cover", "radius"): 12, ("cover", "shadow"): False, ("row", "height"): 60}:
         bad.append("a broken text: %s %s %s" % (theme.name, theme.values, theme.notes))
     started = time.monotonic()
@@ -1353,6 +1353,54 @@ def check_themes():
                 bad.append("a theme that is not there is in use")
         finally:
             styles.active_theme = None
+    return bad
+
+
+def check_theme_editor():
+    """The editor (themes_edit.py) has a name and a control for everything a theme may say, and nothing is in two parts;
+    a value put in by it is drawn at once and is the same after the text; own colors are read and laid over the song's."""
+    from types import SimpleNamespace
+    from sculpt import styles, texts, theme_colors, themes, themes_edit as editor
+    bad = []
+    blocks = [block for part in editor.PARTS for block in part[3]]
+    if sorted(blocks) != sorted(themes.FIELDS):
+        bad.append("parts and blocks: %s" % sorted(set(blocks) ^ set(themes.FIELDS)))
+    for block, props in themes.FIELDS.items():
+        for prop, field in props.items():
+            try:
+                name = editor.NAMES.get((block, prop)) or editor.NAMES[prop]
+                words = editor.words_of(block, prop) if isinstance(field.kind, themes.Words) else []
+                step = editor.step_of(field.kind) if isinstance(field.kind, themes.Size) else 1
+            except KeyError as e:
+                bad.append("%s %s has no name: %s" % (block, prop, e))
+                continue
+            if name not in texts.EN or len({label for _, label in words}) != len(words) or not step > 0:
+                bad.append("%s %s: %s %s" % (block, prop, name, words))
+    for design in styles.STYLES:  # every value that a control can give goes into the text and back
+        theme = themes.of_design(design, "T")
+        for part in editor.PARTS:
+            for block, prop, field in editor.fields_of(part[0], design):
+                kind = field.kind
+                for value in ([kind.low, kind.high] if isinstance(kind, themes.Size) else [True, False] if isinstance(kind, themes.Switch)
+                              else [0xFF12AB9F, None] if isinstance(kind, themes.Color) else list(kind.values.values())):
+                    value = int(value) if getattr(kind, "whole", False) else value
+                    theme.put(block, prop, value)
+                    again = themes.read(theme.text)
+                    if again.values != theme.values or again.notes:
+                        bad.append("%s %s = %r is lost in the text: %s" % (block, prop, value, again.notes))
+                    drawn = theme.style()
+                    if field.place in ("style", "look") and getattr(drawn if field.place == "style" else drawn.look, field.attr) != value:
+                        bad.append("%s %s = %r is not drawn" % (block, prop, value))
+    theme = themes.read('@theme "A" from apple; colors { accent: #F0A; background: #101014; text: #zz; own: off }\ncolors-from { tabs: telegram }')
+    if theme.colors() != {"accent": 0xFFFF00AA, "background": 0xFF101014} or [line for line, _ in theme.notes] != [1] \
+            or theme.setting("cover_col_tabs", True) is not False or theme.setting("cover_colors_custom") is not True:
+        bad.append("own colors: %s %s" % (theme.colors(), theme.notes))
+    plain = SimpleNamespace(accent=1)
+    if theme_colors.dress(plain) is not plain:
+        bad.append("colors are changed with no theme in use")
+    theme.put_setting("cover_colors_custom", False)
+    if theme.setting("cover_colors_custom") or theme.setting("cover_col_tabs", None) is not None:
+        bad.append("the areas' own sources stay when they are turned off")
     return bad
 
 
@@ -1591,7 +1639,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_themes, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

@@ -2102,6 +2102,9 @@ class Player:
         window = getattr(self, "tag_window", None)
         if window is not None:
             window.close()  # the tag editor's window would outlive the sheet it writes for
+        editor = getattr(self, "theme_editor", None)
+        if editor is not None:
+            editor.dismiss()
         from .load_meter import player_closed
         player_closed(self.plugin)
         from . import telemetry
@@ -2406,8 +2409,8 @@ class Player:
             method.invoke(None, *[JInteger(v) for v in state])
             if old_look is not None and old_look != look and colors is not None:
                 # the client's colors again through ControlsColorsHook: exteraGram's own pill needs its accent back
-                self.controlsView.setColors(JInteger(int(colors.tonal)), JInteger(int(colors.onTonal)),
-                                            JInteger(int(colors.accent)), JInteger(int(colors.onAccent)))
+                # plain ints: a called method (not a reflected one) takes no Integer for an int
+                self.controlsView.setColors(int(colors.tonal), int(colors.onTonal), int(colors.accent), int(colors.onAccent))
             self.controlsView.invalidate()
         except Exception as e:
             self.plugin.report("play look", e)

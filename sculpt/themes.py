@@ -43,6 +43,10 @@ class Size:
         value = min(float(self.high), max(float(self.low), float(found.group(1))))
         return int(round(value)) if self.whole else value
 
+    def beyond(self, text):
+        """Whether read() had to bring the number into the range."""
+        return not self.low <= float(re.match(r"-?[\d.]+", text).group()) <= self.high
+
     def write(self, value):
         return _short(value) + self.unit
 
@@ -74,6 +78,21 @@ class Words:
         return next((word for word, own in self.values.items() if own == value), None)
 
 
+class Color:
+    """#rrggbb or #rgb, kept as an opaque ARGB number; auto (None): as the player has it from the cover."""
+
+    def read(self, text):
+        if text in ("auto", "cover"):
+            return None
+        if re.fullmatch(r"#(?:[0-9a-f]{3}|[0-9a-f]{6})", text) is None:
+            raise ValueError(tr("нужен цвет вида #ff5aa0 или auto"))
+        digits = text[1:] if len(text) == 7 else "".join(letter * 2 for letter in text[1:])
+        return 0xFF000000 | int(digits, 16)
+
+    def write(self, value):
+        return "auto" if value is None else "#%06x" % (int(value) & 0xFFFFFF)
+
+
 def _short(value):
     return ("%.2f" % float(value)).rstrip("0").rstrip(".")
 
@@ -93,7 +112,11 @@ _BACK = Words(by_design=0, glow=1, blur=2, vivid=3, frost=4, liquid=5, coloros=6
 _SEEK = Words(by_design=-1, wave=0, line=1, dot=2, capsule=3, beads=4, dashes=5, pulse=6, comet=7, cover=8, time=9, bars=10, one_ui=11)
 _PLAY = Words(by_design=0, extera=1, circle=2, square=3, cube=4, pill=5, flower=6, orbit=7, glass=8, neon=9, icon=10, morph=11,
               remote=12, sun=13, clover=14)
-_FROM = Words(cover=True, telegram=False)  # where an area's colors come from
+_FROM = Words(auto=None, cover=True, telegram=False)  # where an area's colors come from; auto: as the client's switch says
+OWN_COLORS = ("accent", "background", "text")
+_AREAS = {"background": "cover_col_backdrop", "controls": "cover_col_controls", "tabs": "cover_col_tabs", "mini": "cover_col_mini",
+          "bars": "cover_col_vis"}
+_GONE = {("colors", name) for name in ("own", "controls", "tabs", "mini", "bars")}  # words of the first day: read without a note
 _SP, _DP = "sp", "dp"
 
 # selector -> property -> Field. The order is the file's.
@@ -118,14 +141,8 @@ FIELDS = {
         "shade": Field("style", "shade", Switch()),
         "under-tabs": Field("set", "glow_under_tabs", Switch(), True),
     },
-    "colors": {
-        "own": Field("set", "cover_colors_custom", Switch(), False),  # off: all areas as the client's switch says
-        "background": Field("set", "cover_col_backdrop", _FROM, True),
-        "controls": Field("set", "cover_col_controls", _FROM, True),
-        "tabs": Field("set", "cover_col_tabs", _FROM, True),
-        "mini": Field("set", "cover_col_mini", _FROM, True),
-        "bars": Field("set", "cover_col_vis", _FROM, True),
-    },
+    "colors": {name: Field("color", name, Color()) for name in OWN_COLORS},  # theme_colors.dress
+    "colors-from": {name: Field("set", key, _FROM) for name, key in _AREAS.items()},
     "seek": {
         "style": Field("set", "seek_style", _SEEK, -1),
         "one-ui": Field("set", "oneui_wave", Words(v6=0, v7=1, v8_5=2, v9=3), 3),
@@ -233,15 +250,39 @@ class Theme:
             self._class = type(base.__name__, (base,), own)
         return self._class
 
+    def put(self, selector, name, value):
+        """One value changed in the editor: in the numbers the player is drawn with now, and in the text."""
+        field = FIELDS[selector][name]
+        self.values[selector, name] = value
+        if field.place == "style":
+            setattr(self.style(), field.attr, value)
+        elif field.place == "look":  # a new Look: a tab is built again when its look is another one (LibraryView.beginning)
+            style = self.style()
+            base = styles.STYLES[self.base].look
+            numbers = {FIELDS[s][n].attr: v for (s, n), v in self.values.items() if FIELDS[s][n].place == "look"}
+            style.look = type(base.__name__, (base,), numbers)
+        self.text = change(self.text or write(self), selector, name, field.kind.write(value))
+
+    def colors(self):
+        """The person's own colors, by OWN_COLORS; {}: all from the cover."""
+        found = {name: self.values.get(("colors", name)) for name in OWN_COLORS}
+        return {name: value for name, value in found.items() if value is not None}
+
     def setting(self, key, fallback=None):
+        if key == "cover_colors_custom":
+            return any(self.values.get(("colors-from", name)) is not None for name in _AREAS)
         where = BY_SETTING.get(key)
         return self.values.get(where, fallback) if where is not None else self.more.get(key, fallback)
 
     def has_setting(self, key):
-        return BY_SETTING.get(key) in self.values or key in self.more
+        return key == "cover_colors_custom" or BY_SETTING.get(key) in self.values or key in self.more
 
     def put_setting(self, key, value):
         """A look setting changed on a settings screen: it goes into the theme, and into its text."""
+        if key == "cover_colors_custom":
+            for name in _AREAS if not value else ():
+                self.put("colors-from", name, None)
+            return True
         where = BY_SETTING.get(key)
         field = FIELDS[where[0]][where[1]] if where is not None else None
         word = field.kind.write(value) if field is not None else None
@@ -321,11 +362,16 @@ def read(text):
                 continue
             prop, colon, value = (part.strip().lower() for part in line.partition(":"))
             field = names.get(prop)
+            if field is None and (selector, prop) in _GONE:
+                continue
             if not colon or field is None:
                 note(here, tr("свойства «%s» в «%s» нет") % (prop.split("\n")[0][:40], selector))
                 continue
             try:
                 values[selector, prop] = field.kind.read(value)
+                if isinstance(field.kind, Size) and field.kind.beyond(value):
+                    note(here, "%s: %s" % (prop, tr("число от %s до %s, взято %s") % (
+                        _short(field.kind.low), _short(field.kind.high), field.kind.write(values[selector, prop]))))
             except ValueError as e:
                 note(here, "%s: %s" % (prop, e))
     if bare.strip() and "{" not in bare:
@@ -369,6 +415,10 @@ def rename(text, name, base):
     return line + "\n" + text if head is None else text[:head.start()] + line + text[head.end():]
 
 
+def _takes_none(kind):
+    return isinstance(kind, Color) or isinstance(kind, Words) and None in kind.values.values()
+
+
 def of_design(design, name, chosen=None):
     """A design as a theme that says all of its numbers. chosen(key): the person's own choice of a look setting, or None."""
     style, values = styles.STYLES[design], {}
@@ -376,12 +426,14 @@ def of_design(design, name, chosen=None):
         for prop, field in names.items():
             if design in field.skip:
                 continue
-            if field.place == "set":
+            if field.place == "color":
+                value = None
+            elif field.place == "set":
                 value = chosen(field.attr) if chosen is not None else None
                 value = styles.theme_default(design, field.attr, field.born) if value is None else value
             else:
                 value = getattr(style if field.place == "style" else style.look, field.attr, None)
-            word = field.kind.write(value) if isinstance(value, (bool, int, float, str)) else None
+            word = field.kind.write(value) if isinstance(value, (bool, int, float, str)) or value is None and _takes_none(field.kind) else None
             if word is not None:
                 values[selector, prop] = field.kind.read(word)
     theme = Theme(clean_name(name), design, values)
@@ -494,9 +546,8 @@ def _chosen(plugin, design):
         if value is None and key in old:
             index = styles.theme_get(plugin, old[key][0], None, design=design)
             value = old[key][1][index] if index in (0, 1, 2) else None
-        elif value is None and key.startswith("cover_col_"):
-            from .theme_colors import use_cover
-            value = use_cover(plugin, key[len("cover_col_"):])
+        elif key.startswith("cover_col_") and not styles.theme_get(plugin, "cover_colors_custom", False, design=design):
+            value = None  # chosen once, and not in use
         return value
 
     return chosen

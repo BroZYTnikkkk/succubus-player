@@ -100,7 +100,7 @@ class Backdrop:
 
     def kind(self):
         from . import theme_colors
-        if not theme_colors.use_cover(self.plugin, "backdrop"):
+        if theme_colors.own_background() or not theme_colors.use_cover(self.plugin, "backdrop"):
             self.strength = 0.0
             return BACKDROP_GLOW
         if self.kind_value is None:
@@ -430,6 +430,9 @@ class Backdrop:
 
     def can_cover_glow(self):
         """Cheap pre-check for RhythmVisibleHook before reading canvasProgress."""
+        from . import theme_colors
+        if theme_colors.own_background():
+            return True  # the theme's own color, as it is picked: no glow over it
         return self.kind() != BACKDROP_GLOW and not self.failed and self._has_bitmap
 
     def covers_glow(self):

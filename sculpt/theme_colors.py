@@ -149,6 +149,58 @@ def theme_player_colors(colors, plugin=None):
         return None
 
 
+def dress(colors, plugin=None):
+    """The player's colors with the theme's own over them (themes.OWN_COLORS), as a new PlayerColors; the same object
+    when the theme has none. What stands on an own color is made to be read on it."""
+    from . import styles
+    theme = styles.active_theme
+    own = theme.colors() if theme is not None else {}
+    if not own or colors is None:
+        return colors
+    try:
+        accent, background, text = (own.get(name) for name in ("accent", "background", "text"))
+        made = colors.copy()
+        if background is not None:
+            dark = _lum(background) < 0.4
+            if dark != bool(made.dark):  # words, icons and plates for the other side
+                made = type(colors).fromSeed(_signed(accent if accent is not None else int(colors.accent)), dark)
+                made.fromCover = colors.fromCover
+            words = _opaque(text if text is not None else made.text)
+            made.background = _signed(background)
+            made.surfaceContainer = _signed(_blend(background, words, 0.09))
+            made.divider = _signed(_blend(background, words, 0.12))
+            if hasattr(made, "surfaceOverlay"):
+                made.surfaceOverlay = _signed(_blend(background, words, 0.14))
+            made.tonal = _signed(_blend(background, accent if accent is not None else int(made.accent), 0.3))
+            made.onTonal = _signed(words)
+        if accent is not None:
+            seeded = type(colors).fromSeed(_signed(accent), bool(made.dark))
+            if background is None:
+                made.tonal, made.onTonal = seeded.tonal, seeded.onTonal
+            made.track, made.buffer = seeded.track, seeded.buffer
+            made.accent = made.wave = _signed(accent)
+            made.onAccent = _signed(0xFF000000 if _lum(accent) > 0.4 else 0xFFFFFFFF)
+        if text is not None:
+            made.text = made.icon = _signed(text)
+            made.textSecondary = _signed(_blend(text, _opaque(made.background), 0.34))
+        if accent is not None or background is not None:
+            glow = type(colors).fromSeed(_signed(background if background is not None else accent), bool(made.dark)).glow
+            for index in range(len(glow)):  # its own array, final; setGlow() is private
+                made.glow[index] = glow[index]
+        return made
+    except Exception as e:
+        if not _refs.get("said_dress"):
+            _refs["said_dress"] = True
+            _log("theme's own colors: %s: %s" % (type(e).__name__, e))
+        return colors
+
+
+def own_background():
+    """Whether the theme paints the background itself: no blurred cover over it then."""
+    from . import styles
+    return styles.active_theme is not None and styles.active_theme.values.get(("colors", "background")) is not None
+
+
 def source(colors, plugin=None, area=None):
     """The PlayerColors an area reads. The client gives colors from the cover while its main switch is on: an area
     turned off by hand gets the theme's then. With the main switch off they are the theme's already."""

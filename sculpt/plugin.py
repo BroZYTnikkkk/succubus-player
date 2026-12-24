@@ -25,7 +25,7 @@ from . import profiler
 from . import words as song_words
 # at load, not on unload: an update through the client's install sheet replaces the files first (library_ui, kit)
 from . import bottom_tab, cover_swipes, gestures, leaving, pill
-from .hooks import RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, TagsHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, FocusChangeHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
+from .hooks import OwnColorsHook, RhythmVisibleHook, CanvasBackgroundHook, CanvasEnabledHook, CoverDrawHook, NoCanvasHook, CoverSourceHook, AudioInfoHook, TagsHook, FileLoadedHook, CoverColorsHook, NextSongHook, LyricsStateHook, ShowMenuHook, ArtworkHook, BackHook, BindHook, ColorsHook, ConstructorHook, ControlsColorsHook, GlowColorsHook, SeekColorsHook, ToggleSourceHook, RoundPlayHook, ImmersiveHook, CoverRectHook, DetachHook, DismissHook, DrawHook, HeaderHook, NeighborHook, CoverSwapHook, SwipeHook, LyricsHook, LyricsCacheHook, LyricsRequestHook, LyricsPositionHook, LyricsSetHook, LayoutHook, ModeHook, ModeSegmentColorsHook, ModeSegmentsHook, NeedsArtworkHook, NewPlayerHook, OpenModeHook, PauseHook, MarksResumeHook, PlayHook, PlaylistHook, PreloadArtworkHook, SettingLinkHook, PredictiveBackHook, RhythmHook, SettingsClickHook, SettingsFillHook, ShareInHook, SpeedColorsHook, SongFadeHook, OrderButtonsHook, ToggleColorsHook, FocusChangeHook, PauseFadeHook, TransitionsHook, unstick_artwork, SongSilenceHook, VolumeHoldHook, RestoreSpeedHook, SetSpeedHook, SpeedButtonsHook, SpeedClickHook, SwitcherTextHook, LyricsShowHook
 
 
 SETTLE_MS = 800  # a swiped cover and the new colors have come to rest by then
@@ -102,6 +102,8 @@ class SculptPlayerPlugin(BasePlugin):
         self.sheet_methods = {}
         self.split_wanted = []  # modules to ask about once the player is open (ask_split_modules)
         self.extensions = None  # the module mornye_search puts its extensions.Extensions here
+        self.plain_colors = None  # the song's colors before the theme's own went over them (OwnColorsHook)
+        self.dressed = False
         self.modules = None  # modules/host.py: LyricFy and other parts installed on their own
 
     def adopt_old_settings(self):
@@ -267,7 +269,8 @@ class SculptPlayerPlugin(BasePlugin):
                      SeekColorsHook(self, "seekColors")),
                     (_java_class("com.exteragram.messenger.player.ui.RhythmBackground"), "setColors", (_java_class("[I"), i, b),
                      GlowColorsHook(self, "glowColors")),
-                    (sheet, "applyToggle", (view, drawable, colors, b), ToggleSourceHook(self, "toggleSource", 2))):
+                    (sheet, "applyToggle", (view, drawable, colors, b), ToggleSourceHook(self, "toggleSource", 2)),
+                    (sheet, "animateColors", (colors, b), OwnColorsHook(self, "ownColors"))):
                 try:
                     self.install(cls, name, types, hook)
                 except Exception as e:
@@ -1654,6 +1657,8 @@ class SculptPlayerPlugin(BasePlugin):
         try:
             colors = self.sheet_fields.get(sheet, "colors")
             if colors is not None:
+                self.plain_colors = colors.copy()
+                self.dress_colors(player)
                 # the sheet gave the controls their colors in its constructor, before there was a design to ask
                 # (ControlsColorsHook): the design's play button and toggles get theirs now
                 self.sheet_method("applyColors", _java_class(COLORS)).invoke(sheet, colors)
@@ -1699,6 +1704,24 @@ class SculptPlayerPlugin(BasePlugin):
         except Exception:
             run_on_ui_thread(lambda: BulletinHelper.show_error(tr("На этом телефоне нет системного эквалайзера")))
 
+    def dress_colors(self, player):
+        """The theme's own colors over the song's, now; the song's again when the theme has none."""
+        from . import theme_colors
+        colors = self.sheet_fields.get(player.sheet, "colors")
+        if colors is None or self.plain_colors is None:
+            return
+        from . import styles
+        own = styles.active_theme is not None and bool(styles.active_theme.colors())
+        if not own and not self.dressed:
+            return  # and none were over them: a change of colors on its way goes on
+        self.dressed = own
+        made = theme_colors.dress(self.plain_colors, self)
+        if not colors.equalsTo(made):
+            colors.set(made)
+            target = self.sheet_fields.get(player.sheet, "targetColors")
+            if target is not None and target != colors:
+                target.set(made)
+
     def settings_changed(self):
         self.invalidate_visual_cache()
         self.read_canvas_place()
@@ -1733,6 +1756,7 @@ class SculptPlayerPlugin(BasePlugin):
         if player is None:
             return
         try:
+            self.dress_colors(player)
             player.set_style()
             colors = self.sheet_fields.get(player.sheet, "colors")
             if colors is not None:

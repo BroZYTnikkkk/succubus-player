@@ -3132,7 +3132,7 @@ class SettingsView(MornyeView):
                   "gfx_own": lambda: (self.open_power(), self.open_own_graphics(False)),
                   "saving_own": lambda: (self.open_power(), self.open_own_graphics(True)),
                   "about": self.open_about_player, "updates": self.open_updates,
-                  "backup": self.open_backup, "entries": self.open_entries, "services": self.open_services,
+                  "themes": lambda: (self.open_look(), self.open_themes()), "backup": self.open_backup, "entries": self.open_entries, "services": self.open_services,
                   "preset": self.open_preset}.get(screen)
         if opener is None:
             self.player.plugin.bulletin(self.player.sheet, "info", tr("Такой настройки нет: ссылка от другой версии плеера?"))

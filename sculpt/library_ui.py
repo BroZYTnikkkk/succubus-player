@@ -3864,6 +3864,9 @@ class LibraryView:
         from . import theme_colors
         self.colors = theme_colors.source(colors, self.plugin, "tabs")
         self.color_cache = {} if roles is None else roles
+        editor = getattr(self.player, "theme_editor", None)
+        if editor is not None:
+            editor.colors_came(self)
         if not self.stack:
             return
         if not self.visible:

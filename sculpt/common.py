@@ -7,7 +7,7 @@ import re
 import traceback
 
 from android_utils import copy_to_clipboard, run_on_ui_thread
-from java import jboolean, jclass, jint
+from java import jarray, jboolean, jclass, jint
 from java.lang import Integer as JInteger
 from ui.bulletin import BulletinHelper
 from .i18n import tr
@@ -517,6 +517,20 @@ def fenced_scroll(context, content):
     scroll.setOverScrollMode(2)
     scroll.addView(content)
     return scroll
+
+
+def fence_scroll_y(view):
+    """How far what fenced_scroll returned is scrolled."""
+    if str(view.getTag() or "") == FENCE_TAG:
+        inner = sculpt_method("sculpt.Fence", "inner")
+        content = inner.invoke(None, view) if inner is not None else None
+        if content is None:
+            return 0
+        at, base = jarray(jint)([0, 0]), jarray(jint)([0, 0])  # told by the content: the fence itself cannot be held
+        content.getLocationInWindow(at)
+        view.getLocationInWindow(base)
+        return max(0, base[1] - at[1])
+    return int(view.getScrollY())
 
 
 def fence_scroll_to(view, y, smooth=False):

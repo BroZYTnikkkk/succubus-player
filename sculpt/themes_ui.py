@@ -24,6 +24,29 @@ def theme_name():
     return tr("Сейчас дизайн как есть") if theme is None else theme.name
 
 
+def notes_text(notes):
+    """What was not understood in a theme's text, line by line."""
+    lines = [tr("Строка %d: %s") % (line, words) for line, words in notes[:6]]
+    if len(notes) > 6:
+        lines.append(tr("И ещё замечаний: %d") % (len(notes) - 6))
+    return "\n".join(lines)
+
+
+def code_field(screen, text):
+    """The field a theme's text is typed in."""
+    field = jclass("android.widget.EditText")(screen.owner.context)
+    field.setText(text)
+    field.setTextSize(2, 14.0)
+    field.setTypeface(jclass("android.graphics.Typeface").MONOSPACE)
+    field.setInputType(0x1 | 0x20000 | 0x80000)  # text, many lines, no suggestions
+    field.setSingleLine(False)
+    field.setBackground(None)
+    field.setPadding(_dp(16), _dp(6), _dp(16), _dp(24))
+    field.setContentDescription(tr("Код темы"))
+    screen.tint_text(field, "text")
+    return field
+
+
 class ThemesScreen(ExtScreen):
     LINK = "themes"
 
@@ -41,6 +64,8 @@ class ThemesScreen(ExtScreen):
         self.clear_body()
         design, active = styles.design_of(self.plugin), styles.active_theme
         self.note(self.body, tr("Тема — это копия дизайна, которую можно менять. Сам дизайн остаётся прежним."), top=4)
+        self.item_row(self.body, tr("Изменить вид"), active.name if active is not None else tr("Сделает копию: %s") % design_name(design),
+                      self.edit, icons=("msg_customize", "msg_edit"), trailing=self._chevron(), link="edit")
         self.item_row(self.body, tr("Сделать копию"), active.name if active is not None else design_name(design), self.ask_copy,
                       icons=("msg_copy",), link="copy")
         self.item_row(self.body, tr("Вставить тему из буфера"), None, self.paste, icons=("su_paste", "msg_download"), link="paste")
@@ -77,6 +102,14 @@ class ThemesScreen(ExtScreen):
         self.plugin.settings_changed()
         self.soon()
 
+    def edit(self, theme=None):
+        """The live editor (themes_edit.py), of the theme in use, or of the one whose menu it is."""
+        from .themes_edit import open_editor
+        active = styles.active_theme
+        if theme is not None and (active is None or active.id != theme.id):
+            themes.use(self.plugin, theme.id)
+        open_editor(self.owner.player, self.say, back=True)
+
     def ask_copy(self):
         from .sheets import ask_text
         source = styles.active_theme.name if styles.active_theme is not None else design_name(styles.design_of(self.plugin))
@@ -106,7 +139,7 @@ class ThemesScreen(ExtScreen):
         owner = self.owner
         menu = owner.make_menu(anchor[0], False)
         later = owner.player.start_menu()
-        for icon, text, action in (("msg_log", tr("Код темы"), lambda: owner.push(ThemeCodeScreen(owner, theme.id, self))),
+        for icon, text, action in (("msg_customize", tr("Изменить вид"), lambda: self.edit(theme)), ("msg_log", tr("Код темы"), lambda: owner.push(ThemeCodeScreen(owner, theme.id, self))),
                                    ("msg_edit", tr("Переименовать"), lambda: self.ask_name(theme)),
                                    ("msg_copy", tr("Скопировать текст темы"), lambda: self.copy_text(theme)),
                                    ("msg_delete", tr("Удалить тему"), lambda: self.ask_delete(theme))):
@@ -173,26 +206,14 @@ class ThemeCodeScreen(ExtScreen):
             place.setMarginEnd(_dp(8))
             buttons.addView(self.pill(text, main, action), place)
         self.body.addView(buttons, Params(-1, -2))
-        field = jclass("android.widget.EditText")(self.owner.context)
-        field.setText(self.theme.text)
-        field.setTextSize(2, 14.0)
-        field.setTypeface(jclass("android.graphics.Typeface").MONOSPACE)
-        field.setInputType(0x1 | 0x20000 | 0x80000)  # text, many lines, no suggestions
-        field.setSingleLine(False)
-        field.setBackground(None)
-        field.setPadding(_dp(16), _dp(6), _dp(16), _dp(24))
-        field.setContentDescription(tr("Код темы"))
-        self.tint_text(field, "text")
-        self.field = field
-        self.body.addView(field, Params(-1, -2))
+        self.field = code_field(self, self.theme.text)
+        self.body.addView(self.field, Params(-1, -2))
         self.tell(self.theme.notes)
 
     def tell(self, notes, done=""):
-        lines = [tr("Строка %d: %s") % (line, words) for line, words in notes[:6]]
-        if len(notes) > 6:
-            lines.append(tr("И ещё замечаний: %d") % (len(notes) - 6))
-        self.answer.setText("\n".join(lines) or done)
-        self.answer.setVisibility(0 if lines or done else 8)
+        text = notes_text(notes) or done
+        self.answer.setText(text)
+        self.answer.setVisibility(0 if text else 8)
 
     def apply(self):
         theme = themes.read(str(self.field.getText()))
