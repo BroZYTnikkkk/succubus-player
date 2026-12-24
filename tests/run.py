@@ -963,6 +963,63 @@ def check_read_once():
     return bad
 
 
+def check_standing_threads():
+    """run_on_work hands a job over without a call of Java, in order, keeps no job behind, and ends after the last one."""
+    import time
+    import weakref
+    import java
+    bad, done, calls, threads = [], [], [], []
+
+    class Thread:
+        def __init__(self, runnable, name):
+            self.real = threading.Thread(target=runnable.run, daemon=True)
+            threads.append((name, self.real))
+
+        def start(self):
+            self.real.start()
+
+    class Job:
+        def __call__(self):
+            done.append("last")
+
+    def java_class(name):
+        calls.append(name)
+        return Thread if name == "java.lang.Thread" else object
+
+    with patch.object(common, "jclass", java_class), patch.object(java, "dynamic_proxy", lambda *kinds: object), \
+            patch.object(common, "_log", lambda text: done.append(text)), patch.object(common, "_hands", {}):
+        common.run_on_work(lambda: done.append(0))
+        common.run_on_work(lambda: done.append("other"), "sculptOther")
+        threads[1][1].join(0.1)
+        done.remove("other")
+        del calls[:]
+        common.run_on_work(lambda: {}["no"])
+        for n in range(1, 50):
+            common.run_on_work(lambda n=n: done.append(n))
+        job = Job()
+        kept = weakref.ref(job)
+        common.run_on_work(job)
+        del job
+        end = time.time() + 5
+        while (len(done) < 52 or kept() is not None) and time.time() < end:
+            time.sleep(0.005)
+        if kept() is not None:
+            bad.append("the thread keeps its last job")
+        if done != [0, "sculptWork: 'no'"] + list(range(1, 50)) + ["last"]:
+            bad.append("not in order: %s" % done[:6])
+        if calls:
+            bad.append("handing a job over calls Java: %s" % sorted(set(calls)))
+        common.run_on_work(lambda: done.append("saved"))
+        common.stop_work()
+        for name, thread in threads:
+            thread.join(5)
+            if thread.is_alive():
+                bad.append("%s does not end" % name)
+        if done[-1] != "saved" or len(threads) != 2 or common._hands:
+            bad.append("the last save is lost, or a thread too many: %d" % len(threads))
+    return bad
+
+
 def check_covers_thread():
     """All the covers are read by one thread; only one that hangs is replaced, and let go."""
     from sculpt import music
@@ -1750,7 +1807,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_spread, check_reading, check_read_once, check_standing_threads, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()

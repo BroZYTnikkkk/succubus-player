@@ -4,7 +4,9 @@ import time
 import base64
 import os
 import re
+import threading
 import traceback
+from queue import SimpleQueue
 
 from android_utils import copy_to_clipboard, run_on_ui_thread
 from java import jarray, jboolean, jclass, jint
@@ -277,49 +279,59 @@ PERMISSION_REQUEST = 4731
 PERMISSION_POLLS = 240  # half-second looks at whether the answer came
 
 
-_work = {"queue": None, "runnable": None}
+_hands = {}  # a standing thread's name -> the SimpleQueue its jobs come from
+_hands_lock = threading.Lock()
 
 
-def run_on_work(action):
-    """The plugin's own background thread, in order. exteraGram's shared plugins queue is held up for seconds at a
-    time by other plugins: the library, the queues and the saves wait for nobody there."""
-    queue = _work["queue"]
-    if queue is None:
-        queue = _work["queue"] = jclass("org.telegram.messenger.DispatchQueue")("sculptWork")
-    if "mock" in type(queue).__module__:
-        action()  # the offline checks have no threads: the job runs at once, as their fake plugins queue does
-        return
-    runnable = _work["runnable"]
-    if runnable is None:
+def run_on_work(action, name="sculptWork"):
+    """action on a background thread of the plugin's own, in order. exteraGram's shared plugins queue is held up for
+    seconds at a time by other plugins: the library, the queues and the saves wait for nobody there.
+
+    The thread stands and takes its jobs from a Python queue, so handing one over calls no Java: a DispatchQueue's
+    postRunnable held the UI thread for 26-39 ms next to a busy plugin, a new thread for 16, this for 0.1 (P-246).
+    It has no Looper: what makes a Handler there has to name the main one."""
+    jobs = _hands.get(name)
+    if jobs is None:
+        jobs = _hand(name)
+        if jobs is None:
+            action()  # the offline checks have no threads: the job runs at once, as their fake plugins queue does
+            return
+    jobs.put(action)
+
+
+def _hand(name):
+    with _hands_lock:
+        if name in _hands:
+            return _hands[name]
         from java import dynamic_proxy
+        jobs = SimpleQueue()
 
-        class Work(dynamic_proxy(jclass("java.lang.Runnable"))):
-            def __init__(self, job):
-                super().__init__()
-                self.job = job
-
+        class Hand(dynamic_proxy(jclass("java.lang.Runnable"))):
             def run(self):
-                job, self.job = self.job, None
-                try:
-                    if job is not None:
+                while True:
+                    job = jobs.get()
+                    if job is None:
+                        return
+                    try:
                         job()
-                except Exception as e:
-                    _log("work: %s" % e)
-        runnable = _work["runnable"] = Work
-    queue.postRunnable(runnable(action))
+                    except Exception as e:
+                        _log("%s: %s" % (name, e))
+                    job = None  # not kept until the next one comes: it may hold a closed player
+
+        thread = jclass("java.lang.Thread")(Hand(), name)
+        if "mock" in type(thread).__module__:
+            return None
+        thread.start()
+        _hands[name] = jobs
+        return jobs
 
 
 def stop_work():
-    """After what waits in it (the last saves), the thread ends."""
-    queue = _work["queue"]
-    if queue is None:
-        return
-    _work["queue"] = None
-    run = _work["runnable"]
-    try:
-        queue.postRunnable(run(lambda: queue.recycle()))
-    except Exception:
-        pass
+    """After what waits in them (the last saves), the threads end."""
+    with _hands_lock:
+        for jobs in _hands.values():
+            jobs.put(None)
+        _hands.clear()
 
 
 _log_file = {"path": None}

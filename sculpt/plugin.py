@@ -894,7 +894,7 @@ class SculptPlayerPlugin(BasePlugin):
             self.popup.remove_bar()
             song_words.release()
             from .hooks import clear_full_cover
-            clear_full_cover(unload=True)
+            clear_full_cover()
             # an update reloads the plugin: the open player closes with the old code, so the new one does not
             # start over views the old one left in its sheet
             if player is not None:

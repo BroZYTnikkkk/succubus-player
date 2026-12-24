@@ -155,7 +155,8 @@ class Player:
 
     @property
     def canvas_swipe(self):
-        return self._canvas_swipe_now
+        link = getattr(self.plugin, "frame", None)
+        return link.swipe_now() if link is not None and link.on else self._canvas_swipe_now
 
     @canvas_swipe.setter
     def canvas_swipe(self, value):
@@ -1473,15 +1474,18 @@ class Player:
                 JFloat(0.0 if sharp else float(base)), JFloat(float(_dp(36))),
                 JInteger(int(self.plugin.sheet_fields.get(self.sheet, "colors").background)), JFloat(0.35)))
             if shown < 0.0:
-                self.canvas_swipe_broken = True
-                why = sculpt_method("sculpt.CanvasFx", "why")
-                _log("canvas swipe: the video moves with the cover (%s)" % (why and why.invoke(None)))
+                self.canvas_stuck()
                 return
             away = min(1.0, abs(offset) / max(1.0, page))
             self.canvas_swipe = (shown, 1.0 - math.sin(math.pi * away))
         except Exception as e:
             self.canvas_swipe_broken = True
             self.plugin.report("canvas_swipe", e)
+
+    def canvas_stuck(self):
+        self.canvas_swipe_broken = True
+        why = sculpt_method("sculpt.CanvasFx", "why")
+        _log("canvas swipe: the video moves with the cover (%s)" % (why and why.invoke(None)))
 
     def sync_canvas_band(self):
         """Where the Canvas video stands (setting canvas_size): between the header and the tab bar, its blurred copy past
@@ -1506,7 +1510,8 @@ class Player:
 
     def canvas_focus(self):
         """1 with the Canvas video in focus, 0 halfway through a swipe to another song."""
-        return 1.0 if self.canvas_swipe is None else self.canvas_swipe[1]
+        swipe = self.canvas_swipe
+        return 1.0 if swipe is None else swipe[1]
 
     def grain_canvas(self, canvas, amount):
         """Grain over the sharp Spotify Canvas video (CanvasFx.grain), more of it the softer the video."""
@@ -1598,11 +1603,12 @@ class Player:
                          | (8 if p.power.cut_blur else 0)
                          | (16 if want_shade else 0))
                 shift_j = self._f0 if not self.player_shift else JFloat(float(self.player_shift))
-                if self.canvas_swipe is None:
+                swipe = self.canvas_swipe
+                if swipe is None:
                     shown_j, focus_j = self._fneg1, self._f1
                 else:
-                    shown_j = JFloat(float(self.canvas_swipe[0]))
-                    focus_j = JFloat(float(self.canvas_swipe[1]))
+                    shown_j = JFloat(float(swipe[0]))
+                    focus_j = JFloat(float(swipe[1]))
                 if method.invoke(None, canvas, self.sheet, self.layout, self.coverView,
                                  shift_j, shown_j, focus_j, JINTS[flags]):
                     return
@@ -1642,8 +1648,9 @@ class Player:
         cover view itself never goes into its Canvas mode, NoCanvasHook)."""
         if self.plugin.video_cut():
             return 0.0
-        if self.canvas_swipe is not None:
-            return self.canvas_swipe[0]
+        swipe = self.canvas_swipe
+        if swipe is not None:
+            return swipe[0]
         try:
             return max(0.0, min(1.0, self.plugin.sheet_fields.float(self.sheet, "canvasProgress")))
         except Exception:
@@ -2836,27 +2843,10 @@ class Player:
 
     @staticmethod
     def drawn_size(drawable, width, height):
-        """The box of what a drawable really paints (alpha over 60), in px of its intrinsic size."""
-        Bitmap = jclass("android.graphics.Bitmap")
-        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        copy = drawable.getConstantState().newDrawable().mutate() if drawable.getConstantState() is not None else drawable
-        copy.setBounds(0, 0, width, height)
-        copy.draw(jclass("android.graphics.Canvas")(bitmap))
-        pixels = jarray(jint)(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        bitmap.recycle()
-        values = list(pixels)
-        xs, ys = [], []
-        for y in range(height):
-            row = values[y * width:(y + 1) * width]
-            seen = [x for x, c in enumerate(row) if ((c >> 24) & 255) > 60]
-            if seen:
-                ys.append(y)
-                xs.append(seen[0])
-                xs.append(seen[-1])
-        if not xs:
-            return (0, 0)
-        return (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+        """The box of what a drawable really paints, in px of its intrinsic size. In Java: going through the pixels in
+        Python held the first opening of the player for 0.1 s."""
+        box = sculpt_method("sculpt.Glyph", "drawnBox")
+        return tuple(box.invoke(None, drawable, JInteger(width), JInteger(height))) if box is not None else (0, 0)
 
     def _button(self, context, icons, description, action):
         button = jclass("android.widget.ImageView")(context)

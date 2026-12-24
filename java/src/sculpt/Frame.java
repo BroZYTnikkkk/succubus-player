@@ -358,9 +358,9 @@ public final class Frame {
                 position(param.thisObject);
                 break;
             case CANVAS_DRAW:
-                if (videoSwipe != null) {
-                    askVideoSwipe();
-                    videoSwipe = null;
+                if (videoSwiping) {
+                    videoSwiping = false;
+                    drawVideoSwipe(param.thisObject, param.args);
                 }
                 break;
             case COVER_DRAW:
@@ -401,21 +401,63 @@ public final class Frame {
     // -- the Canvas video behind the player (CanvasBackground.draw, every frame; CanvasBackgroundHook in Python)
 
     private static volatile Runnable onVideoSwipe;
-    private static Object[] videoSwipe;  // the background and draw's arguments, while a swipe draws the two videos
+    private static boolean videoSwiping;  // this draw of the client's is one of a swipe that draws the two videos here
+    private static float videoSoft, videoHeavy;
+    private static boolean videoSharp;
 
-    /** What draws the videos of a swipe between two songs, in Python: only then does a frame go there. */
-    public static void attachVideo(Runnable onSwipe) {
-        onVideoSwipe = onSwipe;
+    /** What hears that the videos of a swipe could not be drawn: from then on they move with the covers. */
+    public static void attachVideo(Runnable onStuck) {
+        onVideoSwipe = onStuck;
     }
 
-    /** For onVideoSwipe: {background, draw's arguments...}, or null when the swipe is over. */
-    public static Object[] videoSwipe() {
-        return videoSwipe;
+    /** The blur of a swipe's videos halfway and under a tab, px; sharp: none at all (power saving). */
+    public static void videoLook(float soft, float heavy, boolean sharp) {
+        videoSoft = soft;
+        videoHeavy = heavy;
+        videoSharp = sharp;
+    }
+
+    /** {how far a swipe's videos show, their focus}, or null when no swipe draws them. */
+    public static float[] swipeNow() {
+        return swipeOn ? new float[]{swipeShown, swipeFocus} : null;
+    }
+
+    /** The Canvas videos of the two songs a swipe is between, standing still and out of focus the further the covers
+     *  have gone; args: of the client's draw, which has just drawn no video. All of it here: a call of Python in every
+     *  frame of the swipe stood for a quarter of the UI thread's waiting next to a busy plugin (P-246). */
+    private static void drawVideoSwipe(Object background, Object[] args) {
+        View layout = layoutRef.get();
+        View covers = cover;
+        Object owner = sheet;
+        float shown = -1f;
+        float offset = (Float) args[5];
+        float page = (Float) args[6];
+        if (layout != null && covers != null && owner != null) {
+            try {
+                Object colors = field(owner, "colors").get(owner);
+                float base = videoSharp ? 0f : canvasBlurMode == 2 ? 1f : tabAmount(layout, covers);
+                shown = CanvasFx.swipe(owner, background, (Canvas) args[0], (RectF) args[1], (Float) args[2], (Float) args[3],
+                        offset, page, videoSharp ? 0f : videoSoft, base, videoHeavy, field(colors, "background").getInt(colors), 0.35f);
+            } catch (Throwable e) {
+                CanvasFx.why = "video swipe: " + e;
+            }
+        }
+        if (shown < 0f) {
+            flags2 |= SWIPE_STUCK;  // Python sends the same with its next state
+            swipe(-1f, 1f);
+            Runnable run = onVideoSwipe;
+            if (run != null) {
+                run.run();
+            }
+            return;
+        }
+        float away = Math.min(1f, Math.abs(offset) / Math.max(1f, page));
+        swipe(shown, 1f - (float) Math.sin(Math.PI * away));
     }
 
     // draw(canvas, rect, radius, alpha, currentAlpha, offset, pageWidth, previousAlpha, nextAlpha)
     private static void canvasBefore(XC_MethodHook.MethodHookParam param) {
-        videoSwipe = null;
+        videoSwiping = false;
         boolean cut = (flags & VIDEO_CUT) != 0;
         boolean pauses = (flags2 & VIDEO_PAUSE) != 0;
         if (cut || pauses || CanvasFx.still()) {
@@ -424,10 +466,10 @@ public final class Frame {
         CanvasFx.guard(param.thisObject);
         Object[] args = param.args;
         boolean behind = !cut && (flags & IN_COVER) == 0;
-        boolean swiping = behind && attached() && (flags2 & SWIPE_STUCK) == 0 && onVideoSwipe != null
+        boolean swiping = behind && attached() && (flags2 & SWIPE_STUCK) == 0
                 && (Float) args[5] != 0f && (Float) args[3] > 0f;
         if (swipeOn && !swiping) {
-            askVideoSwipe();
+            swipe(-1f, 1f);
         }
         if (!behind) {
             param.setResult(Boolean.FALSE);
@@ -438,18 +480,7 @@ public final class Frame {
         }
         if (swiping) {
             args[4] = args[7] = args[8] = 0f;  // the client's draw only keeps its books
-            videoSwipe = new Object[args.length + 1];
-            videoSwipe[0] = param.thisObject;
-            System.arraycopy(args, 0, videoSwipe, 1, args.length);
-        }
-    }
-
-    private static void askVideoSwipe() {
-        Runnable run = onVideoSwipe;
-        if (run != null) {
-            run.run();
-        } else {
-            swipe(-1f, 1f);
+            videoSwiping = true;
         }
     }
 
@@ -469,7 +500,7 @@ public final class Frame {
         }
         callback = null;
         onVideoSwipe = null;
-        videoSwipe = null;
+        videoSwiping = false;
         controlsTouchTried = false;
         coverTouchTried = false;
         m3eCoverDragging = false;

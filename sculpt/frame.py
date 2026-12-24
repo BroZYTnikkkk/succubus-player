@@ -16,7 +16,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
 
-from .common import _log, sculpt_method
+from .common import _dp, _log, sculpt_method
 from .styles import ReadOnce
 
 # sculpt.Frame's request bits
@@ -50,14 +50,14 @@ class Request(dynamic_proxy(jclass("java.lang.Runnable"))):
 
 
 class VideoSwipe(dynamic_proxy(jclass("java.lang.Runnable"))):
-    """CanvasBackground.draw during a swipe between two songs: Python draws their videos (Player.swipe_canvas)."""
+    """The videos of a swipe between two songs could not be drawn (Frame.drawVideoSwipe)."""
 
     def __init__(self, link):
         super().__init__()
         self.link = link
 
     def run(self):
-        self.link.video_swipe()
+        self.link.video_stuck()
 
 
 class Follow(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -162,6 +162,7 @@ class FrameLink:
         self.ready = False
         self.soon_posted = False
         self.sent_swipe = None
+        self.sent_look = None  # the blur of a swipe's Canvas videos
         self.sent2 = None
         self.in_follow = False
         self.follow = None
@@ -464,6 +465,11 @@ class FrameLink:
             pause_fn = self.method("setStylePauseScale")
             if pause_fn is not None:
                 pause_fn.invoke(None, JFloat(pause_scale))
+        from .player import CANVAS_SWIPE_BLUR
+        look = (float(_dp(CANVAS_SWIPE_BLUR)), float(_dp(36)), bool(plugin.power.cut_motion))
+        if look != self.sent_look:
+            self.sent_look = look
+            self.method("videoLook").invoke(None, JFloat(look[0]), JFloat(look[1]), JBoolean(look[2]))
         if state != self.sent2:
             big = self.sent2 is None or (self.sent2[0] ^ bits) & BIG_TRANSPORT
             self.sent2 = state
@@ -555,17 +561,16 @@ class FrameLink:
             except Exception as e:
                 _log("frame swipe: %s" % e)
 
-    def video_swipe(self):
+    def swipe_now(self):
+        """What swipe() was last told, or what Java draws a swipe with."""
+        now = self.method("swipeNow").invoke(None)
+        return None if now is None else (float(now[0]), float(now[1]))
+
+    def video_stuck(self):
         player = self.plugin.player
-        if player is None:
-            return
-        taken = self.method("videoSwipe").invoke(None)
-        if taken is not None:
-            player.swipe_canvas(taken[0], [taken[i] for i in range(1, len(taken))])
-            if not player.canvas_swipe_broken:
-                return
+        if player is not None:
+            player.canvas_stuck()
             self.push()
-        player.canvas_swipe = None
 
     def lyrics_set(self):
         if self.on:

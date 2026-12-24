@@ -2,6 +2,7 @@
 package sculpt;
 
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.CornerPathEffect;
@@ -42,6 +43,33 @@ public final class Glyph extends Drawable {
         paint.setColor(0xffffffff);
         paint.setStyle(Paint.Style.FILL_AND_STROKE);
         paint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    /** What an icon really paints (alpha over 60) in its intrinsic box: its width and height in px, zeros for nothing. */
+    public static int[] drawnBox(Drawable icon, int width, int height) {
+        Drawable.ConstantState state = icon.getConstantState();
+        Drawable copy = state != null ? state.newDrawable().mutate() : icon;
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        copy.setBounds(0, 0, width, height);
+        copy.draw(new Canvas(bitmap));
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        bitmap.recycle();
+        int left = width;
+        int right = -1;
+        int top = height;
+        int bottom = -1;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                if (pixels[y * width + x] >>> 24 > 60) {
+                    left = Math.min(left, x);
+                    right = Math.max(right, x);
+                    top = Math.min(top, y);
+                    bottom = y;
+                }
+            }
+        }
+        return right < 0 ? new int[]{0, 0} : new int[]{right - left + 1, bottom - top + 1};
     }
 
     /** kind: PLAY, PAUSE, PREVIOUS, NEXT or EXPAND; sizeDp: the drawable's side. */

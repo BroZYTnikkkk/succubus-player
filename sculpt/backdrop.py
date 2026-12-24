@@ -171,7 +171,8 @@ class Backdrop:
                      | (64 if self.glass else 0)
                      | (0 if self.plugin.power.cut_glow else 128)  # Backdrop.LIVE_MOTION
                      | (256 if getattr(player.style, "shadow_pause", False) else 0))  # Backdrop.SHADOW_PAUSE
-            swipe_j = self._neg_one if player.canvas_swipe is None else JFloat(float(player.canvas_swipe[0]))
+            swipe = player.canvas_swipe
+            swipe_j = self._neg_one if swipe is None else JFloat(float(swipe[0]))
             res = int(method.invoke(
                 None, canvas, player.sheet, player.layout, player.coverView,
                 kind_j, strength_j, self.plugin.cover_radius_jfloat(), density_j, JINTS[flags], swipe_j))

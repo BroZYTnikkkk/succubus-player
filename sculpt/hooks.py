@@ -523,8 +523,9 @@ class RhythmVisibleHook(_Hook):
             if self.plugin.canvas_in_cover or self.plugin.video_cut():
                 param.setResult(JBoolean.FALSE)
                 return
-            if player.canvas_swipe is not None:
-                if player.canvas_swipe[0] <= 0.0:
+            swipe = player.canvas_swipe
+            if swipe is not None:
+                if swipe[0] <= 0.0:
                     param.setResult(JBoolean.FALSE)
                 return
             field = self._canvas_field
@@ -1499,15 +1500,11 @@ class CoverSourceHook(_Hook):
 # right in the swipe to it, twice (a texture of 64 MB). Not the screen's width either: scaled twice, it lost a third of
 # its finest detail, while from twice the pixels the screen's own scaling comes closest to the ideal one (measured on
 # two covers, 2026-12-12). The full-screen cover shows the whole file (player_taps)
-_full = {"path": None, "bitmap": None, "loading": None, "wanted": None, "queue": None, "side": 0, "token": 0}
+_full = {"path": None, "bitmap": None, "loading": None, "wanted": None, "side": 0, "token": 0}
 
 
-def clear_full_cover(unload=False):
-    """Drops the cached full-resolution cover, invalidates in-flight decodes, and cancels color rechecks. unload: its
-    thread ends too."""
-    if unload and _full["queue"] is not None:
-        _full["queue"].recycle()
-        _full["queue"] = None
+def clear_full_cover():
+    """Drops the cached full-resolution cover, invalidates in-flight decodes, and cancels color rechecks."""
     _full["token"] += 1
     _full["path"] = None
     _full["bitmap"] = None
@@ -1534,7 +1531,7 @@ def _is_playing(message):
 
 
 def load_full_cover(plugin, path):
-    """Reads the playing song's picture on a dedicated DispatchQueue, then puts it in the cover view's middle slot if
+    """Reads the playing song's picture on a thread of its own, then puts it in the cover view's middle slot if
     that still shows this song. The copy kept on the disk is shown meanwhile."""
     if full_cover_of(path) is not None or _full["loading"] == path or _full["wanted"] == path:
         return
@@ -1596,32 +1593,7 @@ def load_full_cover(plugin, path):
 
         run_on_ui_thread(done)
 
-    queue = _full["queue"]
-    if queue is None:
-        queue = _full["queue"] = _cls("org.telegram.messenger.DispatchQueue")("sculptFullCover")
-    if "mock" in type(queue).__module__:
-        work()
-        return
-
-    queue.postRunnable(_full_cover_job()(work))
-
-
-def _full_cover_job():
-    """The Runnable class of load_full_cover, made once: a proxy class per song would stay in memory."""
-    made = _full.get("job")
-    if made is None:
-        class FullCoverJob(dynamic_proxy(_cls("java.lang.Runnable"))):
-            def __init__(self, job):
-                super().__init__()
-                self.job = job
-
-            def run(self):
-                job, self.job = self.job, None
-                if job is not None:
-                    job()
-
-        made = _full["job"] = FullCoverJob
-    return made
+    run_on_work(work, "sculptFullCover")
 
 
 _recheck = {"handler": None, "runnable": None, "plugin": None, "step": 0}

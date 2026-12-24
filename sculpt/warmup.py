@@ -1,21 +1,23 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 
 """What the first opening of the player would load is loaded ahead, on a background thread a few seconds after the
-start: the DEX classes, the sheet's own classes, Chaquopy's view of the widgets, the icons' paths. Nothing is shown
-and nothing is kept but caches; a failed step costs nothing, the opening does it itself then."""
+start: the modules, the DEX classes, the sheet's own classes, Chaquopy's view of the widgets, the icons' paths. Nothing
+is shown and nothing is kept but caches; a failed step costs nothing, the opening does it itself then."""
 
 import threading
 import time
+from importlib import import_module
 
 from android_utils import OnClickListener
 from java import jclass
 
-from .common import PANEL_TABS, SHEET, _ctx, _java_class, _log, sculpt_class, sculpt_method
+from .common import PANEL_TABS, SHEET, _ctx, _java_class, _log, run_on_work, sculpt_class, sculpt_method
 
 WAIT = 4.0  # seconds after the start: Telegram's own start comes first
+MODULES = ("icon_paths", "backdrop", "immersive", "landscape", "load_meter")  # what an opening imports, if nothing has yet
 CLASSES = ("Backdrop", "Frame", "CanvasFx", "Bars", "Glass", "Fence", "SeekLine", "MiniViz", "LyricsFx", "Words",
            "VolumeLine", "TabLight", "PlayLook", "PlayHalo", "EdgeFade", "Behind", "Slide", "Queue", "QueueList", "Tilt", "Touch",
-           "CoverTouch", "MiniTouch", "Pace", "Tint")
+           "CoverTouch", "MiniTouch", "Pace", "Tint", "Glyph")
 WIDGETS = ("android.widget.ImageView", "android.widget.TextView", "android.widget.FrameLayout", "android.view.View",
            "android.widget.LinearLayout")
 OTHERS = ("android.graphics.drawable.GradientDrawable", "android.graphics.drawable.LayerDrawable",
@@ -31,9 +33,13 @@ def start(plugin):
 
 def _steps(plugin):
     from .icons import drawn
+    for name in MODULES:
+        yield lambda n=name: import_module("." + n, __package__)
     for name in CLASSES:
         yield lambda n=name: sculpt_class("sculpt." + n)
     yield lambda: sculpt_method("sculpt.SvgPath", "icon")
+    for name in ("sculptLike", "sculptFullCover"):
+        yield lambda n=name: run_on_work(lambda: None, n)  # the thread stands before the first song needs it
     sheet = SHEET
     loader = _ctx().getClassLoader()
     Class = jclass("java.lang.Class")

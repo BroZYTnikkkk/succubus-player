@@ -11,7 +11,6 @@ The comparing is in Java (sculpt.Likeness), on a thread of its own; every answer
 import json
 import os
 import re
-import threading
 import time
 import urllib.request
 
@@ -44,7 +43,6 @@ class SmartCanvas:
         self.taken = {}  # song key -> Canvas path kept from the sheet
         self.putting = False
         self.ours = set()
-        self.lock = threading.Lock()
         self.methods = {}
         self.options = self.read_options()
         try:
@@ -291,13 +289,12 @@ class SmartCanvas:
             answer = None
             try:
                 jclass("android.os.Process").setThreadPriority(jint(10))
-                with self.lock:
-                    answer = self.art(message, query) if sort == "art" else self.moving(sort, message, path, shown)
+                answer = self.art(message, query) if sort == "art" else self.moving(sort, message, path, shown)
             except Exception as e:
                 _log("likeness %s %s: %s" % (sort, job[1][:12], e))
             run_on_ui_thread(self.safe(lambda: self.done(job, message, answer)))
 
-        threading.Thread(target=work, name="sculptLike", daemon=True).start()
+        run_on_work(work, "sculptLike")  # one song after another
 
     def moving(self, sort, message, path, shown):
         """[cover id, 1 or 0], or None when there is nothing to compare."""
