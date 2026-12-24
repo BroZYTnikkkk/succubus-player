@@ -870,6 +870,8 @@ class Player:
                     badge.setBackground(self.rounded_plate(own.accent, _dp(8)))
                     badge.setTextColor(own.onAccent)
             badge.setText("!" if index == waits else str(count) if count < 100 else "99+")
+            badge.setTypeface(jclass("android.graphics.Typeface").DEFAULT_BOLD if index == waits else None)
+            badge.setTextSize(1, 12.0 if index == waits else 10.0)
             badge.setVisibility(0)
         self.layout.requestLayout()
 
