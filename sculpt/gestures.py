@@ -323,7 +323,9 @@ class TabPager:
                 # the app): its class has this build's name but not its loader, and Python cannot hold it
                 unknown = True
                 continue
-            if not self.shown(child) or child.hashCode() == self.skip:
+            is_cover = cover is not None and child.equals(cover)
+            # the cover is swiped in its place also when a Canvas is seen through it (P-251)
+            if not (is_cover and child.getVisibility() == 0 or self.shown(child)) or child.hashCode() == self.skip:
                 continue
             left, top, right, bottom = self.bounds(child)
             if not (left <= x < right and top <= y < bottom):
@@ -331,7 +333,7 @@ class TabPager:
             name = str(child.getClass().getSimpleName())
             if self.passes(child, name, x, y):
                 continue  # the view lets this place through to what is under it
-            if ((cover is not None and child.equals(cover) and self.on_cover(child, x, y)) or self.sideways(child)
+            if ((is_cover and self.on_cover(child, x, y)) or self.sideways(child)
                     or any(part in name for part in DRAGGED) or str(child.getContentDescription() or "") == handle
                     or str(child.getTag() or "") == DRAG_TAG):
                 return DRAG

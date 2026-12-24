@@ -1149,7 +1149,8 @@ public final class Backdrop {
         int count = inner != null ? 1 : group.getChildCount();
         for (int i = count - 1; i >= 0; i--) {
             View child = inner != null ? inner : group.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.01f
+            // the cover is swiped in its place also when a Canvas is seen through it: hidden by the setting, or no cover (P-251)
+            if (child == null || child.getVisibility() != View.VISIBLE || child != cover && child.getAlpha() <= 0.01f
                     || child.getTransitionAlpha() <= 0.01f || Glass.isHolder(child)) {
                 continue;
             }

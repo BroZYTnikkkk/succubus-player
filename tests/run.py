@@ -1088,6 +1088,36 @@ def check_no_cover_left():
     return bad
 
 
+def check_swipe_on_clear_cover():
+    """A swipe in the cover's place is the cover's also when a Canvas is seen through it: no cover, or hidden by the setting
+    (P-251). Another clear view still lets the finger through, and so does the cover where the player gave none to look for."""
+    from sculpt import gestures
+    bad = []
+    look = object.__new__(gestures.TabPager)
+    look.skip = None
+    look.bounds, look.passes, look.on_cover = (lambda view: (0, 0, 100, 100)), (lambda *args: False), (lambda *args: True)
+    look.sideways = lambda view: False
+
+    def view(alpha, visible=0, children=()):
+        made = MagicMock()
+        made.equals = lambda other: other is made
+        made.getAlpha.return_value, made.getTransitionAlpha.return_value, made.getVisibility.return_value = alpha, 1.0, visible
+        made.getChildCount.return_value, made.getChildAt = len(children), lambda i: children[i]
+        made.isClickable.return_value = made.isLongClickable.return_value = False
+        return made
+
+    group = MagicMock()
+    group.isInstance = lambda one: one.getChildCount() > 0
+    for name, alpha, visible, known, right in (("solid", 1.0, 0, True, gestures.DRAG), ("clear", 0.0, 0, True, gestures.DRAG),
+                                               ("gone", 0.0, 8, True, None), ("not looked for", 0.0, 0, False, None)):
+        cover = view(alpha, visible)
+        with patch.object(gestures, "fenced", lambda one: None):
+            got = look.scan(view(1.0, children=(cover,)), 50, 50, group, (), cover if known else None, "handle")
+        if got != right:
+            bad.append("%s: %r, not %r" % (name, got, right))
+    return bad
+
+
 def check_waiting_checks():
     """A download that waits for its service's check: one message a run of the queue, none for what was there before, the
     mark after a restart, and every waiting song again once the check is passed (P-248)."""
@@ -2135,7 +2165,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
+                  check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()

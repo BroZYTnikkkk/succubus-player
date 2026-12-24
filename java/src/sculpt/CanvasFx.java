@@ -784,7 +784,8 @@ public final class CanvasFx {
     private static boolean noTiles;  // another client's cover view: the tile stays as solid as a cover
 
     /** How solid the big cover stands over a Canvas video: `chosen`, and nothing at all for a song without a cover: its
-     *  grey tile hid the only picture there is (P-251). An animated cover is a cover too. */
+     *  grey tile hid the only picture there is (P-251). An animated cover is a cover too. The view's own `placeholders`
+     *  is not enough: with an address to ask on the internet it says there is a cover, and none may ever come. */
     static float solid(Object cover, View layout, float chosen) {
         if (noTiles) {
             return chosen;
@@ -796,8 +797,10 @@ public final class CanvasFx {
             int next = getInt(cover, "neighbor");
             float page = next < 0 ? 0f : callFloat(cover, "getPageWidth");
             float gone = page <= 0f ? 0f : clamp01(Math.abs(getFloat(cover, "offset")) / page);
-            float share = NO_COVER.at(tiles[here] && motion[here] == null, next >= 0 && tiles[next] && motion[next] == null,
-                    gone, android.os.SystemClock.uptimeMillis());
+            ImageReceiver[] pictures = (ImageReceiver[]) getObj(cover, "receivers");
+            boolean empty = motion[here] == null && (tiles[here] || !pictures[here].hasBitmapImage());
+            boolean nextEmpty = next >= 0 && motion[next] == null && (tiles[next] || !pictures[next].hasBitmapImage());
+            float share = NO_COVER.at(here, empty, next, nextEmpty, gone, android.os.SystemClock.uptimeMillis());
             if (layout != null && NO_COVER.moves()) {
                 layout.postInvalidateOnAnimation();  // the video may stand still: nothing else would draw the rest
             }

@@ -26,6 +26,10 @@ public class ImageReceiver {
     public void setImageCoords(float x, float y, float width, float height) {
     }
 
+    public boolean hasBitmapImage() {
+        return false;
+    }
+
     public Bitmap getBitmap() {
         return null;
     }

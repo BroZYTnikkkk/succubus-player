@@ -827,18 +827,27 @@ def check_flashes(world, bad):
 
 
 def check_no_cover(world, bad):
-    """Over a Canvas video the grey tile of a song without a cover goes away (sculpt.NoCover, P-251): not while its cover may
-    still come, in step with a swipe, and without a blink when the swipe ends. "nocover <tile> <next> <gone> <ms>..." gives
-    the share after each step."""
-    ask = lambda *steps: [round(float(x), 2) for x in world.rig.send("nocover " + " ".join("%d %d %s %d" % s for s in steps)).split()]
-    for name, steps, right in (
-            ("a cover", [(0, 0, 0, 16)] * 3, [0, 0, 0]),
-            ("a cover read in time", [(1, 0, 0, 16), (1, 0, 0, 300), (0, 0, 0, 16)], [0, 0, 0]),
-            ("none at all", [(1, 0, 0, 16), (1, 0, 0, 400)] + [(1, 0, 0, 50)] * 4, [0, 0.3, 0.5, 0.7, 0.9, 1]),
-            ("swiped to one without", [(0, 1, 0.5, 16), (0, 1, 1, 16), (1, 0, 0, 16), (1, 0, 0, 16)], [0.5, 1, 1, 1]),
-            ("swiped away from it", [(0, 1, 1, 16), (1, 0, 0, 16), (1, 0, 0.25, 16), (1, 0, 1, 16), (0, 0, 0, 16)], [1, 1, 0.75, 0, 0]),
-            ("two without", [(0, 1, 1, 16), (1, 0, 0, 16), (1, 1, 0.5, 16)], [1, 1, 1])):
-        want(bad, name, [round(x, 1) for x in ask(*steps)], [round(x, 1) for x in right])
+    """Over a Canvas video the grey tile of a song without a picture goes away (sculpt.NoCover, P-251): not while its cover
+    may still come, and never by a jump, also when a swipe ends and the next place becomes this one. "nocover <place>
+    <empty> <next place> <empty> <way> <ms>..." gives the share after each step."""
+    ask = lambda steps: [float(x) for x in world.rig.send("nocover " + " ".join("%d %d %d %d %s %d" % s for s in steps)).split()]
+    still = lambda place, empty, frames: [(place, empty, -1, 0, 0, 16)] * frames
+    swipe = lambda here, empty, there, next_empty, frames=60: [(here, empty, there, next_empty, i / frames, 16) for i in range(1, frames + 1)]
+    for name, steps, end, most in (
+            ("a cover", still(0, 0, 40), 0, 0),
+            ("a cover read in time", still(0, 1, 20) + still(0, 0, 20), 0, 0),
+            ("none at all", still(0, 1, 50), 1, 1),
+            ("found after all", still(0, 1, 50) + still(0, 0, 20), 0, 1),
+            ("swiped to one without", still(0, 0, 5) + swipe(0, 0, 1, 1) + still(1, 1, 5), 1, 1),
+            ("swiped to one whose cover comes", still(0, 0, 5) + swipe(0, 0, 1, 1, 15) + still(1, 0, 5), 0, 0),
+            ("swiped away from it", still(0, 1, 50) + swipe(0, 1, 1, 0) + still(1, 0, 5), 0, 1),
+            ("two without", still(0, 1, 50) + swipe(0, 1, 1, 1) + still(1, 1, 5), 1, 1)):
+        got = ask(steps)
+        jump = max(abs(x - y) for x, y in zip(got, got[1:]))
+        if abs(got[-1] - end) > 0.01 or max(got) > most + 0.01 or jump > 0.1:
+            bad.append("%s: ends at %.2f, at most %.2f, a jump of %.2f" % (name, got[-1], max(got), jump))
+    opened = ask(still(0, 1, 50) + [(0, 0, -1, 0, 0, 900)])
+    want(bad, "another opening, with a cover", opened[-1], 0.0)
 
 
 CHECKS = [value for name, value in list(globals().items()) if name.startswith("check_")]

@@ -250,9 +250,10 @@ public final class Rig {
         NoCover share = new NoCover();
         StringBuilder out = new StringBuilder();
         long now = 1000;
-        for (int i = 1; i < words.length; i += 4) {
-            now += Long.parseLong(words[i + 3]);
-            out.append(share.at(words[i].equals("1"), words[i + 1].equals("1"), Float.parseFloat(words[i + 2]), now)).append(' ');
+        for (int i = 1; i < words.length; i += 6) {
+            now += Long.parseLong(words[i + 5]);
+            out.append(share.at(Integer.parseInt(words[i]), words[i + 1].equals("1"), Integer.parseInt(words[i + 2]), words[i + 3].equals("1"),
+                    Float.parseFloat(words[i + 4]), now)).append(' ');
         }
         return out.toString().trim();
     }
