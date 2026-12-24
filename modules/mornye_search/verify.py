@@ -2,9 +2,15 @@
 # Succubus Player for exteraGram. Copyright 2026 BroNik (@BroZYTnikkkk).
 # Based on Mornye Player's signed-session check; Mornye by zarzet (https://github.com/mornyeapp/Mornye), LGPL-3.0-only.
 
-"""A service's session check: its page in a full-screen WebView, the grant it hands back, the downloads retried."""
+"""A service's session check: its page in a full-screen WebView, the grant it hands back, the downloads retried.
 
-from .player import names, part
+The page gives the grant to the app that shows it through window.MornyeGrant (its own word for such apps): a WebView
+drops a link of a foreign scheme opened by a script with no touch before it, so the page alone cannot come back. When
+even that fails, the page shows the link with a button that copies it, and "Вставить ссылку" under the page takes it."""
+
+import json
+
+from .player import part
 from urllib.parse import parse_qs, urlsplit
 
 from android_utils import run_on_ui_thread
@@ -17,6 +23,13 @@ _log = part("common")._log
 
 GRANT = "mornye://session-grant"
 TICK_MS = 400
+# run in the page at every tick: gives it the channel, answers with what came through it or with the link shown to copy
+LISTEN = """(function () {
+    if (!window.MornyeGrant) window.MornyeGrant = {postMessage: function (text) { window.succubusGrant = String(text); }};
+    if (window.succubusGrant) return window.succubusGrant;
+    var shown = document.getElementById("fallbackUrl");
+    return shown ? shown.textContent.trim() : "";
+})()"""
 
 
 class Runnable(dynamic_proxy(jclass("java.lang.Runnable"))):
@@ -53,6 +66,26 @@ class Closed(dynamic_proxy(jclass("android.content.DialogInterface$OnDismissList
             action()
 
 
+class Heard(dynamic_proxy(jclass("android.webkit.ValueCallback"))):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onReceiveValue(self, value):
+        if self.action is not None:
+            self.action(value)
+
+
+class Tap(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+
+    def onClick(self, view):
+        if self.action is not None:
+            self.action()
+
+
 class GrantHook(MethodHook):
     """WebViewClient.shouldOverrideUrlLoading: the grant link is caught before the WebView tries to open it."""
 
@@ -85,6 +118,9 @@ class Verification:
         self.hooks = []
         self.handler = None
         self.listeners = []
+        self.host = urlsplit(pending.get("auth_url") or "").netloc
+        self.heard = None  # hears the page's answers
+        self.last = ""  # the last answer: a refused one is not taken again at every tick
 
     def start(self):
         activity = jclass("org.telegram.ui.LaunchActivity").instance
@@ -99,9 +135,10 @@ class Verification:
         settings.setDomStorageEnabled(True)
         view.setBackgroundColor(Color.parseColor("#0B0B0F"))
         view.setWebViewClient(jclass("android.webkit.WebViewClient")())
-        dialog.setContentView(view)
+        paste, self.heard = Tap(self.paste), Heard(self.answered)
+        dialog.setContentView(self.page(activity, view, paste))
         keys, closed = Keys(self.back), Closed(self.closed)
-        self.listeners = [keys, closed]
+        self.listeners = [keys, closed, paste, self.heard]
         dialog.setOnKeyListener(keys)
         dialog.setOnDismissListener(closed)
         self.dialog, self.view = dialog, view
@@ -110,6 +147,71 @@ class Verification:
         # some pages open the grant link from a script, past shouldOverrideUrlLoading: the address is watched too
         self.handler = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
         self.handler.postDelayed(Runnable(self.tick), TICK_MS)
+
+    @staticmethod
+    def page(activity, view, paste):
+        """The page, and under it the way back by hand."""
+        dp = part("common")._dp
+        LinearLayout = jclass("android.widget.LinearLayout")
+        Params = jclass("android.widget.LinearLayout$LayoutParams")
+        Color, TextView = jclass("android.graphics.Color"), jclass("android.widget.TextView")
+        box = LinearLayout(activity)
+        box.setOrientation(1)
+        box.setBackgroundColor(Color.parseColor("#0B0B0F"))
+        box.setFitsSystemWindows(True)  # the window runs under the system's bars since Android 15: the button would lie there
+        box.addView(view, Params(-1, 0, 1.0))
+        row = LinearLayout(activity)
+        row.setGravity(16)
+        row.setPadding(dp(20), dp(8), dp(12), dp(8))
+        hint, button = TextView(activity), TextView(activity)
+        hint.setText(tr("Страница не вернула в плеер?"))
+        hint.setTextSize(1, 13.0)
+        hint.setTextColor(Color.parseColor("#B8B8C2"))
+        button.setText(tr("Вставить ссылку"))
+        button.setTextSize(1, 14.0)
+        button.setTypeface(jclass("android.graphics.Typeface").DEFAULT_BOLD)
+        button.setTextColor(Color.WHITE)
+        button.setGravity(17)
+        button.setSingleLine(True)
+        button.setPadding(dp(18), 0, dp(18), 0)
+        plate = jclass("android.graphics.drawable.GradientDrawable")()
+        plate.setColor(Color.parseColor("#33333D"))
+        plate.setCornerRadius(float(dp(22)))
+        button.setBackground(plate)
+        button.setOnClickListener(paste)
+        row.addView(hint, Params(0, -2, 1.0))
+        row.addView(button, Params(-2, dp(44)))
+        box.addView(row, Params(-1, -2))
+        return box
+
+    def paste(self):
+        """The link copied on the page, from the clipboard."""
+        activity = jclass("org.telegram.ui.LaunchActivity").instance
+        text = ""
+        try:
+            clip = activity.getSystemService("clipboard").getPrimaryClip()
+            if clip is not None and clip.getItemCount() > 0:
+                text = str(clip.getItemAt(0).coerceToText(activity) or "").strip()
+        except Exception as e:
+            _log("session check: clipboard: %s" % e)
+        if not self.offer(text):
+            self.toast(activity, tr("В буфере нет этой ссылки. Нажми на странице «Copy link» и вставь ещё раз."))
+        elif not self.done:
+            self.toast(activity, tr("Эта ссылка от другой проверки. Скопируй ту, что на странице сейчас."))
+
+    @staticmethod
+    def toast(activity, text):
+        jclass("android.widget.Toast").makeText(activity, text, 1).show()  # LENGTH_LONG; over the full-screen page
+
+    def answered(self, value):
+        """What the page said to LISTEN, as JSON."""
+        try:
+            text = json.loads(str(value)) if value is not None else None
+        except ValueError:
+            return
+        if isinstance(text, str) and text and text != self.last:
+            self.last = text
+            self.offer(text)
 
     def hook(self):
         try:
@@ -137,9 +239,11 @@ class Verification:
         if self.done or self.view is None:
             return
         try:
-            url = self.view.getUrl()
-            if url is not None and self.offer(str(url)):
+            url = str(self.view.getUrl() or "")
+            if self.offer(url) and self.done:
                 return
+            if urlsplit(url).netloc == self.host:  # only the service's own page is listened to
+                self.view.evaluateJavascript(LISTEN, self.heard)
         except Exception:
             pass
         self.handler.postDelayed(Runnable(self.tick), TICK_MS)

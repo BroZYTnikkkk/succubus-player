@@ -9,8 +9,7 @@ const LANE = query.get("l") || "main";
 const BASE = self.location.pathname.replace(/[^/]*$/, "");
 const NativeURL = self.URL;
 const NativeXHR = self.XMLHttpRequest;
-const nativeFetch = self.fetch.bind(self);
-const nativeSetTimeout = self.setTimeout.bind(self);
+const nativeListen = self.addEventListener.bind(self);
 const nativeAtob = self.atob.bind(self);
 const nativeBtoa = self.btoa.bind(self);
 const utf8 = new self.TextEncoder();
@@ -345,25 +344,14 @@ async function run(job) {
     if (job.op === "action") return {j: gateway.serialize(gateway.invokeManaged(true, job.m, args))};
     return {x: "unknown job: " + job.op};
 }
-async function loop() {
-    const url = BASE + "next?e=" + encodeURIComponent(EXT) + "&l=" + encodeURIComponent(LANE) + "&g=" + encodeURIComponent(query.get("g") || "");
-    for (;;) {
-        let job;
-        try {
-            const response = await nativeFetch(url, {method: "POST", cache: "no-store"});
-            job = await response.json();
-        } catch (_) {
-            await new Promise(resolve => nativeSetTimeout(resolve, 1000));
-            continue;
-        }
-        if (!job || job.op === "noop") continue;
-        if (job.op === "stop") { self.close(); return; }
-        let out;
-        try { out = await run(job); } catch (error) { out = {x: errorText(error)}; }
-        out.id = job.id;
-        if (pendingLogs.length) out.g = pendingLogs.splice(0);
-        try { post("result", pack(out)); } catch (_) {}
-    }
+async function serve(job) {
+    let out;
+    try { out = await run(job); } catch (error) { out = {x: errorText(error)}; }
+    out.id = job.id;
+    if (pendingLogs.length) out.g = pendingLogs.splice(0);
+    try { post("result", pack(out)); } catch (_) {}
 }
-loop();
+// Jobs come from the page (bridge.html). A worker must not wait for them on a request of its own: the browser opens at
+// most six connections to one address, so the sixth extension left nothing for the others.
+nativeListen("message", function (event) { event.stopImmediatePropagation(); serve(event.data); });
 })();

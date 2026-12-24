@@ -1722,6 +1722,199 @@ def check_unread_tags():
     return bad
 
 
+def check_session_page():
+    """The page of a service's check: the grant it gives through its channel, or shows as a link, ends the check once; a
+    link of another check, and a clipboard with something else in it, end nothing (mornye_search, P-249)."""
+    import importlib
+    import json
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search")
+    package = types.ModuleType("mornye_page")
+    package.__path__ = [folder]
+    sys.modules["mornye_page"] = package
+    bad, done, told, clip = [], [], [], [""]
+    try:
+        importlib.import_module("mornye_page.player")._root["name"] = "sculpt"
+        page = importlib.import_module("mornye_page.verify")
+        pending = {"auth_url": "https://api.host/v2/challenge?id=1", "callback": "mornye://session-grant?state=S1", "state": "S1"}
+        link = "mornye://session-grant?cb_version=v2grant&state=%s&grant=%s"
+
+        def made():
+            del done[:]
+            one = page.Verification(MagicMock(), "deezer", pending, done.append)
+            one.toast = lambda activity, text: told.append(text)
+            one.view, one.handler, one.heard = MagicMock(), MagicMock(), object()
+            return one
+
+        one = made()
+        one.view.getUrl.return_value = "https://api.host/v2/challenge?id=1"
+        one.tick()
+        one.view.getUrl.return_value = "https://elsewhere.host/"
+        one.tick()
+        if one.view.evaluateJavascript.call_count != 1 or one.handler.postDelayed.call_count != 2:
+            bad.append("listens %d times in %d ticks" % (one.view.evaluateJavascript.call_count, one.handler.postDelayed.call_count))
+        for value in (None, "null", '""', "broken", json.dumps(link % ("S2", "gr_other")), json.dumps(link % ("S1", "gr_1")), json.dumps(link % ("S1", "gr_1"))):
+            one.answered(value)
+        if done != ["gr_1"]:
+            bad.append("through the channel: %r" % done)
+        activity = MagicMock()
+        activity.getSystemService.return_value.getPrimaryClip.return_value.getItemCount.return_value = 1
+        activity.getSystemService.return_value.getPrimaryClip.return_value.getItemAt.return_value.coerceToText = lambda _: clip[0]
+        launch, page.jclass = page.jclass, lambda name: types.SimpleNamespace(instance=activity)
+        try:
+            one = made()
+            for clip[0] in ("hello", link % ("S2", "gr_other"), " " + link % ("S1", "gr_2") + "\n"):
+                one.paste()
+        finally:
+            page.jclass = launch
+        if done != ["gr_2"] or len(told) != 2 or told[0] == told[1]:
+            bad.append("pasted: %r, told %r" % (done, told))
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_page")]:
+            sys.modules.pop(name)
+    return bad
+
+
+def mornye_part(package, name):
+    """A file of the module's engine under a package name of its own; the caller drops it from sys.modules."""
+    import importlib
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search")
+    for path, folder in ((package, root), (package + ".ext", os.path.join(root, "ext"))):
+        if path not in sys.modules:
+            sys.modules[path] = types.ModuleType(path)
+            sys.modules[path].__path__ = [folder]
+    importlib.import_module(package + ".player")._root["name"] = "sculpt"
+    sys.modules[package + ".ext.platform_android"] = types.SimpleNamespace(PLATFORM=MagicMock())
+    return importlib.import_module("%s.ext.%s" % (package, name))
+
+
+def check_extension_jobs():
+    """Ten extensions stay loaded: the page alone waits on the bridge and gets a worker's start before its job, a
+    worker holds no request of its own, and a retired one is started anew (mornye_search, P-250)."""
+    bad, seen = [], []
+    try:
+        runtime = mornye_part("mornye_jobs", "ext_runtime")
+        if "next?" in runtime.WORKER_JS or "nativeFetch" in runtime.WORKER_JS:
+            bad.append("a worker waits for its jobs on a request of its own")
+        rt = runtime.JsRuntime(MagicMock(runtime_settings=lambda ext: {}))
+        rt.start = lambda: None
+
+        def page():
+            while not rt.closed:
+                for command in rt.on_ctl():
+                    seen.append((command["op"], command["key"]))
+                    if command["op"] == "job":
+                        rt.on_result({"id": command["job"]["id"], "v": command["key"]})
+        threading.Thread(target=page, daemon=True).start()
+        for n in range(10):
+            if rt.call("e%d" % n, "main", {"op": "function", "m": "x", "a": []}, 3) != "e%d/main" % n:
+                bad.append("extension %d: another one's answer" % n)
+        if seen != [(op, "e%d/main" % n) for n in range(10) for op in ("spawn", "job", "job")]:
+            bad.append("the page got %s" % seen)
+        del seen[:]
+        rt.unload("e3")
+        rt.call("e3", "main", {"op": "function", "m": "x", "a": []}, 3)
+        rt.call("e4", "main", {"op": "function", "m": "x", "a": []}, 3)
+        if seen != [("kill", "e3/main"), ("spawn", "e3/main"), ("job", "e3/main"), ("job", "e3/main"), ("job", "e4/main")]:
+            bad.append("after a reload the page got %s" % seen)
+        rt.closed = True
+        rt.ctl.put({"op": "kill", "key": ""})  # lets the page go
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_jobs")]:
+            sys.modules.pop(name)
+    return bad
+
+
+def check_download_again():
+    """A download tried again keeps the picked service and quality; once the check it stopped at is passed, that service
+    goes first; other services that want a check are passed over (mornye_search, P-250)."""
+    import shutil
+    import tempfile
+    bad, runs, passed, folder = [], [], [], tempfile.mkdtemp()
+    ran = threading.Semaphore(0)
+    try:
+        downloads = mornye_part("mornye_again", "downloads")
+
+        class Planner:
+            def __init__(self, *args):
+                pass
+
+            def run(self, request, ctx):
+                runs.append((request["service"], request["quality"], request.get("skip_checks")))
+                return {"success": False, "service": "qobuz", "error_type": "verification_required", "error": "x"}
+
+        manager = MagicMock(root=folder)
+        manager.sessions.client.side_effect = lambda manifest, api: MagicMock(status=lambda: {"authenticated": bool(passed)})
+        with patch.object(downloads, "DownloadPlanner", Planner), patch.object(downloads, "request_for", lambda m, track, service, quality: {
+                "service": service or "own", "quality": quality or "usual", "track_name": "", "artist_name": "", "cover_url": ""}):
+            queue = downloads.DownloadQueue(manager, lambda: folder, on_done=lambda item, result: ran.release())
+            item = queue.add({"name": "x"}, "tidal", "HI_RES")
+            if not ran.acquire(timeout=3):
+                bad.append("the download did not start")
+            queue.retry(item["id"])
+            ran.acquire(timeout=3)
+            passed.append(True)
+            queue.retry(item["id"])
+            ran.acquire(timeout=3)
+        if runs != [("tidal", "HI_RES", True), ("tidal", "HI_RES", True), ("qobuz", "HI_RES", True)]:
+            bad.append("asked for %s" % runs)
+        if any(k in queue.snapshot()[0] for k in ("picked", "asked", "track")):
+            bad.append("the list on the screen got %s" % sorted(queue.snapshot()[0]))
+    finally:
+        for name in [n for n in sys.modules if n.startswith("mornye_again")]:
+            sys.modules.pop(name)
+        shutil.rmtree(folder, ignore_errors=True)
+    return bad
+
+
+def check_search_ahead():
+    """An extension's search: the second one asks for all its addresses at once, a different address goes the usual way,
+    and an extension whose addresses never come true is left alone (mornye_search, P-237)."""
+    import importlib.util
+    import time
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "mornye_search", "ext", "ahead.py")
+    spec = importlib.util.spec_from_file_location("mornye_ahead", path)
+    ahead = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ahead)
+    bad, asked = [], []
+
+    def ask(args):
+        asked.append(args[0])
+        time.sleep(0.1)
+        return {"error": "down"} if "broken" in args[0] else {"body": args[0]}
+
+    def search(store, query, addresses):
+        """What an extension does: one address after another; (seconds, the answers)."""
+        started, one = time.time(), store.begin(("x", None), query, ask)
+        got = []
+        for address in addresses:
+            args = (address, "GET", None, {"A": "1"}, True, "UA", False)
+            got.append((one.answer(args, 5) or ask(args)).get("body"))
+        store.end(one)
+        return time.time() - started, got
+
+    def addresses(words):
+        return ["https://api.host/search/%s?q=%s" % (kind, words) for kind in ("track", "album", "artist", "list")]
+
+    store = ahead.Ahead()
+    slow, _ = search(store, "a b", addresses("a%20b"))
+    fast, got = search(store, "c & d", addresses("c%20%26%20d"))
+    if slow < 0.35 or fast > 0.25 or got != addresses("c%20%26%20d") or len(asked) != 8:
+        bad.append("the second search: %.2f s after %.2f s, %d requests, %s" % (fast, slow, len(asked), got))
+    _, got = search(store, "e", addresses("e")[:3] + ["https://api.host/other?q=e"])
+    if got[3] != "https://api.host/other?q=e":
+        bad.append("another address: %s" % got)
+    if ahead.template("https://api.host/v1/x?q=y", "api") or ahead.template("https://api.host/song?q=song", "song"):
+        bad.append("words that are something else in the address are taken for the query")
+    store, count = ahead.Ahead(), []
+    for turn in range(6):
+        del asked[:]
+        search(store, "word%d" % turn, ["https://api.host/s?q=word%d&t=%d" % (turn, turn)])
+        count.append(len(asked))
+    if count != [1, 2, 2, 1, 1, 1]:
+        bad.append("addresses that never come true: %s requests" % count)
+    return bad
+
+
 def check_hitch_names():
     """The load report names Python's garbage collection as such, not by the line it caught the UI thread in (P-229)."""
     import threading
@@ -1910,7 +2103,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
+                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names):
         try:
             bad = check()
         except Exception:

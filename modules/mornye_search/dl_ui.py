@@ -23,8 +23,9 @@ card_plate = getattr(_library, "card_plate", None)
 chip_plate = getattr(_library, "chip_plate", None)
 field_plate = getattr(_library, "field_plate", None)
 # the rows of service results stay in the player (sculpt/rows.py): the tag editor and the song card use them too
-(BEST_ORDER, EditorAction, FILTER_ICONS, FocusChanged, HEALTH_AMBER, HEALTH_COLORS, KINDS, LIVE_SEARCH_MS, OnClick, QUALITY_NAMES, RemoteRows, SECTIONS, SIMPLE_QUALITIES, SUGGESTIONS, SheetClosed, URL, filter_kind, kind_of, mark_local, signed, simple_qualities) = names("rows", "BEST_ORDER", "EditorAction", "FILTER_ICONS", "FocusChanged", "HEALTH_AMBER", "HEALTH_COLORS", "KINDS", "LIVE_SEARCH_MS", "OnClick", "QUALITY_NAMES", "RemoteRows", "SECTIONS", "SIMPLE_QUALITIES", "SUGGESTIONS", "SheetClosed", "URL", "filter_kind", "kind_of", "mark_local", "signed", "simple_qualities")
+(BEST_ORDER, EditorAction, FILTER_ICONS, FocusChanged, HEALTH_AMBER, HEALTH_COLORS, KINDS, OnClick, QUALITY_NAMES, RemoteRows, SECTIONS, SIMPLE_QUALITIES, SUGGESTIONS, SheetClosed, URL, filter_kind, kind_of, mark_local, signed, simple_qualities) = names("rows", "BEST_ORDER", "EditorAction", "FILTER_ICONS", "FocusChanged", "HEALTH_AMBER", "HEALTH_COLORS", "KINDS", "OnClick", "QUALITY_NAMES", "RemoteRows", "SECTIONS", "SIMPLE_QUALITIES", "SUGGESTIONS", "SheetClosed", "URL", "filter_kind", "kind_of", "mark_local", "signed", "simple_qualities")
 
+LIVE_SEARCH_MS = 400  # a pause in typing this long searches what is typed: an older search gives way to it
 FILTER_WORDS = (("track", tr("Песни")), ("song", tr("Песни")), ("music", tr("Песни")), ("album", tr("Альбомы")),
                 ("artist", tr("Исполнители")), ("playlist", tr("Плейлисты")))
 
@@ -355,6 +356,7 @@ class DownloadSearchScreen(RemoteRows):
         self.filter = None
         self.query = ""
         self.results = None
+        self.asking = None  # the CallContext of the search that is on its way
         self.sequence = 0  # every search counts up; an answer to an older one is dropped
         self.typed = 0  # every change of the field counts up; a live search waits for the typing to pause
         self.focus = None
@@ -728,6 +730,10 @@ class DownloadSearchScreen(RemoteRows):
             self.results = "loading"
             self.draw()
         provider, filter_id, music = self.provider, self.filter, self.owner.data
+        from .ext.ext_runtime import CallContext
+        if self.asking is not None:
+            self.asking.cancel()  # the words have changed: the service's next answer is for these
+        self.asking = asking = CallContext()
 
         def task(manager):
             if URL.match(query):
@@ -739,7 +745,7 @@ class DownloadSearchScreen(RemoteRows):
                 with manager.lock:
                     manager.state["search_provider"] = provider
                     manager.save_state()
-            used, items = manager.search(query, filter_id, provider or None)
+            used, items = manager.search(query, filter_id, provider or None, asking)
             items = list(items)[:120]
             # services often leave the kind out of a filtered answer: Mornye reads it from the filter too
             kind = filter_kind(filter_id)
@@ -838,6 +844,8 @@ class DownloadSearchScreen(RemoteRows):
 
     def dispose(self):
         self.close_keyboard()
+        if self.asking is not None:
+            self.asking.cancel()
         if self.action is not None:
             self.action.action = None
             try:
