@@ -12,7 +12,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
 from . import m3e, notices, profiler
-from .common import add_own_view, fenced_pages, fenced_scroll, no_player_tab, sculpt_method, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, drop_picture, tab_scrim
+from .common import add_own_view, fenced_pages, fenced_scroll, no_player_tab, sculpt_method, soft_edges, swallow_touches, text_grow, MEDIA_CONTROLLER, PLAYER_COVERS, COLORS_SECONDS, COVERS_DELIVERY_MS, GROUP_COVER_TRIES, NO_TRACK_NUMBER, PANEL_ACTIVE, PERMISSION_POLLS, PERMISSION_REQUEST, PREVIEW_MAX, THUMB_AREA, THUMB_H, THUMB_MIN_ROWS, TILE_RADIUS, TILE_SIZE, TILES_AT_ONCE, TILES_LATER, BATCH_WAIT_MS, _dp, drop_picture, tab_scrim
 from .music import first_letter, format_time, local_path, songs_label, sort_text, track_number
 from .looks import current as look_now, face, use as use_look
 # at load, not in dispose: an update through the client's install sheet replaces the files before the old version
@@ -920,7 +920,7 @@ class Screen:
         owner = self.owner
         scroller = jclass("android.widget.HorizontalScrollView")(owner.context)
         scroller.setHorizontalScrollBarEnabled(False)
-        scroller.setOverScrollMode(2)
+        soft_edges(scroller)
         scroller.setClipToPadding(False)
         scroller.setPadding(_dp(20), 0, _dp(8), 0)
         row = jclass("android.widget.LinearLayout")(owner.context)
@@ -981,7 +981,7 @@ class ListScreen(Screen):
         self.paint_divider()
         rows.setCacheColorHint(0)
         rows.setVerticalScrollBarEnabled(False)
-        rows.setOverScrollMode(2)
+        soft_edges(rows)
         rows.setClipToPadding(False)
         if _is_m3e_look(self.look):
             m3e_flat = m3e.get(owner.plugin, "m3e_list_style") == m3e.LIST_FLAT

@@ -795,7 +795,9 @@ class MusicData:
         try:
             temp = os.path.join(self.dir, name + ".tmp")
             with open(temp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
+                # not json.dump: it goes piece by piece in Python, four times as long, and the queues are saved every
+                # ten seconds of a song, with the screen waiting for Python meanwhile
+                f.write(json.dumps(data, ensure_ascii=False))
             os.replace(temp, os.path.join(self.dir, name))
         except Exception as e:
             _log("save %s: %s" % (name, e))

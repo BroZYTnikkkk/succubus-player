@@ -8,7 +8,7 @@ from java import jclass
 
 from .i18n import tr
 from . import chat_songs
-from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, drop_picture
+from .common import MEDIA_CONTROLLER, PANEL_ACTIVE, _dp, drop_picture, soft_edges
 from .ext_ui import ExtScreen
 from .home_ui import MixScreen
 from .library_ui import Filter, LibraryView, SongsScreen, format_time, songs_label
@@ -46,7 +46,7 @@ class PlaylistsRoot(Filter, ExtScreen):
         page.addView(self.filter_bar())
         scroll = jclass("android.widget.ScrollView")(owner.context)
         scroll.setVerticalScrollBarEnabled(False)
-        scroll.setOverScrollMode(2)
+        soft_edges(scroll)
         scroll.setFillViewport(True)
         self.content = LinearLayout(owner.context)
         self.content.setOrientation(1)

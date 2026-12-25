@@ -17,7 +17,7 @@ from android_utils import OnClickListener, run_on_ui_thread
 from java import jclass
 
 from .i18n import tr
-from .common import add_own_view, PANEL_ACTIVE, _dp
+from .common import add_own_view, PANEL_ACTIVE, _dp, soft_edges
 from .music import format_time, songs_label
 
 SIDE = 20.0  # dp from the screen's sides
@@ -243,7 +243,7 @@ class Panel:
         self.list.setDivider(None)
         self.list.setDividerHeight(0)
         self.list.setVerticalScrollBarEnabled(False)
-        self.list.setOverScrollMode(2)
+        soft_edges(self.list)
         self.list.setClipToPadding(False)
         self.list.setPadding(0, _dp(6), 0, _dp(6))
         self.list.setSelector(jclass("android.graphics.drawable.ColorDrawable")(0))

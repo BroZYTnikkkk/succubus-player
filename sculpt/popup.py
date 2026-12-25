@@ -58,6 +58,10 @@ VIS_SHAPES = ("Столбики", "Волна", "Линия")
 VIS_BORN = {"vis_shape": 0, "vis_high": 48, "vis_light": 25, "vis_step": 7, "vis_even": False}
 # "popup_skips": the previous and the next button
 SKIPS_ALWAYS, SKIPS_NOT_AT_REST, SKIPS_ROOM = range(3)
+# "popup_magnet": how the screen's edges draw a thrown card (P-258)
+MAGNET_NONE, MAGNET_LIGHT, MAGNET_STRONG = range(3)
+# "popup_edge": what is left to see of a card pushed behind the edge (P-259)
+EDGE_CARD, EDGE_HANDLE = range(2)
 
 FOCUS_SECONDS = (2, 4, 7, 12, 0)  # 0: until a touch outside
 ROWS = (0, 3, 4, 5, 6, 7, 8, 10)  # lines of the lyrics in sight, 0 by the size
@@ -346,6 +350,8 @@ class Popup(SongCover):
         _option("focus_ms", int(get("popup_focus", 4)) * 1000)
         _option("rim", bool(get("popup_rim", True)))
         _option("title_swipe", bool(get("popup_swipe", True)))
+        _option("magnet", get("popup_magnet", MAGNET_LIGHT))
+        _option("tuck", get("popup_edge", EDGE_CARD))
         _option("vis", 0 if power.cut_vis else int(get("popup_vis", VIS_OFF)))  # a bool in 0.99.0's first builds
         for key, born in VIS_BORN.items():
             _option(key, get("popup_" + key, born))
@@ -540,9 +546,14 @@ class Popup(SongCover):
                 and self.plugin.song_identity(_controller().getPlayingMessageObject()) == song
 
         def show(lyrics):
-            if current() and not self.show_live(lyrics):
+            if not current():
+                return
+            if self.show_live(lyrics):
+                _invoke("wordless", JBoolean(False))
+            else:
                 text = text_of(self.plugin, message, lyrics)
                 _invoke("lyrics", text, PLAIN_MARK)
+                _invoke("wordless", JBoolean(text is None))  # the card without room for them (P-185)
                 if text is not None and rank(lyrics) == 2:
                     self.add_word_times(query, text, current)
 

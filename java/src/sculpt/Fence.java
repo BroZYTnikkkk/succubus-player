@@ -2,6 +2,7 @@
 package sculpt;
 
 import android.content.Context;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -30,7 +31,8 @@ public class Fence extends ScrollView {
     public static void attach(ViewGroup holder, View content) {
         Fence fence = new Fence(holder.getContext());
         fence.setVerticalScrollBarEnabled(false);
-        fence.setOverScrollMode(View.OVER_SCROLL_NEVER);  // as the player's other lists
+        // as the player's other lists (common.soft_edges): it stretches, and there is no glow before Android 12
+        fence.setOverScrollMode(Build.VERSION.SDK_INT >= 31 ? View.OVER_SCROLL_IF_CONTENT_SCROLLS : View.OVER_SCROLL_NEVER);
         fence.addView(content, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         holder.addView(fence, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }

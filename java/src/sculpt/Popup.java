@@ -115,6 +115,10 @@ public final class Popup extends FrameLayout {
     private static final float END_MAGNET = 44f;  // from its top or bottom
     private static final float MIDDLE_MAGNET = 18f;  // the middle of the screen
     private static final float SPOT_MAGNET = 56f;  // the middle of an edge it stands at
+    private static final float LIGHT_MAGNET = 18f;  // from an edge, when it is to lie where it flew (P-258)
+    private static final float FLY = 0.25f;  // s of its speed a thrown card flies on, slowing down
+    private static final float PEEK = 30f;  // dp of a card pushed behind the screen's edge that are left to see (P-259)
+    private static final float PAST = 0.3f;  // of its width behind the edge: let go there, it hides
     private static final long GONE_MS = 3000;  // no song for this long: the popup closes
     private static final long HOLD_MS = 380;
 
@@ -281,6 +285,27 @@ public final class Popup extends FrameLayout {
     private int home = 1;  // what stands there when the queue is closed: the lyrics, unless they were put away
     private float tallBefore;  // dp it had before the lyrics made it grow, 0 when they did not
     private float queueBefore;  // and before the queue did
+    private int tucked;  // the edge it hides behind: -1 the left, 1 the right, 0 it is all there
+    private boolean wasTucked;  // the finger pulls it out from there
+    private float fingerX;  // px of the screen, where the drag has come to
+    private int pastEdge;  // the edge it would hide behind if it were let go now
+    private Handle handle;  // what is left to see of it with "tuck" 1
+    private boolean caught;  // the finger stopped it in flight
+
+    // a song without a text: the card gives the lyrics' room back until a song has one (P-185)
+    private boolean noWords;
+    private boolean away;  // it is without that room now
+    private float keptTall;  // dp, the size with the lyrics meanwhile
+    private float keptLow;
+    private boolean folding;  // on the way, with the lyrics' layout held
+    private boolean foldMore;
+    private boolean foldOpen;
+    private float foldHead;
+    private float foldStrip;
+    private float foldSeen;
+    private float spanTop;  // the window has room for both ends of that way
+    private float spanHigh;
+    private ValueAnimator fold;
 
     private int pullX;  // the corner that is pulled: -1 left, 1 right, 0 none
     private int pullY;
@@ -657,6 +682,13 @@ public final class Popup extends FrameLayout {
         low = prefs.getFloat("low", 0f);
         offX = 0f;
         offY = 0f;
+        tucked = 0;
+        dropHandle();
+        if (away) {
+            away = false;
+            pane = home;
+            fitWords(300);
+        }
         place();
         cardX = area.left + sideways * sideRoom();
         cardY = area.top + down * downRoom();
@@ -718,6 +750,10 @@ public final class Popup extends FrameLayout {
             float rim = opened ? EDGE_OUT * dp : 0f;
             float height = opened ? tall : rests[HIGH] * dp;
             float top = topAt(height) + offY;
+            if (spanHigh > 0f) {
+                top = spanTop;
+                height = spanHigh;
+            }
             params.x = Math.round(left() - rim);
             params.y = Math.round(top - rim);
             params.width = Math.round(left() + wide + rim) - params.x;
@@ -775,6 +811,10 @@ public final class Popup extends FrameLayout {
     private List<Rect> mine() {
         int width = params.width;
         int height = params.height;
+        if (tucked != 0 && height > 196f * dp) {
+            exclude.set(0, height / 2 - px(98f), width, height / 2 + px(98f));
+            return Collections.singletonList(exclude);
+        }
         if (height <= 196f * dp) {
             exclude.set(0, 0, width, height);
             return Collections.singletonList(exclude);
@@ -887,6 +927,11 @@ public final class Popup extends FrameLayout {
                 animator.cancel();
             }
         }
+        if (fold != null) {
+            fold.cancel();
+        }
+        removeCallbacks(fitting);
+        dropHandle();
         listen(false);
         endCarry(false);
         if (SystemClock.uptimeMillis() - Frame.shownAt > 500) {
@@ -915,6 +960,9 @@ public final class Popup extends FrameLayout {
             if (animator != null) {
                 animator.cancel();
             }
+        }
+        if (fold != null) {
+            fold.end();
         }
         lagWide = 0f;
         lagTall = 0f;
@@ -1210,7 +1258,12 @@ public final class Popup extends FrameLayout {
         float foot = h;
         paneFits = false;
         head = broad ? 56f : between(w * 0.44f, 78f, 92f);
-        if (pane != 0) {
+        if (folding) {
+            more = foldMore;
+            head = foldHead;
+            foot = head + (more ? EXTRAS : 0f);
+            paneFits = true;
+        } else if (pane != 0) {
             more = any && h - head - EXTRAS - SEEK_PART * b >= READ;
             if (!more) {
                 head = between(h - SEEK_PART * b - READ, broad ? 54f : TILE, head);
@@ -1231,8 +1284,8 @@ public final class Popup extends FrameLayout {
         o[BAR_Y] = body - SEEK_UP * b;
         o[BAR_ENDS] = 36f * b;
         o[PANE_T] = body + 1f;
-        o[PANE_A] = paneFits ? 1f : 0f;
-        o[PANE_H] = paneFits ? h - 8f - o[PANE_T] : 0f;
+        o[PANE_A] = folding ? foldSeen : paneFits ? 1f : 0f;
+        o[PANE_H] = paneFits ? Math.max(0f, h - 8f - o[PANE_T]) : 0f;
         return found;
     }
 
@@ -1250,12 +1303,12 @@ public final class Popup extends FrameLayout {
         boolean open = paneFits && opt("rest_pane", 1) != 0;
         float high = low > 0f ? between(low, MIN_LOW, h)
                 : open ? Math.min(h, Math.max(h / 2f, head + 62f)) : between(h / 2f, MIN_LOW - 8f, 86f);
-        open = open && high >= 98f;
+        open = folding ? foldOpen : open && high >= 98f;
         boolean line = opt("rest_seek", -1) >= 0;  // a seek bar at rest takes more room than the hairline at the edge
         if (line && !open && low <= 0f) {
             high = Math.min(h, high + REST_LINE);
         }
-        float strip = open ? between(high - 54f, 46f, head) : line ? high - 2f - REST_LINE : high - 2f;
+        float strip = open ? folding ? foldStrip : between(high - 54f, 46f, head) : line ? high - 2f - REST_LINE : high - 2f;
         // at rest the way into the player is there only when it takes nothing from the name and the buttons
         boolean door = strip >= 62f && w >= (strip >= 180f ? 150f : 190f) || w >= 330f;
         int found = stand(o, w, strip, false, opt("skips", 0) != 0, door);
@@ -1264,8 +1317,8 @@ public final class Popup extends FrameLayout {
         o[EXTRA_STEP] = full[EXTRA_STEP];
         o[EXTRA_Y] = high - 8f;
         o[PANE_T] = open ? strip + 5f : Math.min(full[PANE_T], high);
-        o[PANE_A] = open ? 1f : 0f;
-        o[PANE_H] = open ? high - strip - (line ? 14f : 10f) : 0f;
+        o[PANE_A] = open ? folding ? foldSeen : 1f : 0f;
+        o[PANE_H] = open ? Math.max(0f, high - strip - (line ? 14f : 10f)) : 0f;
         o[BAR_S] = full[BAR_S];
         o[BAR_Y] = high - REST_UP;
         o[BAR_ENDS] = 0f;
@@ -1276,6 +1329,17 @@ public final class Popup extends FrameLayout {
 
     /** The lyrics (1) there or away, or the queue (2) in their place; the card grows for what finds no room, and back. */
     void togglePane(int kind) {
+        if (fold != null) {
+            fold.end();
+        }
+        float seen = tall;
+        boolean without = away;
+        if (away) {  // from here on as if the lyrics stood there, and it is that size
+            away = false;
+            pane = home;
+            tall = keptTall * dp;
+            low = keptLow;
+        }
         place();
         boolean there = pane == kind && paneFits;
         float back = 0f;
@@ -1303,10 +1367,11 @@ public final class Popup extends FrameLayout {
                 tallBefore = tall / dp;
             }
         }
-        tall = high;
+        tall = without ? seen : high;
         place();
         prefs.edit().putInt("words", home).putFloat("before", tallBefore).apply();
-        if (to != high) {
+        fitWords(kind == 2 ? 400 : 1500);  // the song may have no text: asked for, it says so first
+        if (to != tall) {
             grow(to);
         } else if (!stage) {
             placeWindow();
@@ -1316,7 +1381,150 @@ public final class Popup extends FrameLayout {
     }
 
     boolean paneShown(int kind) {
-        return pane == kind && paneFits;
+        return pane == kind && paneFits || kind == 1 && away;
+    }
+
+    // -- a song without a text (P-185)
+
+    /** The playing song has a text (or not): known only once the search for it is over, until then the card stays. */
+    public static void wordless(boolean gone) {
+        if (active != null) {
+            active.noWords = gone;
+            active.fitWords(0);
+        }
+    }
+
+    private final Runnable fitting = new Runnable() {
+        @Override
+        public void run() {
+            fitWords();
+        }
+    };
+
+    private void fitWords(long later) {
+        removeCallbacks(fitting);
+        postDelayed(fitting, later);
+    }
+
+    /** The lyrics' room is given back while the song has none, and taken again, at the size the listener gave it. */
+    private void fitWords() {
+        if (closed || (noWords ? away || pane != 1 : !away)) {
+            return;
+        }
+        if (gesture != NONE || stage || birth != null && birth.isRunning() || fold != null && fold.isRunning()
+                || moving != null && moving.isRunning() || focusing != null && focusing.isRunning()) {
+            fitWords(300);
+            return;
+        }
+        place();
+        if (noWords && !paneFits) {
+            return;  // it has no room for them anyway
+        }
+        final boolean goes = noWords;
+        final float fromTall = tall / dp;
+        final float fromLow = rests[HIGH];
+        final float fromY = cardY;
+        final float toTall;
+        final float endLow;
+        float w = wide / dp;
+        float[] full = new float[SPOTS];
+        float[] rest = new float[SPOTS];
+        if (goes) {
+            foldMore = fulls[EXTRA_A] > 0f;
+            foldHead = head;
+            foldOpen = rests[PANE_A] > 0f;
+            foldStrip = rests[PANE_T] - 5f;
+            keptTall = fromTall;
+            keptLow = low;
+            toTall = Math.max(MIN_TALL, Math.min(fromTall, tallBefore > 0f ? tallBefore : fulls[PANE_T] - 1f));
+            endLow = low <= 0f ? 0f : foldOpen ? Math.min(low, foldStrip + 2f) : Math.min(low, toTall);
+            pane = 0;
+        } else {
+            toTall = Math.max(fromTall, keptTall);
+            endLow = keptLow;
+            pane = 1;
+        }
+        float nowLow = low;
+        low = endLow;
+        layFull(full, w, toTall);
+        layRest(rest, full, w, toTall);
+        if (!goes) {
+            if (!paneFits) {  // resized meanwhile: no room for them
+                away = false;
+                tall = toTall * dp;
+                fold = null;
+                placeWindow();
+                fitCover();
+                keepSize();
+                return;
+            }
+            foldMore = full[EXTRA_A] > 0f;
+            foldHead = head;
+            foldOpen = rest[PANE_A] > 0f;
+            foldStrip = rest[PANE_T] - 5f;
+        }
+        final float toLow = rest[HIGH];
+        final float toY = area.top + down * Math.max(1f, area.height() - toLow * dp);
+        low = nowLow;
+        pane = 1;
+        away = goes;
+        folding = true;
+        // the window takes both ends of the way in at once: at rest it must not cover the rest of the screen
+        float one = opened ? fromTall : fromLow;
+        float two = opened ? toTall : toLow;
+        float a = topOf(fromY, fromLow * dp, one * dp);
+        float b = topOf(toY, toLow * dp, two * dp);
+        spanTop = Math.min(a, b);
+        spanHigh = Math.max(a + one * dp, b + two * dp) - spanTop;
+        fold = ValueAnimator.ofFloat(0f, 1f);
+        fold.setDuration(380);
+        fold.setInterpolator(new DecelerateInterpolator(1.8f));
+        fold.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animator) {
+                float t = (Float) animator.getAnimatedValue();
+                // the lines grow small in a low pane: they are gone before it is, and come once it is nearly whole
+                foldSeen = goes ? Math.max(0f, 1f - 3f * t) : Math.max(0f, (t - 0.6f) / 0.4f);
+                tall = (fromTall + (toTall - fromTall) * t) * dp;
+                low = fromLow + (toLow - fromLow) * t;
+                cardY = fromY + (toY - fromY) * t;
+                placeCover();
+                invalidate();
+            }
+        });
+        fold.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animator) {
+                fold = null;
+                folding = false;
+                spanHigh = 0f;
+                if (closed) {
+                    return;
+                }
+                pane = goes ? 0 : 1;
+                tall = toTall * dp;
+                low = endLow;
+                place();
+                cardY = area.top + down * downRoom();
+                placeWindow();
+                fitCover();
+                keepSize();
+                soon();
+                if (noWords != away) {
+                    fitWords(100);  // the next song came meanwhile
+                }
+            }
+        });
+        placeWindow();
+        fold.start();
+    }
+
+    /** topAt for another place and height at rest. */
+    private float topOf(float y, float restHigh, float height) {
+        if (down == 0.5f) {
+            y += (restHigh - height) / 2f;
+        }
+        return Math.max(area.top, Math.min(y, area.bottom - height));
     }
 
     private void grow(float target) {
@@ -1356,13 +1564,14 @@ public final class Popup extends FrameLayout {
 
     /** The queue's height is not kept: the card comes back without it. */
     private void keepSize() {
-        prefs.edit().putFloat("wide", wide / dp).putFloat("tall", queueBefore > 0f ? queueBefore : tall / dp)
-                .putFloat("before", tallBefore).putFloat("low", low).apply();
+        prefs.edit().putFloat("wide", wide / dp)
+                .putFloat("tall", away ? keptTall : queueBefore > 0f ? queueBefore : tall / dp)
+                .putFloat("before", tallBefore).putFloat("low", away ? keptLow : low).apply();
     }
 
     /** What the pane shows is asked for once, when the pane is there. */
     private void feed() {
-        if (pane == 1 && paneFits && words.wants()) {
+        if ((pane == 1 && paneFits || away) && words.wants()) {  // away: this song may have them
             words.looking();
             send(WANT_LYRICS, 0, 0);
         } else if (pane == 2 && paneFits && !queueAsked) {
@@ -1454,7 +1663,7 @@ public final class Popup extends FrameLayout {
         boolean isMusic = song.isMusic();
         if (isMusic != music) {
             music = isMusic;  // a voice message plays meanwhile: the card waits unseen
-            setVisibility(music ? VISIBLE : GONE);
+            showAll();
         }
         if (!music) {
             return wait;
@@ -1464,6 +1673,7 @@ public final class Popup extends FrameLayout {
         if (leap) {
             songId = id;
             words.forget();
+            noWords &= away;  // of this song it is not known yet; the card as it is waits for the answer
             lyricLive = false;
             placeLyrics();
             queueAsked = false;  // the list may be another one; where it stands is found again
@@ -1547,6 +1757,9 @@ public final class Popup extends FrameLayout {
                 back = lastBack = (Integer) colors.evaluate(t, fromBack, toBack);
                 accent = lastAccent = (Integer) colors.evaluate(t, fromAccent, toAccent);
                 invalidate();
+                if (handle != null) {
+                    handle.paint(mix(back, accent, 0.72f));
+                }
             }
         });
         recolor.start();
@@ -2328,8 +2541,12 @@ public final class Popup extends FrameLayout {
                 if (birth != null) {
                     birth.end();
                 }
-                if (moving != null) {
-                    moving.end();
+                if (fold != null) {
+                    fold.end();
+                }
+                caught = moving != null && moving.isRunning();
+                if (caught) {
+                    moving.cancel();  // it stops under the finger, where it has flown to
                 }
                 typing(true);
                 downX = rawX;
@@ -2343,7 +2560,10 @@ public final class Popup extends FrameLayout {
                 removeCallbacks(rest);
                 velocity = VelocityTracker.obtain();
                 track(event);
-                if (cornerAt(x, y)) {
+                if (tucked != 0) {
+                    part = OUTSIDE;  // what is left of it to see is there to be pulled out by, whatever is drawn on it
+                    gesture = PRESS;
+                } else if (cornerAt(x, y)) {
                     gesture = EDGE;
                 } else if (focus > 0.5f && y > (at[BAR_Y] - 15f * at[BAR_S]) * dp
                         && (!paneFits || y < (at[BAR_Y] + 14f * at[BAR_S]) * dp)) {
@@ -2437,7 +2657,9 @@ public final class Popup extends FrameLayout {
         if (was == CARRY) {
             endCarry(lifted);
         }
-        if ((was == PRESS || was == EDGE) && lifted) {
+        if (was == PRESS && tucked != 0) {
+            untuck();
+        } else if ((was == PRESS || was == EDGE) && lifted) {
             wanted = press();
         } else if (was == RESIZE) {
             endResize();
@@ -2456,7 +2678,11 @@ public final class Popup extends FrameLayout {
                 leave(ended);
             } else {
                 settle(true);
+                wanted = wanted && tucked == 0;
             }
+        }
+        if (caught && was != DRAG && was != RESIZE && tucked == 0 && !closed) {
+            glide(0f, 0f, 0f);  // it was only touched on its way: on to its place
         }
         dropCross();
         if (velocity != null) {
@@ -2900,6 +3126,10 @@ public final class Popup extends FrameLayout {
             low = lowWas;
         }
         if (!heldWide || !heldTall) {
+            if (away) {  // the size with the lyrics grows as much
+                keptTall = Math.max(tall / dp, keptTall + (tall - tallWas) / dp);
+                keptLow = keptLow > 0f && low > 0f && lowWas > 0f ? Math.max(low, keptLow + low - lowWas) : keptLow;
+            }
             if (!heldTall && tall != tallWas) {
                 tallBefore = 0f;
                 queueBefore = 0f;
@@ -2913,13 +3143,25 @@ public final class Popup extends FrameLayout {
 
     private void startDrag() {
         gesture = DRAG;
+        wasTucked = tucked != 0;
+        tucked = 0;
+        pastEdge = 0;
         raiseCross();
         invalidate();
     }
 
     private void drag(float rawX, float rawY) {
         int margin = px(MARGIN);
-        offX = between(startX + rawX - downX, area.left - margin, area.right + margin - wide) - cardX;
+        fingerX = rawX;
+        // past the sides it goes too: let go there, it hides behind the edge
+        offX = between(startX + rawX - downX, area.left - margin - wide * 0.8f, area.right + margin - wide * 0.2f) - cardX;
+        int past = past();
+        if (past != pastEdge) {
+            pastEdge = past;
+            if (past != 0 && !wasTucked) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
         offY = between(startY + rawY - downY, area.top - margin, area.bottom + margin - cardHeight())
                 - topAt(cardHeight());
         placeWindow();
@@ -2947,7 +3189,24 @@ public final class Popup extends FrameLayout {
         return part / room;
     }
 
-    /** Let go: it rests where the throw would carry it, at the screen's edge or the middle when it is near them. */
+    /**
+     * The edge a good part of the card is pushed behind: -1 the left, 1 the right, 0 none. Taken by the side that goes
+     * there first, it cannot be pushed that far: the finger at the very edge says the same.
+     */
+    private int past() {
+        float from = area.left - px(MARGIN);
+        float to = area.right + px(MARGIN);
+        float over = left() + wide - to;
+        float under = from - left();
+        return over > wide * PAST || over > 0f && fingerX > to - 14f * dp ? 1
+                : under > wide * PAST || under > 0f && fingerX < from + 14f * dp ? -1 : 0;
+    }
+
+    /**
+     * Let go: a thrown card flies on by its own speed, slows down and stays where it stops, on the screen. How far the
+     * edges and the middles draw it is a setting (P-258): not at all, only right at an edge, or strongly, as before.
+     * Pushed behind an edge by the finger itself it hides there (P-259); no throw takes it off the screen.
+     */
     private void settle(boolean thrown) {
         float speedX = 0f;
         float speedY = 0f;
@@ -2964,48 +3223,253 @@ public final class Popup extends FrameLayout {
         final float fromX = left();
         final float fromY = top();
         float height = cardHeight();
+        int magnet = opt("magnet", 1);
+        boolean strong = magnet == 2;
+        int past = thrown ? past() : 0;
+        if (past != 0 && speedX * past > -400f * dp
+                && !(wasTucked && (startX - fromX) * past > 20f * dp)) {  // not on its way back
+            down = between((fromY - area.top) / downRoom(), 0f, 1f);
+            sideways = past > 0 ? 1f : 0f;
+            keepPlace();
+            offX = fromX - cardX;
+            offY = fromY - topAt(height);
+            tuck(past);
+            return;
+        }
+        float ends = strong ? END_MAGNET * dp : magnet == 1 ? LIGHT_MAGNET * dp : 0f;
         float wasX = sideways;
         float wasY = down;
-        float y = fromY + speedY * 0.08f;
-        if (y + height > area.bottom - END_MAGNET * dp) {
+        float y = fromY + speedY * FLY;
+        if (y + height > area.bottom - ends) {
             down = 1f;  // at the bottom, whatever its height is: it rests on the very bottom
         } else {
-            down = stick(Math.min(y, area.top + downRoom()), area.top, downRoom(), END_MAGNET * dp, 0f);
+            down = stick(Math.min(y, area.top + downRoom()), area.top, downRoom(), ends, 0f);
         }
         // the middle of an edge pulls from further away than the middle of the screen (BroNik 2026-12-18); a wide
         // card has little room to move in: the ends leave some of it to the middle
         boolean end = down == 0f || down == 1f;
         float room = sideRoom();
-        sideways = stick(fromX + speedX * 0.16f, area.left, room, Math.min(SIDE_MAGNET * dp, room * 0.3f),
-                Math.min((end ? SPOT_MAGNET : MIDDLE_MAGNET) * dp, room * 0.2f));
+        sideways = stick(fromX + speedX * FLY, area.left, room,
+                strong ? Math.min(SIDE_MAGNET * dp, room * 0.3f) : Math.min(ends, room * 0.15f),
+                strong ? Math.min((end ? SPOT_MAGNET : MIDDLE_MAGNET) * dp, room * 0.2f) : 0f);
         boolean side = sideways == 0f || sideways == 1f;
-        if (!end && Math.abs(y + height / 2f - area.exactCenterY()) < (side ? SPOT_MAGNET : MIDDLE_MAGNET) * dp) {
+        if (strong && !end && Math.abs(y + height / 2f - area.exactCenterY()) < (side ? SPOT_MAGNET : MIDDLE_MAGNET) * dp) {
             down = 0.5f;
         }
-        if (thrown && (side && Math.abs(fromX - area.left - sideways * room) > 2f * dp
+        if (thrown && magnet != 0 && (side && Math.abs(fromX - area.left - sideways * room) > 2f * dp
                 || sideways == 0.5f && wasX != 0.5f || !end && down == 0.5f && wasY != 0.5f)) {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);  // the edge or its middle has taken it
         }
+        keepPlace();
+        offX = fromX - cardX;
+        offY = fromY - topAt(height);
+        glide(speedX, speedY, 0f);
+    }
+
+    private void keepPlace() {
         prefs.edit().putFloat("x", sideways).putFloat("y", down).apply();
         cardX = area.left + sideways * sideRoom();
         cardY = area.top + down * downRoom();
-        offX = fromX - cardX;
-        offY = fromY - topAt(height);
-        final float startOffX = offX;
-        final float startOffY = offY;
-        moving = ValueAnimator.ofFloat(1f, 0f);
-        moving.setDuration(260);
-        moving.setInterpolator(new DecelerateInterpolator(2f));
+    }
+
+    /** From where it is to its place (toOff: that far beside it), each way from the speed it was let go with. */
+    private void glide(float speedX, float speedY, final float toOff) {
+        if (moving != null) {
+            moving.cancel();
+        }
+        final float wayX = offX - toOff;
+        final float wayY = offY;
+        final float msX = glideMs(-wayX, speedX);
+        final float msY = glideMs(-wayY, speedY);
+        final float most = Math.max(msX, msY);
+        moving = ValueAnimator.ofFloat(0f, most);
+        moving.setDuration((long) most);
+        moving.setInterpolator(new android.view.animation.LinearInterpolator());
         moving.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
             public void onAnimationUpdate(ValueAnimator animator) {
-                float t = (Float) animator.getAnimatedValue();
-                offX = startOffX * t;
-                offY = startOffY * t;
+                float ms = (Float) animator.getAnimatedValue();
+                offX = toOff + wayX * left(ms / msX);
+                offY = wayY * left(ms / msY);
                 placeWindow();
+            }
+
+            private float left(float part) {
+                float rest = Math.max(0f, 1f - part);
+                return rest * rest * rest;
+            }
+        });
+        moving.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animator) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animator) {
+                if (!cancelled && tucked != 0 && !closed && opt("tuck", 0) == 1) {
+                    raiseHandle();
+                }
             }
         });
         moving.start();
+    }
+
+    /** The slowing down begins at the very speed the finger left it with: three ways a time for a cubic one. */
+    private static float glideMs(float way, float speed) {
+        return Math.abs(speed) < 1f || way * speed <= 0f ? 260f : between(3000f * way / speed, 160f, 900f);
+    }
+
+    // -- behind the edge (P-259)
+
+    /** It hides behind the edge: a strip of it stays in sight ("tuck" 0), or a narrow handle of its color (1). */
+    private void tuck(int side) {
+        tucked = side;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        int margin = px(MARGIN);
+        float seen = opt("tuck", 0) == 1 ? -8f * dp : Math.min(PEEK * dp, wide * 0.3f);  // the handle: gone with its shadow
+        glide(0f, 0f, (side > 0 ? area.right + margin - seen : area.left - margin - wide + seen) - cardX);
+    }
+
+    private void untuck() {
+        if (tucked == 0 || closed) {
+            return;
+        }
+        tucked = 0;
+        dropHandle();
+        glide(0f, 0f, 0f);
+    }
+
+    private void raiseHandle() {
+        dropHandle();
+        Handle grip = new Handle(getContext(), dp, tucked, mix(back, accent, 0.72f), this::untuck);
+        WindowManager.LayoutParams place = new WindowManager.LayoutParams(px(26f), px(96f),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT);
+        place.gravity = Gravity.TOP | Gravity.LEFT;
+        place.setTitle("Succubus popup handle");
+        wholeScreen(place);
+        standStill(place);
+        int margin = px(MARGIN);
+        place.x = tucked > 0 ? area.right + margin - place.width : area.left - margin;
+        place.y = Math.round(between(top() + cardHeight() / 2f - place.height / 2f, area.top, area.bottom - place.height));
+        try {
+            windows.addView(grip, place);
+            handle = grip;
+            showAll();
+        } catch (Throwable e) {
+            Log.w(TAG, "popup handle: " + e);
+            untuck();
+        }
+    }
+
+    /** Nothing at all while a voice message plays; of a card behind its handle nothing is drawn. */
+    private void showAll() {
+        setVisibility(!music ? GONE : handle != null ? INVISIBLE : VISIBLE);
+        if (handle != null) {
+            handle.setVisibility(music ? VISIBLE : GONE);
+        }
+    }
+
+    private void dropHandle() {
+        Handle old = handle;
+        handle = null;
+        if (old != null) {
+            showAll();
+            try {
+                windows.removeViewImmediate(old);
+            } catch (Throwable e) {
+                Log.w(TAG, "popup handle: " + e);
+            }
+        }
+    }
+
+    /** The card behind the edge, as a small tongue of its color; a tap or a pull brings the card back. */
+    private static final class Handle extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final float dp;
+        private final int side;
+        private int color;
+        private final Runnable out;
+        private float downX;
+        private boolean pulled;
+
+        Handle(Context context, float dp, int side, int color, Runnable out) {
+            super(context);
+            this.dp = dp;
+            this.side = side;
+            this.out = out;
+            paint(color);
+            setTranslationX(side * 14f * dp);
+            animate().translationX(0f).setDuration(180).setInterpolator(new DecelerateInterpolator(1.8f)).start();
+        }
+
+        void paint(int of) {
+            color = of | 0xFF000000;
+            invalidate();
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, r - l, b - t)));
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float wide = (pulled ? 14f : 11f) * dp;
+            float tall = 62f * dp;
+            float top = (getHeight() - tall) / 2f;
+            float from = side > 0 ? getWidth() - wide : -wide;
+            box.set(from, top, from + 2f * wide, top + tall);  // half of it is behind the edge: only the inner corners are round
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            canvas.drawRoundRect(box, wide, wide, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp);
+            paint.setColor(0x30FFFFFF);
+            box.inset(0.5f * dp, 0.5f * dp);
+            canvas.drawRoundRect(box, wide, wide, paint);
+            float x = side > 0 ? getWidth() - wide * 0.45f : wide * 0.45f;
+            paint.setStrokeWidth(2f * dp);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0xB0FFFFFF);
+            canvas.drawLine(x, top + tall * 0.36f, x, top + tall * 0.64f, paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getRawX();
+                    pulled = true;
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (pulled && (downX - event.getRawX()) * side > 10f * dp) {
+                        pulled = false;
+                        post(out);  // not from inside its own touch: the window goes with it
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (pulled) {
+                        pulled = false;
+                        post(out);
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    pulled = false;
+                    invalidate();
+                    return true;
+                default:
+                    return true;
+            }
+        }
     }
 
     // -- the cross at the bottom of the screen while the card is dragged

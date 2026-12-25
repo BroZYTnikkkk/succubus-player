@@ -283,6 +283,8 @@ public final class Frame {
                 canvasBefore(param);
                 break;
             case PLAY:
+                PlayLook.on(param.thisObject);
+                // fall through
             case SKIP:
                 if (PlayLook.look != PlayLook.DESIGN) {
                     // a look chosen in the settings: ours (or the client's own) over the design's

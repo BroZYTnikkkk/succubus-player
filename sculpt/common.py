@@ -512,6 +512,12 @@ def fenced_pages(root):
     return root
 
 
+def soft_edges(view):
+    """A list pulled past its end stretches a little and comes back (P-257). Before Android 12 there is only a glow
+    in the theme's color, which does not suit the player: none there."""
+    view.setOverScrollMode(1 if int(jclass("android.os.Build$VERSION").SDK_INT) >= 31 else 2)
+
+
 def fenced_scroll(context, content):
     """A vertical scroll around content whose layout stops at it (sculpt.Fence): a tile or row added inside lays out
     the scroll alone, not the whole player (its layout is Python's, 15+ ms). Returns the view to place in the page;
@@ -527,7 +533,7 @@ def fenced_scroll(context, content):
             _log("fence: %s" % e)
     scroll = jclass("android.widget.ScrollView")(context)
     scroll.setVerticalScrollBarEnabled(False)
-    scroll.setOverScrollMode(2)
+    soft_edges(scroll)
     scroll.addView(content)
     return scroll
 

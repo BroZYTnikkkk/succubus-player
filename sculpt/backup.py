@@ -69,7 +69,7 @@ LOOK_KEYS = frozenset({
     "popup_back", "popup_blur", "popup_dim", "popup_alpha", "popup_round", "popup_cover_round", "popup_seek",
     "popup_rest_seek",
     "popup_time_left", "popup_play", "popup_glow", "popup_motion", "popup_like", "popup_row", "popup_grid", "popup_rest_pane",
-    "popup_focus", "popup_rows", "popup_align", "popup_rim", "popup_lyric_motion", "popup_swipe", "popup_vis",
+    "popup_focus", "popup_rows", "popup_align", "popup_rim", "popup_lyric_motion", "popup_swipe", "popup_magnet", "popup_edge", "popup_vis",
     "popup_vis_shape", "popup_vis_tall", "popup_vis_high", "popup_vis_light", "popup_vis_step", "popup_vis_even", "popup_skips",
     "dock_tabs", "no_player_tab", "exit_gesture", "quick_exit", "fold_modules", "land_dock", "dock_main", "dock_downloads", "player_tab", "row_more", "library_albums",
 })

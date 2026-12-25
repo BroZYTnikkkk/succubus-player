@@ -9,7 +9,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import devmode, m3e
 from .i18n import tr
-from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, sculpt_method, VIS_COLORS, VIS_STYLES, _dp
+from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, sculpt_method, soft_edges, VIS_COLORS, VIS_STYLES, _dp
 from .ext_ui import SECTION_MARK, ExtScreen, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
@@ -1793,7 +1793,7 @@ class PopupScreen(LookScreen):
 
     def show(self):
         from .kit import release_sliders
-        from .popup import FOCUS_SECONDS, ROWS, SKIPS_ALWAYS, VIS_OFF, follows, places
+        from .popup import EDGE_CARD, FOCUS_SECONDS, MAGNET_LIGHT, ROWS, SKIPS_ALWAYS, VIS_OFF, follows, places
         release_sliders(self)
         self.clear_body()
         self.note(self.body, tr("Открывается кнопкой на мини-плеере. Размер тянется за углы, в фокусе и без него — "
@@ -1813,6 +1813,12 @@ class PopupScreen(LookScreen):
                     values=FOCUS_SECONDS)
         self.rest_seek()
         self.toggle("popup_swipe", tr("Свайп по названию"), tr("Влево — следующая песня, вправо — предыдущая."))
+        self.section(self.body, tr("Место на экране"))
+        self.choice("popup_magnet", tr("Магнит к краям"), [tr("Нет"), tr("Слабый"), tr("Сильный")], MAGNET_LIGHT)
+        self.note(self.body, tr("Карточку можно бросить: она летит и плавно останавливается. Слабый магнит оставляет её, где "
+                                "долетела, и берёт только у самого края, сильный тянет к краям и серединам."), top=2)
+        self.choice("popup_edge", tr("Если спрятать за край"), [tr("Виден край карточки"), tr("Узкая ручка")], EDGE_CARD)
+        self.note(self.body, tr("Задвиньте карточку за левый или правый край. Нажатие или свайп возвращает её."), top=2)
         self.section(self.body, tr("Текст и очередь"))
         self.toggle("popup_rest_pane", tr("Видны и без фокуса"),
                     tr("Если карточка достаточно высокая, текст или очередь остаются на ней."))
@@ -2759,7 +2765,7 @@ class M3eSettingsScreen(ExtScreen):
         else:
             scroller = jclass("android.widget.HorizontalScrollView")(context)
             scroller.setHorizontalScrollBarEnabled(False)
-            scroller.setOverScrollMode(2)
+            soft_edges(scroller)
             line = LinearLayout(context)
             line.setOrientation(0)
             line.setGravity(16)

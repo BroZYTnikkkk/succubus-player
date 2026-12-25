@@ -97,6 +97,13 @@ public final class PlayLook {
         }
     }
 
+    /** The controls draw their play button, in this look or the design's own. */
+    static void on(Object view) {
+        if (drawnOn.get() != view) {
+            drawnOn = new WeakReference<>((View) view);
+        }
+    }
+
     static boolean drawn() {
         return look >= CIRCLE && !broken;
     }
@@ -163,9 +170,6 @@ public final class PlayLook {
                 loadingField = find(view.getClass(), "loading");
                 spinnerField = find(view.getClass(), "loadingDrawable");
                 playingField = find(view.getClass(), "playing");
-            }
-            if (drawnOn.get() != view) {
-                drawnOn = new WeakReference<>(view);
             }
             boolean playing = playingField != null && playingField.getBoolean(view);
             // the client animates the radius (36 dp paused, 24 dp playing, down to 16 dp pressed)

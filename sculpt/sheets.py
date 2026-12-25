@@ -18,7 +18,7 @@ from java import cast, dynamic_proxy, jarray, jclass, jfloat, jint
 from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import m3e
-from .common import _dp, _log, sculpt_method
+from .common import _dp, _log, sculpt_method, soft_edges
 from .i18n import tr
 
 PLAYER_ICON = ("MeruTheSuccubus7", 44)  # metainfo.yml: icon
@@ -679,7 +679,7 @@ class Sheet:
             page.addView(grip, at)
         scroll = jclass("android.widget.ScrollView")(self.context)
         scroll.setVerticalScrollBarEnabled(False)
-        scroll.setOverScrollMode(2)
+        soft_edges(scroll)
         scroll.addView(self.column)
         at = jclass("android.widget.LinearLayout$LayoutParams")(-1, -2)
         at.weight = 1.0
