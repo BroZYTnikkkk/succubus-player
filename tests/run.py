@@ -1384,6 +1384,46 @@ def check_unheard():
     return bad
 
 
+def check_stop_in_a_mix():
+    """The plugin updated in the middle of a change of songs: the players are let go on the UI thread (they refuse any
+    other, and the song played on until Telegram was restarted), and the old code starts nothing after that (P-261)."""
+    from sculpt import transitions
+    bad = []
+    for switched in (False, True):
+        when = "after the switch" if switched else "before the switch"
+        ui, calls, posted = [], [], []
+        controller = MagicMock()
+        client = controller.getInstance.return_value
+        client.isMessagePaused.return_value = False
+        method = lambda cls, name: MagicMock(invoke=lambda none, *args: calls.append(name) or "ok")
+        made = transitions.Transitions(MagicMock(song_ended=False, get_setting=lambda key, default=None: default))
+        made.mode = lambda: transitions.MIX_AUTOMIX
+        made.skip_seconds = lambda: 3.0
+        lead = None if switched else MagicMock(old="old", key="next")
+        made.lead = lead
+        with patch.object(transitions, "on_ui", ui.append), patch.object(transitions, "sculpt_method", method), \
+                patch.object(transitions, "jclass", lambda name: controller), \
+                patch.object(transitions, "run_on_ui_thread", lambda action, ms=0: posted.append(action)):
+            made.stop()
+            if calls or len(ui) != 1:
+                bad.append("%s: the players are let go on the thread of the update: %s" % (when, calls))
+            made.song_started()  # a song change caught between the stop and the UI thread's turn
+            made._check(made.token)
+            if lead is not None:
+                made._switch(lead)
+            made.before_play(MagicMock())
+            if calls or posted or client.playNextMessage.called:
+                bad.append("%s: the stopped plugin goes on: %s, %d posted" % (when, calls, len(posted)))
+            for action in ui:
+                action()
+            if calls != ["stopAll"] or made.lead is not None:
+                bad.append("%s: the players are not let go: %s" % (when, calls))
+            made.song_started()
+            if posted:
+                bad.append("%s: a new check after the stop" % when)
+    return bad
+
+
 def check_reports():
     """Reports go only from a dev build, with a server, with the switch on and after the listener was told; they hold the
     code's place of an error, never what the listener has; what could not be sent goes with the next one (P-232)."""
@@ -2344,7 +2384,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
+                  check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
         try:
             bad = check()
         except Exception:

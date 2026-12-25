@@ -26,7 +26,7 @@ from java.lang import Double as JDouble
 from java.lang import Float as JFloat
 from java.lang import Integer as JInteger
 
-from .common import profile_order, Fields, MEDIA_CONTROLLER, _log, run_on_work, sculpt_method
+from .common import profile_order, Fields, MEDIA_CONTROLLER, _log, on_ui, run_on_work, sculpt_method
 from .music import local_path
 
 MIX_OFF, MIX_CROSSFADE, MIX_AUTOMIX = 0, 1, 2
@@ -408,6 +408,7 @@ class Transitions:
     def __init__(self, plugin):
         self.plugin = plugin
         self.token = 0
+        self.stopped = False  # the plugin is going: nothing starts any more
         self.mixing = 0  # ms of the fade the next playMessage gets (a planned crossfade)
         self.detached = 0  # ms: a player was taken from MediaController, waiting for the new song
         self.plan = None  # AutoMix plan for (this song, the next one); Plan.key says which
@@ -600,8 +601,8 @@ class Transitions:
 
     def before_play(self, message):
         """Before MediaController.playMessage: a song that is heard now and is replaced by another fades out."""
-        if self.detached:
-            return  # the inner overload of the same call
+        if self.stopped or self.detached:
+            return  # the plugin is going, or the inner overload of the same call
         lead = self.lead
         if lead is not None:
             self.lead = None
@@ -703,11 +704,18 @@ class Transitions:
     def song_started(self):
         """After every playMessage (a new song, a resume): the check for this song's crossfade is posted again."""
         self.token += 1
-        if self.mode() == MIX_OFF:
+        if self.stopped or self.mode() == MIX_OFF:
             return
         self._post(self.token, 800)
 
     def stop(self):
+        """The plugin goes. The client's players answer only on the UI thread, and an update unloads the plugin on another
+        one: a player let go there forgot its song without stopping it, and the song played on to its end with nobody
+        to stop it (BroNik 2026-12-25, P-261)."""
+        self.stopped = True
+        on_ui(self._stop_now)
+
+    def _stop_now(self):
         self.token += 1
         self.lead = None
         method = sculpt_method("sculpt.Crossfade", "stopAll")
@@ -721,7 +729,7 @@ class Transitions:
         run_on_ui_thread(lambda: self._check(token), int(max(30, delay_ms)))
 
     def _check(self, token):
-        if token != self.token or self.mode() == MIX_OFF:
+        if self.stopped or token != self.token or self.mode() == MIX_OFF:
             return
         try:
             self._check_now(token)
@@ -833,7 +841,7 @@ class Transitions:
 
     def _switch(self, lead):
         """Half-way through the fade: the client moves on to the next song, which the lead player already plays."""
-        if self.lead is not lead:
+        if self.stopped or self.lead is not lead:
             return  # another song was chosen, or the plugin stopped
         try:
             leading = sculpt_method("sculpt.Crossfade", "leading")

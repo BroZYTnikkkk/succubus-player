@@ -937,7 +937,7 @@ class SculptPlayerPlugin(BasePlugin):
 
         on_ui(take_out)
         self.power.stop()
-        self.sleep_timer.cancel()  # a pause posted for later must not outlive the plugin
+        on_ui(self.sleep_timer.cancel)  # a pause posted for later must not outlive the plugin; the volume goes back
         if self.speed is not None:
             self.speed.on_unload()
         if self.next_info is not None:
