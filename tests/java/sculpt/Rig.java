@@ -151,6 +151,8 @@ public final class Rig {
                     return pace(Double.parseDouble(words[1]), Long.parseLong(words[2]));
                 case "nocover":
                     return noCover(words);
+                case "slots":
+                    return slots(words);
                 case "flicker":
                     return flicker(words[1], Integer.parseInt(words[2]));
                 case "do":
@@ -281,6 +283,43 @@ public final class Rig {
             }
         }
         return "-1";
+    }
+
+    private static Slots slots;
+
+    /** "slots new 0 10 14 20 ..." (start and size of each card), then "take 1", "at 30", "let 0 1", "run 0.5": who stands
+     *  on each place, then where each card is. */
+    private static String slots(String[] words) {
+        float number = words.length > 2 ? Float.parseFloat(words[2]) : 0f;
+        boolean said = false;
+        switch (words[1]) {
+            case "new": {
+                int count = (words.length - 2) / 2;
+                float[] start = new float[count], size = new float[count];
+                for (int i = 0; i < count; i++) {
+                    start[i] = Float.parseFloat(words[2 + 2 * i]);
+                    size[i] = Float.parseFloat(words[3 + 2 * i]);
+                }
+                slots = new Slots(start, size, 4f);
+                break;
+            }
+            case "take": slots.take((int) number); break;
+            case "at": said = slots.drag(number); break;
+            case "let": slots.let(number, "1".equals(words[3])); break;
+            case "under": return "" + slots.under(number);
+            default:
+                for (int frame = 0; frame < number * 120; frame++) {
+                    said = slots.step(1f / 120f);
+                }
+        }
+        StringBuilder out = new StringBuilder(said ? "1 " : "0 ");
+        for (int card : slots.order()) {
+            out.append(card);
+        }
+        for (int i = 0; i < slots.count; i++) {
+            out.append(' ').append(Math.round(slots.at(i)));
+        }
+        return out.toString();
     }
 
     private static String pace(double hz, long least) {

@@ -2138,6 +2138,61 @@ def check_every_detail():
     return bad
 
 
+def check_dragged_parts():
+    """The theme editor's cards (P-263): every block and every button of the tools' row can be taken in every design, in
+    the order they stand in; let go on another place the theme has the new order, one step to undo; what a finger cannot
+    take keeps its place."""
+    from sculpt import themes, themes_edit as editor
+    bad = []
+    for whole, names, order, result in ((("a", "b", "c", "d"), ("a", "c", "d"), ("d", "a", "c"), ("d", "b", "a", "c")), (("a", "b"), ("a", "b"), ("b", "a"), ("b", "a"))):
+        if editor.moved_in(whole, names, order) != result:
+            bad.append("moved in %s: %s" % (whole, editor.moved_in(whole, names, order)))
+
+    def boxed(view, width=None):
+        return None if view is None or view.getVisibility() != 0 or not view.getWidth() else \
+            tuple(float(v) for v in (view.getLeft(), view.getTop(), view.getRight(), view.getBottom()))
+
+    for design in styles.STYLES:
+        word = themes.BASE_WORDS[design]
+        for plate in (None, "joined"):
+            theme = themes.of_design(design, "T")
+            if plate:
+                theme.put("tools", "plate", plate)
+            player = themed_page(theme, 412, 915, True, True)
+            window = editor.ThemeEditor.__new__(editor.ThemeEditor)
+            window.player, window.plugin, window.page, window.stage, window.part = player, player.plugin, editor.ON_PLAYER, "stage", "cover"
+            window.box = boxed
+            window.plugin.morph = types.SimpleNamespace(place=lambda player: (60.0, 200.0, 900.0, 900.0))
+            blocks, tools = window.cards()
+            if [name for name, _ in blocks] != list(player.style.blocks) or [name for name, _ in tools] != list(player.style.row):
+                bad.append("%s %s: what can be dragged: %s | %s" % (word, plate, [n for n, _ in blocks], [n for n, _ in tools]))
+                continue
+            for some, first in ((blocks, 1), (tools, 0)):
+                for (one, a), (other, b) in zip(some, some[1:]):
+                    if one != "cover" and b[first] < a[first + 2] - 1:  # the cover's box is made up here
+                        bad.append("%s %s: %s lies over %s" % (word, plate, one, other))
+            screen = window.screen = MagicMock()
+            window.history, window.before, window.marked, window.dragged = [], None, None, (tuple(n for n, _ in blocks), tuple(n for n, _ in tools))
+            window.whole, window.place_soon = lambda field=None: None, lambda ms: screen.soon(ms)
+            for across, field in ((0, ("page", "blocks")), (1, ("tools", "buttons"))):
+                names = window.dragged[across]
+                turned = [len(names) - 1] + list(range(len(names) - 1))
+                for order, steps in ((list(range(len(names))), 0), (turned, 1)):
+                    window.history, before = [], theme.text
+                    with patch.object(styles, "active_theme", theme), patch.object(themes, "store", MagicMock()), \
+                            patch.object(editor, "sculpt_method", lambda *a: MagicMock(invoke=lambda *b: [across, turned[0]] + order)):
+                        window.dropped()
+                    got = tuple(theme.values[field])
+                    if got != tuple(names[at] for at in order) or len(window.history) != steps or steps and window.history != [before]:
+                        bad.append("%s %s: dropped %s: %s, %d steps" % (word, field, order, got, len(window.history)))
+            if window.part != "tools":
+                bad.append("%s: the part open after a drag: %s" % (word, window.part))
+            player.landscape = True
+            if window.cards() != ([], []):
+                bad.append("%s: dragged while lying" % word)
+    return bad
+
+
 def check_background_redraw():
     """Another design's background is drawn at once: a still page has nobody else to ask for a frame. The same one asks for none."""
     from sculpt import frame

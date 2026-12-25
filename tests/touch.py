@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover", "Slots", "Spring1D")
 
 
 class Rig:
@@ -814,6 +814,47 @@ def check_pace(world, bad):
                                      (60, 10, 60, 1), (120, 10, 60, 2), (60, 0, 60, 1), (120, 0, 120, 1)):
         want(bad, "%d Hz, every %d ms" % (hz, least), world.rig.send("pace %d %d" % (hz, least)),
              "%d %d %d" % (frames, waits, waits))
+
+
+def check_slots(world, bad):
+    """The cards of the theme editor (sculpt.Slots, P-263): one goes with the finger and sticks to the nearest place, the
+    others make way; blocks of any height keep the gaps between the places. "1" first: the nearest place changed, or
+    something still moves."""
+    say = lambda line: world.rig.send("slots " + line)  # noqa: E731
+    new = "new 0 400 410 60 480 40 540 100"  # a cover, a title, a line, buttons: 10, 10 and 20 between them
+    say(new)
+    say("take 3")
+    want(bad, "a little up: its own place", say("at 520"), "0 0123 0 410 480 520")
+    want(bad, "over half of the line", say("at 505"), "1 0132 0 410 480 505")
+    want(bad, "a finger that trembles there", say("at 511"), "0 0132 0 410 480 511")
+    want(bad, "well back", say("at 518"), "1 0123 0 410 480 518")
+    want(bad, "to the top at once", say("at 90"), "1 3012 0 410 480 90")
+    want(bad, "past the end it is slower", say("at -100"), "0 3012 0 410 480 -25")
+    want(bad, "the others make way, it stays in the hand", say("run 1"), "0 3012 110 520 600 -25")
+    say("let 0 1")
+    want(bad, "let go, it goes to its place", say("run 1"), "0 3012 110 520 600 0")
+    want(bad, "found where it stands now", (say("under 50"), say("under 105"), say("under 610")), ("3", "-1", "2"))
+    for keep, last in ((1, "0 1230 240 0 70 120"), (0, "0 0123 0 410 480 540")):
+        say(new)
+        say("take 0")
+        say("at 900")
+        say("let 0 %d" % keep)
+        moving = say("run 0.05")
+        if moving[0] != "1":
+            bad.append("at its place in a twentieth of a second: %s" % moving)
+        want(bad, "the cover dragged down, kept %d" % keep, say("run 1.5"), last)
+    say(new)
+    say("take 1")
+    say("at 500")
+    say("let 3000 1")
+    say("run 0.05")
+    say("take 1")  # caught on its way: it stays where it is until the finger moves
+    caught = int(say("run 0.5").split()[3])
+    if not 500 < caught < 700:
+        bad.append("a card caught on its way is at %s" % caught)
+    say("new 0 50 60 50 120 50")
+    say("take 0")
+    want(bad, "buttons in a row", (say("at 40"), say("at 95")), ("1 102 40 60 120", "1 120 95 60 120"))
 
 
 def check_flashes(world, bad):

@@ -232,6 +232,12 @@ def gap_works(attr, order):
     return at > 0 and order[at - 1] != "cover"
 
 
+def moved_in(whole, names, order):
+    """The whole order after some of its names changed places among themselves: the rest, not on the page, keep theirs."""
+    left = iter(order)
+    return tuple(next(left) if name in names else name for name in whole)
+
+
 class _Run(dynamic_proxy(jclass("java.lang.Runnable"))):
     def __init__(self, action):
         super().__init__()
@@ -271,6 +277,8 @@ class ThemeEditor:
         self.marked = None  # the block framed while "Расположение" is open: the one tapped or moved
         self.screen = self.stage = self.panel = self.root = self.dialog = self.insets = self.keys = None
         self.runs = []
+        self.boxes = []
+        self.dragged = ((), ())  # what a finger can drag on the small player: the blocks' names, the words of the tools' buttons
         self.options = None  # settings_ui.sheet_options, once a setting of the client's is changed
         self.edges = (0, 0)  # the status bar and what is at the bottom: the navigation bar or the keyboard
         self.scale = 0.0
@@ -294,11 +302,11 @@ class ThemeEditor:
         FrameLayout = jclass("android.widget.FrameLayout")
         Params = jclass("android.widget.FrameLayout$LayoutParams")
         self.root = FrameLayout(context)
-        tapped = _Run(lambda: self.guarded(self.tapped))
-        self.runs.append(tapped)
+        tapped, dropped = _Run(lambda: self.guarded(self.tapped)), _Run(lambda: self.guarded(self.dropped))
+        self.runs += [tapped, dropped]
         self.screen = EditorScreen(owner, self)
         self.stage = FrameLayout(context)  # the plate hangs itself in it: Python never holds a view of its own DEX
-        sculpt_method("sculpt.Stage", "attach").invoke(None, self.stage, JInteger(self.solid()), JInteger(owner.color("accent")), tapped)
+        sculpt_method("sculpt.Stage", "attach").invoke(None, self.stage, JInteger(self.solid()), JInteger(owner.color("accent")), tapped, dropped)
         self.root.addView(self.stage, Params(-1, -1))
         self.panel = FrameLayout(context)
         self.panel.setClickable(True)
@@ -516,7 +524,9 @@ class ThemeEditor:
         return left - _dp(6), span[0], right + _dp(6), span[1]
 
     def place_parts(self):
-        """The boxes a tap is told by, and the frame on the part chosen."""
+        """The boxes a tap is told by, what can be dragged, and the frame on the part chosen."""
+        if not self.place_cards():
+            return self.place_soon(300)  # a finger holds a card now: the boxes have to stay with it
         self.boxes = self.rects()
         flat = [float(v) for _, box in self.boxes for v in box]
         sculpt_method("sculpt.Stage", "parts").invoke(None, self.stage, jarray(jfloat)(flat))
@@ -526,6 +536,51 @@ class ThemeEditor:
         elif self.part == "page" and self.marked is not None:
             box = self.block_box(self.marked)
         sculpt_method("sculpt.Stage", "pick").invoke(None, self.stage, *(JFloat(float(v)) for v in (box or (0, 0, 0, 0))))
+
+    def cards(self):
+        """([(block, its box)], [(word, its button's box)]) of what may change places on the page shown (P-263)."""
+        player, style = self.player, self.player.style
+        if self.page != ON_PLAYER or player.landscape or player.mode() != MODE_PLAYER:
+            return [], []  # lying down the page has the design's own order
+        blocks = [(name, box) for name, box in ((name, self.block_box(name)) for name in style.order()) if box is not None]
+        span, middles = style.span("tools"), []
+        for word in style.row_words() if span is not None else ():
+            box = self.box(getattr(player, style_parts.TOOLS[word][0], None))
+            if word in style.row and box is not None:  # the way to the Queue without a tab bar comes and goes by itself
+                middles.append((word, (box[0] + box[2]) / 2.0))
+        middles.sort(key=lambda found: found[1])
+        if len(middles) < 2:
+            return blocks, []
+        half = min(other[1] - one[1] for one, other in zip(middles, middles[1:])) / 2.0 - _dp(3)
+        return blocks, [(word, (middle - half, span[0], middle + half, span[1])) for word, middle in middles] if half > 0 else []
+
+    def place_cards(self):
+        """The boxes of what can be dragged. False while one is: they are cut from the player as it was."""
+        found = self.cards()
+        flat = [jarray(jfloat)([float(v) for _, box in some for v in box]) for some in found]
+        if not sculpt_method("sculpt.Stage", "cards").invoke(None, self.stage, *flat, self.player.sheet.getWindow()):
+            return False
+        self.dragged = tuple(tuple(name for name, _ in some) for some in found)
+        return True
+
+    def dropped(self):
+        """A card was let go on another place: the theme gets the new order, and the part that holds it opens."""
+        said = [int(v) for v in sculpt_method("sculpt.Stage", "dropped").invoke(None, self.stage)]
+        names = self.dragged[said[0]] if said else ()
+        if len(said) != len(names) + 2 or not names:
+            return self.place_soon(0)
+        style, held = self.theme.style(), names[said[1]]
+        whole = style.row if said[0] else style.blocks
+        moved = moved_in(whole, names, [names[at] for at in said[2:]])
+        if set(names) - set(whole) or moved == tuple(whole):
+            return self.place_soon(0)  # "undo" was quicker than the card
+        other, self.part = self.part != ("tools" if said[0] else "page"), "tools" if said[0] else "page"
+        if said[0]:
+            self.reorder_tools(moved)
+        else:
+            self.reorder(held, moved)
+        if other:
+            self.screen.to_top()
 
     def tapped(self):
         index = int(sculpt_method("sculpt.Stage", "tapped").invoke(None, self.stage))
@@ -945,18 +1000,21 @@ class EditorScreen(ExtScreen):
     def add_blocks(self, name, order):
         """The player's blocks as they stand, top to bottom."""
         base = self.editor.theme.base
-        self.add_order(name, order, styles.STYLES[base].blocks + styles.BLOCKS, BLOCKS, styles.STYLES[base].KEPT, (tr("Выше"), tr("Ниже")),
+        self.add_order(name, tr("Можно тянуть прямо на плеере: вверх или вниз."), order, styles.STYLES[base].blocks + styles.BLOCKS, BLOCKS,
+                       styles.STYLES[base].KEPT, (tr("Выше"), tr("Ниже")),
                        self.editor.reorder, lambda block: styles.with_block(base, order, block))
 
     def add_tools(self, name, order):
         """The buttons in the tools' row, the first at the start."""
         base = self.editor.theme.base
-        self.add_order(name, order, styles.tool_choices(base), {word: called for word, (_, called) in style_parts.TOOLS.items()},
+        self.add_order(name, tr("Можно тянуть прямо на плеере: влево или вправо."), order, styles.tool_choices(base),
+                       {word: called for word, (_, called) in style_parts.TOOLS.items()},
                        ("more",), (tr("Левее"), tr("Правее")), lambda _, row: self.editor.reorder_tools(row), lambda word: order + (word,))
 
-    def add_order(self, name, order, choices, names, kept, sides, changed, with_one):
+    def add_order(self, name, hint, order, choices, names, kept, sides, changed, with_one):
         """A list in its order: the arrows move one, the switch hides it."""
         self.heading(name)
+        self.note(self.body, hint, top=0)
         LinearLayout = jclass("android.widget.LinearLayout")
         for one in order + tuple(dict.fromkeys(other for other in choices if other not in order)):
             label, shown = tr(names[one]), one in order
