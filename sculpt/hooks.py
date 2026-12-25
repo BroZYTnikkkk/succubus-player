@@ -2307,7 +2307,8 @@ class OpenModeHook(_Hook):
 
 class OpenFileHook(_Hook):
     """AndroidUtilities.openForView(File, name, mime, Activity, ResourcesProvider, boolean): a .sbm or .sflx opens the
-    player's install dialog, and succubus-backup-*.zip opens the backup restore sheet instead of the app chooser."""
+    player's install dialog, succubus-backup-*.zip the backup restore sheet, and a theme's .css the sheet of the theme,
+    instead of the app chooser."""
 
     def before_hooked_method(self, param):
         try:
@@ -2321,6 +2322,8 @@ class OpenFileHook(_Hook):
                 param.setResult(JBoolean.TRUE)
             elif low.startswith("succubus-backup-") and low.endswith(".zip"):
                 self.plugin.ask_restore_backup(str(args[0].getAbsolutePath()), name, args[3])
+                param.setResult(JBoolean.TRUE)
+            elif low.endswith(".css") and self.plugin.ask_theme(str(args[0].getAbsolutePath()), args[3]):
                 param.setResult(JBoolean.TRUE)
         except Exception as e:
             self.fail(e)

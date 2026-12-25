@@ -42,8 +42,9 @@ def _part_subtitle(part_id, counts, module_count=None):
         n = int(module_count or 0)
         return _count_label(n, "настройка", "настройки", "настроек") if n else tr("По умолчанию")
     if part_id == backup.PART_LOOK:
-        n = int(counts.get(backup.PART_LOOK) or 0)
-        return _count_label(n, "настройка", "настройки", "настроек") if n else tr("По умолчанию")
+        n, own = int(counts.get(backup.PART_LOOK) or 0), int(counts.get("themes") or 0)
+        head = _count_label(n, "настройка", "настройки", "настроек") if n else tr("По умолчанию")
+        return "%s, %s" % (head, _count_label(own, "тема", "темы", "тем")) if own else head
     if part_id == backup.PART_PLAYER:
         n = int(counts.get(backup.PART_PLAYER) or 0)
         return _count_label(n, "настройка", "настройки", "настроек") if n else tr("По умолчанию")
@@ -246,6 +247,8 @@ def open_restore_sheet(context, plugin, info, temp_path=None, owner=None, on_don
                  for pid, title, sub in ordered_items if selected.get(pid)]
         summary = tr("Текущие данные в выбранных частях будут заменены:\n\n%s\n\nНевыбранные части останутся как есть.") % "\n".join(lines)
         summary += "\n\n" + tr("Перед заменой текущие данные сохранятся отдельной копией в Загрузках.")
+        if backup.PART_LOOK in chosen and counts.get("themes"):
+            summary += "\n\n" + tr("Твои темы не пропадут: темы из копии встанут рядом с ними.")
         if backup.PART_MODULES in chosen:
             summary += "\n\n" + tr("Модули — это программы: они получат доступ к аккаунту Telegram. Ставь их только из своей "
                                    "копии или от того, кому доверяешь.")

@@ -436,6 +436,11 @@ def _bare(text):
     return re.sub(r"/\*.*?(\*/|\Z)", lambda found: _BLANK.sub(" ", found.group()), text, flags=re.S)
 
 
+def is_theme(text):
+    """Whether a text is a theme at all: a .css from somewhere else has no such first line."""
+    return _HEAD.search(_bare(str(text or "")[:MOST].replace("\r\n", "\n"))) is not None
+
+
 def clean_name(name):
     return re.sub(r'[\x00-\x1f"\s]+', " ", str(name or "")).strip()[:NAME].strip()
 
@@ -616,6 +621,22 @@ class Store:
         os.replace(path + ".new", path)
         return theme.id
 
+    def find(self, theme):
+        """The file's name of the very same theme, None when it is not here."""
+        for name in self.ids():
+            own = self.load(name)
+            if own is not None and own.text.strip() == theme.text.strip():
+                return name
+        return None
+
+    def add(self, theme):
+        """A theme from a file, a chat or a backup joins the person's own: none is replaced, the same one is not doubled."""
+        name = self.find(theme)
+        if name is None:
+            theme.id = None
+            name = self.save(theme)
+        return name
+
     def delete(self, name):
         try:
             os.remove(self.path(name))
@@ -626,6 +647,32 @@ class Store:
 def store(plugin):
     from .storage import data_dir
     return Store(os.path.join(data_dir(), "themes"))
+
+
+def read_file(path):
+    """The theme in a file, None when the file is something else."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        text = f.read(MOST)
+    return read(text) if is_theme(text) else None
+
+
+def to_file(theme, folder):
+    """The theme as a file to send, called as the theme is. Each time in a folder of its own: a sent message keeps the
+    path, and the next version of the theme must not change what it shows. Yesterday's are cleared away."""
+    import shutil
+    import time
+    root, now = os.path.join(folder, "themes_sent"), time.time()
+    os.makedirs(root, exist_ok=True)
+    for name in os.listdir(root):
+        old = os.path.join(root, name)
+        if os.path.getmtime(old) < now - 24 * 3600:
+            shutil.rmtree(old, ignore_errors=True)
+    own = os.path.join(root, "%d" % (now * 1000))
+    os.makedirs(own, exist_ok=True)
+    path = os.path.join(own, (re.sub(r'[\\/:*?"<>|\s]+', " ", theme.name).strip(" .") or "theme") + ".css")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(theme.text or write(theme))
+    return path
 
 
 def start(plugin):

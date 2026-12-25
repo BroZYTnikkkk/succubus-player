@@ -7,6 +7,7 @@ local paths) stay out on the way out and on the way in, the same way sculpt/pres
 
 import json
 import os
+import re
 import shutil
 import time
 import zipfile
@@ -57,6 +58,7 @@ PART_ORDER = (
 
 # Visual & appearance settings (what a design preset carries: Look, Cover, Visualizer, Canvas, Lyrics look, Mini, Dock)
 LOOK_KEYS = frozenset({
+    "player_theme",  # by its file's name in the same copy (restore() says what that name is here)
     "player_design", "backdrop", "blur_strength", "glow_under_tabs",
     "seek_style", "oneui_wave", "play_style", "play_glow", "play_motion", "flat_seek", "time_left", "seek_beat", "play_beat",
     "cover_radius_dp", "cover_radius", "cover_radius_all", "cover_tap", "quality_pill", "cover_online", "crop_bars",
@@ -253,6 +255,31 @@ def _module_files(folder):
 
 # -- live summary for the Create Backup screen ----------------------------------------------------------------
 
+THEME_MEMBER = re.compile(r"themes/([0-9a-z]{1,16})\.css")
+
+
+def _themes(plugin):
+    """The person's own themes, {file's name: text}: they are a part of the look."""
+    from . import themes
+    store = themes.store(plugin)
+    found = [store.load(name) for name in store.ids()]
+    return {theme.id: theme.text for theme in found if theme is not None}
+
+
+def _themes_in(archive, names):
+    """The themes of a copy, {their name there: the theme}; what is no theme is left out."""
+    from . import themes
+    found = {}
+    for member in sorted(names):
+        shape = THEME_MEMBER.fullmatch(member)
+        if shape is None or archive.getinfo(member).file_size > 4 * themes.MOST:
+            continue
+        text = archive.read(member).decode("utf-8", "replace")
+        if themes.is_theme(text):
+            found[shape.group(1)] = themes.read(text)
+    return found
+
+
 def current_summary(plugin):
     """Current counts of every backupable part on this phone. Safe to run off the UI thread."""
     import plugin_settings
@@ -299,6 +326,7 @@ def current_summary(plugin):
     return {
         "counts": {
             PART_LOOK: len(look),
+            "themes": len(_themes(plugin)),
             PART_PLAYER: len(player_cfg),
             PART_MODULES: len(modules),
             PART_QUEUES: q_count,
@@ -421,6 +449,10 @@ def create(plugin, selected_parts, suffix=""):
                 archive.writestr("settings/look.json", _dump_bytes(look))
                 included_parts.append(PART_LOOK)
                 counts[PART_LOOK] = len(look)
+                own = _themes(plugin)
+                for name, text in own.items():
+                    archive.writestr("themes/%s.css" % name, text.encode("utf-8"))
+                counts["themes"] = len(own)
 
             if PART_PLAYER in selected:
                 archive.writestr("settings/player.json", _dump_bytes(player_cfg))
@@ -667,6 +699,7 @@ def _inspect_v1(archive, names, manifest, path):
         clean = {k: v for k, v in (raw.items() if isinstance(raw, dict) else ()) if is_look_key(k) and _valid_setting(k, v)}
         parts.append(PART_LOOK)
         counts[PART_LOOK] = len(clean)
+        counts["themes"] = len(_themes_in(archive, names))
 
     if "settings/player.json" in names:
         raw = _read_zip_json(archive, "settings/player.json", {})
@@ -808,10 +841,15 @@ def _restore_v1(archive, names, selected, plugin):
     modules_changed = modules_put = False
     settings_changed = False
 
-    # 1. Look & Design settings (replaces only LOOK_KEYS)
+    # 1. Look & Design settings (replaces only LOOK_KEYS). The copy's themes join those of the phone: none is lost
     if PART_LOOK in selected and "settings/look.json" in names:
         raw = _read_zip_json(archive, "settings/look.json", {})
         clean = {k: v for k, v in (raw.items() if isinstance(raw, dict) else ()) if is_look_key(k) and _valid_setting(k, v)}
+        from . import themes
+        store = themes.store(plugin)
+        here = {name: store.add(theme) for name, theme in _themes_in(archive, names).items()}
+        if themes.CHOSEN in clean:
+            clean[themes.CHOSEN] = here.get(clean[themes.CHOSEN], "")
         mine = plugin_settings.get_all_settings(PLUGIN_ID) or {}
         merged = {k: v for k, v in mine.items() if not is_look_key(k)}
         merged.update(clean)
@@ -1039,6 +1077,13 @@ def apply_restored(plugin, result):
 
     # Apply player settings & visuals
     if result.get("settings_changed"):
+        try:
+            from . import themes
+            from .devmode import feature
+            if PART_LOOK in restored and feature(plugin, "themes"):
+                themes.start(plugin)
+        except Exception as e:
+            _log("backup themes: %s: %s" % (type(e).__name__, e))
         try:
             from . import profiler
             profiler.configure(plugin)

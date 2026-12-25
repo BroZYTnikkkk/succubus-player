@@ -50,8 +50,14 @@ def _chats_label(count):
     return "%d %s" % (count, plural(count, tr("чат"), tr("чата"), tr("чатов")))
 
 
+def _is_theme(path):
+    return path.lower().endswith(".css")
+
+
 def _mime_for(path):
     ext = os.path.splitext(path)[1][1:].lower()
+    if _is_theme(path):
+        return "text/css"
     return MIME_BY_EXT.get(ext, "audio/" + (ext or "mpeg"))
 
 
@@ -120,6 +126,35 @@ def _read_metadata(path, hint):
     return title, artist, duration, cover
 
 
+def _document(path):
+    """A local TLRPC.TL_document of a file, not sent to Telegram yet; its attributes are up to the caller."""
+    doc = jclass("org.telegram.tgnet.TLRPC$TL_document")()
+    doc.id = 0
+    doc.access_hash = 0
+    doc.file_reference = jarray(jbyte)(0)
+    doc.date = int(time.time())
+    doc.dc_id = 0
+    doc.mime_type = _mime_for(path)
+    try:
+        doc.size = os.path.getsize(path)
+    except OSError:
+        doc.size = 0
+    return doc
+
+
+def _add_name(doc, path):
+    fname = jclass("org.telegram.tgnet.TLRPC$TL_documentAttributeFilename")()
+    fname.file_name = os.path.basename(path)
+    doc.attributes.add(fname)
+
+
+def _build_file_document(path):
+    """A file sent as it is: a theme of the player (themes_ui.py)."""
+    doc = _document(path)
+    _add_name(doc, path)
+    return doc
+
+
 def _build_audio_document(plugin, path, about=None):
     """Builds a local TLRPC.TL_document with audio tags, filename and cover thumbnail. Runs off the UI thread.
     about: what a service said of the song (title, artist, duration, cover_url); it wins over the file, whose tags a
@@ -137,20 +172,8 @@ def _build_audio_document(plugin, path, about=None):
         except Exception as e:
             _log("send_chat cached cover: %s" % e)
 
-    TL = "org.telegram.tgnet.TLRPC$"
-    doc = jclass(TL + "TL_document")()
-    doc.id = 0
-    doc.access_hash = 0
-    doc.file_reference = jarray(jbyte)(0)
-    doc.date = int(time.time())
-    doc.dc_id = 0
-    doc.mime_type = _mime_for(path)
-    try:
-        doc.size = os.path.getsize(path)
-    except OSError:
-        doc.size = 0
-
-    audio = jclass(TL + "TL_documentAttributeAudio")()
+    doc = _document(path)
+    audio = jclass("org.telegram.tgnet.TLRPC$TL_documentAttributeAudio")()
     is_double = str(audio.getClass().getField("duration").getType().getName()) == "double"
     audio.duration = float(duration) if is_double else int(duration)
     audio.title = title
@@ -163,9 +186,7 @@ def _build_audio_document(plugin, path, about=None):
     audio.flags = flags
     doc.attributes.add(audio)
 
-    fname = jclass(TL + "TL_documentAttributeFilename")()
-    fname.file_name = os.path.basename(path)
-    doc.attributes.add(fname)
+    _add_name(doc, path)
 
     if cover is not None:
         try:
@@ -484,13 +505,15 @@ def about_item(item):
 
 
 def send_files(plugin, choice, files, about=None, messages=()):
-    """Sends local audio files as music to the chats of a Choice: the document is built off the UI thread.
+    """Sends local audio files as music, and themes as files, to the chats of a Choice: the document is built off the
+    UI thread.
     about: {path: what a service said of the song}, see _build_audio_document. messages: songs from chats, sent as the
     documents Telegram has already, downloaded here or not."""
 
     def prepare():
         try:
-            prepared = [(path, _build_audio_document(plugin, path, (about or {}).get(path)), None)
+            prepared = [(path, _build_file_document(path) if _is_theme(path)
+                         else _build_audio_document(plugin, path, (about or {}).get(path)), None)
                         for path in files if os.path.isfile(path)]
             # a document belongs to the account its message came to
             prepared += [(None, m.getDocument(), m) for m in messages if int(m.currentAccount) == int(choice.account)]

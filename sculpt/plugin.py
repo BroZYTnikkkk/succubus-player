@@ -785,6 +785,22 @@ class SculptPlayerPlugin(BasePlugin):
         except Exception as e:
             self.report("backup open", e)
 
+    def ask_theme(self, path, activity):
+        """A .css tapped in a chat: a theme of the player opens its sheet. False: it is some other file."""
+        from . import themes
+        from .devmode import feature
+        if not feature(self, "themes"):
+            return False
+        theme = themes.read_file(path)
+        if theme is None:
+            return False
+        if activity is None:
+            from client_utils import get_last_fragment
+            activity = get_last_fragment().getParentActivity()
+        from .themes_ui import open_theme_sheet
+        open_theme_sheet(activity, self, theme, owner=self.player)
+        return True
+
     def _confirm(self, activity, title, text, action):
         try:
             from ui.alert import AlertDialogBuilder

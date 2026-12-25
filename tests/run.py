@@ -2816,12 +2816,135 @@ def check_saved_source():
     return bad
 
 
+def check_theme_sharing():
+    """A theme goes to somebody and comes back the same (P-244): as a file, and in a backup, where the theme in use is
+    found again whatever its number is on this phone, and none of the person's own is replaced or doubled."""
+    import json
+    import shutil
+    import tempfile
+    import zipfile
+    from sculpt import backup, devmode, plugin as plugin_module, styles, themes, themes_ui
+    bad = []
+    apps = {}
+    kept = types.ModuleType("plugin_settings")
+    kept.get_all_settings = lambda name: dict(apps.get(name) or {})
+    kept.set_all_settings = lambda name, values: apps.__setitem__(name, dict(values))
+    plugin = MagicMock()
+    plugin.modules = None
+    mine = lambda: apps.setdefault(backup.PLUGIN_ID, {})
+    plugin.get_setting = lambda key, fallback=None: mine().get(key, fallback)
+    plugin.set_setting = lambda key, value: mine().__setitem__(key, value)
+    ours = lambda name: themes.of_design(styles.DESIGN_SPOTIFY, name)
+    with tempfile.TemporaryDirectory() as root:
+        place = [os.path.join(root, "one")]
+        copies = []
+
+        def published(temp, name):
+            copies.append(os.path.join(root, "%d-%s" % (len(copies), name)))
+            shutil.copyfile(temp, copies[-1])
+            return {"display_path": name, "uri": None, "path": copies[-1]}
+
+        def phone(name):
+            place[0] = os.path.join(root, name)
+            os.makedirs(place[0], exist_ok=True)
+            apps.clear()
+            return themes.Store(os.path.join(place[0], "themes"))
+
+        with patch.dict(sys.modules, {"plugin_settings": kept}), patch.object(themes, "store", lambda plugin: themes.Store(os.path.join(place[0], "themes"))), \
+                patch.object(backup, "data_dir", lambda: place[0]), patch.object(backup, "cache_dir", lambda: root), patch.object(backup, "_publish_zip", published):
+            store = phone("one")
+            theme = ours('Ночь: "1/2"?')
+            path = themes.to_file(theme, root)
+            back = themes.read_file(path)
+            if back is None or back.text != theme.text or os.path.basename(path) != "Ночь 1 2.css":
+                bad.append("the file is not the theme: %s" % path)
+            if themes.to_file(ours(' .. /'), root) == path or os.path.dirname(themes.to_file(ours("../../x"), root)).count("themes_sent") != 1:
+                bad.append("a theme's name leads out of its folder")
+            other = os.path.join(root, "site.css")
+            for text in ("body { color: red }", "", "/* @theme \"A\" from sculpt; */ a { b: c }"):
+                with open(other, "w", encoding="utf-8") as f:
+                    f.write(text)
+                if themes.read_file(other) is not None:
+                    bad.append("another .css is taken for a theme: %r" % text)
+            with open(other, "wb") as f:
+                f.write(b"\xef\xbb\xbf" + theme.text.replace("\n", "\r\n").encode("utf-8"))
+            if themes.read_file(other).text != theme.text:
+                bad.append("the way of a Windows editor changed the theme")
+            # a tap in a chat: a theme opens its sheet, everything else goes on to the client
+            with patch.object(themes_ui, "open_theme_sheet") as sheet:
+                tapped = lambda where: plugin_module.SculptPlayerPlugin.ask_theme(plugin, where, MagicMock())
+                for on, where, taken in ((False, path, False), (True, path, True)):
+                    with patch.object(devmode, "feature", lambda plugin, name, on=on: on):
+                        if tapped(where) is not taken or sheet.called is not taken:
+                            bad.append("a tap on a theme's file with the switch %s" % on)
+                sheet.reset_mock()
+                with open(other, "w", encoding="utf-8") as f:
+                    f.write("a { b: c }")
+                with patch.object(devmode, "feature", lambda plugin, name: True):
+                    if tapped(other) is not False or sheet.called:
+                        bad.append("a tap on another .css is taken")
+            # the copy: the second of two themes is in use here, and there is another one under its number there
+            first, second = store.add(ours("A")), store.add(ours("B"))
+            if store.add(themes.read(themes.of_design(styles.DESIGN_SPOTIFY, "B").text)) != second or len(store.ids()) != 2:
+                bad.append("the same theme is there twice")
+            mine().update({"player_design": styles.DESIGN_SPOTIFY, themes.CHOSEN: second, "queue_end": 1})
+            made = backup.create(plugin, [backup.PART_LOOK, backup.PART_PLAYER])
+            info = backup.inspect(copies[-1])
+            if info["counts"].get("themes") != 2 or made["counts"].get("themes") != 2 or backup.current_summary(plugin)["counts"]["themes"] != 2:
+                bad.append("the copy does not say how many themes are in it: %s" % info["counts"])
+            old = copies[-1] + ".old.zip"  # as beta.18 made them: no themes, the number among the player's settings
+            with zipfile.ZipFile(copies[-1]) as whole, zipfile.ZipFile(old, "w") as less:
+                for name in whole.namelist():
+                    if name.startswith("themes/"):
+                        continue
+                    data = json.loads(whole.read(name))
+                    if name == "settings/look.json":
+                        del data[themes.CHOSEN]
+                    if name == "settings/player.json":
+                        data[themes.CHOSEN] = second
+                    less.writestr(name, json.dumps(data))
+            good = copies[-1]
+            for name, parts, chosen in (("two", [backup.PART_LOOK], "B"), ("three", [backup.PART_PLAYER], "D"), ("four", [backup.PART_LOOK, backup.PART_PLAYER], None)):
+                store = phone(name)
+                store.add(ours("C"))
+                own = store.add(ours("D"))
+                mine().update({"player_design": styles.DESIGN_SPOTIFY, themes.CHOSEN: own})
+                source = old if name == "four" else good
+                for _ in range(2):  # the second time nothing is doubled
+                    result = backup.restore(source, parts, plugin)
+                now = [store.load(one).name for one in store.ids()]
+                if now != (["C", "D", "A", "B"] if name == "two" else ["C", "D"]):
+                    bad.append("%s: the themes are %s" % (name, now))
+                used = store.load(mine().get(themes.CHOSEN)) if mine().get(themes.CHOSEN) else None
+                if (used.name if used is not None else None) != chosen:
+                    bad.append("%s: in use is %s" % (name, used and used.name))
+                styles.active_theme = store.load(own)
+                try:
+                    with patch.object(devmode, "feature", lambda plugin, name: True):
+                        backup.apply_restored(plugin, result)
+                    if (styles.active_theme.name if styles.active_theme is not None else None) != chosen:
+                        bad.append("%s: the player is drawn by %s" % (name, styles.active_theme and styles.active_theme.name))
+                finally:
+                    styles.active_theme = None
+            # a copy somebody made by hand
+            wrong = os.path.join(root, "wrong.zip")
+            with zipfile.ZipFile(good) as whole, zipfile.ZipFile(wrong, "w") as more:
+                for name in whole.namelist():
+                    more.writestr(name, whole.read(name))
+                more.writestr("themes/9.css", "body { color: red }")
+                more.writestr("themes/x/7.css", theme.text)
+                more.writestr("themes/8.css", theme.text + " " * (5 * themes.MOST))
+            if backup.inspect(wrong)["counts"]["themes"] != 2:
+                bad.append("what is no theme is counted in a copy")
+    return bad
+
+
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
+                  check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source, check_every_detail, check_dragged_parts, check_background_redraw, check_theme_sharing):
         try:
             bad = check()
         except Exception:

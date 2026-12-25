@@ -3,10 +3,10 @@
 (sculpt/themes.py). A design stays as it is; what is changed is always a copy."""
 
 from android_utils import run_on_ui_thread
-from java import jclass
+from java import jarray, jbyte, jclass
 
 from . import styles, themes
-from .common import _dp
+from .common import _ctx, _dp, _log
 from .ext_ui import ExtScreen
 from .i18n import tr
 from .settings_ui import _segment_m3e_body
@@ -47,6 +47,56 @@ def code_field(screen, text):
     return field
 
 
+def open_theme_sheet(context, plugin, theme, owner=None, on_done=None):
+    """A theme from somebody else: what it is, and whether to take it. Nothing changes before a press, and none of the
+    person's own themes is replaced."""
+    from .backup_ui import _show_notice
+    from .sheets import Sheet
+    store = themes.store(plugin)
+    known = store.find(theme)
+    sheet = Sheet(context, owner)
+    sheet.icon(("msg_palette", "msg_theme"))
+    sheet.title(tr("Тема «%s»") % theme.name)
+    lines = [tr("В основе дизайн «%s».") % design_name(theme.base),
+             tr("Твои темы и дизайны останутся как есть.") if known is None else tr("Она у тебя уже есть.")]
+    if theme.notes:
+        lines.append(tr("Понятно в ней не всё. Замечаний: %d, они будут в её коде.") % len(theme.notes))
+    sheet.text("\n".join(lines))
+
+    def take(use):
+        try:
+            name = store.add(theme)
+            if use:
+                themes.use(plugin, name)
+            _show_notice(plugin, (tr("Тема «%s» включена.") if use else tr("Тема «%s» добавлена.")) % theme.name, "success")
+            if on_done is not None:
+                on_done()
+        except Exception as e:
+            plugin.report("theme add", e)
+
+    sheet.button(tr("Добавить и включить") if known is None else tr("Включить"), lambda: take(True), kind="primary")
+    if known is None:
+        sheet.button(tr("Только добавить"), lambda: take(False), kind="tonal")
+    sheet.button(tr("Отмена"), None, kind="tonal")
+    sheet.show()
+
+
+def _read_uri(uri):
+    """The text of a file the system's picker chose. Off the UI thread."""
+    from .tags import _bytes
+    stream = _ctx().getContentResolver().openInputStream(uri)
+    data, piece = bytearray(), jarray(jbyte)(16 * 1024)
+    try:
+        while len(data) < 4 * themes.MOST:  # a letter takes up to four bytes
+            count = int(stream.read(piece))
+            if count <= 0:
+                break
+            data += _bytes(piece)[:count]
+    finally:
+        stream.close()
+    return bytes(data).decode("utf-8-sig", "replace")
+
+
 class ThemesScreen(ExtScreen):
     LINK = "themes"
 
@@ -69,6 +119,8 @@ class ThemesScreen(ExtScreen):
         self.item_row(self.body, tr("Сделать копию"), active.name if active is not None else design_name(design), self.ask_copy,
                       icons=("msg_copy",), link="copy")
         self.item_row(self.body, tr("Вставить тему из буфера"), None, self.paste, icons=("su_paste", "msg_download"), link="paste")
+        self.item_row(self.body, tr("Взять тему из файла"), tr("Файл темы из чата открывается и нажатием."), self.pick,
+                      icons=("msg_openin", "msg_download"), link="file")
         self.section(self.body, tr("Мои темы"))
         mine = [theme for theme in (self.store.load(name) for name in self.store.ids()) if theme is not None]
         for theme in mine:
@@ -131,9 +183,35 @@ class ThemesScreen(ExtScreen):
             self.say(tr("В буфере нет темы: скопируй её текст целиком, он начинается с @theme."))
             return
         theme = themes.read(clip)
-        self.use(self.store.save(theme))
+        self.use(self.store.add(theme))
         self.say(tr("Тема «%s» добавлена.") % theme.name if not theme.notes else
                  tr("Тема «%s» добавлена, но понятно не всё. Замечаний: %d, они в её коде.") % (theme.name, len(theme.notes)))
+
+    def pick(self):
+        from .tags import pick_file
+        if not pick_file(self.plugin, lambda code, intent: self.guarded(self.picked, code, intent),
+                         kinds=("text/css", "text/plain", "application/octet-stream")):
+            self.say(tr("Не удалось открыть выбор файла."), "error")
+
+    def picked(self, code, intent):
+        uri = intent.getData() if self.alive and code == -1 and intent is not None else None
+        if uri is None:
+            return
+
+        def done(text):
+            if not themes.is_theme(text):
+                self.say(tr("В этом файле нет темы: её текст начинается с @theme."))
+                return
+            open_theme_sheet(self.owner.context, self.plugin, themes.read(text), owner=self.owner, on_done=self.soon)
+
+        self.run(lambda _: _read_uri(uri), done, lambda text: self.say(text, "error"))
+
+    def send(self, theme):
+        """Telegram's own chat picker, over the closed player; the file goes only to the chats picked there."""
+        from .send_chat import pick_chats, send_files
+        from .storage import cache_dir
+        path = themes.to_file(theme, cache_dir())
+        pick_chats(self.plugin, lambda choice: send_files(self.plugin, choice, [path]), self.say)
 
     def menu(self, anchor, theme):
         owner = self.owner
@@ -141,6 +219,7 @@ class ThemesScreen(ExtScreen):
         later = owner.player.start_menu()
         for icon, text, action in (("msg_customize", tr("Изменить вид"), lambda: self.edit(theme)), ("msg_log", tr("Код темы"), lambda: owner.push(ThemeCodeScreen(owner, theme.id, self))),
                                    ("msg_edit", tr("Переименовать"), lambda: self.ask_name(theme)),
+                                   ("msg_forward", tr("Отправить в чат…"), lambda: self.send(theme)),
                                    ("msg_copy", tr("Скопировать текст темы"), lambda: self.copy_text(theme)),
                                    ("msg_delete", tr("Удалить тему"), lambda: self.ask_delete(theme))):
             menu.add(owner.resource(icon), text, later(lambda run=action: (menu.dismiss(), self.guarded(run))))
