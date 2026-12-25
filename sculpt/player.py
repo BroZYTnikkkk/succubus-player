@@ -2395,9 +2395,9 @@ class Player:
         options = 0
         if look >= 2 and theme_get(self.plugin, "play_glow", False) and not power.cut_glow:
             options |= PLAY_GLOW  # our looks glow in their own shape (PlayLook); the design's play keeps PlayHalo
-        if theme_get(self.plugin, "play_motion", True) and not power.cut_beats:
+        if theme_get(self.plugin, "play_motion", True) and not power.cut_play:
             options |= PLAY_MOTION
-            if theme_get(self.plugin, "play_beat", True) and not power.cut_vis:
+            if theme_get(self.plugin, "play_beat", True) and not power.cut_vis and not power.cut_beats:
                 options |= PLAY_BEATS
         if colors is not None:
             from . import theme_colors

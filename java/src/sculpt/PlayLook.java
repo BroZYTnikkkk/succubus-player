@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -64,6 +65,7 @@ public final class PlayLook {
     private static int fill, onFill, text, options;
     private static boolean broken;
     private static Field iconField, loadingField, spinnerField, playingField;
+    private static WeakReference<View> drawnOn = new WeakReference<>(null);  // the controls the button was drawn on last
     private static final Paint PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint LINE = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final RectF BOX = new RectF();
@@ -88,6 +90,11 @@ public final class PlayLook {
         Tint.to("play text", text, textColor, color -> text = color);
         options = chosenOptions;
         shimmer = null;
+        // a button that stood asks for no frames: without one it would go on standing until the next pause (P-254)
+        View view = drawnOn.get();
+        if (view != null) {
+            view.postInvalidateOnAnimation();
+        }
     }
 
     static boolean drawn() {
@@ -156,6 +163,9 @@ public final class PlayLook {
                 loadingField = find(view.getClass(), "loading");
                 spinnerField = find(view.getClass(), "loadingDrawable");
                 playingField = find(view.getClass(), "playing");
+            }
+            if (drawnOn.get() != view) {
+                drawnOn = new WeakReference<>(view);
             }
             boolean playing = playingField != null && playingField.getBoolean(view);
             // the client animates the radius (36 dp paused, 24 dp playing, down to 16 dp pressed)

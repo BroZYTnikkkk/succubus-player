@@ -852,6 +852,7 @@ class LookScreen(ExtScreen):
     # the settings on this screen, for a link to one of them (SettingsView.open_link: "look.<key>")
     KEYS = ("player_design", "backdrop", "blur_strength", "glow_under_tabs", "seek_style", "oneui_wave", "time_left", "play_style", "play_glow",
             "play_motion", "seek_beat", "play_beat")
+    still = None  # the words under "Анимация кнопки"
 
     def __init__(self, owner):
         super().__init__(owner, tr(self.TITLE))
@@ -864,6 +865,7 @@ class LookScreen(ExtScreen):
         self.show()
 
     def clear_body(self):
+        self.still = None
         _m3e_release_groups(getattr(self, "_m3e_groups", ()))
         self._m3e_groups = []
         ExtScreen.clear_body(self)
@@ -1124,6 +1126,8 @@ class LookScreen(ExtScreen):
         self.toggle("play_motion", tr("Анимация кнопки"),
                     tr("Под музыку «Цветок», «Солнце» и «Клевер» крутятся, «Орбита», «Стекло» и «Неон» живут "
                        "по-своему, остальные подпрыгивают на ударах."))
+        self.still = self.note(self.body, "", top=2)
+        self.show_still()
         self.section(self.body, tr("В такт музыке"))
         self.toggle("seek_beat", tr("Полоска в такт"),
                     tr("«Пульс», «Комета» и «Волна One UI» вздрагивают от ударов: чем громче, тем сильнее. "
@@ -1131,6 +1135,25 @@ class LookScreen(ExtScreen):
         self.toggle("play_beat", tr("Кнопка плея в такт"),
                     tr("Ореол вокруг кнопки дышит под музыку, а сама она подпрыгивает на ударах."))
         _segment_m3e_body(self)
+
+    def show_still(self):
+        """Under "Анимация кнопки": why the button stands though it is on (P-254); nothing when it moves."""
+        label = self.still
+        if label is None:
+            return
+        from . import graphics
+        from .common import PLAY_BY_DESIGN, PLAY_TURNING
+        words = ""
+        if self.get("play_motion", True):
+            if self.plugin.power.cut_play:
+                by_level = "cut_play" in graphics.effective(self.plugin, False)[1]
+                words = (tr("Сейчас кнопка стоит: движение отключает уровень графики.") if by_level
+                         else tr("Сейчас кнопка стоит: движение отключает экономия заряда."))
+            elif int(self.get("play_style", PLAY_BY_DESIGN)) not in PLAY_TURNING and not self.get("play_beat", True):
+                words = tr("Этот вид сам не движется, он только подпрыгивает на ударах. Для этого включи «Кнопка плея в "
+                           "такт».")
+        label.setText(words)
+        label.setVisibility(0 if words else 8)
 
     def get(self, key, default=None):
         from .styles import theme_get
@@ -1190,6 +1213,8 @@ class LookScreen(ExtScreen):
             else:
                 self.plugin.set_setting(key, value)
         self.plugin.settings_changed()
+        if key in ("play_motion", "play_beat"):
+            self.show_still()
 
     def canvas_alpha(self, value):
         from .styles import theme_set

@@ -75,6 +75,7 @@ class PowerSaver:
         self.cut_canvas = False
         self.cut_motion = False
         self.cut_beats = False
+        self.cut_play = False
         self.cut_tab_glow = False
         self.level = graphics.HIGH  # the graphics level in force, power saving counted
         self.numbers = graphics.numbers(None, graphics.HIGH)  # (bars ms, mini ms, cover scale) in force

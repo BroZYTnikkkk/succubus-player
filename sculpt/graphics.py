@@ -38,6 +38,7 @@ HINTS = {
 FLAGS = ("cut_vis", "cut_glow", "cut_particles", "cut_blur", "cut_canvas",
          "cut_motion",    # per-frame blur and smear: lyrics lines, title change, mini player swipe, Canvas swipe
          "cut_beats",     # the seek line's pulse and the play button's breathing halo (vsync loops)
+         "cut_play",      # the play button's own motion: Flower, Sun and Clover turn, Orbit runs (setting play_motion)
          "cut_tab_glow")  # the glow keeps moving under the tabs (setting glow_under_tabs)
 
 # (flag, title, hint): the switches of an own set, in the order of its screen; the Russian words are tr() keys
@@ -51,6 +52,7 @@ EFFECTS = (
      "Размытие строк текста, смаз названия при смене песни, свайпы мини-плеера и Canvas. Без размытия выше "
      "его нет и здесь."),
     ("cut_beats", "Пульс в такт", "Полоска вздрагивает на ударах, ореол кнопки плея дышит."),
+    ("cut_play", "Движение кнопки плея", "«Цветок», «Солнце» и «Клевер» крутятся, «Орбита», «Стекло» и «Неон» движутся."),
     ("cut_tab_glow", "Свечение под вкладками", "Фон продолжает двигаться под открытой вкладкой."),
 )
 FPS = (30, 60)  # the visualizer rate an own set picks from

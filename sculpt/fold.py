@@ -25,6 +25,8 @@ RISE_MS = 240
 SECOND_TAP_S = 0.7  # a second tap of the Queue button lands on the Queue that has just come up
 TRAVEL = 0.45  # of the player's height: a drag this long folds it whole
 COMMIT = 0.28  # of that way: let go past it, the move goes on to its end
+REACH = 0.95  # of the room under the finger: a player taken by its lower half is small by the time the room ends (P-255)
+GAIN = 2.4  # but it goes at most so many times faster than the finger
 READY_MS = 900  # after the player opened: its own opening is over by then
 TAB_READY_MS = 250  # after the player stands: the tab under it is made ready first, a swipe back may come soon
 RISE = 64.0  # dp the player comes up from, opening
@@ -194,7 +196,9 @@ class Fold:
             if not whole and (not self.returns() or self.beside()):
                 return None
             if whole or not self.over_list(y, pager):
-                if not touch("area") or pager.under(x, y) == DRAG:
+                if not (self.by_lyrics(x, y, pager) if whole and player.mode() == MODE_LYRICS else touch("area")):
+                    return None
+                if pager.under(x, y) == DRAG:
                     return None
             return (self.home(), FOLD) if whole else (player.active_tab, LIFT)
         left, top, right, bottom = pager.bounds(player.layout)
@@ -206,11 +210,21 @@ class Fold:
                 return None
             left, top, right, bottom = pager.bounds(mini.root)
             return (player.active_tab, FOLD) if left <= x < right and top <= y < bottom else None
-        if player.mode() == MODE_LYRICS:
-            left, top, right, bottom = pager.bounds(player.lyricsView)
-            if left <= x < right and top <= y < bottom:
-                return None  # the lyrics scroll
+        if player.mode() == MODE_LYRICS and self.on_text(x, y, pager):
+            return None  # the lyrics scroll
         return (PANEL_QUEUE, LIFT) if pager.under(x, y) != DRAG else None
+
+    def on_text(self, x, y, pager):
+        left, top, right, bottom = pager.bounds(self.player.lyricsView)
+        return left <= x < right and top <= y < bottom
+
+    def by_lyrics(self, x, y, pager):
+        """With the lyrics open: beside the text, on the header, the title or the buttons (P-255). The client looks for its
+        seek line where it is without the lyrics, which is where our title stands then, and let no drag begin there."""
+        view = self.player.lyricsView
+        if view is None or not pager.shown(view):
+            return touch("area")  # Material 3 Expressive's own lyrics
+        return not self.on_text(x, y, pager)
 
     def over_list(self, y, pager):
         """On the Queue's two rows of buttons over its list."""
@@ -224,13 +238,14 @@ class Fold:
         if move is None:
             return False
         touch("cancel")
-        self.take(*move)
+        self.take(*move, finger=y)
         return True
 
     # -- the move itself
 
-    def take(self, tab, kind):
-        """The other end of the move is drawn, unseen yet; the views that move are listed."""
+    def take(self, tab, kind, finger=None):
+        """The other end of the move is drawn, unseen yet; the views that move are listed. finger: where on the screen it
+        went down."""
         player = self.player
         coming = player.active_tab != tab  # the tab comes, or it goes away from over what is under it
         self.tab, self.kind = tab, kind
@@ -250,6 +265,8 @@ class Fold:
         way, far = player.layout.getHeight() * TRAVEL, COMMIT
         if self.shrinks:
             way = max(1.0, float(mini.base_top))
+            if finger is not None:
+                way = min(way, max(way / GAIN, (player.layout.getHeight() - finger) * REACH))
             far = _dp(GROW_DP) / way
         how = ((1 if lifted else 0) | (2 if not lifted and self.target == PANEL_ACTIVE else 0) | (4 if over_player else 0)
                | (8 if self.shrinks else 0))

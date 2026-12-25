@@ -332,9 +332,9 @@ class Popup(SongCover):
         if play in (0, 1):
             play = 2 if style.round_play else 5 if play == 1 or design == DESIGN_M3E else 10
         _option("play", play)
-        moves = bool(own("popup_motion", True, pget("play_motion", True))) and not power.cut_beats
+        moves = bool(own("popup_motion", True, pget("play_motion", True))) and not power.cut_play
         options = (PLAY_MOTION if moves else 0) | (PLAY_BEATS if moves and pget("play_beat", True) and not power.cut_vis
-                                                   else 0)
+                                                   and not power.cut_beats else 0)
         if own("popup_glow", False, pget("play_glow", False)) and not power.cut_glow:
             options |= PLAY_GLOW
         _option("play_options", options)

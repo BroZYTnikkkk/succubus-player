@@ -66,6 +66,7 @@ PLAY_BY_DESIGN = 0
 PLAY_STYLES = (("По дизайну", 0), ("Круг", 2), ("Мягкий квадрат", 3), ("Кубик", 4), ("Таблетка", 5), ("Морф", 11),
                ("Пульт", 12), ("Цветок", 6), ("Солнце", 13), ("Клевер", 14), ("Орбита", 7), ("Стекло", 8), ("Неон", 9),
                ("Только значок", 10), ("Как в exteraGram", 1))
+PLAY_TURNING = (6, 13, 14, 7, 8, 9)  # the looks that move by themselves; the rest only bounce on the beats
 PLAY_MOTION, PLAY_BEATS, PLAY_GLOW = 1, 2, 4  # sculpt.PlayLook.set's options
 # "Волна One UI" is drawn as one of Samsung's versions ("oneui_wave"); 0.76.2-0.76.3 kept two of them as own styles
 ONE_UI_WAVES = ("One UI 6", "One UI 7", "One UI 8.5", "One UI 9")
