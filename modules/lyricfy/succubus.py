@@ -288,6 +288,7 @@ class Pane:
         "leave": ("android.view.ViewGroup", "int", "float"),
         "quiet": ("android.view.ViewGroup",),
         "past": ("android.view.ViewGroup", "boolean"),
+        "goOn": ("android.view.ViewGroup", "java.lang.Object"),
         "busy": ("android.view.ViewGroup",),
     }
 
@@ -1140,6 +1141,40 @@ class PaneLink:
         follow_viewer(self.api, self.lyricfy, lyrics)
         self.send_credit(lyrics)
         self.lyricfy.prewarm_next()
+
+    def prepare(self, lyrics, own):
+        """Before go_on, off the UI thread: the playing song's words for the text it is about to get, as send_extras
+        gives them. What go_on is to be given; None: it looks for them by itself."""
+        kept = self.song_kept
+        if kept is None or kept[0] != (_playing_query(), _identity_of(own)):
+            return None
+        song, matched = kept[1], None
+        rich_mode = not legacy_lines()
+        if song is not None and (not rich_mode or any(line.group or (line.voice or 0) >= 2 for line in song.lines)):
+            client = self.client_lines(lyrics)
+            matched = extras_for(song, client, own_part([text for _, text in client]), **({"meta_only": True} if rich_mode else {}))
+            if matched is not None:
+                self.pane().extras(lyrics, json.dumps(matched, ensure_ascii=False, separators=(",", ":")))
+        return (None if rich_mode else matched,)
+
+    def go_on(self, view, lyrics, ready=None):
+        """The player's endless text got the next song's lines at its end or let the last song's go: only the pane takes
+        it, here and on the full screen. False: it has to be shown as a new text is (P-256)."""
+        if not self.lyricfy.setting("pane"):
+            return False
+        was, self.shown = self.shown, lyrics
+        if ready is not None:
+            self.extras_seq += 1  # a look at the disk for the text before is not for this one
+            self.extras = ready[0]
+        elif bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics)):
+            self.send_extras(lyrics)
+        if not bool(self.pane().goOn(view, lyrics)):
+            self.shown = was
+            return False
+        viewer = _state.get("viewer")
+        if viewer is not None and not viewer.get("closed") and not bool(self.pane().goOn(viewer["root"], lyrics)):
+            follow_viewer(self.api, self.lyricfy, lyrics)
+        return True
 
     def put_credit(self, credit):
         """The credit under the playing song's text, here and on the full screen; None: the client's own line."""

@@ -163,6 +163,29 @@ public final class Pane extends View {
         return text == null || text.isEmpty() ? null : android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY);
     }
 
+    /**
+     * The endless text goes on: the next song's lines came under the shown ones, or the last song's went from the top.
+     * Only the pane takes it, the client keeps the lines it has: made anew under the pane they took several frames, and
+     * the lines on the screen stopped for them (P-256). False: the text is another one, or nothing is shown: show().
+     */
+    public static boolean goOn(ViewGroup host, Object lyrics) {
+        final Pane pane = find(host);
+        if (pane == null || pane.getVisibility() != VISIBLE || pane.leaving != null || pane.textFade < 0.999f
+                || pane.rows.isEmpty() || pane.laidWidth <= 0) {
+            return false;
+        }
+        final Lyrics next = (Lyrics) lyrics;
+        if (next == pane.lyrics) {
+            return true;
+        }
+        if (next.lines == null || next.synced != pane.synced
+                || !pane.sameLines(next.lines, pane.active) && pane.droppedAbove(next.lines, pane.active) <= 0) {
+            return false;
+        }
+        pane.set(next, pane.credit, pane.face, pane.textPx, pane.color);
+        return true;
+    }
+
     /** Shows lyrics over host (the client's LyricsView); the client's own lines stay below, hidden by the caller. */
     public static void show(ViewGroup host, Object lyrics, String credit, Typeface face, float textPx, int color) {
         Pane pane = find(host);
@@ -588,6 +611,10 @@ public final class Pane extends View {
         float scale = 1f;
         float scaleX = 1f;
         float blur = -1f;
+        // an endless text that goes on (P-256)
+        boolean kept;      // shown before the text changed: its layouts and picture are the old ones, still good
+        float laidSize;    // the letters it was laid with
+        long came;         // it was added under the shown lines at this time: it comes in softly; 0 stands
     }
 
     private final ArrayList<Row> rows = new ArrayList<>();
@@ -739,13 +766,17 @@ public final class Pane extends View {
 
     private void discardAll() {
         for (Row row : rows) {
-            for (RenderNode node : new RenderNode[]{row.node, row.lit, row.glow}) {
-                if (node != null) {
-                    node.discardDisplayList();
-                }
-            }
-            row.recorded = false;
+            discard(row);
         }
+    }
+
+    private static void discard(Row row) {
+        for (RenderNode node : new RenderNode[]{row.node, row.lit, row.glow}) {
+            if (node != null) {
+                node.discardDisplayList();
+            }
+        }
+        row.recorded = false;
     }
 
     private void clear() {
@@ -790,6 +821,10 @@ public final class Pane extends View {
         final float keptGlideFrom = glideFrom - dropped;
         // another text of the same song while one is shown (a better one found late): the scroll glides from where it
         // stood to the sung line of the new one, instead of jumping there
+        final long keptUserUntil = userUntil;
+        final boolean keptLook = laidWidth > 0 && this.face == face && this.textPx == textPx && this.color == color;
+        // where the playing song's credit stands: it moves to its new place with the next song's name under it
+        final float creditAt = goOn && !Float.isNaN(creditTop) ? creditTop + scrollPx - dropped : Float.NaN;
         final boolean swap = !goOn && !same && placed && laidWidth > 0 && !rows.isEmpty() && lyrics != null
                 && textSong != Long.MIN_VALUE && textSong == songId(MediaController.getInstance());
         this.lyrics = lyrics;
@@ -812,9 +847,10 @@ public final class Pane extends View {
         final int before = rows.size();
         final float scrollBefore = scrollPx;
         final long t0 = SystemClock.elapsedRealtimeNanos();
-        if (goOn && !RICH) {
+        if (goOn) {
             carryFrom = new ArrayList<>(rows);
             carryShift = k;
+            carryLook = keptLook;
         }
         try {
             rebuild();
@@ -831,6 +867,12 @@ public final class Pane extends View {
             glideAt = keptGlideAt;
             glideFrom = keptGlideFrom;
             placed = true;
+            userUntil = keptUserUntil;  // someone reads another place of the text: it stays there
+            if (dropped != 0 && !flinger.isFinished()) {
+                flinger.forceFinished(true);  // it counts from the old top
+            }
+            creditFrom = creditAt;
+            creditMoveAt = Float.isNaN(creditAt) ? 0 : SystemClock.elapsedRealtime();
         } else if (swap) {
             placed = true;  // active stays -1: the next frame starts a glide from here to the sung line
         }
@@ -961,6 +1003,10 @@ public final class Pane extends View {
     private static final java.util.WeakHashMap<Object, String> EXTRAS = new java.util.WeakHashMap<>();
     private ArrayList<Row> carryFrom;  // the lines shown before, while a text that goes on from them is laid (set)
     private int carryShift;            // how many of them the new text starts without
+    private boolean carryLook;         // the letters are the same too: what was laid and drawn for them stays
+    private static final long COME_MS = 450;  // the lines added under a text, and its credit's way to its new place
+    private float creditFrom = Float.NaN;     // in the text, not on the screen
+    private long creditMoveAt;                // 0: the credit stands
 
     /**
      * Per line of these lyrics: [voice, [[start ms, end ms, from, to]...], backing text or null,
@@ -1007,6 +1053,7 @@ public final class Pane extends View {
         final float keptGlideFrom = glideFrom;
         carryFrom = new ArrayList<>(rows);
         carryShift = 0;
+        carryLook = laidWidth > 0;
         try {
             rebuild();
         } finally {
@@ -1228,8 +1275,59 @@ public final class Pane extends View {
         }
     }
 
+    /** What the shown lines were laid and drawn as goes on with them, so a frame lays only the lines that are new; those
+     *  come in softly. */
+    private void keepLaid() {
+        final ArrayList<Row> old = carryFrom;
+        final long now = SystemClock.elapsedRealtime();
+        int at = carryShift;
+        int i = 0;
+        for (; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            if (row.synthetic) {
+                continue;
+            }
+            while (at < old.size() && old.get(at).synthetic) {
+                at++;
+            }
+            if (at >= old.size() || !unpast(row.text).equals(unpast(old.get(at).text))) {
+                break;
+            }
+            final Row was = old.get(at++);
+            row.came = was.came;
+            if (!carryLook || was.layout == null || row.blank || row.divider != was.divider || row.plain != was.plain
+                    || !row.text.equals(was.text) || !java.util.Objects.equals(row.backing, was.backing)
+                    || !java.util.Objects.equals(row.sub, was.sub)) {
+                continue;
+            }
+            row.kept = true;
+            row.layout = was.layout;
+            row.backingLayout = was.backingLayout;
+            row.subLayout = was.subLayout;
+            row.height = was.height;
+            row.align = was.align;
+            row.laidSize = was.laidSize;
+            row.node = was.node;
+            row.lit = was.lit;
+            row.glow = was.glow;
+            row.recorded = was.recorded;
+            row.blur = was.blur;
+            row.drum = was.drum;
+            was.node = was.lit = was.glow = null;
+        }
+        for (; i < rows.size(); i++) {
+            rows.get(i).came = now;
+        }
+        for (Row was : old) {
+            discard(was);
+        }
+    }
+
     private void rebuild() {
-        discardAll();
+        if (carryFrom == null) {
+            discardAll();
+        }
+        final int width = laidWidth;
         rows.clear();
         laidWidth = -1;
         if (lyrics == null || lyrics.lines == null) {
@@ -1320,7 +1418,12 @@ public final class Pane extends View {
                 row.end = row.vocalEnd;
             }
         }
-        requestLayout();
+        if (carryFrom != null) {
+            keepLaid();
+        }
+        if (carryFrom == null || width <= 0) {
+            requestLayout();  // a text that goes on changes nothing for the views around it
+        }
         invalidate();
     }
 
@@ -1710,22 +1813,28 @@ public final class Pane extends View {
         subPaint.setTextSize(size * 0.62f);
         final int pad = pad();
         final int inner = Math.max(1, width - pad * 2);
-        // MoreVoices: 1st voice left, 2nd voice right (when >= 2 solo lines), 3rd+ / ensemble centered
+        // MoreVoices: 1st voice left, 2nd voice right (when >= 2 solo lines), 3rd+ / ensemble centered. Each song of an
+        // endless text by its own voices: the next song's second voice moved the lines of the one that sings (P-256)
         int first = 0;
-        int second = 0;
-        for (Row row : rows) {
-            if (!row.blank && !row.divider) {
-                if (row.group || row.voice >= 2) {
-                    // ensemble / 3rd+ voice does not count as solo 1st or 2nd
-                } else if (row.voice == Lyrics.VOICE_SECOND) {
-                    second++;
-                } else {
-                    first++;
+        boolean duet = false;
+        for (int at = 0; at < rows.size(); at++) {
+            final Row row = rows.get(at);
+            if (at == 0 || row.divider) {
+                first = 0;
+                int second = 0;
+                for (int i = row.divider ? at + 1 : at; i < rows.size() && !rows.get(i).divider; i++) {
+                    final Row one = rows.get(i);
+                    if (one.blank || one.group || one.voice >= 2) {
+                        continue;  // ensemble / 3rd+ voice does not count as solo 1st or 2nd
+                    }
+                    if (one.voice == Lyrics.VOICE_SECOND) {
+                        second++;
+                    } else {
+                        first++;
+                    }
                 }
+                duet = on(P_DUET) && first >= 2 && second >= 2;
             }
-        }
-        final boolean duet = on(P_DUET) && first >= 2 && second >= 2;
-        for (Row row : rows) {
             int align = align();
             if (synced && on(P_DUET)) {
                 if (row.group || row.voice >= 2) {
@@ -1739,6 +1848,14 @@ public final class Pane extends View {
             if (!synced) {
                 align = align();
             }
+            if (row.kept && row.laidSize == size && row.align == (row.divider ? 1 : align)) {
+                row.kept = false;
+                row.x = pad;
+                row.pivot = row.align == 1 ? inner / 2f : row.align == 2 ? inner : 0;
+                continue;
+            }
+            row.kept = false;
+            row.laidSize = size;
             row.align = align;
             final Layout.Alignment alignment = align == 1 ? Layout.Alignment.ALIGN_CENTER
                     : align == 2 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
@@ -1829,19 +1946,29 @@ public final class Pane extends View {
         return last.y + last.height * last.scale + 28 * density;
     }
 
+    private static final float CREDIT_ALPHA = 0.3f;  // quieter than the next song's name (BroNik 2026-12-25)
+
     /** Draws a credit; where its top is, NaN off the screen. */
     private float drawCredit(Canvas canvas, StaticLayout layout, int end, float height) {
         if (layout == null || rows.isEmpty()) {
             return Float.NaN;
         }
-        final float top = creditY(layout, end) - scrollPx;
+        float at = creditY(layout, end);
+        if (layout == creditLayout && creditMoveAt > 0) {
+            final float left = 1f - come(creditMoveAt);
+            at += (creditFrom - at) * left;
+            if (left <= 0f) {
+                creditMoveAt = 0;
+            }
+        }
+        final float top = at - scrollPx;
         if (top >= height || top <= -layout.getHeight()) {
             return Float.NaN;
         }
         canvas.save();
         canvas.translate(pad(), top);
-        layout.getPaint().setColor(withAlpha(color, 0.45f));
-        layout.getPaint().linkColor = withAlpha(color, 0.45f);
+        layout.getPaint().setColor(withAlpha(color, CREDIT_ALPHA));
+        layout.getPaint().linkColor = withAlpha(color, CREDIT_ALPHA);
         layout.draw(canvas);
         canvas.restore();
         return top;
@@ -2309,6 +2436,7 @@ public final class Pane extends View {
             blurMix = wantedMix;
         }
         final float blurPx = depthPx * blurMix;
+        boolean coming = false;
         for (int i = 0; i < rows.size(); i++) {
             final Row row = rows.get(i);
             final float top = row.y - scrollPx;
@@ -2320,7 +2448,16 @@ public final class Pane extends View {
                 drawPause(canvas, row, top, p);
                 continue;
             }
-            final float alpha = alphaOf(row, i);
+            float alpha = alphaOf(row, i);
+            if (row.came > 0) {
+                final float come = come(row.came);
+                alpha *= come;
+                if (come >= 1f) {
+                    row.came = 0;
+                } else {
+                    coming = true;
+                }
+            }
             if (alpha <= 0.003f) {
                 continue;
             }
@@ -2340,7 +2477,8 @@ public final class Pane extends View {
                 if (Build.VERSION.SDK_INT >= 31) {
                     final float distance = synced ? Math.abs(i - center) : Math.abs((top + row.height * row.scale / 2f) - focusY) / Math.max(1f, row.height);
                     final float blurDist = row.v > 0.1f ? 0f : Math.max(0f, distance - 1f);
-                    float radius = blurPx > 0 ? blurPx * Math.min(1f, blurDist / 3f) : 0f;
+                    // the next song's name is read at any distance, as the credit over it (P-256)
+                    float radius = blurPx > 0 && !row.divider ? blurPx * Math.min(1f, blurDist / 3f) : 0f;
                     radius = Math.round(radius * 2f) / 2f;
                     if (radius != row.blur) {
                         row.blur = radius;
@@ -2372,7 +2510,7 @@ public final class Pane extends View {
                 || (litActive >= 0 && litActive < rows.size() && rows.get(litActive).blank);
         final boolean staticSynced = synced && s(P_BRIGHTNESS) == 2 && !pausePlaying;
         removeCallbacks(paced);
-        if (animating || blurMoving || dragging || scrubbing || !flinger.isFinished()) {
+        if (animating || blurMoving || coming || creditMoveAt > 0 || dragging || scrubbing || !flinger.isFinished()) {
             postInvalidateOnAnimation();
         } else if (playing && !hiddenLines && !frozenPast && !staticSynced) {
             if (pace > 0) {
@@ -2432,6 +2570,12 @@ public final class Pane extends View {
             }
         }
     };
+
+    /** 0..1: how far what came at this time is in. */
+    private static float come(long at) {
+        final float u = clamp((SystemClock.elapsedRealtime() - at) / (float) COME_MS, 0f, 1f);
+        return 1f - (1f - u) * (1f - u);
+    }
 
     private float alphaOf(Row row, int index) {
         if (row.divider) {

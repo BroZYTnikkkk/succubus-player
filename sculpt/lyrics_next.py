@@ -16,6 +16,8 @@ sight: scrolled away above, the lyrics closed, another tab, the player hidden (B
 meanwhile is not worth following). When the new song has no text at all, the last song's lines drift slowly up and
 away from the moment their last line ends."""
 
+import threading
+
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jclass
 from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger, Long as JLong
@@ -150,6 +152,7 @@ class LyricsNext:
         self.carry = None
         self.made = None  # the joined text last handed to the screen: it passes the hook as it is
         self.made_key = None
+        self.composing = 0  # the last text being made off the UI thread
         self.show_method = None
         self.load_method = None
         self.state_method = None
@@ -204,28 +207,39 @@ class LyricsNext:
         run_on_ui_thread(lambda: self.look_ahead(token), AHEAD_MS)
 
     def look_ahead(self, token):
-        if token != self.token:
-            return
+        """A while into the song (UI thread). Reading the next song's tags held the screen for a third of a second there:
+        a thread of its own does it (P-256)."""
+        def work():
+            try:
+                if token != self.token or not self.ahead_on() or not bool(jclass(CONFIG).getLyricsOnline()):
+                    return  # off, or the client looks for no text online either
+                controller = jclass(MEDIA_CONTROLLER).getInstance()
+                playing = controller.getPlayingMessageObject()
+                if playing is None or not playing.isMusic():
+                    return
+                from .transitions import next_song
+                following = next_song(self.plugin, controller, playing)
+                if following is None or not following.isMusic():
+                    return
+                tagged = jclass(REPOSITORY).fromTags(following) is not None
+                run_on_ui_thread(lambda: token == self.token and self.fetch_ahead(token, following, tagged))
+            except Exception as e:
+                _log("lyrics ahead: %s" % e)
+
+        threading.Thread(target=work, name="succubus-lyrics", daemon=True).start()
+
+    def fetch_ahead(self, token, following, tagged):
         try:
-            self._look_ahead(token)
+            self._fetch_ahead(token, following, tagged)
         except Exception as e:
             _log("lyrics ahead: %s" % e)
 
-    def _look_ahead(self, token):
-        if not self.ahead_on() or not bool(jclass(CONFIG).getLyricsOnline()):
-            return  # off, or the client looks for no text online either
-        controller = jclass(MEDIA_CONTROLLER).getInstance()
-        playing = controller.getPlayingMessageObject()
-        if playing is None or not playing.isMusic():
-            return
-        from .transitions import next_song
-        following = next_song(self.plugin, controller, playing)
-        if following is None or not following.isMusic():
-            return
+    def _fetch_ahead(self, token, following, tagged):
+        """tagged: the next song's file has its own text. UI thread."""
         song = _identity(following)
         repository = jclass(REPOSITORY)
         query = jclass(TRACK_QUERY).forMessage(following)
-        if song == self.fetched or repository.fromTags(following) is not None or query is None:
+        if song == self.fetched or tagged or query is None:
             self.extend()  # the file's own text, or found before: the endless text can take it now
             return
         upgrade = getattr(self.plugin, "lyrics_upgrade", None)
@@ -292,58 +306,113 @@ class LyricsNext:
                              JLong(int(switch_at)), JLong(int(fade_end)), JBoolean(self.overlap()), mark)
 
     def feed(self, song, own):
-        """The text to show for the playing song: the last song's lines and this one's on this clock (after a
-        change), then the next song's (ahead). None: the client's own text as it is."""
-        carry = self.carry if self.carry is not None and self.carry.song == song else None
+        """The text to show for the playing song, see compose. UI thread."""
+        text, self.past_only, key = self.compose(song, own, self.carry)
+        if key is not None:
+            self.made_key = key
+        return text
+
+    def compose(self, song, own, carry):
+        """(text, whether it holds only the last song's lines, what of the next song is in it or None): the last song's
+        lines and this one's on this clock (after a change), then the next song's (ahead). No text: the client's own as
+        it is. Any thread."""
+        carry = carry if carry is not None and carry.song == song else None
         playing = _playing()
         mine = text_of(self.plugin, playing, own) if playing is not None else None
         base = mine
-        self.past_only = False
         if carry is not None:
             c = carry.change
             after = ((c.new_at, c.switch_at, c.rate), (0, 0, 1.0), c.new_at, c.new_at + c.rate * c.fade_ms)
             base = self.join(carry.lyrics, mine, carry.divider, *after, mark=PAST_MARK)
             if mine is None:
-                self.past_only = base is not None
-                return base  # no text of its own: the old lines stay until they drift away (past_sung)
+                return base, base is not None, None  # no text of its own: the old lines stay until they drift away (past_sung)
         if base is None or not self.endless_on():
-            return base if carry is not None else None
+            return base if carry is not None else None, False, None
         # a text without timings stays spread, as it came in, until its song ends: handed back to the client, LyricFy
         # would draw it its own way, smaller and turning on a drum (BroNik 2026-12-13)
         kept = carry is not None or (mine is not None and not _timed(own) and self.overlap())
         found = self.next_text(playing) if playing is not None else None
         change = self.change_ahead(playing, found[0]) if found is not None else None
         if change is None:
-            return base if kept else None
+            return base if kept else None, False, None
         following, text = found
         rate = change.rate if change.rate > 0 else 1.0
         joined = self.join(base, text, divider_text(following), (0, 0, 1.0), (change.switch_at, change.new_at, 1.0 / rate),
                            change.switch_at, change.switch_at + change.fade_ms)
-        self.made_key = (_identity(following), text.hashCode(), change.key(), self.overlap())
-        return joined if joined is not None else base
+        return (joined if joined is not None else base, False,
+                (_identity(following), text.hashCode(), change.key(), self.overlap()))
 
     def extend(self):
-        """The next song's text became known, or the change into it moved: the open screen shows the text again,
-        through the showLyrics hook. UI thread."""
+        """The next song's text became known, or the change into it moved: the open screen takes the text with it.
+        UI thread."""
         try:
-            player = self.plugin.player
-            sheet = player.sheet if player is not None else None
             playing = _playing()
-            if sheet is None or playing is None or self.own is None or self.own[0] != _identity(playing):
+            if (self.screen() is None or playing is None or self.own is None or self.own[0] != _identity(playing)
+                    or not self.endless_on()):
                 return
-            if not self.endless_on():
-                return
-            found = self.next_text(playing)
-            if found is None:
-                return
-            change = self.change_ahead(playing, found[0])
-            key = (_identity(found[0]), found[1].hashCode(), change.key() if change else None, self.overlap())
-            if key == self.made_key:
-                return  # what the screen shows already
-            view = self.plugin.sheet_fields.get(sheet, "lyricsView")
-            if view is None or self.lyrics_view().int(view, "state") != STATE_READY:
-                return
-            self.show(sheet, self.own[1])
+            self.compose_soon()
+        except Exception as e:
+            _log("lyrics endless: %s" % e)
+
+    def screen(self):
+        """(the player's sheet, its lyrics view) while a text is on the screen, else None."""
+        player = self.plugin.player
+        sheet = player.sheet if player is not None else None
+        view = self.plugin.sheet_fields.get(sheet, "lyricsView") if sheet is not None else None
+        if view is None or self.lyrics_view().int(view, "state") != STATE_READY:
+            return None
+        return sheet, view
+
+    def compose_soon(self, changed=False):
+        """The text is made on a thread of its own: looking the next song up and joining the two held the lines on the
+        screen for several frames (P-256). changed: it is shown even with the same next song in it."""
+        own, carry = self.own, self.carry
+        self.composing += 1
+        turn = self.composing
+
+        def work():
+            ready = None
+            try:
+                found = text, past_only, key = self.compose(*own, carry)
+                if not changed and (key is None or key == self.made_key):
+                    return  # nothing new
+                pane = self.pane()
+                if pane is not None and not past_only:
+                    ready = pane.prepare(text if text is not None else own[1], own[1])
+            except Exception as e:
+                _log("lyrics endless: %s" % e)
+                if not changed:
+                    return
+                found = None, True, None  # shown the long way
+            run_on_ui_thread(lambda: self.composed(turn, own, carry, changed, ready, *found))
+
+        threading.Thread(target=work, name="succubus-lyrics", daemon=True).start()
+
+    def pane(self):
+        """LyricFy's pane, when it can go on with a text (1.9.8 on), or None."""
+        modules = self.plugin.modules
+        pane = modules.get("lyrics_pane") if modules is not None else None
+        return pane if hasattr(pane, "go_on") else None
+
+    def composed(self, turn, own, carry, changed, ready, text, past_only, key):
+        """LyricFy's pane takes the text alone, and the lines it keeps stay as they are; without it (or with an older
+        one) the client makes all its lines anew. UI thread."""
+        try:
+            if turn != self.composing or self.own is not own or self.carry is not carry:
+                return  # another text was shown meanwhile
+            screen = self.screen()
+            if screen is None or not changed and (key is None or key == self.made_key):
+                return  # nothing new
+            sheet, view = screen
+            pane = self.pane()
+            if not past_only and pane is not None:
+                shown, self.made = self.made, text if text is not None else self.made
+                if pane.go_on(view, text if text is not None else own[1], ready):
+                    self.past_only = False
+                    self.made_key = key
+                    return
+                self.made = shown
+            self.show(sheet, own[1])  # through the hook: the endless text goes on from it, or the client shows it
         except Exception as e:
             _log("lyrics endless: %s" % e)
 
@@ -533,6 +602,9 @@ class LyricsNext:
             return
         own = self.own
         if own is not None and own[0] == _identity(_playing()) and own[1] is not None:
+            if self.screen() is not None:
+                self.compose_soon(changed=True)
+                return
             self.show(sheet, own[1])  # through the hook: the endless text goes on from it, or the client shows it
             return
         state = self.client_state

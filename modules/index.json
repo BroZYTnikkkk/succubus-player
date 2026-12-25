@@ -23,8 +23,8 @@
    "files": [
     {
      "name": "lyricfy.dex",
-     "sha256": "0473b902fb48fa1b8496843ddb9f857e349f18de1b65da598932d9b689b8c306",
-     "size": 80656
+     "sha256": "9595dab1fc317718141b1e6987986a842959b35b431d22356d45c1ad5a689ad8",
+     "size": 82544
     },
     {
      "name": "module.json",
@@ -33,8 +33,8 @@
     },
     {
      "name": "succubus.py",
-     "sha256": "3a37533d78c5485366aec0b5d0b1a08dd5c624f585107956f1d7a86a62969730",
-     "size": 109320
+     "sha256": "844ec39d983c708de3068b568d235b30dcb718eda7bdd6f0fb2b67744d15094d",
+     "size": 111387
     },
     {
      "name": "lyricfy_py/__init__.py",
@@ -102,7 +102,7 @@
      "size": 35936
     }
    ],
-   "signature": "MEYCIQCs68KJv7DoievRWLZtrw+SvF77R+q6MV7q0mVicC76tAIhANIW00Q5VA59mnFyq/eyZ/TUpCpGwrwRx1vb3v5encSo"
+   "signature": "MEUCIBDvdW00ohU4uIrvK7vc56FU3bIHLW0+PwQe7aq1l+1rAiEApfBsgG7ek66dub90VVcE2rk7RwZmmQa8oahYKzMo+H8="
   },
   {
    "id": "mornye_link",
