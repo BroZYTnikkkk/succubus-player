@@ -646,6 +646,11 @@ class ClassicStyle:
         """The big cover's corners in dp: the user's slider, or the one the design is drawn with."""
         return chosen
 
+    def carousel(self):
+        """The covers of the songs before and after stand beside this one: for a person's theme to say (P-243)."""
+        theme = getattr(self, "theme", None)
+        return theme is not None and bool(theme.setting("cover_carousel", False))
+
     def lyrics_background(self, colors):
         """The lyrics button's background. exteraGram's ExpressiveStateDrawable keeps its M3E shape (a dark square
         behind the quotes) even with its colors taken away, so the designs without containers put a plain round
@@ -1368,7 +1373,7 @@ class ExpressiveStyle(_BaseStartStyle):
     def cover_radius(self, chosen):
         return float(self._m3e_cfg()["m3e_cover_radius"])
 
-    def m3e_cover_carousel(self):
+    def carousel(self):
         """True when m3e_cover_style is Carousel (0), False for Single (1)."""
         from . import m3e
         return self._m3e_cfg()["m3e_cover_style"] == m3e.COVER_CAROUSEL
@@ -3394,13 +3399,13 @@ THEMED_KEYS = frozenset({
     "cover_radius_dp", "cover_radius", "cover_radius_all", "quality_pill",
     "vis_top", "vis_bottom", "vis_style", "vis_height_dp", "vis_height",
     "vis_bars", "vis_density", "vis_color_mode", "vis_exact",
-    "lyrics_vis", "lyrics_align",
+    "lyrics_vis", "lyrics_align", "cover_carousel",
 })
 
 DESIGN_SETTING_DEFAULTS = {
     DESIGN_SCULPT: {"cover_radius_dp": 8},
     DESIGN_SUCCUBUS: {"cover_radius_dp": 22},
-    DESIGN_M3E: {"cover_radius_dp": 28},
+    DESIGN_M3E: {"cover_radius_dp": 28, "cover_carousel": True},
     DESIGN_MORNYE: {"cover_radius_dp": 12, "time_left": True},
     DESIGN_SPOTIFY: {"cover_radius_dp": 8},
     DESIGN_YTMUSIC: {"cover_radius_dp": 6},
@@ -3467,7 +3472,7 @@ def theme_set(plugin, key, value, design=None):
     d = d if d in STYLES else DESIGN_SCULPT
     if ReadOnce.kept is not None:
         ReadOnce.kept.pop((d, key), None)
-    if active_theme is not None and active_theme.base == d:
+    if key in THEMED_KEYS and active_theme is not None and active_theme.base == d:
         from . import themes
         themes.put(plugin, key, value)
     else:

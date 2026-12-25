@@ -134,6 +134,10 @@ class FakeView:
     def hashCode(self): return id(self) & 0x7fffffff
     def getContext(self): return MagicMock()
     def getPageOffset(self): return getattr(self, "_page_offset", 0.0)
+    def getScrollX(self): return 0
+    def post(self, run): return True
+    def scrollTo(self, *a): pass
+    def smoothScrollTo(self, *a): pass
     def __getattr__(self, name):
         if name.startswith(("set", "add", "remove", "clear", "bring")):
             return lambda *a, **kw: None

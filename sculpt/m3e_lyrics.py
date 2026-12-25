@@ -372,7 +372,7 @@ class M3eLyricsController:
         # Preserve pre-existing user centering preference if m3e_lyrics_align was never explicitly saved
         try:
             from .styles import DESIGN_M3E, theme_get
-            if self.plugin.get_setting("m3e_lyrics_align", None) is None:
+            if m3e.theme() is None and self.plugin.get_setting("m3e_lyrics_align", None) is None:
                 if int(theme_get(self.plugin, "lyrics_align", 0, design=DESIGN_M3E)) == 1:
                     self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER)
             self._last_m3e_align = int(m3e.get(self.plugin, "m3e_lyrics_align"))
@@ -1632,7 +1632,7 @@ class M3eLyricsController:
 
     def _on_menu_immersive(self):
         next_val = not bool(m3e.get(self.plugin, "m3e_lyrics_immersive"))
-        self.plugin.set_setting("m3e_lyrics_immersive", next_val)
+        m3e.put(self.plugin, "m3e_lyrics_immersive", next_val)
         self.toggle_menu(False)
         self._sync_menu_badges()
         if next_val:
@@ -1651,7 +1651,7 @@ class M3eLyricsController:
                 if step > cur:
                     nxt = step
                     break
-        self.plugin.set_setting("m3e_immersive_delay", int(nxt))
+        m3e.put(self.plugin, "m3e_immersive_delay", int(nxt))
         self._sync_menu_badges()
 
     def _on_menu_align(self):
@@ -1659,7 +1659,7 @@ class M3eLyricsController:
         cur = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         nxt = m3e.ALIGN_LEFT if cur == m3e.ALIGN_CENTER else m3e.ALIGN_CENTER
         self._last_m3e_align = int(nxt)
-        self.plugin.set_setting("m3e_lyrics_align", int(nxt))
+        m3e.put(self.plugin, "m3e_lyrics_align", int(nxt))
         theme_set(self.plugin, "lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0, design=DESIGN_M3E)
         self._sync_menu_badges()
         effects = getattr(self.player, "effects", None)
@@ -1671,7 +1671,7 @@ class M3eLyricsController:
 
     def _on_menu_blur(self):
         nxt = not bool(m3e.get(self.plugin, "m3e_lyrics_blur"))
-        self.plugin.set_setting("m3e_lyrics_blur", nxt)
+        m3e.put(self.plugin, "m3e_lyrics_blur", nxt)
         self._sync_menu_badges()
         effects = getattr(self.player, "effects", None)
         if effects is not None:

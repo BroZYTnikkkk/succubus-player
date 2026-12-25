@@ -191,6 +191,11 @@ public final class Stage extends View {
         return a + (b - a) * at;
     }
 
+    /** Where the player's layout itself begins: the parts are counted from there, and the window from its padding on. */
+    private float pageLeft() {
+        return player == null ? hole.left : hole.left - player.getPaddingLeft() * scale;
+    }
+
     private void place() {
         if (player == null) {
             return;
@@ -248,8 +253,9 @@ public final class Stage extends View {
     /** A part's outline, a little around it and never out of the window. */
     private void outline(Canvas canvas, float left, float top, float right, float bottom) {
         float room = 3f * dp, edge = 2f * dp;
-        tmp.set(Math.max(hole.left + edge, hole.left + left * scale - room), Math.max(hole.top + edge, hole.top + top * scale - room),
-                Math.min(hole.right - edge, hole.left + right * scale + room), Math.min(hole.bottom - edge, hole.top + bottom * scale + room));
+        float page = pageLeft();
+        tmp.set(Math.max(hole.left + edge, page + left * scale - room), Math.max(hole.top + edge, hole.top + top * scale - room),
+                Math.min(hole.right - edge, page + right * scale + room), Math.min(hole.bottom - edge, hole.top + bottom * scale + room));
         float round = Math.min(Math.min(tmp.width(), tmp.height()) / 2f, 10f * dp);
         canvas.drawRoundRect(tmp, round, round, paint);
     }
@@ -264,7 +270,7 @@ public final class Stage extends View {
             case MotionEvent.ACTION_UP:
                 int slop = 2 * ViewConfiguration.get(getContext()).getScaledTouchSlop();
                 if (Math.hypot(event.getX() - downX, event.getY() - downY) <= slop && hole.contains(downX, downY) && onTap != null) {
-                    tapped = under((downX - hole.left) / scale, (downY - hole.top) / scale);
+                    tapped = under((downX - pageLeft()) / scale, (downY - hole.top) / scale);
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     onTap.run();
                 }

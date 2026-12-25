@@ -205,11 +205,53 @@ def _coerce(spec, raw):
     return default
 
 
+# what every design has a setting for, and a theme one word: ours -> (that setting, its value as ours, ours as its)
+COMMON = {
+    "m3e_cover_style": ("cover_carousel", lambda on: COVER_CAROUSEL if on else COVER_SINGLE, lambda how: int(how) == COVER_CAROUSEL),
+    "m3e_cover_radius": ("cover_radius_dp", int, int),
+    "m3e_quality_pill": ("quality_pill", lambda where: int(where) != 0, lambda on: 1 if on else 0),
+    "m3e_lyrics_align": ("lyrics_align", lambda side: ALIGN_CENTER if int(side) == 1 else ALIGN_LEFT,
+                         lambda side: 1 if int(side) == ALIGN_CENTER else 0),
+}
+
+
+def theme():
+    """The person's theme in use, when it grows from Material 3 (P-262): it keeps these settings, the design its own."""
+    from . import styles
+    own = styles.active_theme
+    return own if own is not None and own.base == styles.DESIGN_M3E else None
+
+
+def put(plugin, key, value):
+    """One of these settings changed: into the theme in use, else into the design's own."""
+    if theme() is None:
+        plugin.set_setting(key, value)
+        return
+    from . import themes
+    common, _, back = COMMON.get(key, (key, None, None))
+    themes.put(plugin, common, back(value) if back is not None else value)
+
+
+def said(plugin, setting):
+    """What a theme's word for this setting would say now (cover_radius_dp, m3e_cover_style); None: none of Material 3's."""
+    key = next((own for own, (common, _, _) in COMMON.items() if common == setting), setting)
+    if key not in SETTINGS_BY_KEY:
+        return None
+    value = get(plugin, key)
+    return COMMON[key][2](value) if key in COMMON else value
+
+
 def get(plugin, key):
-    """Reads and validates a single M3E setting from plugin."""
+    """Reads and validates a single M3E setting from plugin, or from the person's theme."""
     spec = SETTINGS_BY_KEY[key]
     if plugin is None:
         return spec["default"]
+    own = theme()
+    if own is not None:
+        common, ours, _ = COMMON.get(key, (key, None, None))
+        if own.has_setting(common):
+            value = own.setting(common)
+            return ours(value) if ours is not None else _coerce(spec, value)
     try:
         raw = plugin.get_setting(key, spec["default"])
     except Exception:

@@ -81,6 +81,20 @@ def sheet_options(plugin, sheet):
     raise RuntimeError("the player's settings delegate is not there")
 
 
+def tell_sheet(options, event):
+    """The client's own setting changed: the sheet does what it does after its own switch. options: of sheet_options."""
+    wanted, delegate = options
+    names = (event,) if isinstance(event, str) else event  # a tuple: renamed between client versions, newest first
+    for name in names:
+        try:
+            method = wanted.getMethod(name)
+        except Exception:
+            continue
+        method.invoke(delegate)
+        return
+    raise RuntimeError("no %s in the player's settings delegate" % "/".join(names))
+
+
 # -- Material 3 Expressive segmented settings & outline-free controls (P-148) --
 
 def _m3e_signed(color):
@@ -888,16 +902,7 @@ class LookScreen(ExtScreen):
     def notify(self, event):
         if self.options is None:
             self.options = sheet_options(self.plugin, self.owner.player.sheet)
-        wanted, delegate = self.options
-        names = (event,) if isinstance(event, str) else event  # a tuple: renamed between client versions, newest first
-        for name in names:
-            try:
-                method = wanted.getMethod(name)
-            except Exception:
-                continue
-            method.invoke(delegate)
-            return
-        raise RuntimeError("no %s in the player's settings delegate" % "/".join(names))
+        tell_sheet(self.options, event)
 
     def native(self, getter, setter, title, hint, event, rebuild=False, gear=None, after=None):
         """rebuild: other rows depend on it, the screen is built again after the switch's own callback.
@@ -1205,7 +1210,7 @@ class LookScreen(ExtScreen):
             if key in THEMED_KEYS:
                 design = design_of(self.plugin)
                 theme_set(self.plugin, key, value, design=design)
-                if design == DESIGN_M3E:
+                if design == DESIGN_M3E and m3e.theme() is None:  # a theme has one word for both
                     if key == "lyrics_align":
                         self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER if int(value) == 1 else m3e.ALIGN_LEFT)
                     elif key == "cover_radius_dp":
@@ -2850,7 +2855,10 @@ class M3eSettingsScreen(ExtScreen):
     def save_m3e(self, key, value):
         from .common import NO_PLAYER_TAB
         from .styles import DESIGN_M3E, theme_set
-        self.plugin.set_setting(key, value)
+        if key == NO_PLAYER_TAB:
+            self.plugin.set_setting(key, value)
+        else:
+            m3e.put(self.plugin, key, value)
         if key == "m3e_cover_style":
             theme_set(self.plugin, "vis_exact", False, DESIGN_M3E)  # another cover: the bars are scaled to it again
         if key == "m3e_cover_radius":

@@ -1568,7 +1568,7 @@ def check_themes():
             bad.append("%s: the theme is not of its design" % own.__name__)
     for selector, names in themes.FIELDS.items():  # the attributes are really there
         for name, field in names.items():
-            if field.place == "set" and field.attr not in styles.THEMED_KEYS or field.place == "look" and not hasattr(looks.Look, field.attr) \
+            if field.place == "set" and field.attr not in styles.THEMED_KEYS and field.attr not in m3e.SETTINGS_BY_KEY or field.place == "look" and not hasattr(looks.Look, field.attr) \
                     or field.place == "style" and not hasattr(styles.ClassicStyle, field.attr):
                 bad.append("%s %s: there is no %s" % (selector, name, field.attr))
     text = '/* mine { */\n@theme "A \\ B" from Spotify;\ntitle { size: 99sp; weight: fat }\nwindow { x: 1; }\n' \
@@ -1665,6 +1665,224 @@ def check_theme_editor():
     theme.put_setting("cover_colors_custom", False)
     if theme.setting("cover_colors_custom") or theme.setting("cover_col_tabs", None) is not None:
         bad.append("the areas' own sources stay when they are turned off")
+    return bad
+
+
+def check_material_theme():
+    """Material 3's own settings in a theme that grows from it (P-262): the copy takes them as chosen, the theme's word holds
+    over the settings, a change goes into the theme and not into the design, a theme without the word leaves it to them."""
+    import tempfile
+    from sculpt import themes, themes_edit as editor
+    bad = []
+    said = {field.attr for names in themes.FIELDS.values() for field in names.values()}
+    missing = [key for key in m3e.SETTINGS_BY_KEY if m3e.COMMON.get(key, (key,))[0] not in said]
+    if missing:
+        bad.append("a theme has no word for %s" % missing)
+    chosen = {"m3e_cover_style": m3e.COVER_SINGLE, "m3e_cover_radius": 20, "m3e_quality_pill": False, "m3e_lyrics_align": m3e.ALIGN_CENTER,
+              "m3e_play_shape": m3e.PLAY_COOKIE, "m3e_dock_compact": True, "m3e_immersive_delay": 7}
+    settings = dict(chosen, player_design=styles.DESIGN_M3E)
+    plugin = MagicMock()
+    plugin.get_setting = lambda key, fallback=None: settings.get(key, fallback)
+    plugin.set_setting = settings.__setitem__
+
+    def want(what, got, right):
+        if got != right:
+            bad.append("%s: %r, not %r" % (what, got, right))
+
+    with tempfile.TemporaryDirectory() as folder, patch.object(themes, "store", lambda plugin: themes.Store(folder)):
+        try:
+            name = themes.copy_current(plugin, "M")
+            settings.update({key: spec["default"] for key, spec in m3e.SETTINGS_BY_KEY.items()})
+            before = dict(settings)
+            theme = themes.use(plugin, name)
+            want("the copy's notes", theme.notes, [])
+            for key, value in chosen.items():
+                want("the copy, " + key, m3e.get(plugin, key), value)
+            want("the cover's corners", styles.theme_get(plugin, "cover_radius_dp"), 20)
+            for spec in m3e.SETTINGS:  # every value goes into the theme's text and comes back
+                key = spec["key"]
+                for value in ((False, True) if spec["kind"] == "bool" else range(spec["count"]) if spec["kind"] == "choice" else (spec["min"], spec["max"])):
+                    m3e.put(plugin, key, value)
+                    want(key, m3e.get(plugin, key), value)
+                    styles.active_theme = themes.store(plugin).load(name)
+                    want(key + " from the file", m3e.get(plugin, key), value)
+            kept = {key: value for key, value in settings.items() if key.startswith("m3e_")}
+            want("the design's own settings", kept, {key: value for key, value in before.items() if key.startswith("m3e_")})
+            styles.active_theme = themes.read('@theme "Old" from material; title { size: 20sp }')
+            settings["m3e_cover_style"], settings["m3e_cover_radius"] = m3e.COVER_SINGLE, 16
+            want("a theme without the word", (m3e.get(plugin, "m3e_cover_style"), m3e.get(plugin, "m3e_cover_radius")), (m3e.COVER_SINGLE, 16))
+            want("what its controls show", (editor.value_now(plugin, styles.active_theme, "cover", "carousel"),
+                                            editor.value_now(plugin, styles.active_theme, "cover", "radius")), (False, 16))
+            styles.active_theme = themes.read('@theme "Other" from apple; cover { radius: 5 }')
+            want("a theme of another design", m3e.get(plugin, "m3e_cover_radius"), 16)
+        finally:
+            styles.active_theme = None
+    want("Material 3's words in other designs", [
+        (themes.BASE_WORDS[design], prop) for design in styles.STYLES if design != styles.DESIGN_M3E
+        for part in editor.PARTS for _, prop, field in editor.fields_of(part[0], design) if field.attr.startswith("m3e_")], [])
+    return bad
+
+
+def check_carousel():
+    """The covers beside the big one (P-243) are there when a theme of any design says so, and in Material 3 as it is chosen;
+    the big cover gives them room, stays in the middle and stays where it was; without them nothing moves."""
+    from sculpt import player as player_module, themes
+    bad = []
+    for design in styles.STYLES:
+        for on in (True, False):
+            theme = themes.of_design(design, "T")
+            theme.put("cover", "carousel", on)
+            for width, height, lying in ((360, 780, False), (412, 915, False), (800, 1200, False), (780, 360, True)):
+                try:
+                    styles.active_theme = theme
+                    player = themed_page(theme, width, height, False, True, lying=lying)
+                    where = "%s %dx%d %s: " % (themes.BASE_WORDS[design], width, height, on)
+                    if player_module.Player._sides(player) is not on:
+                        bad.append(where + "the theme's word is not heard")
+                    lay = player.plugin.layout_fields.store
+                    was = lay["coverLeft"], lay["coverTop"], lay["coverSize"]
+                    if not on:
+                        continue
+                    shrink = player_module.Player._apply_m3e_carousel_geometry(player)
+                finally:
+                    styles.active_theme = None
+                left, top, size = lay["coverLeft"], lay["coverTop"], lay["coverSize"]
+                span = (0, width * D) if not lying else (lay["stageLeft"], lay["stageLeft"] + lay["stageWidth"])
+                beside = min(left - span[0], span[1] - left - size)
+                if beside < 32 * D or abs((left - span[0]) - (span[1] - left - size)) > 2:
+                    bad.append(where + "%d dp beside the cover" % (beside // D))
+                if size > was[2] + 1 or top < was[1] - 1 or top + size > was[1] + was[2] + 1 or not 0.3 < shrink <= 1.0 or size < 90 * D:
+                    bad.append(where + "the cover went from %s to %s" % (was, (left, top, size)))
+        if player_module.Player._sides(page(design, 412, 915, False, True)) is not (design == styles.DESIGN_M3E):
+            bad.append("%s: the design as it is" % styles.STYLES[design].__name__)
+    return bad
+
+
+def check_part_settings():
+    """The player's settings in the theme editor (part_settings.py) are those of the settings' screens: the same names,
+    choices and values unless chosen; the editor draws every part of every design; "undo" takes a change of them back."""
+    import contextlib
+    from sculpt import kit, lyrics_next, part_settings, settings_ui, texts, themes, themes_edit as editor
+    bad, seen = [], {}
+    config = MagicMock()
+    config.getLyricsProgress.return_value = 1
+    settings = {"dev_mode": True, "player_design": styles.DESIGN_SPOTIFY}
+    plugin = MagicMock()
+    plugin.get_setting = lambda key, fallback=None: settings.get(key, fallback)
+    plugin.set_setting = settings.__setitem__
+    plugin.report = lambda where, e: bad.append("%s: %s" % (where, "".join(traceback.format_exception(e))))
+
+    def record(screen):
+        """What a settings screen shows: key -> (name, the value unless chosen, labels, values)."""
+        def toggle(self, key, title, hint, default=True):
+            seen[key] = title, default, None, None
+
+        def choice(self, key, title, labels, default, values=None, **more):
+            seen[key] = title, default, list(labels), list(values) if values is not None else list(range(len(labels)))
+
+        def native(self, getter, setter, title, hint, event, **more):
+            seen[getter[3:]] = title, event, None, None
+        quiet = lambda self, *a, **more: MagicMock()  # noqa: E731
+        made = type("Recorded", (screen,), {"toggle": toggle, "choice": choice, "native": native, "note": quiet, "section": quiet,
+                                            "item_row": lambda self, *a, **more: (MagicMock(),) * 3, "switch": quiet, "linked": quiet,
+                                            "clear_body": quiet, "spotify": quiet, "click": quiet, "icon_button": quiet})
+        one = object.__new__(made)
+        one.plugin, one.owner, one.look, one.body, one.sliders = plugin, MagicMock(), MagicMock(), MagicMock(), []
+        one.show()
+
+    def slider(screen, container, title, low, high, step, value, label, done, live=None, link=None):
+        seen[link] = title, value, [low, high, step], None
+
+    with patch.object(settings_ui, "_segment_m3e_body", lambda screen: None), patch.object(kit, "slider_row", slider), \
+            patch.object(settings_ui.devmode, "is_on", lambda plugin: True):
+        for screen in (settings_ui.LookScreen, settings_ui.CoverScreen, settings_ui.VisScreen, settings_ui.CanvasScreen, settings_ui.LyricsScreen,
+                       settings_ui.MiniScreen, settings_ui.DockScreen):
+            record(screen)
+    own = {"mini_player", lyrics_next.AHEAD_KEY, "lyrics_progress"}  # rows these screens make by hand
+    themed = {field.attr for names in themes.FIELDS.values() for field in names.values()}
+    parts = {part[0] for part in editor.PARTS}
+    for part, groups in part_settings._rows().items():
+        if part not in parts:
+            bad.append("there is no part %s" % part)
+        for name, rows in groups:
+            for row in rows:
+                if row.key in themed or row.key in styles.THEMED_KEYS:
+                    bad.append("%s is the theme's already" % row.key)
+                labels = list(getattr(row, "labels", ()))
+                for words in [name, row.title, row.hint] + labels:
+                    if words and words not in texts.EN and not words.startswith("Через "):
+                        bad.append("not translated: %s" % words)
+                if row.key in own:
+                    continue
+                if row.key not in seen:
+                    bad.append("no settings screen has %s" % row.key)
+                    continue
+                title, born, choices, values = seen[row.key]
+                mine = (row.title, row.event if isinstance(row, part_settings.Client) else row.read(plugin),
+                        [row.low, row.high, row.step] if isinstance(row, part_settings.Slide) else labels or None,
+                        list(row.values) if isinstance(row, part_settings.Pick) else None)
+                if mine != (title, born, choices, values):
+                    bad.append("%s: %s, in the settings %s" % (row.key, mine, (title, born, choices, values)))
+
+    # the editor itself: every part of every design, and a change with its way back
+    player = MagicMock()
+    player.plugin = plugin
+    owner = MagicMock()
+    owner.plugin, owner.player = plugin, player
+    owner.color = lambda role: -1
+    owner.text_view = lambda *a: FakeView()
+    owner.colors = types.SimpleNamespace(**COLORS)
+    store = MagicMock()
+    with contextlib.ExitStack() as more:
+        more.enter_context(patch.object(themes, "store", lambda plugin: store))
+        more.enter_context(patch.object(part_settings, "jclass", lambda name: config))
+        more.enter_context(patch.object(m3e, "apply_java", lambda *a, **k: True))
+        try:
+            for design in styles.STYLES:
+                settings["player_design"] = design
+                styles.active_theme = themes.of_design(design, "T")
+                owner.look = styles.STYLES[design].look
+                window = editor.ThemeEditor(player)
+                window.dialog, window.paint, window.place_soon, window.fill_page = MagicMock(), lambda: None, lambda ms: None, lambda: None
+                drawn = []
+                screen = editor.EditorScreen(owner, window)
+                window.screen = screen
+                for name in ("add", "add_own_row"):
+                    kept = getattr(screen, name)
+                    setattr(screen, name, lambda *a, kept=kept: (drawn.append(a), kept(*a)))
+                for part in editor.PARTS:
+                    drawn.clear()
+                    window.part = part[0]
+                    screen.show_look()
+                    if not drawn and editor.fields_of(part[0], design):
+                        bad.append("%s %s: nothing is shown" % (themes.BASE_WORDS[design], part[0]))
+                    for _, rows in part_settings.groups_of(plugin, part[0]):
+                        for row in rows:
+                            was = row.read(plugin)
+                            other = next(v for v in row.values if v != was) if isinstance(row, part_settings.Pick) else \
+                                row.low if isinstance(row, part_settings.Slide) else not was
+                            if isinstance(row, (part_settings.Client, part_settings.LineFill)):
+                                continue  # the client's own: only a mock is behind them here
+                            window.set_own(row, other)
+                            if row.read(plugin) != other or len(window.history) != 1:
+                                bad.append("%s: a change is not kept: %r, not %r, %d steps" % (row.key, row.read(plugin), other, len(window.history)))
+                            window.undo()
+                            if row.read(plugin) != was or window.history:
+                                bad.append("%s: undo leaves %r, was %r" % (row.key, row.read(plugin), was))
+                # a change of the theme between two of the player's: each step back takes its own
+                text, tap = styles.active_theme.text, part_settings.groups_of(plugin, "cover")[0][1][0]
+                window.set_own(tap, 3)
+                window.done("title", "size", 30.0)
+                window.set_own(tap, 2)
+                steps = []
+                for _ in range(3):
+                    window.undo()
+                    steps.append((tap.read(plugin), styles.active_theme.text == text))
+                if steps != [(3, False), (3, True), (1, True)]:
+                    bad.append("the steps back: %s" % steps)
+                screen.dispose()
+        finally:
+            styles.active_theme = None
     return bad
 
 
@@ -2384,7 +2602,7 @@ def main():
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
-                  check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
+                  check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source):
         try:
             bad = check()
         except Exception:

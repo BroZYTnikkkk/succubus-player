@@ -723,7 +723,7 @@ class CoverSwapHook(_Hook):
         try:
             player = self.plugin.player
             cover = param.thisObject
-            if player is not None and player._is_m3e():
+            if player is not None and (player._is_m3e() or player._sides()):
                 player._check_m3e_song_changed(force=True)
             if not self.swapped:
                 return
@@ -847,7 +847,7 @@ class SwipeHook(_Hook):
             if self.song() == song:
                 with ReadOnce():
                     self.method.invoke(delegate, JInteger(direction))
-                    if player._is_m3e():
+                    if player._is_m3e() or player._sides():
                         player._check_m3e_song_changed()
             else:
                 player.coverView.cancelPendingSwipe()  # the song ended or a button changed it meanwhile
@@ -1136,7 +1136,7 @@ class BindHook(_Hook):
                 if in_wave:
                     words.after_bind(self.plugin, param.thisObject, new_album)
                     player.recenter()
-                if player._is_m3e():
+                if player._is_m3e() or player._sides():
                     player._check_m3e_song_changed()
                     player._refresh_m3e_carousel_covers()  # the side covers: CoverSwapHook set them with the middle one
                 recheck_colors(self.plugin)

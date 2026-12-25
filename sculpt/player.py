@@ -93,7 +93,7 @@ def _m3e_peek_touch(player, direction):
             def onTouch(self, view, event):
                 try:
                     p = self.player
-                    if p is None or not p._is_m3e():
+                    if p is None or not p._sides():
                         return False
                     action = event.getActionMasked()
                     if action == 0:  # ACTION_DOWN
@@ -358,11 +358,8 @@ class Player:
         self.m3e_peek_next = None
         self.m3e_peek_prev_img = None
         self.m3e_peek_next_img = None
-        self.m3e_carousel_fade_l = None
-        self.m3e_carousel_fade_r = None
         self._m3e_carousel_key = None
         self._m3e_carousel_radius = None
-        self._m3e_carousel_fade_c = None
         self._m3e_peek_listeners = []
         from .library_ui import set_shape
         set_shape(self.style.shape_scale, self.style.look)
@@ -1991,7 +1988,7 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None or self._is_m3e():
             self.tint_like(colors, path, favorite)
-        if self._is_m3e():
+        if self._is_m3e() or self._sides():
             self._check_m3e_song_changed()
 
     def tint_like(self, colors, path, favorite):
@@ -2948,6 +2945,8 @@ class Player:
         want_neighbor_covers(self.plugin, self)
         if getattr(self, "quality", None) is not None:
             self.quality.update()
+        if self._sides() and not self._is_m3e():
+            self._check_m3e_song_changed(force=True)
         if self._is_m3e():
             self._check_m3e_song_changed(force=True)
             try:
@@ -2992,6 +2991,8 @@ class Player:
         if self._is_m3e() and not moving:
             big.append(lambda: self._color_m3e(colors))
             (over if self.mode() == MODE_PLAYER else big).append(lambda: self._color_m3e_lyrics(colors))
+        elif self._sides() and not moving:
+            big.append(lambda: self._paint_m3e_carousel(colors))
         if covered and moving:
             return over  # the big player is under a tab: its views get the final colors when the fade ends
         return over + big if covered else big + over
@@ -3129,6 +3130,7 @@ class Player:
         self._halo_last = None
         self._play_beat_cached = None
         was_m3e = self._is_m3e()
+        framed = getattr(getattr(self, "style", None), "containers", None)
         if was_m3e:
             self._cleanup_m3e(disposing=False)
         # what the old style hid under open lyrics is known only to it: a setting changed there left the tray's
@@ -3162,6 +3164,7 @@ class Player:
                     self.effects.sync_m3e(colors=colors, force=True)
                 except Exception:
                     pass
+            self._sync_m3e_carousel(colors)
             seg_fn = sculpt_method("sculpt.QueueList", "setSegmented")
             if seg_fn is not None:
                 try:
@@ -3171,6 +3174,11 @@ class Player:
                     pass
         self.apply_wave()
         self.apply_play(colors)
+        if framed is not None and framed != self.style.containers and colors is not None:
+            try:  # the client draws the speed button's outline with its colors, and SpeedColorsHook takes it away
+                self.plugin.sheet_method("applySpeedColors", jclass("com.exteragram.messenger.player.PlayerColors")).invoke(self.sheet, colors)
+            except Exception as e:
+                self.plugin.report("speed outline", e)
         if self.queue_screen is not None and colors is not None:
             self.queue_screen.set_colors(colors)
         if self.tabs and colors is not None:
@@ -3180,6 +3188,7 @@ class Player:
 
     def lyrics_layout(self, progress):
         self.style.lyrics_layout(progress)
+        self._fade_m3e_carousel(max(0.0, min(1.0, float(progress))))
         if self._is_m3e():
             self._sync_m3e_lyrics_chrome(progress)
 
@@ -3261,12 +3270,12 @@ class Player:
                     self.panel_h = _dp(m["footprint_dp"])
                     self.panel_top = height - self.panel_h
                     self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
-                if self.style.m3e_cover_carousel():
-                    shrink = self._apply_m3e_carousel_geometry() or 1.0
             elif self.fold.on and self.dock_side == "bottom":  # the page goes on where the tabs have their bar
                 from .landscape import DOCK_H
                 self.panel_h = _dp(DOCK_H)
                 self.panel_top = height - self.panel_h
+            if self._sides():
+                shrink = self._apply_m3e_carousel_geometry() or 1.0
             self.cramped = self.keyboard_open()
             if self.cramped:
                 self.panel_top = height + _dp(MAIN_LIFT)  # under the keyboard, with the raised main tab
@@ -3280,7 +3289,7 @@ class Player:
             self.panel_top = height - self.panel_h
             self.page_floor = height - _dp(PAGE_END) if self.fold.on else self.panel_top
             self.style.geometry(height)
-            if self._is_m3e() and self.style.m3e_cover_carousel():
+            if self._sides():
                 shrink = self._apply_m3e_carousel_geometry() or 1.0
         shrink = min(1.0, shrink)
         if abs(shrink - getattr(self, "cover_shrink", 1.0)) > 0.005:
@@ -3319,6 +3328,8 @@ class Player:
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
         self.style.measure_page(measure)
+        if self._sides():
+            self._measure_m3e_carousel(measure)
         is_m3e = self._is_m3e()
         if is_m3e:
             self._measure_m3e_lyrics_view(measure)
@@ -3353,8 +3364,6 @@ class Player:
                     measure(self.m3e_dock_bg, dock_w, dock_bg_h)
                 if self.m3e_scrim is not None:
                     measure(self.m3e_scrim, content_width, _dp(96) + self.nav_bottom())
-            if self.m3e_carousel_box is not None and self.style.m3e_cover_carousel():
-                self._measure_m3e_carousel(measure)
         else:
             for index, tab in enumerate(self.tabs):
                 if side:  # a little wider than the bar: the main tab's pill is not cut
@@ -3644,9 +3653,8 @@ class Player:
             self.place_indicator()
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
-        if is_m3e:
-            self._place_m3e_carousel(put)
-        elif getattr(self, "quality", None) is not None:
+        self._place_m3e_carousel(put)
+        if not is_m3e and getattr(self, "quality", None) is not None:
             if getattr(self.style, "inline_quality_pill", False):
                 self.style.place_inline_quality_pill(put)
             else:
@@ -4276,7 +4284,12 @@ class Player:
             tab.setOutlineProvider(None)
             tab.setTranslationZ(float(_dp(2)))
 
-    # -- M3E Cover Carousel (center ~312dp + neighbor cover peeks + landscape edge fade)
+    # -- the cover carousel (center ~312dp + neighbor cover peeks + landscape edge fade): Material 3's, and any theme's (P-243)
+
+    def _sides(self):
+        """Whether the covers of the songs before and after stand beside this one."""
+        style = getattr(self, "style", None)
+        return style is not None and bool(style.carousel())
 
     def _apply_m3e_carousel_geometry(self):
         f = self.plugin.layout_fields
@@ -4324,7 +4337,6 @@ class Player:
         FrameLayout = jclass("android.widget.FrameLayout")
         FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
         BackupImageView = jclass("org.telegram.ui.Components.BackupImageView")
-        View = jclass("android.view.View")
 
         box = FrameLayout(self.context)
         box.setClipChildren(True)
@@ -4347,17 +4359,6 @@ class Player:
 
         self.m3e_peek_prev, self.m3e_peek_prev_img = make_peek(-1, tr("Предыдущий трек"))
         self.m3e_peek_next, self.m3e_peek_next_img = make_peek(1, tr("Следующий трек"))
-
-        fade_l = View(self.context)
-        fade_l.setClickable(False)
-        fade_l.setVisibility(4)
-        fade_r = View(self.context)
-        fade_r.setClickable(False)
-        fade_r.setVisibility(4)
-        box.addView(fade_l, FrameParams(_dp(28), -1))
-        box.addView(fade_r, FrameParams(_dp(28), -1))
-        self.m3e_carousel_fade_l = fade_l
-        self.m3e_carousel_fade_r = fade_r
 
         self.add_own(box)
         box.setLayoutParams(FrameParams(-1, _dp(320)))
@@ -4394,9 +4395,8 @@ class Player:
         if colors is None:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         pal = m3e.tonal_palette(colors)
-        surf = int(pal["surface"])
         surf_high = int(pal["surface_high"])
-        radius_dp = float(m3e.get(self.plugin, "m3e_cover_radius")) * M3E_CAROUSEL_SCALE
+        radius_dp = float(m3e.get(self.plugin, "m3e_cover_radius") if self._is_m3e() else self.plugin.cover_radius()) * M3E_CAROUSEL_SCALE
         radius_px = max(1, int(round(_dp(radius_dp))))
         if self._m3e_carousel_radius != (radius_px, surf_high):
             self._m3e_carousel_radius = (radius_px, surf_high)
@@ -4410,20 +4410,9 @@ class Player:
                     bg.setColor(surf_high)
                     bg.setCornerRadius(float(radius_px))
                     img.setBackground(bg)
-        if self._m3e_carousel_fade_c != surf:
-            self._m3e_carousel_fade_c = surf
-            Orient = jclass("android.graphics.drawable.GradientDrawable$Orientation")
-            GD = jclass("android.graphics.drawable.GradientDrawable")
-            cu = _color_utils()
-            c0 = int(cu.setAlphaComponent(surf, 235))
-            c1 = int(cu.setAlphaComponent(surf, 0))
-            if self.m3e_carousel_fade_l is not None:
-                self.m3e_carousel_fade_l.setBackground(GD(Orient.LEFT_RIGHT, jarray(jint)([c0, c1])))
-            if self.m3e_carousel_fade_r is not None:
-                self.m3e_carousel_fade_r.setBackground(GD(Orient.RIGHT_LEFT, jarray(jint)([c0, c1])))
 
     def _refresh_m3e_carousel_covers(self, force=False):
-        if not self._is_m3e() or not self.style.m3e_cover_carousel():
+        if not self._sides():
             if self.m3e_carousel_box is not None and self.m3e_carousel_box.getVisibility() != 4:
                 self.m3e_carousel_box.setVisibility(4)
             return
@@ -4472,7 +4461,7 @@ class Player:
                 drop_picture(img)
                 if not known:
                     self.plugin.music.covers.warm([path], first=True)
-                    run_on_ui_thread(lambda: self._refresh_m3e_carousel_covers(force=True) if self._is_m3e() else None, 450)
+                    run_on_ui_thread(lambda: self._refresh_m3e_carousel_covers(force=True) if self._sides() else None, 450)
                 return
             try:
                 jclass(PLAYER_COVERS).setCover(img.getImageReceiver(), msg, 240, True)
@@ -4499,7 +4488,7 @@ class Player:
         measure(self.m3e_carousel_box, max(0, box_w), max(0, size))
 
     def _place_m3e_carousel(self, put):
-        if not self._is_m3e() or not self.style.m3e_cover_carousel():
+        if not self._sides():
             if self.m3e_carousel_box is not None and self.m3e_carousel_box.getVisibility() != 4:
                 self.m3e_carousel_box.setVisibility(4)
             return
@@ -4549,18 +4538,13 @@ class Player:
             nx = rel_left + cover_size + gap
             self.m3e_peek_next.layout(nx, peek_top, nx + peek_size, peek_top + peek_size)
 
-        fade_w = _dp(28)
-        fade_vis = 0 if self.landscape else 4
-        if self.m3e_carousel_fade_l is not None:
-            self.m3e_carousel_fade_l.setVisibility(fade_vis)
-            self.m3e_carousel_fade_l.layout(0, 0, fade_w, cover_size)
-        if self.m3e_carousel_fade_r is not None:
-            self.m3e_carousel_fade_r.setVisibility(fade_vis)
-            self.m3e_carousel_fade_r.layout(max(0, box_w - fade_w), 0, box_w, cover_size)
+        soften = sculpt_method("sculpt.Sides", "soften")
+        if soften is not None:  # lying down their room ends before the screen does
+            soften.invoke(None, box, JInteger(_dp(28) if self.landscape else 0))
         self._refresh_m3e_carousel_covers()
 
     def _sync_m3e_carousel(self, colors=None):
-        if self._is_m3e() and self.style.m3e_cover_carousel():
+        if self._sides():
             self._ensure_m3e_carousel()
             self._paint_m3e_carousel(colors)
             self._refresh_m3e_carousel_covers(force=True)
@@ -4594,11 +4578,8 @@ class Player:
         self.m3e_peek_next = None
         self.m3e_peek_prev_img = None
         self.m3e_peek_next_img = None
-        self.m3e_carousel_fade_l = None
-        self.m3e_carousel_fade_r = None
         self._m3e_carousel_key = None
         self._m3e_carousel_radius = None
-        self._m3e_carousel_fade_c = None
 
     # -- M3E Lyrics, Auto-Immersive & Mini-Player Coordination
 
@@ -4790,13 +4771,16 @@ class Player:
             self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
                                    self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
 
+    def _fade_m3e_carousel(self, p):
+        """p: how far the lyrics or the queue have come over the page, 0..1."""
+        if self.m3e_carousel_box is not None and self._sides():
+            self.m3e_carousel_box.setAlpha(max(0.0, 1.0 - p * 2.0))
+            self.m3e_carousel_box.setVisibility(4 if p >= 0.5 else 0)
+
     def _sync_m3e_lyrics_chrome(self, progress):
         p = max(0.0, min(1.0, float(progress)))
         fading = max(0.0, 1.0 - p * 2.0)
         hidden = p >= 0.5
-        if self.m3e_carousel_box is not None and self.style.m3e_cover_carousel():
-            self.m3e_carousel_box.setAlpha(fading)
-            self.m3e_carousel_box.setVisibility(4 if hidden else 0)
         targets = (
             self.collapseButton, self.headerTitle, self.headerSubtitle,
             getattr(self, "m3e_top_right_btn", None), getattr(self, "remote_button", None),

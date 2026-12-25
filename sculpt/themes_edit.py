@@ -4,7 +4,10 @@ cover, title or button puts that part's sliders and colors below it, and the the
 
 A window of its own over the player's (sculpt.Stage draws the plate with a window in it), so the player's gestures do
 not get the taps. While a slider moves only what it changes is drawn again (ThemeEditor.lightly); when the finger lets
-go the whole player takes the theme, the theme goes into its file, and "undo" gets one step."""
+go the whole player takes the theme, the theme goes into its file, and "undo" gets one step.
+
+Under the theme's own controls stand the player's settings of the same part (P-262, part_settings.py): what a tap on the
+cover does, Canvas, where the lyrics come from."""
 
 import colorsys
 import time
@@ -13,7 +16,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jfloat, jint
 from java.lang import Float as JFloat, Integer as JInteger, Long as JLong
 
-from . import styles, themes
+from . import m3e, part_settings, styles, themes
 from .common import (COLORS, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, PANEL_LIBRARY, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS,
                      PANEL_STACKS, PLAY_STYLES, SEEK_STYLES, VIS_COLORS, VIS_STYLES, _dp, _log, fenced_scroll, sculpt_method)
 from .ext_ui import ExtScreen
@@ -75,6 +78,13 @@ NAMES = {
     ("mini", "cover-radius"): "Скругление обложки", ("mini", "side"): "Отступ по бокам", ("queue", "current"): "Играющая песня",
     ("chip", "chosen"): "Выбранный фильтр", ("chip", "height"): "Высота фильтров", ("chip", "radius"): "Скругление фильтров",
     ("card", "radius"): "Скругление карточек", ("button", "radius"): "Скругление кнопок",
+    ("page", "corner-button"): "Кнопка справа сверху", ("cover", "carousel"): "Карусель обложек", ("cover", "shrink"): "Уменьшать на паузе",
+    ("background", "cover-glow"): "Свечение от обложки", ("seek", "line"): "Полоска Material 3", ("play", "shape"): "Форма кнопки Play",
+    ("play", "morph"): "Кнопки меняют форму", ("play", "springs"): "Пружинные движения", ("lyrics", "size"): "Размер шрифта текста",
+    ("lyrics", "sweep"): "Пословная заливка", ("lyrics", "blur"): "Размытие неактивных строк", ("lyrics", "alone"): "Прятать всё, кроме текста",
+    ("lyrics", "alone-after"): "Скрытие через", ("lyrics", "instrumental"): "Экран инструментала", ("tabs", "dock"): "Расположение дока",
+    ("tabs", "compact"): "Компактный док", ("tabs", "names"): "Подписи вкладок дока", ("tabs", "glass"): "Живое стекло дока",
+    ("row", "list"): "Стиль списков", ("row", "compact"): "Компактные строки", ("tile", "carousel"): "Карусель альбомов",
     "size": "Размер", "weight": "Толщина", "radius": "Скругление", "height": "Высота", "align": "Выравнивание", "padding": "Отступ по бокам",
     "gap": "Промежуток", "title-size": "Размер названия", "title-weight": "Толщина названия", "author-size": "Размер автора", "divider": "Линия между строками",
 }
@@ -85,6 +95,12 @@ _FROM = {"auto": "Как в плеере", "cover": "С обложки", "telegr
 WORDS = {
     "align": _ALIGN, "weight": _WEIGHT, "title-weight": _WEIGHT,
     ("cover", "quality"): {"none": "Не показывать", "under": "Под обложкой", "corner": "В углу обложки"},
+    ("page", "corner-button"): {"queue": "Очередь", "lyrics": "Текст", "like": "Лайк", "equalizer": "Эквалайзер", "info": "О треке"},
+    ("seek", "line"): {"wave": "Волна M3E", "thin": "Тонкая", "capsule": "Капсула"},
+    ("play", "shape"): {"square": "Квадрат 20dp", "capsule": "Капсула", "cookie": "Cookie 12"},
+    ("lyrics", "instrumental"): {"shape": "Фигура M3E", "dots": "Точки"},
+    ("tabs", "dock"): {"floating": "Плавающий", "attached": "Прижатый"},
+    ("row", "list"): {"segments": "Сегменты M3E", "flat": "Плоский"},
     ("background", "style"): dict(zip(themes._BACK.values, styles.BACKDROP_LABELS)),
     ("seek", "style"): dict(zip(themes._SEEK.values, SEEK_STYLES)),
     ("seek", "one-ui"): {"v6": "One UI 6", "v7": "One UI 7", "v8-5": "One UI 8.5", "v9": "One UI 9"},
@@ -97,6 +113,17 @@ WORDS = {
     ("chip", "chosen"): {"tint": "Подкрашен", "accent": "Главный цвет", "inverse": "Цвет текста"},
     ("queue", "current"): {"plate": "Плашка", "tonal": "Мягкий цвет", "accent": "Главный цвет", "band": "Полоса", "card": "Карточка"},
 }
+# choices a design has no use for
+NOT_IN = {styles.DESIGN_M3E: {("cover", "quality"): ("corner",), ("lyrics", "align"): ("end",)}}
+# a property -> whether it does something with the others as they are; say(block, property): the theme's value now
+WORKS = {
+    ("seek", "one-ui"): lambda say: say("seek", "style") == themes._SEEK.values["one-ui"],
+    ("seek", "line"): lambda say: say("seek", "style") == themes._SEEK.values["by-design"],
+    ("play", "shape"): lambda say: say("play", "style") == themes._PLAY.values["by-design"],
+    ("lyrics", "alone-after"): lambda say: say("lyrics", "alone"),
+    ("tabs", "compact"): lambda say: say("tabs", "dock") == 0,
+    ("tabs", "names"): lambda say: say("tabs", "dock") != 0 or not say("tabs", "compact"),
+}
 SWATCHES = (0xFF5AA0, 0xFF6B57, 0xFFB03A, 0xF4E04D, 0x69D36E, 0x35C9B4, 0x4AA8FF, 0x7B7CFF, 0xB26BFF, 0xFFFFFF, 0x9AA0A6, 0x16131A)
 
 
@@ -104,10 +131,25 @@ def name_of(block, prop):
     return tr(NAMES.get((block, prop)) or NAMES[prop])
 
 
-def words_of(block, prop):
-    """(the file's word, what it is called) of every choice."""
+def words_of(block, prop, base=None):
+    """(the file's word, what it is called) of every choice this design has."""
     called = WORDS.get((block, prop)) or (_FROM if block == "colors-from" else WORDS[prop])
-    return [(word, tr(called[word])) for word in themes.FIELDS[block][prop].kind.values]
+    without = NOT_IN.get(base, {}).get((block, prop), ())
+    return [(word, tr(called[word])) for word in themes.FIELDS[block][prop].kind.values if word not in without]
+
+
+def value_now(plugin, theme, block, prop):
+    """What the player is drawn with: the theme's own value, or what it leaves to its design and to the settings."""
+    field = themes.FIELDS[block][prop]
+    if (block, prop) in theme.values:
+        return theme.values[block, prop]
+    if field.place == "set":
+        said = m3e.said(plugin, field.attr) if theme.base == styles.DESIGN_M3E else None
+        return styles.theme_default(theme.base, field.attr, field.born) if said is None else said
+    if field.place in ("style", "look"):
+        style = theme.style()
+        return getattr(style if field.place == "style" else style.look, field.attr, None)
+    return field.born
 
 
 def step_of(kind):
@@ -172,6 +214,7 @@ class ThemeEditor:
         self.marked = None  # the block framed while "Расположение" is open: the one tapped or moved
         self.screen = self.stage = self.panel = self.root = self.dialog = self.insets = self.keys = None
         self.runs = []
+        self.options = None  # settings_ui.sheet_options, once a setting of the client's is changed
         self.edges = (0, 0)  # the status bar and what is at the bottom: the navigation bar or the keyboard
         self.scale = 0.0
         self.closing = self.coloring = False
@@ -439,11 +482,13 @@ class ThemeEditor:
         """A part tapped on the player or in the strip: its page comes up, its settings stand below."""
         self.marked = part if part in PLAIN else None
         part = "page" if part in PLAIN else part
-        self.part = part
+        other, self.part = part != self.part, part
         page = PART[part][2]
         if page != self.page and not (part in ("title", "author", "seek", "play") and self.page == ON_LYRICS):
             self.turn_to(page)
         self.screen.show_look()
+        if other:
+            self.screen.to_top()
         self.place_soon(60)
 
     def turn_to(self, page):
@@ -495,18 +540,46 @@ class ThemeEditor:
         elif field.attr == "cover_radius_dp":
             plugin.invalidate_visual_cache()
             player.visualizer.settings = None
+            player._paint_m3e_carousel()  # the covers beside it have the same corners
             player.coverView.invalidate()
             player.layout.invalidate()
         elif field.attr.startswith("vis_"):
             player.visualizer.settings = None
             player.layout.invalidate()
+        elif field.attr == "m3e_lyrics_size" and player.effects is not None:
+            player.effects.sync_m3e(force=True)
 
     def done(self, block, prop, value):
         """A change that stays."""
+        field = themes.FIELDS[block][prop]
         before, self.before = self.before or self.theme.text, None
         self.theme.put(block, prop, value)
+        if field.attr == "cover_carousel":
+            self.theme.put("bars", "fixed", False)  # another cover: the bars are scaled to it again
         self.keep(before)
-        self.whole(themes.FIELDS[block][prop].place)
+        self.whole(field)
+
+    def set_own(self, row, value):
+        """A setting of the player's own (part_settings.py): it holds in every design, and "undo" takes it back too."""
+        was = row.read(self.plugin)
+        if value == was:
+            return
+        self.put_own(row, value)
+        self.history = (self.history + [lambda: self.put_own(row, was)])[-STEPS:]
+        self.paint()
+
+    def put_own(self, row, value):
+        row.write(self, value)
+        if self.page not in (ON_PLAYER, ON_LYRICS):
+            self.fill_page()
+        self.place_soon(80)
+
+    def tell(self, event):
+        """The client's sheet hears that a setting of the client's changed."""
+        from .settings_ui import sheet_options, tell_sheet
+        if self.options is None:
+            self.options = sheet_options(self.plugin, self.player.sheet)
+        tell_sheet(self.options, event)
 
     def reorder(self, name, order):
         """The blocks in another order, or one of them hidden or back."""
@@ -524,10 +597,12 @@ class ThemeEditor:
             self.history = (self.history + [before])[-STEPS:]
         themes.store(self.plugin).save(self.theme)
 
-    def whole(self, place=None):
-        """The whole player takes the theme."""
+    def whole(self, field=None):
+        """The whole player takes the theme. field: the only one that changed."""
+        if self.theme.base == styles.DESIGN_M3E:
+            m3e.apply_java(self.plugin, force=True)
         self.plugin.settings_changed()
-        if place in ("look", None) and self.page not in (ON_PLAYER, ON_LYRICS):
+        if (field is None or field.place == "look" or field.attr.startswith("m3e_")) and self.page not in (ON_PLAYER, ON_LYRICS):
             self.fill_page()
         self.paint()
         self.place_soon(80)
@@ -567,7 +642,12 @@ class ThemeEditor:
         if not self.history:
             self.screen.say(tr("Отменять нечего."))
             return
-        self.read(self.history.pop(), keep=False)
+        last = self.history.pop()
+        if callable(last):
+            last()
+            self.paint()
+        else:
+            self.read(last, keep=False)
         self.screen.refill()
 
     def restore(self, part):
@@ -720,14 +800,15 @@ class EditorScreen(ExtScreen):
         self.fill_strip()
         editor = self.editor
         theme = editor.theme
-        style = theme.values.get(("seek", "style"))
         for block, prop, field in fields_of(editor.part, theme.base):
-            if (block, prop) == ("seek", "one-ui") and style != themes._SEEK.values["one-ui"]:
+            works = WORKS.get((block, prop))
+            if works is not None and not works(lambda *at: value_now(self.plugin, theme, *at)):
                 continue
             if field.attr in themes.GAPS and not gap_works(field.attr, theme.style().blocks):
                 continue
             self.add(block, prop, field, theme)
         self.add_restore()
+        self.add_own()
 
     def fill_strip(self):
         Params = jclass("android.widget.LinearLayout$LayoutParams")
@@ -756,11 +837,7 @@ class EditorScreen(ExtScreen):
 
     def add(self, block, prop, field, theme):
         kind, name = field.kind, name_of(block, prop)
-        value = theme.values.get((block, prop), field.born)
-        if value is None and field.place in ("style", "look"):
-            style = theme.style()
-            value = getattr(style if field.place == "style" else style.look, field.attr, None)
-        editor = self.editor
+        value, editor = value_now(self.plugin, theme, block, prop), self.editor
         if isinstance(kind, themes.Size):
             from .kit import slider_row
             unit = " " + kind.unit if kind.unit not in ("%", "") else kind.unit
@@ -769,8 +846,11 @@ class EditorScreen(ExtScreen):
                        lambda v: editor.done(block, prop, int(round(v)) if kind.whole else float(v)),
                        live=lambda v: editor.live(block, prop, int(round(v)) if kind.whole else float(v)))
         elif isinstance(kind, themes.Switch):
-            switch = self.switch(bool(value), lambda on: editor.done(block, prop, bool(on)), name)
-            self.item_row(self.body, name, None, trailing=switch)
+            def turned(on):
+                editor.done(block, prop, bool(on))
+                if (block, prop) in (("lyrics", "alone"), ("tabs", "compact")):  # other controls come and go with it
+                    self.rows_later()
+            self.item_row(self.body, name, None, trailing=self.switch(bool(value), turned, name))
         elif isinstance(kind, themes.Color):
             self.add_color(block, prop, name, value)
         elif isinstance(kind, themes.Blocks):
@@ -832,11 +912,15 @@ class EditorScreen(ExtScreen):
     def add_words(self, block, prop, name, value, kind):
         self.heading(name)
         row, chosen = self.sideways(), None
-        for word, label in words_of(block, prop):
+        for word, label in words_of(block, prop, self.editor.theme.base):
             on = kind.values[word] == value and (kind.values[word] is None) == (value is None)
             pill = self.pill(label, on, lambda w=word: self.pick(block, prop, kind.values[w]), chip=True)
             row.addView(pill, self.spaced())
             chosen = pill if on else chosen
+        self.bring(row, chosen)
+
+    def bring(self, row, chosen):
+        """The chosen pill of a row that scrolls sideways is in sight."""
         if chosen is not None:
             scroll = row.getParent()
             scroll.post(self.editor.run(lambda: scroll.scrollTo(max(0, chosen.getLeft() - _dp(20)), 0)))
@@ -844,6 +928,11 @@ class EditorScreen(ExtScreen):
     def pick(self, block, prop, value):
         self.editor.done(block, prop, value)
         self.show_look_kept()
+
+    def to_top(self):
+        """Another part's settings start with its own, not from where the last one was left."""
+        from .common import fence_scroll_to
+        fence_scroll_to(self.scroll, 0)
 
     def show_look_kept(self):
         """The rows again, with the page where it was."""
@@ -900,6 +989,49 @@ class EditorScreen(ExtScreen):
 
         ask_text(self.owner.context, name_of(block, prop), kind.write(value), tr("Применить"),
                  lambda text: self.guarded(self.pick, block, prop, kind.read(text.lower())), owner=self.owner, max_length=7, check=wrong)
+
+    # -- the player's own settings of the part
+
+    def add_own(self):
+        groups = part_settings.groups_of(self.plugin, self.editor.part)
+        if not groups:
+            return
+        self.section(self.body, tr("Настройки плеера"))
+        self.note(self.body, tr("Работают в любом дизайне. В файл темы не входят."), top=0)
+        for name, rows in groups:
+            if name is not None:
+                self.section(self.body, name)
+            for row in rows:
+                self.add_own_row(row)
+
+    def add_own_row(self, row):
+        editor, value = self.editor, row.read(self.plugin)
+        if isinstance(row, part_settings.Pick):
+            self.heading(row.title)
+            line, chosen = self.sideways(), None
+            for own, label in zip(row.values, row.labels):
+                pill = self.pill(label, own == value, lambda v=own: self.pick_own(row, v), chip=True)
+                line.addView(pill, self.spaced())
+                chosen = pill if own == value else chosen
+            self.bring(line, chosen)
+        elif isinstance(row, part_settings.Slide):
+            from .kit import slider_row
+            slider_row(self, self.body, row.title, row.low, row.high, row.step, float(value), row.label, lambda v: editor.set_own(row, int(round(v))),
+                       live=None if row.live is None else lambda v: row.live(editor.player, v))
+        else:
+            def turned(on):
+                editor.set_own(row, bool(on))
+                if row.leads:
+                    self.rows_later()
+            self.item_row(self.body, row.title, row.hint or None, trailing=self.switch(value, turned, row.title))
+
+    def pick_own(self, row, value):
+        self.editor.set_own(row, value)
+        self.show_look_kept()
+
+    def rows_later(self):
+        """The rows again, not inside the switch's own callback and after it has slid over."""
+        run_on_ui_thread(lambda: self.alive and self.tab == 0 and self.editor.dialog is not None and self.guarded(self.show_look_kept), 320)
 
     def add_restore(self):
         row = self.sideways()

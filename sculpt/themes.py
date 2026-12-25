@@ -8,7 +8,8 @@
 A theme grows from one of the designs (styles.py): the design's code places everything, the file gives the numbers. It
 is read once, into a class that inherits the design's with the file's numbers over it, so drawing costs what it did.
 FIELDS lists everything a file may say. Three places take the values: the design's class ("style"), its Look for the
-tabs' screens ("look") and the look settings each design keeps for itself ("set", styles.THEMED_KEYS).
+tabs' screens ("look") and the look settings each design keeps for itself ("set", styles.THEMED_KEYS), with those only
+Material 3 Expressive has (m3e.SETTINGS, P-262).
 
 A file never breaks the player: what isn't understood is left out, with a note that names the line. A theme made from a
 design says all of its numbers, so it stays as it is when the design changes in an update.
@@ -17,7 +18,7 @@ design says all of its numbers, so it stays as it is when the design changes in 
 import os
 import re
 
-from . import styles
+from . import m3e, styles
 from .common import _log
 from .i18n import tr
 
@@ -37,7 +38,7 @@ class Size:
         self.low, self.high, self.unit, self.whole = low, high, unit, whole
 
     def read(self, text):
-        found = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(dp|sp|px|%)?", text)
+        found = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(dp|sp|px|s|%)?", text)
         if found is None:
             raise ValueError(tr("нужно число от %s до %s") % (_short(self.low), _short(self.high)))
         value = min(float(self.high), max(float(self.low), float(found.group(1))))
@@ -123,6 +124,12 @@ class Field:
 
 
 _M3E = (styles.DESIGN_M3E,)
+_OTHERS = tuple(design for design in styles.STYLES if design != styles.DESIGN_M3E)
+
+
+def _m3(key, kind):
+    """A setting only Material 3 Expressive has (m3e.SETTINGS)."""
+    return Field("set", key, kind, m3e.DEFAULTS[key], skip=_OTHERS)
 
 
 def _without(block):
@@ -155,36 +162,45 @@ FIELDS = {
         "words-gap": Field("style", "over_words", Size(0, 60, _DP), skip=_without("words")),
         "margin": Field("style", "margin", Size(8, 48, _DP), skip=_M3E),
         "align": Field("style", "centered", Words(center=True, start=False), skip=_M3E),
+        "corner-button": _m3("m3e_top_right", Words(queue=0, lyrics=1, like=2, equalizer=3, info=4)),
     },
     "title": {
         "size": Field("style", "title_sp", Size(14, 36, _SP)),
         "weight": Field("style", "title_bold", Words(bold=True, normal=False)),
+        "align": _m3("m3e_title_align", Words(start=0, center=1)),
     },
     "author": {"size": Field("style", "artist_sp", Size(11, 24, _SP))},
     "cover": {
-        "radius": Field("set", "cover_radius_dp", Size(0, 60, _DP, True), skip=_M3E),
+        "carousel": Field("set", "cover_carousel", Switch(), False),  # the neighbors' covers beside this one (P-243)
+        "radius": Field("set", "cover_radius_dp", Size(0, 60, _DP, True)),
         "shadow": Field("style", "cover_shadow", Switch()),
         "quality": Field("set", "quality_pill", Words(none=0, under=1, corner=2), 1),
+        "shrink": _m3("m3e_cover_scale", Switch()),
     },
     "background": {
         "style": Field("set", "backdrop", _BACK, 0),
         "blur": Field("set", "blur_strength", Size(0, 100, "%", True), 50),
         "shade": Field("style", "shade", Switch()),
         "under-tabs": Field("set", "glow_under_tabs", Switch(), True),
+        "cover-glow": _m3("m3e_cover_glow", Switch()),
     },
     "colors": {name: Field("color", name, Color()) for name in OWN_COLORS},  # theme_colors.dress
     "colors-from": {name: Field("set", key, _FROM) for name, key in _AREAS.items()},
     "seek": {
         "style": Field("set", "seek_style", _SEEK, -1),
+        "line": _m3("m3e_seek_style", Words(wave=0, thin=1, capsule=2)),  # what "by-design" is
         "one-ui": Field("set", "oneui_wave", Words(v6=0, v7=1, v8_5=2, v9=3), 3),
         "time": Field("set", "time_left", Words(left=True, total=False), False),
         "beat": Field("set", "seek_beat", Switch(), True),
     },
     "play": {
         "style": Field("set", "play_style", _PLAY, 0),
+        "shape": _m3("m3e_play_shape", Words(square=0, capsule=1, cookie=2)),  # what "by-design" is
         "glow": Field("set", "play_glow", Switch(), False),
         "motion": Field("set", "play_motion", Switch(), True),
         "beat": Field("set", "play_beat", Switch(), True),
+        "morph": _m3("m3e_morph", Switch()),
+        "springs": _m3("m3e_springs", Switch()),
     },
     "bars": {
         "above": Field("set", "vis_top", Switch(), True),
@@ -196,11 +212,23 @@ FIELDS = {
         "fixed": Field("set", "vis_exact", Switch(), False),  # on: not scaled down with a smaller cover
         "with-lyrics": Field("set", "lyrics_vis", Words(above_title=0, top=1, off=2), 0),
     },
-    "lyrics": {"align": Field("set", "lyrics_align", Words(start=0, center=1, end=2), 0)},
+    "lyrics": {
+        "align": Field("set", "lyrics_align", Words(start=0, center=1, end=2), 0),
+        "size": _m3("m3e_lyrics_size", Size(18, 28, _SP, True)),
+        "sweep": _m3("m3e_lyrics_sweep", Switch()),
+        "blur": _m3("m3e_lyrics_blur", Switch()),
+        "alone": _m3("m3e_lyrics_immersive", Switch()),
+        "alone-after": _m3("m3e_immersive_delay", Size(2, 12, "s", True)),
+        "instrumental": _m3("m3e_inst_style", Words(shape=0, dots=1)),
+    },
     "corners": {"scale": Field("style", "shape_scale", Size(0, 2))},
     "tabs": {
         "labels": Field("style", "tab_labels", Switch(), skip=_M3E),
         "marker": Field("style", "tab_marker", _same("line", "pill", "none", "floor"), skip=_M3E),
+        "dock": _m3("m3e_dock_style", Words(floating=0, attached=1)),
+        "compact": _m3("m3e_dock_compact", Switch()),
+        "names": _m3("m3e_dock_labels", Switch()),
+        "glass": _m3("m3e_dock_glass", Switch()),
     },
     "header": {
         "size": Field("look", "big_sp", Size(18, 44, _SP)),
@@ -219,12 +247,15 @@ FIELDS = {
         "title-weight": Field("look", "row_title_bold", Words(bold=True, normal=False)),
         "author-size": Field("look", "row_sub_sp", Size(10, 18, _SP)),
         "divider": Field("look", "divider", Switch()),
+        "list": _m3("m3e_list_style", Words(segments=0, flat=1)),
+        "compact": _m3("m3e_compact_rows", Switch()),
     },
     "tile": {
         "size": Field("look", "tile_size", Size(88, 180, _DP, True)),
         "radius": Field("look", "tile_radius", Size(0, 60, _DP, True)),
         "gap": Field("look", "tile_gap", Size(4, 28, _DP, True)),
         "title-size": Field("look", "tile_title_sp", Size(11, 20, _SP)),
+        "carousel": _m3("m3e_show_carousel", Switch()),
     },
     "card": {"radius": Field("look", "card_radius", Size(0, 36, _DP, True))},
     "field": {
@@ -583,6 +614,8 @@ def _chosen(plugin, design):
     old = {"vis_height_dp": ("vis_height", VIS_HEIGHT_DP), "vis_bars": ("vis_density", VIS_BARS)}  # a choice of three, before the sliders
 
     def chosen(key):
+        if design == styles.DESIGN_M3E and m3e.said(plugin, key) is not None:
+            return m3e.said(plugin, key)
         value = styles.theme_get(plugin, key, None, design=design)
         if value is None and key in old:
             index = styles.theme_get(plugin, old[key][0], None, design=design)
