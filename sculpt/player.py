@@ -3172,6 +3172,7 @@ class Player:
         self.apply_play(colors)
         if framed is not None and framed != self.style.containers and colors is not None:
             try:  # the client draws the speed button's outline with its colors, and SpeedColorsHook takes it away
+                self.plugin.frame.push()  # the hook's part in Java has to know the new design by then
                 self.plugin.sheet_method("applySpeedColors", jclass("com.exteragram.messenger.player.PlayerColors")).invoke(self.sheet, colors)
             except Exception as e:
                 self.plugin.report("speed outline", e)

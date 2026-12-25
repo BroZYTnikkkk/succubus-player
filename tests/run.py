@@ -103,6 +103,8 @@ def page(design, width, height, fold, remote, lying=False, **settings):
     for name in VIEWS:
         setattr(player, name, FakeView())
     player.remote_button.setVisibility(0 if remote else 8)
+    for name in ("like", "add", "volume", "equalizer", "speedButton", "queue_tool"):
+        getattr(player, name).setVisibility(4)  # as a design that keeps them in the menu left them
     player.collapseButton.layout(4 * D, 32 * D, 44 * D, 72 * D)
     player.controlsView.mh = 72 * D  # the client measures it itself where a design leaves its width alone
     style = player.style = styles.STYLES[design](player)
@@ -1952,6 +1954,9 @@ def blocks_stand(bad, theme, width, height, fold, remote=True, said=""):
 
     touch = functools.partial(pieces_clear, bad, where, player, width, height)
     touch("cover")
+    lost = [name for name in (styles.TOOLS[word][0] for word in style.row_words()) if "tools" in order and style.own_row() and name not in shown(player)]
+    if lost:
+        bad.append(where + "the row has no %s" % lost)
     hidden = [name for name in style.ROW + tuple(styles.TOOLS[word][0] for word in style.row) if "tools" not in order and name in shown(player)]
     if hidden:
         bad.append(where + "a hidden row shows %s" % hidden)
@@ -1971,6 +1976,13 @@ def blocks_stand(bad, theme, width, height, fold, remote=True, said=""):
     style.recenter(1.0)
     style.lyrics_layout(1.0)
     touch("lyrics")
+    if style.own_row() and "tools" in order:  # the row goes as a whole or stays as a whole: no name or plate without its button
+        seen = {name: view.getVisibility() == 0 and view.getAlpha() > 0.05 for name, view in
+                [(name, getattr(player, name)) for name in (styles.TOOLS[word][0] for word in style.row_words()) if name != "lyricsButton"]
+                + [("the name of " + name, view) for name, view in (getattr(player, "tool_labels", None) or {}).items() if name in dict(style.names_now())]
+                + ([("the plates", player.m3e_tray)] if style.plate != "none" else [])}
+        if len(set(seen.values())) > 1:
+            bad.append(where + "with the lyrics open a part of the row is left: %s" % seen)
     text = lay["stageTop"], lay["stageBottom"] + style.lyrics_more
     for name in order:
         if name == "cover" or name in style.FADES:
@@ -2055,6 +2067,8 @@ def check_every_detail():
     details += [{("page", "corner-button"): button} for button in range(5)]
     details += [{("tools", "buttons"): row, ("tools", "names"): bool(i % 2), ("tools", "plate"): plate}
                 for i, row in enumerate(rows) for plate in ("none", "pills", "joined")]
+    details += [{("page", "blocks"): ("cover", "title", "seek", "play", "volume", "tools"), ("tools", "buttons"): row, ("tools", "plate"): "joined"}
+                for row in (("shuffle", "like", "repeat"), ("speed", "equalizer"))]  # neither a word nor a button for the lyrics
     details += [{("tools", "names"): on} for on in (True, False)] + [{("tools", "plate"): plate} for plate in ("none", "pills", "joined")]
     every = {}
     for detail in details[:1] + [{("tools", "buttons"): rows[3], ("tools", "names"): True, ("tools", "plate"): "pills"}, {("page", "corner-button"): 2},
@@ -2067,6 +2081,21 @@ def check_every_detail():
         views += [(name, getattr(player, name, None)) for name in ("volume_line", "mornye_handle", "m3e_top_right_btn", "m3e_tray")]
         views += sorted((getattr(player, "text_tabs", None) or {}).items()) + sorted((getattr(player, "tool_labels", None) or {}).items())
         return [(name, view.getVisibility(), view.getLeft(), view.getTop(), view.getRight(), view.getBottom()) for name, view in views if view is not None]
+
+    player = page(styles.DESIGN_M3E, 412, 915, True, True)  # from Material 3 straight to a page with the disc under the ⋯
+    player.plugin.sheet_fields.store["moreBackground"] = "client's"
+    player._m3e_saved_bgs, player.more_disc_on = {"moreButton": "an older disc"}, True
+    with patch.object(player.moreButton, "setBackground", create=True) as background:
+        player.style.m3e_cleanup()
+    if player.more_disc_on or [call.args for call in background.call_args_list] != [("client's",)]:
+        bad.append("the ⋯ keeps what Material 3 left: %s %s" % (player.more_disc_on, background.call_args_list))
+
+    theme = themes.of_design(styles.DESIGN_SPOTIFY, "T")  # the heart went into the row: the plus takes its place by the title
+    before = themed_page(theme, 412, 915, True, True)
+    theme.put("tools", "buttons", ("like", "lyrics"))
+    after = themed_page(theme, 412, 915, True, True)
+    if after.add.getRight() != before.like.getRight():
+        bad.append("a gap by the title where the heart was: %s, not %s" % (after.add.getRight(), before.like.getRight()))
 
     for design in styles.STYLES:
         word = themes.BASE_WORDS[design]
@@ -2101,10 +2130,33 @@ def check_every_detail():
             for tool, key in styles.IN_MENU.items():
                 button = styles.TOOLS[tool][0]
                 word_there = tool in ("queue", "lyrics") and player.style.text_tabs_shown()
+                word_there = word_there or tool == "queue" and player.style.m3e_top_right_action() == 0  # in the corner
                 if button in shown(page(design, 412, 915, True, True)) and button not in there and key not in menu and not word_there:
                     bad.append("%s %s: %s is nowhere" % (word, said, tool))
                 if button in there and key in menu and not (design == styles.DESIGN_M3E and tool == "lyrics"):
                     bad.append("%s %s: %s is on the page and in the menu" % (word, said, tool))
+    return bad
+
+
+def check_background_redraw():
+    """Another design's background is drawn at once: a still page has nobody else to ask for a frame. The same one asks for none."""
+    from sculpt import frame
+    bad = []
+    player = MagicMock(viewer_open=False, panel_hidden=False, landing=False, player_shift=0.0, landscape=False)
+    player.backdrop.strength, player.backdrop.failed, player.backdrop.glass = 1.0, False, False
+    player.style.cover_shadow = player.style.shade = False
+    plugin = MagicMock(player=player)
+    plugin.cover_radius_px.return_value, plugin.density.return_value = 8.0, 3.0
+    link = frame.FrameLink.__new__(frame.FrameLink)
+    link.plugin, link.sent = plugin, None
+    link.method = MagicMock()
+    for name in ("_push2", "_push_box", "_push_peek", "_push_pane"):
+        setattr(link, name, lambda *args: None)
+    for kind, shade, asked in ((4, False, 0), (4, False, 0), (1, False, 1), (1, False, 1), (1, True, 2)):
+        player.backdrop.kind.return_value, player.style.shade = kind, shade
+        link._push(player, False)
+        if player.layout.postInvalidate.call_count != asked:
+            bad.append("background %s, shade %s: %d redraws, not %d" % (kind, shade, player.layout.postInvalidate.call_count, asked))
     return bad
 
 

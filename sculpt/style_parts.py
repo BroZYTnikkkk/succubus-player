@@ -121,6 +121,10 @@ class Parts:
         """The lyrics button has no place on the page: it is there only with the lyrics open, as the way back."""
         return self.tools_gone() or self.own_row() and not self.material and "lyrics" not in self.row
 
+    def heart_by_title(self):
+        """The heart is where the design has it, not in the theme's row."""
+        return not (self.own_row() and "like" in self.row)
+
     def plated(self):
         """Whether the buttons of the row are colored and pressed with the plates under them."""
         return self.material or self.own_row() and self.plate != "none" and not self.tools_gone()
@@ -145,13 +149,13 @@ class Parts:
                 self.hide_names()
             return
         words = self.row_words()
+        if "queue" in words:  # it starts hidden: most designs have no such button
+            self.stand("queue_tool", True)
         if not self.material:
             for word in words:
                 view = getattr(p, TOOLS[word][0], None)
                 if view is not None and word != "lyrics":
                     put(view, *self.tool_spot(word))
-            if "queue" in words:
-                self.stand("queue_tool", True)
             self.stow(tuple(getattr(p, TOOLS[word][0], None) for word in self.design_own("row") if word not in words and word != "lyrics"))
             if self.plate != "none":
                 tray = self._ensure_m3e_tray()
@@ -751,7 +755,7 @@ class Parts:
         for idx, (name, btn) in enumerate(zip(names, buttons)):
             if btn is None:
                 continue
-            if name == "shuffleButton" and self.material:  # the smart shuffle's star is our own drawable: Python cannot hold it
+            if name == "shuffleButton":  # the smart shuffle's star is our own drawable: Python cannot hold it after an update
                 star = sculpt_method("sculpt.DotStar", "apply")
                 if star is not None:
                     star.invoke(None, btn, JBoolean(False))
@@ -866,7 +870,9 @@ class Parts:
             view = getattr(p, name, None)
             if view is not None and (name != "moreButton" or self.material or name in colored):
                 try:
-                    view.setBackground(saved[name])
+                    view.setBackground(saved[name] if name != "moreButton" else p.plugin.sheet_fields.get(p.sheet, "moreBackground"))
+                    if name == "moreButton":
+                        p.more_disc_on = False  # the next design puts its disc there itself (color_disc)
                 except Exception:
                     pass
         smart = getattr(p.plugin, "smart", None)

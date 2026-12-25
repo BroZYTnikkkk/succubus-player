@@ -438,9 +438,11 @@ class FrameLink:
         shift = float(player.player_shift or 0.0)
         state = (bits, kind, strength, radius, density, shift)
         if state != self.sent:
-            self.sent = state
+            before, self.sent = self.sent, state
             self.method("state").invoke(None, JInteger(bits), JInteger(kind), JFloat(strength), JFloat(radius),
                                         JFloat(density), JFloat(shift))
+            if before is not None and (before[1:3] != state[1:3] or (before[0] ^ bits) & (COVER_SHADOW | SHADE)):
+                player.layout.postInvalidate()  # another background: a still page kept the last design's until touched
         self._push2(player)
         self._push_box(player, backdrop)
         self._push_peek(player, vis)

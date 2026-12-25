@@ -322,7 +322,9 @@ class ClassicStyle(Parts):
         if getattr(p, "queue_tool", None) is None or not self.header_queue and self.tools_gone():
             return False
         chosen = self.own_row() and not self.tools_gone()
-        return ("queue" in self.row if chosen else self.queue_tool) or (p.fold.on and not self.text_tabs_shown())
+        if "queue" in self.row if chosen else self.queue_tool:
+            return True
+        return p.fold.on and not self.text_tabs_shown() and (self.material or self.m3e_top_right_action() != 0)  # 0: it is in the corner
 
     def queue_in_header(self):
         return self.header_queue and self.queue_shown() and not ("queue" in self.row and self.own_row() and not self.tools_gone())
@@ -2069,7 +2071,7 @@ class MornyeStyle(MornyeWebStyle):
         return self.lyrics_spot_in_row()  # the tools stay: so does it
 
     def faded_in_lyrics(self):
-        return (self.p.like,) if self.lyrics_parked() else ()  # the way back takes the heart's place
+        return (self.p.like,) if self.lyrics_parked() and self.heart_by_title() else ()  # the way back takes the heart's place
 
     def fades_more(self):
         return False  # the title's row stays with the lyrics open
@@ -2494,7 +2496,14 @@ class _StartRowStyle(_BaseStartStyle):
         return full - 2 * (_dp(BUTTON) + _dp(4))
 
     def text_width(self, full):
-        return full - len(self.title_row) * (_dp(BUTTON) + _dp(4)) - _dp(4)
+        there = self.title_buttons()
+        back = "like" not in there and self.lyrics_parked() and not self.text_tabs_shown()  # lyrics_back_spot
+        return full - (len(there) + back) * (_dp(BUTTON) + _dp(4)) - _dp(4)
+
+    def title_buttons(self):
+        """What is left at the end of the title's row: a theme may have moved the heart or the plus into its own row."""
+        moved = [TOOLS[word][0] for word in self.row_words()] if self.own_row() and not self.tools_gone() else ()
+        return [name for name in self.title_row if name not in moved]
 
     def measure_page(self, measure):
         _BaseStartStyle.measure_page(self, measure)
@@ -2514,8 +2523,9 @@ class _StartRowStyle(_BaseStartStyle):
         return right - size - index * (size + _dp(4)), self.beside_title(size)
 
     def lyrics_back_spot(self):
-        if self.lyrics_parked() and "like" in self.title_row:
-            return self.row_spot(self.title_row.index("like"))
+        if self.lyrics_parked():
+            there = self.title_buttons()
+            return self.row_spot(there.index("like") if "like" in there else len(there))
         return self.lyrics_spot_in_row()  # the tools stay: so does it
 
     def tool_x(self, index):
@@ -2532,7 +2542,8 @@ class _StartRowStyle(_BaseStartStyle):
         return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
 
     def faded_in_lyrics(self):
-        return (self.p.like,) if self.lyrics_parked() and "like" in self.title_row else ()  # the way back takes its place
+        taken = self.lyrics_parked() and "like" in self.title_buttons()
+        return (self.p.like,) if taken else ()  # the way back takes its place
 
     def place_page(self, put):
         p = self.p
@@ -2548,7 +2559,7 @@ class _StartRowStyle(_BaseStartStyle):
         put(p.titleView, left, title_top)
         put(p.artistView, left - _dp(6), title_top + self.author_top())
         self.place_album(put, left)
-        for index, name in enumerate(self.title_row):
+        for index, name in enumerate(self.title_buttons()):
             put(getattr(p, name), *self.row_spot(index))
         put(p.moreButton, *self.header_spot(0))
         self.place_header_tools(put, 1)
