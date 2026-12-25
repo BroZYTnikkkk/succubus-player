@@ -12,9 +12,10 @@ Sources for the designs are listed in REDESIGN.md next to the plugin.
 import math
 
 from java import jarray, jclass, jint
-from java.lang import Boolean as JBoolean, Float as JFloat, Integer as JInteger
+from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from .i18n import tr
+from .style_parts import IN_MENU, MOST_TOOLS, TOOLS, Parts
 from .looks import AppleMusicLook, ClassicLook, ExpressiveLook, Look, MornyeLook, MornyeWebLook, SpotifyLook, SuccubusLook, YouTubeMusicLook
 from .common import (ALBUM_H, ALBUM_OFFSET, ARTIST_OFFSET, BUTTON, HEADER_H, LYRICS_SHIFT, MARGIN, SEEK_APPLE, SEEK_H, SEEK_LINE,
                      SEEK_COMET, STEP, TEXT_BLOCK, TIME_WIDTH, TITLE_H, TRANSPORT_H, Fields, _dp, fit_line, sculpt_method)
@@ -25,7 +26,6 @@ VOLUME_H = 36  # dp: the volume line's row
 TIMES_H, TIMES_HALF = 18, 9  # dp: the times beside the line
 LEAST_COVER = 96  # dp
 OVER_FIRST = 8.0  # dp from the header to a block over the cover
-IN_MENU = (("queue_tool", "queue"), ("lyricsButton", "lyrics"), ("add", "add"), ("speedButton", "speed"), ("equalizer", "equalizer"))
 
 # what Player.backdrop draws: by the style, or one picked in "Вид плеера"
 BACKDROP_STYLE, BACKDROP_GLOW, BACKDROP_GAUSS, BACKDROP_VIVID, BACKDROP_FROST, BACKDROP_LIQUID, BACKDROP_COLOROS, BACKDROP_GRADIENT, \
@@ -64,7 +64,7 @@ def _title_face(bold):
     return face
 
 
-class ClassicStyle:
+class ClassicStyle(Parts):
     """Sculpt 0.52.7 as it was: centered text with the ⋯ beside it, the icon row under the text, the progress in one
     line with the times at its ends, the transport between the volume and the equalizer."""
 
@@ -85,6 +85,7 @@ class ClassicStyle:
     FADES = ("tools",)  # the blocks that go as a whole then
     PLAY_ROW = ("controlsView", "volume", "equalizer")
     ROW = ("like", "add", "lyricsButton", "speedButton", "repeatButton", "shuffleButton")  # the tools' buttons
+    row = ("like", "add", "lyrics", "speed", "repeat", "shuffle")  # the same in the words of a theme (style_parts.TOOLS)
     strip_shift = LYRICS_SHIFT  # with the lyrics open the visualizer's strip stands this far under the title's top
     strip_over = 0.0  # dp between that strip's floor and the text under it, more than usual
     page_top = 0  # px: where the first block under the cover begins
@@ -92,7 +93,8 @@ class ClassicStyle:
     lyrics_more = 0  # px: the lyrics reach this much further down than the cover's place
     lyrics_there = False  # the lyrics button is out, in a page whose tools are hidden (park_lyrics)
     lyrics_follows = False  # whether place_mode_buttons moves the lyrics button with the mode change
-    lyrics_edges = None  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut
+    lyrics_edges = (44.0, 56.0)  # (top, bottom) dp: the lyrics fade out over these at their ends instead of a hard cut,
+    soft_edges = False  # where the design or the theme says so; the top one as tall as the lyrics' corner button
     centered = True
     title_sp = 20.0  # exteraGram's own sizes
     artist_sp = 15.0
@@ -124,17 +126,16 @@ class ClassicStyle:
     TIGHT = 4.0  # dp between the bottom row's buttons: with less, the speed goes to the ⋯ when the Queue button comes
     menu_tools = ()  # tools that live in the ⋯ instead of the page (PlayerSongMenu.tool_items): "add", "speed", "equalizer"
     words_lit = False  # the lyrics are open: their word in text_tabs is brighter
-    text_tabs = ()  # words in a row at the page's bottom that open a place (YouTubeMusicStyle): (key, label); keys in text_tab()
+    text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))  # the block "words": words in a row that open a place, by text_tab()
     deep_pause = False  # the paused cover shrinks to 0.73 instead of the client's 0.94 (Frame.DEEP_PAUSE)
     time_left = False  # the time left instead of the length, until the person chooses (setting time_left)
-    volume_slider = False  # a volume line under the transport (sculpt.VolumeLine, AppleMusicStyle places it)
-    big_transport = False  # bare double-triangle skips and a larger play (Frame.BIG_TRANSPORT)
     shadow_pause = False  # the cover's shadow fades as the paused cover shrinks (Backdrop.SHADOW_PAUSE)
-    more_disc = False  # the ⋯ in a faint round disc (AppleMusicStyle.decorate); else the client's own background
+    more_disc = False  # the ⋯ in a faint round disc (color_disc); else the client's own background
+    DISC = 30  # dp: that disc
     handle_only = False  # centered sheet drag pill instead of collapseButton / headerTitle / headerSubtitle
-    keep_collapse = False  # keeps top-left collapseButton visible alongside centered drag handle (MornyeStyle)
+    keep_collapse = True  # keeps top-left collapseButton visible alongside centered drag handle (MornyeStyle)
     always_remote = False  # shows remote_button in bottom row even before Mornye Link pairing (MornyeStyle)
-    pause_scale = 0.0  # >0 overrides Frame paused cover scale (0 = DEEP_PAUSED if deep_pause else client 0.94)
+    pause_scale = 0.94  # what the paused cover shrinks to; the client's own is 0.94
     inline_quality_pill = False  # QualityPill centered in timesTop between timeView and durationView
     HANDLE_W = 36.0  # dp: centered top drag handle pill
     HANDLE_H = 5.0
@@ -169,11 +170,16 @@ class ClassicStyle:
         if self._drops[0] is not order:
             drops, freed = {}, 0.0
             for block in reversed(self.under_cover()):
-                freed += self.FREED.get("title", 0.0) if block == "title" else 0.0  # the author goes into the album's line
+                freed += self.FREED.get("title", 0.0) if block == "title" and self.shows_album else 0.0  # the author goes into the album's line
                 drops[block] = freed
-                freed += self.FREED.get(block, 0.0) if block != "title" else 0.0
+                freed += self.freed(block) if block != "title" else 0.0
             self._drops = (order, drops)
         return self._drops[1].get(name, 0.0)
+
+    def freed(self, block):
+        if block == "tools" and "tools" in self.FADES and self.own_row():
+            return sum(self.tools_parts())
+        return self.FREED.get(block, 0.0)
 
     def title_h(self):
         """dp of the title's line: letters larger than 24 sp make it taller."""
@@ -196,16 +202,24 @@ class ClassicStyle:
     def tools_in_menu(self):
         """What the ⋯ has instead of the page: the design's own choice, and the buttons of a hidden row."""
         had = tuple(self.menu_tools)
+        gone = ()
         if self.tools_gone():
-            row = self.ROW + (("queue_tool",) if (self.queue_tool or self.p.fold.on) and not self.header_queue else ())
-            had += tuple(key for name, key in IN_MENU if name in row and key not in had)
-        return had
+            row = self.row + (("queue",) if (self.queue_tool or self.p.fold.on) and not self.header_queue else ())
+            gone = tuple(word for word in IN_MENU if word in row)
+        elif self.own_row():
+            words = self.row_words()
+            had = tuple(key for key in had if key not in words)
+            gone = tuple(word for word in IN_MENU if word in self.design_own("row") and word not in words)
+        if "lyrics" not in gone and self.lyrics_parked() and not self.text_tabs_shown():
+            gone += ("lyrics",)  # no button and no word for them on the page
+        return had + tuple(IN_MENU[word] for word in gone if IN_MENU[word] not in had)
 
     # -- what the style sets on the views
 
     def apply(self):
         """Alignment, text sizes and the album line: everything another style may have changed."""
         p = self.p
+        self.forget()
         fields = _switchers()
         for switcher, size, title in ((p.titleView, self.title_sp, True), (p.artistView, self.artist_sp, False)):
             try:
@@ -272,6 +286,10 @@ class ClassicStyle:
         for view in (p.moreButton, p.seekBar, p.timeView, p.durationView, p.shuffleButton, p.repeatButton,
                      p.controlsView):
             view.setTranslationY(0.0)  # SuccubusStyle lowers them with the lyrics open
+        for view in (getattr(p, "m3e_tray", None), getattr(p, "volume_line", None)):
+            if view is not None:
+                view.setTranslationY(0.0)
+                view.setAlpha(1.0)
         self.edge_fade()
         try:
             self.show_tool_names()
@@ -290,7 +308,7 @@ class ClassicStyle:
         method = sculpt_method("sculpt.EdgeFade", "lines")  # the lines fade, the buttons over them stay sharp
         if method is None:
             return
-        top, bottom = self.lyrics_edges or (0.0, 0.0)
+        top, bottom = self.lyrics_edges if self.soft_edges else (0.0, 0.0)
         try:
             method.invoke(None, p.lyricsView, jclass("java.lang.Float")(float(_dp(top))),
                           jclass("java.lang.Float")(float(_dp(bottom))))
@@ -303,10 +321,11 @@ class ClassicStyle:
         p = self.p
         if getattr(p, "queue_tool", None) is None or not self.header_queue and self.tools_gone():
             return False
-        return self.queue_tool or (p.fold.on and not self.text_tabs_shown())
+        chosen = self.own_row() and not self.tools_gone()
+        return ("queue" in self.row if chosen else self.queue_tool) or (p.fold.on and not self.text_tabs_shown())
 
     def queue_in_header(self):
-        return self.header_queue and self.queue_shown()
+        return self.header_queue and self.queue_shown() and not ("queue" in self.row and self.own_row() and not self.tools_gone())
 
     def place_header_tools(self, put, first=0):
         """The header's right end from its first free place on: the Queue where the design has it there, the remote."""
@@ -337,13 +356,14 @@ class ClassicStyle:
         """The names under the bottom row's buttons: made the first time a design wants them, hidden in the rest."""
         p = self.p
         labels = getattr(p, "tool_labels", None)
-        wanted = dict(self.tool_names)
+        names = self._names_made = self.names_now()
+        wanted = dict(names)
         if labels is None:
             if not wanted:
                 return
             labels = p.tool_labels = {}
         TextView = jclass("android.widget.TextView")
-        for name, text in self.tool_names:
+        for name, text in names:
             label = labels.get(name)
             if label is None:
                 label = TextView(p.context)
@@ -370,6 +390,8 @@ class ClassicStyle:
                 label.setOnClickListener(OnClickListener(_tap_tool))
         for name, label in labels.items():
             label.setVisibility(0 if name in wanted else 8)
+            label.setAlpha(1.0)
+            label.setTranslationY(0.0)
         colors = p.plugin.sheet_fields.get(p.sheet, "colors")
         if colors is not None:
             self.color_tool_names(colors)
@@ -384,12 +406,11 @@ class ClassicStyle:
             label.setTextColor(color)
 
     def show_volume_line(self):
-        """The volume line (volume_slider): made the first time a design wants it, hidden in the rest; the design
-        places it (and hides it lying down)."""
+        """The volume line (the block "volume"): made the first time a design wants it, hidden in the rest (place_volume)."""
         p = self.p
         line = getattr(p, "volume_line", None)
         if line is None:
-            if not self.volume_slider:
+            if "volume" not in self.order():
                 return
             line = p.volume_line = jclass("android.view.View")(p.context)
             line.setContentDescription(tr("Громкость"))
@@ -397,7 +418,7 @@ class ClassicStyle:
             line.setClickable(True)
             p.add_own(line)
         self._volume_color = None
-        if not self.volume_slider:
+        if "volume" not in self.order():
             self.stow((line,))
             return
         line.setTag("succubus_drag")
@@ -410,7 +431,7 @@ class ClassicStyle:
     def color_volume_line(self, colors):
         line = getattr(self.p, "volume_line", None)
         text_c = int(colors.text)
-        if getattr(self, "_volume_color", None) == text_c:
+        if line is None or "volume" not in self.order() or getattr(self, "_volume_color", None) == text_c:
             return
         attach = sculpt_method("sculpt.VolumeLine", "attach")
         if attach is None:
@@ -471,6 +492,13 @@ class ClassicStyle:
         else:
             self.stow((p.collapseButton, p.headerTitle, p.headerSubtitle))
 
+    def pill_in_times(self):
+        """The quality pill stands between the times: as the design has it, or as the theme says."""
+        quality = getattr(self.p, "quality", None)
+        where = quality.where() if quality is not None else 0
+        theme = getattr(self, "theme", None)
+        return where == 3 or self.inline_quality_pill and (theme is None or ("cover", "quality") not in theme.values or where == 2)
+
     def place_inline_quality_pill(self, put):
         """Centers the quality pill between timeView and durationView in the times row (or corner if chosen)."""
         p = self.p
@@ -514,7 +542,7 @@ class ClassicStyle:
         """The words at the page's bottom (text_tabs): made the first time a design wants them, hidden in the rest."""
         p = self.p
         tabs = getattr(p, "text_tabs", None)
-        wanted = dict(self.text_tabs)
+        wanted = dict(self.text_tabs) if self.text_tabs_shown() else {}
         if tabs is None:
             if not wanted:
                 return
@@ -540,7 +568,7 @@ class ClassicStyle:
                 tabs[key] = view
             view.setText(tr(text))
         for key, view in tabs.items():
-            shown = key in wanted and self.text_tabs_shown()
+            shown = key in wanted
             view.setVisibility(0 if shown else 4)  # a view of no size still draws its words
             view.setAlpha(1.0)
             view.setEnabled(True)
@@ -552,7 +580,7 @@ class ClassicStyle:
             self.color_text_tabs(colors)
 
     def text_tabs_shown(self):
-        return bool(self.text_tabs)
+        return not self.p.landscape and "words" in self.order()
 
     def text_tab_views(self):
         """The words of text_tabs on the page now, start to end."""
@@ -588,8 +616,9 @@ class ClassicStyle:
         again (Player.measure_page), so place_page calls this every time; and the client does after the lyrics
         (setPanel), where one of no size at 0,0 drew a corner of its icon at the screen's top left."""
         size = _dp(BUTTON)
+        row = self.row_views() if self.own_row() and not self.tools_gone() else ()  # a button the theme took out of there
         for view in views:
-            if view is not None:
+            if view is not None and view not in row:
                 view.layout(-2 * size, 0, -size, size)
                 if view.getVisibility() != 4:
                     view.setVisibility(4)
@@ -697,6 +726,17 @@ class ClassicStyle:
         args[2] = JInteger(0)
         args[3] = JInteger(icon)
 
+    def transport_colors(self, args, colors):
+        """controls_colors by the design, or by the one whose play and skips the theme took."""
+        if self.transport == self.design_own("transport"):
+            self.controls_colors(args, colors)
+        elif self.transport == "material":
+            ExpressiveStyle.controls_colors(self, args, colors)
+        elif self.transport == "big":
+            ClassicStyle.controls_colors(self, args, colors)
+        else:
+            MornyeWebStyle.controls_colors(self, args, colors)
+
     # -- layout
 
     def geometry(self, height):
@@ -716,7 +756,7 @@ class ClassicStyle:
         """A block's height in dp, in the parts it is made of. The line has its own rule (stack_up)."""
         if name == "title":
             return ((TEXT_BLOCK if self.shows_album else ARTIST_OFFSET + TITLE_H) + self.grown(),)
-        return {"tools": self.TOOLS_H, "play": (TRANSPORT_H,), "volume": (VOLUME_H,), "words": (TEXT_TAB_H,)}[name]
+        return {"tools": self.tools_parts(), "play": (TRANSPORT_H,), "volume": (VOLUME_H,), "words": (TEXT_TAB_H,)}[name]
 
     def span(self, name):
         """(top, bottom) of a block as it stands on the page, px; None for a hidden one."""
@@ -780,7 +820,7 @@ class ClassicStyle:
             tools_above_seek=self.land_tools_above_seek,
             inline_times=self.land_inline_times,
             has_tool_labels=self.land_tool_labels,
-            pill=False if self.inline_quality_pill else (quality is not None and quality.where() == 1),
+            pill=False if self.pill_in_times() else (quality is not None and quality.where() == 1),
             bars=visualizer.wanted_rows() if visualizer is not None else (0, 0),
             dock_h=None if p.dock_side == "bottom" and not p.fold.on else 0,
             # beside a bar at a side the visualizer may use the strip of the system's gestures too
@@ -897,6 +937,12 @@ class ClassicStyle:
         left, _, _ = self.edges()
         return left + 2 * self.step()
 
+    def lyrics_spot_in_row(self):
+        """The lyrics button's place among the tools."""
+        if self.lyrics_in_row():
+            return self.tool_spot("lyrics")
+        return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")
+
     def park_lyrics(self):
         """The tools are hidden: the lyrics button is there only with the lyrics open, as the way back."""
         p = self.p
@@ -917,13 +963,12 @@ class ClassicStyle:
             self.stow(tuple(getattr(self.p, name, None) for name in self.ROW if name != "lyricsButton"))
 
     def place_mode_buttons(self):
-        if self.tools_gone():
+        if self.lyrics_parked():
             self.park_lyrics()
             return
         p = self.p
-        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
         size = _dp(BUTTON)
-        x = self.lyrics_x()
+        x, top = self.lyrics_spot_in_row()
         p.lyricsButton.layout(x, top, x + size, top + size)
         p.lyrics_slot = (x, top)
         # the queue is the first tab of the bottom panel now
@@ -1045,6 +1090,8 @@ class ClassicStyle:
 
     def faded_in_lyrics(self):
         p = self.p
+        if self.own_row() and not self.tools_gone():
+            return tuple(getattr(p, TOOLS[word][0]) for word in self.row_words() if word != "lyrics")
         return (p.like, p.add, p.speedButton, p.repeatButton, p.shuffleButton) + self.queue_faded()
 
     def queue_faded(self):
@@ -1068,11 +1115,17 @@ class ClassicStyle:
         if shift:
             for view in (p.titleView, p.artistView):
                 view.setTranslationY(view.getTranslationY() + shift * progress)
-        for name, views in (("seek", ("seekBar", "timeView", "durationView")), ("play", self.PLAY_ROW)):
+        words = getattr(p, "text_tabs", None) or {}
+        taken = [TOOLS[word][0] for word in self.row_words()] if self.own_row() else ()  # shuffle at the transport's end, or in the row
+        for name, views in (("seek", (p.seekBar, p.timeView, p.durationView)),
+                            ("play", [getattr(p, view) for view in self.PLAY_ROW if view not in taken]),
+                            ("volume", (getattr(p, "volume_line", None),)), ("words", tuple(words.values()))):
             shift = _dp(self.drop(name))
             if shift:
                 for view in views:
-                    getattr(p, view).setTranslationY(float(shift * progress))
+                    if view is not None:
+                        view.setTranslationY(float(shift * progress))
+        self.fade_row(progress)
         fading = max(0.0, 1.0 - progress * 1.6)
         hidden = progress >= 0.5
         gone = getattr(self, "_lyrics_hid", None)
@@ -1099,7 +1152,8 @@ class ClassicStyle:
         """The lyrics button's offset from its slot in the icon row toward lyrics_back_spot. Alone, so a layout pass
         can set it again without the rest of lyrics_layout (which works on the values applyTransitions has just set)."""
         lyrics = self.p.lyricsButton
-        if self.tools_gone():
+        self.light_words(progress)
+        if self.lyrics_parked():
             if (progress > 0.0) != self.lyrics_there:
                 self.lyrics_there = progress > 0.0
                 getattr(self.p, "place_mode_buttons", self.place_mode_buttons)()  # the player's own tells Java too
@@ -1114,7 +1168,7 @@ class ClassicStyle:
     def lyrics_offset(self):
         """How far the lyrics button goes from its slot with the lyrics open; lying down it stays."""
         p = self.p
-        if p.landscape or self.tools_gone():
+        if p.landscape or self.lyrics_parked():
             return 0.0, 0.0
         lyrics = p.lyricsButton
         shift = _dp(self.drop("title"))
@@ -1240,6 +1294,11 @@ class ExpressiveStyle(_BaseStartStyle):
     alignment, M3E wavy seek bar with inline quality pill, reactive transport button group, and 4-button Connected
     Button Group action tray."""
     look = ExpressiveLook
+    material = True
+    pause_scale = 0.92
+    row = ("shuffle", "like", "repeat", "more")
+    plate = "joined"
+    transport = bar = lines = screen = "material"
 
     key = DESIGN_M3E
     margin = 20.0  # exteraGram's own player gutter
@@ -1275,35 +1334,8 @@ class ExpressiveStyle(_BaseStartStyle):
     TITLE_CENTER_PAD = 52.0  # dp: symmetric horizontal padding when title is centered (clears 44 dp lyrics button)
     TRAY_H = 48.0  # dp: 4-button Connected Button Group height
     TOOLS_H = (TRAY_H,)
-    TRAY_GAP = 4.0  # dp: gap between tray segments
-    _m3e_refs = {}
 
     # -- M3E declarative config & palette helpers
-
-    def _m3e_cfg(self):
-        from . import m3e
-        return m3e.cfg(self.p.plugin)
-
-    def _m3e_palette(self, colors=None):
-        from . import m3e
-        if colors is None:
-            try:
-                colors = self.p.plugin.sheet_fields.get(self.p.sheet, "colors")
-            except Exception:
-                colors = None
-        return m3e.tonal_palette(colors, area="controls")
-
-    def _src_in_mode(self):
-        mode = self._m3e_refs.get("src_in")
-        if mode is None:
-            mode = self._m3e_refs["src_in"] = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        return mode
-
-    def _tint_view(self, key, view, color):
-        """Applies SRC_IN tint without skipping on cache so client applyColors/updateOrderButtons never leave stale tints."""
-        if view is None:
-            return
-        view.setColorFilter(jint(int(color)), self._src_in_mode())
 
     def _is_p138(self):
         p = self.p
@@ -1316,29 +1348,10 @@ class ExpressiveStyle(_BaseStartStyle):
         from .common import no_player_tab
         return no_player_tab(p.plugin)
 
-    def _is_favorite(self):
-        p = self.p
-        try:
-            from .music import local_path
-            path = local_path(p.playing())
-            return path is not None and bool(p.plugin.music.is_favorite(path))
-        except Exception:
-            return False
-
-    def _lyrics_open(self):
-        p = self.p
-        try:
-            from .common import MODE_LYRICS
-            if p.mode() == MODE_LYRICS:
-                return True
-            return p.plugin.sheet_fields.float(p.sheet, "modeProgress") >= 0.5
-        except Exception:
-            return False
-
     def _tray_h(self):
         p = self.p
         if not p.landscape:
-            return _dp(self.TRAY_H)
+            return _dp(self.plate_h())
         try:
             top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
             room = int(p.panel_top) - int(top) - _dp(4)
@@ -1365,10 +1378,7 @@ class ExpressiveStyle(_BaseStartStyle):
 
     seek = _ClassOrInst(0, _own_seek)
 
-    @property
-    def tab_labels(self):
-        c = self._m3e_cfg()
-        return bool(c["m3e_dock_labels"]) and not bool(c["m3e_dock_compact"])
+    tab_labels = True  # the dock has its own word for it (Player._m3e_dock_metrics); this is for the other bar
 
     def cover_radius(self, chosen):
         return float(self._m3e_cfg()["m3e_cover_radius"])
@@ -1382,10 +1392,6 @@ class ExpressiveStyle(_BaseStartStyle):
         """True when paused cover shrinks 1.0 -> 0.92 (m3e_cover_scale)."""
         return bool(self._m3e_cfg()["m3e_cover_scale"])
 
-    def m3e_cover_glow(self):
-        """True when soft real-cover radial glow is shown behind the player (m3e_cover_glow)."""
-        return bool(self._m3e_cfg()["m3e_cover_glow"])
-
     def m3e_seek_line(self):
         """Returns 0 for native animated WavySeekBar, 1 for SeekLine.THIN, or 2 for SeekLine.CAPSULE."""
         from . import m3e
@@ -1395,46 +1401,6 @@ class ExpressiveStyle(_BaseStartStyle):
         if chosen == m3e.SEEK_CAPSULE:
             return 2
         return 0
-
-    def m3e_top_right_action(self):
-        """Returns configured top-right action enum (0=Queue, 1=Lyrics, 2=Like, 3=Equalizer, 4=Track info)."""
-        return int(self._m3e_cfg()["m3e_top_right"])
-
-    def m3e_trigger_top_right(self):
-        """Executes the configured top-right header action and refreshes active indicators."""
-        from . import m3e
-        from .common import PANEL_QUEUE
-        p = self.p
-        action = self.m3e_top_right_action()
-        try:
-            if action == m3e.TOP_QUEUE:
-                p.tab_pressed(PANEL_QUEUE)
-            elif action == m3e.TOP_LYRICS:
-                if p.lyricsButton is not None:
-                    p.lyricsButton.performClick()
-            elif action == m3e.TOP_LIKE:
-                p.like_pressed()
-            elif action == m3e.TOP_EQUALIZER:
-                p.open_sound_sheet()
-            elif action == m3e.TOP_INFO:
-                taps = getattr(p, "taps", None)
-                if taps is not None:
-                    taps.song_info()
-                else:
-                    p.open_song_menu()
-        except Exception as e:
-            p.plugin.report("m3e.top_right", e)
-        self.m3e_update_top_right()
-        self.m3e_apply_tray()
-
-    def _save_client_bg(self, key, view):
-        if view is None:
-            return
-        saved = getattr(self.p, "_m3e_saved_bgs", None)
-        if saved is None:
-            saved = self.p._m3e_saved_bgs = {}
-        if key not in saved:
-            saved[key] = view.getBackground()
 
     def _strip_collapse_disc(self):
         """Removes background, foreground, and CombinedDrawable circular disc from collapseButton for bare M3E top bar."""
@@ -1487,314 +1453,6 @@ class ExpressiveStyle(_BaseStartStyle):
             except Exception as e:
                 p.plugin.report("m3e.align", e)
 
-    def _ensure_top_right_btn(self):
-        p = self.p
-        btn = getattr(p, "m3e_top_right_btn", None)
-        if btn is not None:
-            return btn
-        from android_utils import OnClickListener
-        btn = jclass("android.widget.ImageView")(p.context)
-        btn.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER)
-        btn.setBackground(None)
-        listener = OnClickListener(lambda _v: getattr(p.style, "m3e_trigger_top_right", lambda: None)())
-        btn.setOnClickListener(listener)
-        p.listeners.append(btn)
-        p.m3e_top_right_listener = listener
-        p.add_own(btn)
-        btn.setLayoutParams(jclass("android.widget.FrameLayout$LayoutParams")(_dp(BUTTON), _dp(BUTTON)))
-        p.m3e_top_right_btn = btn
-        return btn
-
-    def _set_btn_icon(self, btn, candidates, fallback_drawable=None):
-        p = self.p
-        if fallback_drawable is not None:
-            try:
-                state = fallback_drawable.getConstantState()
-                if state is not None:
-                    btn.setImageDrawable(state.newDrawable().mutate())
-                    return
-            except Exception:
-                pass
-        from .icons import drawn as drawn_icon
-        res = p.context.getResources()
-        pkg = p.context.getPackageName()
-        for name in candidates:
-            own = drawn_icon(name)
-            if own is not None:
-                btn.setImageDrawable(own)
-                return
-            rid = res.getIdentifier(name, "drawable", pkg)
-            if rid:
-                btn.setImageResource(rid)
-                return
-
-    def m3e_update_top_right(self, colors=None):
-        """Updates the top-right configurable button icon, description, and bare-at-rest / tonal-active styling."""
-        from . import m3e
-        p = self.p
-        if p.context is None:
-            return
-        btn = self._ensure_top_right_btn()
-        pal = self._m3e_palette(colors)
-        action = self.m3e_top_right_action()
-        fav = self._is_favorite() if action == m3e.TOP_LIKE else False
-        lyrics_on = self._lyrics_open() if action == m3e.TOP_LYRICS else False
-        active = (action == m3e.TOP_LYRICS and lyrics_on) or (action == m3e.TOP_LIKE and fav)
-
-        icon_key = (action, fav)
-        if getattr(self, "_m3e_tr_icon_key", None) != icon_key:
-            self._m3e_tr_icon_key = icon_key
-            if action == m3e.TOP_QUEUE:
-                self._set_btn_icon(btn, ("player_new_queue", "msg_list"))
-                btn.setContentDescription(tr("Очередь"))
-            elif action == m3e.TOP_LYRICS:
-                src = p.lyricsButton.getDrawable() if p.lyricsButton is not None else None
-                self._set_btn_icon(btn, ("player_new_lyrics", "msg_message", "msg_text_outline", "msg_list"), src)
-                btn.setContentDescription(tr("Текст песни"))
-            elif action == m3e.TOP_LIKE:
-                self._set_btn_icon(btn, ("media_like_active", "media_like") if fav else ("media_like", "msg_fave"))
-                btn.setContentDescription(tr("Убрать из любимых") if fav else tr("В любимые"))
-            elif action == m3e.TOP_EQUALIZER:
-                self._set_btn_icon(btn, ("msg_photo_settings", "msg_settings"))
-                btn.setContentDescription(tr("Эквалайзер"))
-            else:
-                self._set_btn_icon(btn, ("msg_info", "menu_info"))
-                btn.setContentDescription(tr("О треке"))
-
-        act_bg = int(pal["primary_container"])
-        morph_state = (0, act_bg, bool(active))
-        if not getattr(p, "_m3e_tr_morph_attached", False):
-            attach = sculpt_method("sculpt.M3eControls", "attachPressMorph")
-            if attach is not None:
-                try:
-                    attach.invoke(None, btn, JInteger(20), JInteger(12), JInteger(20),
-                                  JInteger(0), JInteger(act_bg), JBoolean(bool(active)))
-                    p._m3e_tr_morph_attached = True
-                    self._m3e_tr_morph_state = morph_state
-                except Exception as e:
-                    p.plugin.report("m3e.top_right.morph", e)
-        elif getattr(self, "_m3e_tr_morph_state", None) != morph_state:
-            setter = sculpt_method("sculpt.M3eControls", "setPressMorphState")
-            if setter is not None:
-                try:
-                    setter.invoke(None, btn, JInteger(0), JInteger(act_bg), JBoolean(bool(active)))
-                    self._m3e_tr_morph_state = morph_state
-                except Exception as e:
-                    p.plugin.report("m3e.top_right.state", e)
-
-        fg = int(pal["on_primary_container"] if active else pal["on_surface"])
-        self._tint_view("m3e_top_right", btn, fg)
-
-    def m3e_decorate_transport(self, colors=None):
-        """Pushes M3E reactive transport config (play shape + tonal container palette) to sculpt.M3eControls."""
-        p = self.p
-        cfg = self._m3e_cfg()
-        pal = self._m3e_palette(colors)
-        play_shape = int(cfg["m3e_play_shape"])
-        pc = int(pal["primary_container"])
-        on_pc = int(pal["on_primary_container"])
-        sc = int(pal["secondary_container"])
-        on_sc = int(pal["on_secondary_container"])
-        state = (True, play_shape, pc, on_pc, sc, on_sc)
-        if getattr(self, "_m3e_transport_state", None) != state:
-            setter = sculpt_method("sculpt.M3eControls", "setTransportConfig")
-            if setter is not None:
-                try:
-                    setter.invoke(None, JBoolean(True), JInteger(play_shape), JInteger(pc), JInteger(on_pc),
-                                  JInteger(sc), JInteger(on_sc))
-                    self._m3e_transport_state = state
-                    if p.controlsView is not None:
-                        p.controlsView.invalidate()
-                except Exception as e:
-                    p.plugin.report("m3e.transport", e)
-        set_playing = sculpt_method("sculpt.M3eControls", "setTransportPlaying")
-        if set_playing is not None:
-            try:
-                mc = jclass("org.telegram.messenger.MediaController").getInstance()
-                playing = mc.getPlayingMessageObject() is not None and not bool(mc.isMessagePaused())
-                set_playing.invoke(None, JBoolean(playing))
-            except Exception:
-                pass
-
-    def _touch_forward_cls(self):
-        cls = self._m3e_refs.get("tray_touch")
-        if cls is None:
-            from android_utils import run_on_ui_thread
-            from java import dynamic_proxy
-
-            class _TrayTouchForward(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
-                def __init__(self, player, index):
-                    super().__init__()
-                    self.player = player
-                    self.index = index
-
-                def onTouch(self, view, event):
-                    try:
-                        p = self.player
-                        style = getattr(p, "style", None)
-                        if getattr(style, "key", None) != DESIGN_M3E:
-                            return False
-                        action = event.getActionMasked()
-                        if action in (0, 1, 2, 3):  # ACTION_DOWN, ACTION_UP, ACTION_MOVE, ACTION_CANCEL
-                            tray = getattr(p, "m3e_tray", None)
-                            if tray is not None and self.index < tray.getChildCount():
-                                seg = tray.getChildAt(self.index)
-                                if seg is not None:
-                                    seg.dispatchTouchEvent(event)
-                            if action == 1 and self.index in (0, 1, 2):
-                                def refresh():
-                                    st = getattr(p, "style", None)
-                                    if getattr(st, "key", None) == DESIGN_M3E and p.layout.isAttachedToWindow():
-                                        st.m3e_apply_tray()
-                                        st.m3e_update_top_right()
-                                run_on_ui_thread(refresh, 60)
-                    except Exception:
-                        pass
-                    return False
-
-            cls = self._m3e_refs["tray_touch"] = _TrayTouchForward
-        return cls
-
-    def _tray_buttons(self):
-        p = self.p
-        return (p.shuffleButton, p.like, p.repeatButton, p.moreButton)
-
-    def _ensure_m3e_tray(self):
-        p = self.p
-        tray = getattr(p, "m3e_tray", None)
-        if tray is not None:
-            return tray
-        LinearLayout = jclass("android.widget.LinearLayout")
-        View = jclass("android.view.View")
-        tray = LinearLayout(p.context)
-        tray.setOrientation(0)  # HORIZONTAL
-        tray.setBackground(None)
-        tray.setClipChildren(False)
-        tray.setClipToPadding(False)
-        gap = _dp(self.TRAY_GAP)
-        for i in range(4):
-            seg = View(p.context)
-            lp = LinearLayout.LayoutParams(0, -1, 1.0)
-            if i < 3:
-                lp.rightMargin = gap
-            tray.addView(seg, lp)
-        p.add_own(tray)
-        tray.setLayoutParams(jclass("android.widget.FrameLayout$LayoutParams")(-1, _dp(self.TRAY_H)))
-        # Keep the connected pill segments directly behind the 4 interactive tray buttons in PlayerLayout Z-order.
-        try:
-            indices = [p.layout.indexOfChild(b) for b in self._tray_buttons() if b is not None]
-            indices = [idx for idx in indices if idx >= 0]
-            if indices:
-                target_idx = min(indices)
-                cur_idx = p.layout.indexOfChild(tray)
-                if cur_idx > target_idx:
-                    lp = tray.getLayoutParams()
-                    p.layout.removeView(tray)
-                    p.layout.addView(tray, target_idx, lp)
-        except Exception as e:
-            p.plugin.report("m3e.tray.zorder", e)
-        p.m3e_tray = tray
-        p._m3e_tray_attached = False
-        return tray
-
-    def _tray_active_mask(self):
-        p = self.p
-        shuffle_on = False
-        repeat_on = False
-        try:
-            config = jclass("org.telegram.messenger.SharedConfig")
-            shuffle_on = bool(config.shuffleMusic)
-            repeat_on = int(config.repeatMode) != 0
-        except Exception:
-            pass
-        if not repeat_on:
-            try:
-                endless = getattr(p.plugin, "endless", None)
-                if endless is not None and endless.on():
-                    repeat_on = True
-            except Exception:
-                pass
-        like_on = self._is_favorite()
-        return (1 if shuffle_on else 0) | (2 if like_on else 0) | (4 if repeat_on else 0)
-
-    def m3e_apply_tray(self, colors=None):
-        """Wires and updates the 4-button Connected Button Group action tray (shuffle, like, repeat, more)."""
-        p = self.p
-        if p.context is None:
-            return
-        from . import m3e
-        tray = self._ensure_m3e_tray()
-        pal = self._m3e_palette(colors)
-        bg = int(pal["surface_high"])
-        act_bg = int(pal["primary_container"])
-        fg = int(m3e._ensure_contrast(pal["on_surface_var"], bg, min_ratio=4.5))
-        act_fg = int(m3e._ensure_contrast(pal["on_primary_container"], act_bg, min_ratio=4.5))
-        mask = self._tray_active_mask()
-
-        if not getattr(p, "_m3e_tray_attached", False):
-            attach = sculpt_method("sculpt.M3eControls", "attachConnectedGroup")
-            if attach is not None:
-                try:
-                    attach.invoke(None, tray, JInteger(24), JInteger(6), JInteger(18),
-                                  JInteger(bg), JInteger(act_bg), JInteger(0), JInteger(0), JBoolean(False))
-                    p._m3e_tray_attached = True
-                    self._m3e_tray_state = None
-                except Exception as e:
-                    p.plugin.report("m3e.tray.attach", e)
-        tray_state = (mask, bg, act_bg)
-        if getattr(p, "_m3e_tray_attached", False) and getattr(self, "_m3e_tray_state", None) != tray_state:
-            upd = sculpt_method("sculpt.M3eControls", "updateConnectedGroup")
-            if upd is not None:
-                try:
-                    upd.invoke(None, tray, JInteger(mask), JInteger(bg), JInteger(act_bg), JInteger(0), JInteger(0))
-                    self._m3e_tray_state = tray_state
-                except Exception as e:
-                    p.plugin.report("m3e.tray.update", e)
-
-        buttons = self._tray_buttons()
-        names = ("shuffleButton", "like", "repeatButton", "moreButton")
-        forward_cls = self._touch_forward_cls()
-        listeners = getattr(p, "_m3e_tray_touch", None)
-        if listeners is None:
-            listeners = p._m3e_tray_touch = {}
-        for idx, (name, btn) in enumerate(zip(names, buttons)):
-            if btn is None:
-                continue
-            if name == "shuffleButton":  # the smart shuffle's star is our own drawable: Python cannot hold it
-                star = sculpt_method("sculpt.DotStar", "apply")
-                if star is not None:
-                    star.invoke(None, btn, JBoolean(False))
-            self._save_client_bg(name, btn)
-            if btn.getBackground() is not None:
-                btn.setBackground(None)
-                if name == "moreButton":
-                    p.more_disc_on = True  # ClassicStyle.dress_more restores moreBackground on style switch
-            listener = listeners.get(idx)
-            if listener is None:
-                listener = listeners[idx] = forward_cls(p, idx)
-            # Re-bind on moreButton too: sheet_menu clears OnTouchListener on its anchor when closed.
-            if name == "moreButton" or not getattr(self, "_m3e_tray_touch_bound", False):
-                btn.setOnTouchListener(listener)
-        self._m3e_tray_touch_bound = True
-
-        # Tint the 4 tray button icons for high contrast on surface_high / primary_container.
-        is_local = False
-        try:
-            from .music import local_path
-            is_local = local_path(p.playing()) is not None
-        except Exception:
-            pass
-        dim_fg = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(fg, 128))
-        for idx, (name, btn) in enumerate(zip(names, buttons)):
-            if btn is None:
-                continue
-            is_act = (mask & (1 << idx)) != 0
-            if name == "like" and not is_act and not is_local:
-                tint = dim_fg
-            else:
-                tint = act_fg if is_act else fg
-            self._tint_view("tray_" + name, btn, tint)
-
     def _apply_lyrics_button(self, pal):
         p = self.p
         btn = p.lyricsButton
@@ -1835,7 +1493,7 @@ class ExpressiveStyle(_BaseStartStyle):
         """Styles the quality pill on surface_high (zero outline) and toggles visibility via m3e_quality_pill."""
         p = self.p
         quality = getattr(p, "quality", None)
-        if quality is None or quality.view is None:
+        if quality is None or quality.view is None or quality.cornered():
             return
         show = bool(self._m3e_cfg()["m3e_quality_pill"])
         if not show:
@@ -1857,7 +1515,7 @@ class ExpressiveStyle(_BaseStartStyle):
         """Centers the quality pill between timeView and durationView in the times row (or hides if disabled)."""
         p = self.p
         quality = getattr(p, "quality", None)
-        if quality is None or quality.view is None:
+        if quality is None or quality.view is None or quality.cornered():
             return
         pill = quality.view
         if not bool(self._m3e_cfg()["m3e_quality_pill"]):
@@ -1878,30 +1536,6 @@ class ExpressiveStyle(_BaseStartStyle):
         py = times_top + (_dp(18) - pill_h) // 2
         put(pill, px, py)
         quality.pin(1, mid_x)  # Words.ANCHOR_CENTER
-
-    def _sync_frame_surface(self, pal):
-        from . import theme_colors
-        glow = self.m3e_cover_glow() and theme_colors.use_cover(self.p.plugin, "backdrop")
-        mode = 2 if glow else 1  # Frame.M3E_SURFACE_GLOW : Frame.M3E_SURFACE_FLAT
-        glow_c = int(pal["cover_glow"]) if glow else 0
-        state = (mode, glow_c)
-        if getattr(self, "_m3e_surface_state", None) != state:
-            method = sculpt_method("sculpt.Frame", "setM3eSurface")
-            if method is not None:
-                try:
-                    method.invoke(None, JInteger(mode), JInteger(glow_c))
-                    self._m3e_surface_state = state
-                except Exception as e:
-                    self.p.plugin.report("m3e.surface", e)
-        pause_scale = 0.92 if self.m3e_cover_scale() else 1.0
-        if getattr(self, "_m3e_pause_scale", None) != pause_scale:
-            method = sculpt_method("sculpt.Frame", "setM3ePauseScale")
-            if method is not None:
-                try:
-                    method.invoke(None, JFloat(float(pause_scale)))
-                    self._m3e_pause_scale = pause_scale
-                except Exception as e:
-                    self.p.plugin.report("m3e.pause_scale", e)
 
     def m3e_sync_config(self, colors=None, force=False):
         """Pushes all live M3E settings to Java DEX (Spring1D, Frame surface/pause, Transport, Tray, Top-Right)."""
@@ -1926,113 +1560,9 @@ class ExpressiveStyle(_BaseStartStyle):
                 pass
         return cfg
 
-    def m3e_cleanup(self):
-        """Releases M3E Java spring animators and restores client backgrounds when leaving M3E or detaching."""
-        p = self.p
-        tray = getattr(p, "m3e_tray", None)
-        if tray is not None:
-            rel = sculpt_method("sculpt.M3eControls", "releaseConnectedGroup")
-            if rel is not None:
-                try:
-                    rel.invoke(None, tray)
-                except Exception:
-                    pass
-            tray.setVisibility(4)
-            tray.layout(0, 0, 0, 0)
-            p._m3e_tray_attached = False
-        rel_morph = sculpt_method("sculpt.M3eControls", "releasePressMorph")
-        for view, flag in ((p.lyricsButton, "_m3e_lyrics_morph_attached"),
-                           (getattr(p, "m3e_top_right_btn", None), "_m3e_tr_morph_attached")):
-            if view is not None and rel_morph is not None:
-                try:
-                    rel_morph.invoke(None, view)
-                except Exception:
-                    pass
-            setattr(p, flag, False)
-        top_btn = getattr(p, "m3e_top_right_btn", None)
-        if top_btn is not None:
-            top_btn.setVisibility(4)
-            top_btn.layout(0, 0, 0, 0)
-        for btn in self._tray_buttons():
-            if btn is not None:
-                try:
-                    btn.setOnTouchListener(None)
-                except Exception:
-                    pass
-        # the client tints its toggles again only when its own color changed or there is no tint (setIconTint)
-        for view in (p.shuffleButton, p.repeatButton, p.lyricsButton, p.moreButton, p.collapseButton):
-            if view is not None:
-                view.clearColorFilter()
-        saved = getattr(p, "_m3e_saved_bgs", None) or {}
-        for name, view in (("collapseButton", p.collapseButton), ("lyricsButton", p.lyricsButton),
-                           ("shuffleButton", p.shuffleButton), ("like", p.like),
-                           ("repeatButton", p.repeatButton), ("moreButton", p.moreButton)):
-            if view is not None and name in saved:
-                try:
-                    view.setBackground(saved[name])
-                except Exception:
-                    pass
-        smart = getattr(p.plugin, "smart", None)
-        if smart is not None:
-            try:
-                smart.order_buttons(p.sheet)  # its star again, on the background given back
-            except Exception as e:
-                p.plugin.report("m3e star", e)
-        saved_fg = getattr(p, "_m3e_saved_fgs", None) or {}
-        if p.collapseButton is not None and "collapseButton" in saved_fg:
-            try:
-                p.collapseButton.setForeground(saved_fg["collapseButton"])
-            except Exception:
-                pass
-        saved_dr = getattr(p, "_m3e_saved_drawables", None) or {}
-        if p.collapseButton is not None and "collapseButton" in saved_dr:
-            try:
-                p.collapseButton.setImageDrawable(saved_dr["collapseButton"])
-            except Exception:
-                pass
-        if p.headerTitle is not None and p.headerTitle.getVisibility() == 4:
-            p.headerTitle.setVisibility(0)
-        if p.headerSubtitle is not None and p.headerSubtitle.getVisibility() == 4 and str(p.headerSubtitle.getText() or ""):
-            p.headerSubtitle.setVisibility(0)
-        set_tr = sculpt_method("sculpt.M3eControls", "setTransportConfig")
-        if set_tr is not None:
-            try:
-                set_tr.invoke(None, JBoolean(False), JInteger(0), JInteger(0), JInteger(0), JInteger(0), JInteger(0))
-            except Exception:
-                pass
-        reset_tr = sculpt_method("sculpt.M3eControls", "resetTransport")
-        if reset_tr is not None:
-            try:
-                reset_tr.invoke(None)
-            except Exception:
-                pass
-        set_surf = sculpt_method("sculpt.Frame", "setM3eSurface")
-        if set_surf is not None:
-            try:
-                set_surf.invoke(None, JInteger(0), JInteger(0))
-            except Exception:
-                pass
-        set_ps = sculpt_method("sculpt.Frame", "setM3ePauseScale")
-        if set_ps is not None:
-            try:
-                set_ps.invoke(None, JFloat(0.0))
-            except Exception:
-                pass
-
     # -- ClassicStyle / _BaseStartStyle overrides
 
     def apply(self):
-        self._m3e_last_centered = None
-        self._m3e_tints = {}
-        self._m3e_transport_state = None
-        self._m3e_tray_state = None
-        self._m3e_tr_icon_key = None
-        self._m3e_tr_morph_state = None
-        self._m3e_lyrics_morph_state = None
-        self._m3e_surface_state = None
-        self._m3e_pause_scale = None
-        self._m3e_last_seek = None
-        self._m3e_tray_touch_bound = False
         _BaseStartStyle.apply(self)
         p = self.p
         self._strip_collapse_disc()
@@ -2043,12 +1573,15 @@ class ExpressiveStyle(_BaseStartStyle):
             tray = self._ensure_m3e_tray()
             tray.setVisibility(0)
             tray.setAlpha(1.0)
-        self.stow((p.add, p.volume, p.equalizer, p.speedButton, getattr(p, "queue_tool", None)))
+        self.stow(self._not_here())
         self.m3e_sync_config(force=True)
 
     def dress_header(self):
         """M3E top bar kicker ('Сейчас играет', 13 sp SemiBold) + queue subtitle (11 sp Regular), non-caps."""
         p = self.p
+        if self.handle_only:
+            self._hide_header_views()
+            return
         if p.collapseButton is not None and p.collapseButton.getVisibility() != 0:
             p.collapseButton.setVisibility(0)
             p.collapseButton.requestLayout()
@@ -2146,11 +1679,7 @@ class ExpressiveStyle(_BaseStartStyle):
 
     def more_spot(self):
         p = self.p
-        left, right, _ = self.edges()
-        gap = _dp(self.TRAY_GAP)
-        slot_w = max(1, (right - left - 3 * gap) // 4)
-        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
-        return left + 3 * (slot_w + gap), top
+        return self.row_spots()[self._tray_names().index("moreButton")][0], p.plugin.layout_fields.int(p.layout, "toolbarTop")
 
     def place_mode_buttons(self):
         p = self.p
@@ -2173,9 +1702,7 @@ class ExpressiveStyle(_BaseStartStyle):
         tray = getattr(p, "m3e_tray", None)
         if tray is not None:
             measure(tray, full, tray_h)
-        gap = _dp(self.TRAY_GAP)
-        slot_w = max(1, (full - 3 * gap) // 4)
-        for btn in self._tray_buttons():
+        for btn, (_, slot_w) in zip(self._tray_buttons(), self.row_spots()):
             if btn is not None:
                 measure(btn, slot_w, tray_h)
 
@@ -2231,7 +1758,7 @@ class ExpressiveStyle(_BaseStartStyle):
             for view in lines:
                 view.setVisibility(4)
                 view.layout(0, 0, 0, 0)
-        elif getattr(p, "m3e_header_stowed", False):
+        elif getattr(p, "m3e_header_stowed", False) and not self.handle_only:
             p.m3e_header_stowed = False
             for view in lines:
                 if view.getVisibility() == 4 and (view is p.headerTitle or str(view.getText() or "")):
@@ -2283,7 +1810,7 @@ class ExpressiveStyle(_BaseStartStyle):
         put(p.titleView, text_left, title_top)
         artist_x = text_left - _dp(self.artist_bleed if centered else 6)
         put(p.artistView, artist_x, title_top + self.author_top())
-        p.album.layout(0, 0, 0, 0)
+        self.place_album(put, text_left)
         p.profileButton.layout(0, 0, 0, 0)
 
         # Seek bar, times row, inline quality pill, reactive transport.
@@ -2301,13 +1828,9 @@ class ExpressiveStyle(_BaseStartStyle):
             if p.landscape and tray.getVisibility() != 0 and p.plugin.sheet_fields.float(p.sheet, "modeProgress") < 0.5:
                 tray.setVisibility(0)
                 tray.setAlpha(1.0)
-        gap = _dp(self.TRAY_GAP)
-        slot_w = max(1, (right - left - 3 * gap) // 4)
-        for idx, btn in enumerate(self._tray_buttons()):
+        for idx, (btn, (bx, bw)) in enumerate(zip(self._tray_buttons(), self.row_spots())):
             if btn is None:
                 continue
-            bx = left + idx * (slot_w + gap)
-            bw = slot_w
             if tray is not None and idx < tray.getChildCount():
                 seg = tray.getChildAt(idx)
                 if seg is not None and seg.getWidth() > 0:
@@ -2317,8 +1840,14 @@ class ExpressiveStyle(_BaseStartStyle):
             if p.landscape and btn.getVisibility() != 0:
                 btn.setVisibility(0)
 
-        self.stow((p.add, p.volume, p.equalizer, p.speedButton, getattr(p, "queue_tool", None)))
+        self.stow(self._not_here())
         self.place_mode_buttons()
+
+    def _not_here(self):
+        """The player's buttons that are not on this page: in the ⋯, or taken out of the tray by a theme."""
+        names = self._tray_names()
+        return tuple(getattr(self.p, name, None) for name in ("add", "volume", "equalizer", "speedButton", "queue_tool", "shuffleButton",
+                                                              "like", "repeatButton") if name not in names)
 
     def recenter(self, progress=None):
         """Keep title and artist aligned at full textWidth (left or symmetric-padded center), never shifted for compact cover."""
@@ -2340,13 +1869,17 @@ class ExpressiveStyle(_BaseStartStyle):
                 switcher.setTranslationX(0.0)
 
     def faded_in_lyrics(self):
+        if self.screen != "material":
+            return ()  # the lyrics end over the title: the tray stays
         return tuple(b for b in self._tray_buttons() if b is not None)
 
     def lyrics_layout(self, progress):
         _BaseStartStyle.lyrics_layout(self, progress)
         p = self.p
         tray = getattr(p, "m3e_tray", None)
-        if p.landscape and progress < 0.5:
+        if self.screen != "material":
+            pass  # the lyrics end over the title, the page under it stays
+        elif p.landscape and progress < 0.5:
             if tray is not None:
                 tray.setAlpha(1.0)
                 if tray.getVisibility() != 0:
@@ -2440,7 +1973,7 @@ class MornyeWebStyle(_BaseStartStyle):
         transport_top = f.int(lay, "transportTop")
         put(p.titleView, left, title_top)
         put(p.artistView, left - _dp(6), title_top + self.author_top())
-        p.album.layout(0, 0, 0, 0)
+        self.place_album(put, left)
         put(p.like, *self.like_spot())
         put(p.moreButton, *self.header_spot(0))
         put(p.remote_button, *self.header_spot(1))
@@ -2488,7 +2021,6 @@ class MornyeStyle(MornyeWebStyle):
     seek = SEEK_APPLE
     more_in_header = False
     handle_only = True
-    keep_collapse = True
     always_remote = True
     inline_quality_pill = True
     pill_in_lyrics = True
@@ -2497,23 +2029,19 @@ class MornyeStyle(MornyeWebStyle):
     pause_scale = 0.86
     shadow_pause = True
     time_left = True
-    big_transport = True
-    volume_slider = True
+    transport = "big"
     queue_tool = True
     strip_shift = 0.0  # the title stays with the lyrics open: they end over it
     menu_tools = ("add", "speed")
     ROW_SPAN = 0.72  # of the row's width, centered
     ROW_SPAN_4 = 0.80  # when Mornye Link's remote button joins the bottom row
     ROW = ("lyricsButton", "equalizer", "remote_button", "queue_tool")
+    row = ("lyrics", "equalizer", "queue")
     blocks = ("cover", "title", "seek", "play", "volume", "tools")
     cover_gap, over_tools, over_volume = 24.0, 6.0, 4.0
 
     def controls_width(self, full):
         return full
-
-    def volume_box(self):
-        left, right, _ = self.edges()
-        return left - _dp(9), right + _dp(6)
 
     def bottom_tools(self):
         p = self.p
@@ -2536,12 +2064,12 @@ class MornyeStyle(MornyeWebStyle):
         return self.tools_x(0)
 
     def lyrics_back_spot(self):
-        if self.tools_gone():
+        if self.lyrics_parked():
             return self.like_spot()
-        return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
+        return self.lyrics_spot_in_row()  # the tools stay: so does it
 
     def faded_in_lyrics(self):
-        return (self.p.like,) if self.tools_gone() else ()  # the way back takes the heart's place
+        return (self.p.like,) if self.lyrics_parked() else ()  # the way back takes the heart's place
 
     def fades_more(self):
         return False  # the title's row stays with the lyrics open
@@ -2555,11 +2083,6 @@ class MornyeStyle(MornyeWebStyle):
     def text_width(self, full):
         return full - 2 * (_dp(BUTTON) + _dp(4)) - _dp(4)
 
-    def decorate(self, colors):
-        MornyeWebStyle.decorate(self, colors)
-        self.color_volume_line(colors)
-        self.color_drag_handle(colors)
-
     def controls_colors(self, args, colors):
         ClassicStyle.controls_colors(self, args, colors)  # bare glyphs, play too
 
@@ -2569,16 +2092,6 @@ class MornyeStyle(MornyeWebStyle):
     def like_spot(self):
         x, top = self.more_spot()
         return x - _dp(BUTTON) - _dp(4), top
-
-    def measure_page(self, measure):
-        MornyeWebStyle.measure_page(self, measure)
-        line = getattr(self.p, "volume_line", None)
-        if line is not None:
-            start, end = self.volume_box()
-            measure(line, end - start, _dp(VOLUME_H))
-        handle = getattr(self.p, "mornye_handle", None)
-        if handle is not None:
-            measure(handle, _dp(self.HANDLE_W + 20), _dp(24))
 
     def place_page(self, put):
         p = self.p
@@ -2590,18 +2103,9 @@ class MornyeStyle(MornyeWebStyle):
         line_center = f.int(lay, "lineCenter")
         times_top = f.int(lay, "timesTop")
         transport_top = f.int(lay, "transportTop")
-        self._hide_header_views()
-        handle = getattr(p, "mornye_handle", None)
-        if handle is not None:
-            if handle.getVisibility() != 0:
-                handle.setVisibility(0)
-            c_left, c_w = p.content_span()
-            hx = c_left + (c_w - handle.getMeasuredWidth()) // 2
-            hy = f.int(lay, "contentTop") + _dp(8)
-            put(handle, hx, hy)
         put(p.titleView, left, title_top)
         put(p.artistView, left - _dp(6), title_top + self.author_top())
-        p.album.layout(0, 0, 0, 0)
+        self.place_album(put, left)
         put(p.like, *self.like_spot())
         put(p.moreButton, *self.more_spot())
         p.profileButton.layout(0, 0, 0, 0)
@@ -2609,15 +2113,6 @@ class MornyeStyle(MornyeWebStyle):
         put(p.timeView, left, times_top)
         put(p.durationView, right - _dp(TIME_WIDTH), times_top)
         put(p.controlsView, left, transport_top)
-        line = getattr(p, "volume_line", None)
-        if line is not None:
-            top = self.volume_top
-            if p.landscape or top is None:
-                self.stow((line,))
-            else:
-                if line.getVisibility() != 0:
-                    line.setVisibility(0)
-                put(line, self.volume_box()[0], top)
         tools = self.bottom_tools()
         for index, name in enumerate(tools):
             if name != "lyricsButton":
@@ -2628,8 +2123,11 @@ class MornyeStyle(MornyeWebStyle):
                     put(view, self.tools_x(index), toolbar_top)
         self.stand("queue_tool", self.queue_shown())
         self.place_mode_buttons()
-        if getattr(p, "remote_button", None) is not None and "remote_button" not in tools:
-            p.remote_button.layout(0, 0, 0, 0)
+        if getattr(p, "remote_button", None) is not None:
+            if self.own_row():  # Mornye Link's button has no word in a theme: it goes where the other designs have it
+                put(p.remote_button, *self.header_spot(0))
+            elif "remote_button" not in tools:
+                p.remote_button.layout(0, 0, 0, 0)
         self.stow((p.add, p.speedButton, p.volume, p.shuffleButton, p.repeatButton))
         self.hide_tools()
 
@@ -2646,6 +2144,8 @@ class SuccubusStyle(MornyeWebStyle):
     and the lyrics fade out softly at both ends."""
 
     add_ringed = False  # the icon is a circle already, like the tools beside it
+    named = True
+    row = ("lyrics", "add", "speed", "volume", "equalizer")
     look = SuccubusLook  # Mornye's screens with Sculpt's tiles for authors, albums and genres (P-34)
 
     key = DESIGN_SUCCUBUS
@@ -2663,11 +2163,10 @@ class SuccubusStyle(MornyeWebStyle):
     lyrics_backdrop = False
     tab_marker = "floor"
     land_tool_labels = True
-    NAME_H = 14.0  # a name under its button
-    TOOLS_H = (NAME_H, BUTTON)
+    TOOLS_H = (Parts.NAME_H, BUTTON)
     # with the lyrics open the line and the transport go down into the tools' row, and the title and the author into the
     # album's line, as far again
-    FREED = {"tools": BUTTON + NAME_H - 6.0, "title": ALBUM_H}
+    FREED = {"tools": BUTTON + Parts.NAME_H - 6.0, "title": ALBUM_H}
     FADES = ("tools",)
     ROW = ("lyricsButton", "add", "speedButton", "volume", "equalizer")
     under = 6.0  # the name hangs 6 dp into the button's box (its icon is 24 dp in 40) and ends 6 dp over the tab bar
@@ -2676,17 +2175,16 @@ class SuccubusStyle(MornyeWebStyle):
     lyrics_follows = True  # place_mode_buttons moves the lyrics button with the mode change (lyrics_button)
     LYRICS_ROOM = 12.0  # the lyrics reach this much further down still, over the pill's and the album's place
     LEAVE = 20.0  # dp: what goes with the lyrics open slides this much down as it fades
-    lyrics_edges = (44.0, 56.0)  # the top one as tall as the lyrics' corner button: a line at rest stays clear of it
+    soft_edges = True
     tool_names = (("lyricsButton", "Текст"), ("add", "Добавить"), ("speedButton", "Скорость"), ("volume", "Громкость"),
                   ("equalizer", "Звук"))
     header_queue = True  # the row keeps its five names
     menu_tools = ()
-    NAME_W = 64.0
     SIDE_GAP = 4.0  # between the heart or the ⋯ and the text
 
     def tool_row(self):
         """The bottom row, start to end."""
-        return tuple(name for name, _ in self.tool_names)
+        return self._tray_names()
 
     def side(self):
         """Room the heart takes on the left of the text, and the ⋯ on its right."""
@@ -2705,6 +2203,9 @@ class SuccubusStyle(MornyeWebStyle):
         center = left + (index + 0.5) * (right - left) / float(count)
         return int(round(center - _dp(BUTTON) / 2.0))
 
+    def lyrics_x(self):
+        return self.row_x(self.tool_row().index("lyricsButton"))
+
     def title_row_top(self):
         """The heart and the ⋯ stand level with the title and the author's lines."""
         return self.beside_title(_dp(BUTTON))
@@ -2718,12 +2219,11 @@ class SuccubusStyle(MornyeWebStyle):
         return self.edges()[0], self.title_row_top()
 
     def place_mode_buttons(self):
-        if self.tools_gone():
+        if self.lyrics_parked():
             self.park_lyrics()
             return
         p = self.p
-        x = self.row_x(self.tool_row().index("lyricsButton"))
-        top = p.plugin.layout_fields.int(p.layout, "toolbarTop")
+        x, top = self.lyrics_spot_in_row()
         size = _dp(BUTTON)
         p.lyricsButton.layout(x, top, x + size, top + size)
         p.lyrics_slot = (x, top)
@@ -2824,7 +2324,6 @@ class SuccubusStyle(MornyeWebStyle):
 
     def decorate(self, colors):
         MornyeWebStyle.decorate(self, colors)
-        self.color_tool_names(colors)
         text_c = int(colors.text)
         if getattr(self, "_succ_text", None) != text_c:
             self._succ_text = text_c
@@ -2839,8 +2338,6 @@ class SuccubusStyle(MornyeWebStyle):
     def measure_page(self, measure):
         MornyeWebStyle.measure_page(self, measure)  # the lyrics already lengthened by lyrics_more
         p = self.p
-        for label in (getattr(p, "tool_labels", None) or {}).values():
-            measure(label, _dp(self.NAME_W), _dp(self.NAME_H))
         if not p.landscape:
             measure(p.lyricsView, p.lyricsView.getMeasuredWidth(), p.lyricsView.getMeasuredHeight() + _dp(self.LYRICS_ROOM))
 
@@ -2882,7 +2379,7 @@ class SuccubusStyle(MornyeWebStyle):
         self.place_mode_buttons()
         labels = getattr(p, "tool_labels", None) or {}
         self.hide_tools()
-        show_tool_labels = not (self.tools_gone() or p.landscape and p.land is not None and not p.land["show_tool_labels"])
+        show_tool_labels = self.named and not self.own_row() and not (self.tools_gone() or p.landscape and p.land is not None and not p.land["show_tool_labels"])
         top = toolbar_top + size - _dp(2)
         for name, label in labels.items():
             if show_tool_labels and name in row:
@@ -2911,7 +2408,7 @@ class SuccubusStyle(MornyeWebStyle):
     def faded_in_lyrics(self):
         if self.tools_gone():
             return (self.p.like,)
-        return (self.p.like,) + tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
+        return (() if "like" in self.row and self.own_row() else (self.p.like,)) + tuple(getattr(self.p, name) for name in self.tool_row() if name != "lyricsButton")
 
     def lyrics_layout(self, progress):
         """With the lyrics open only the title, the author, the ⋯, the line, the transport and the lyrics button
@@ -2956,13 +2453,13 @@ class SuccubusStyle(MornyeWebStyle):
         for name, label in labels.items():  # the lyrics button's name too: the button goes up without it
             label.setTranslationY(leave)
             label.setAlpha(fading)
+        self.fade_row(progress, leave)
         p.album.setTranslationY(leave)  # its alpha follows the lyrics already (TransitionsHook)
         quality = getattr(p, "quality", None)
         if quality is not None and quality.view is not None:
             quality.view.setTranslationY(leave if quality.where() != 2 else 0.0)
         p.moreButton.setTranslationY(float(_dp(self.drop("title")) * progress))  # with the title's line
         self.light(progress)
-
 
 
 class _StartRowStyle(_BaseStartStyle):
@@ -3017,9 +2514,9 @@ class _StartRowStyle(_BaseStartStyle):
         return right - size - index * (size + _dp(4)), self.beside_title(size)
 
     def lyrics_back_spot(self):
-        if self.tools_gone() and "like" in self.title_row:
+        if self.lyrics_parked() and "like" in self.title_row:
             return self.row_spot(self.title_row.index("like"))
-        return self.lyrics_x(), self.p.plugin.layout_fields.int(self.p.layout, "toolbarTop")  # the tools stay: so does it
+        return self.lyrics_spot_in_row()  # the tools stay: so does it
 
     def tool_x(self, index):
         left, right, _ = self.edges()
@@ -3035,7 +2532,7 @@ class _StartRowStyle(_BaseStartStyle):
         return self.tool_x(list(self.tools).index("lyricsButton")) if "lyricsButton" in self.tools else -_dp(BUTTON) * 2
 
     def faded_in_lyrics(self):
-        return (self.p.like,) if self.tools_gone() and "like" in self.title_row else ()  # the way back takes its place
+        return (self.p.like,) if self.lyrics_parked() and "like" in self.title_row else ()  # the way back takes its place
 
     def place_page(self, put):
         p = self.p
@@ -3050,7 +2547,7 @@ class _StartRowStyle(_BaseStartStyle):
         transport_top = f.int(lay, "transportTop")
         put(p.titleView, left, title_top)
         put(p.artistView, left - _dp(6), title_top + self.author_top())
-        p.album.layout(0, 0, 0, 0)
+        self.place_album(put, left)
         for index, name in enumerate(self.title_row):
             put(getattr(p, name), *self.row_spot(index))
         put(p.moreButton, *self.header_spot(0))
@@ -3086,6 +2583,7 @@ class SpotifyStyle(_StartRowStyle):
     shape_scale = 0.35
     title_row = ("like", "add")
     ROW = ("lyricsButton", "speedButton", "volume", "equalizer")
+    row = ("lyrics", "speed", "volume", "equalizer")
     under, cover_gap = 8.0, 28.0
     over_tools, over_seek, over_play = 8.0, 20.0, 6.0
     TIMES_GAP = 10.0
@@ -3115,6 +2613,8 @@ class YouTubeMusicStyle(_StartRowStyle):
     shape_scale = 0.5
     title_row = ()
     ROW = CHIPS = ("like", "add", "volume", "equalizer")
+    row = ("like", "add", "volume", "equalizer")
+    plate = "pills"
     blocks = ("cover", "title", "tools", "seek", "play", "words")
     under = 4.0
     over_title, over_tools, over_seek, over_play = 10.0, 10.0, 20.0, 8.0
@@ -3130,11 +2630,6 @@ class YouTubeMusicStyle(_StartRowStyle):
     @property
     def tools(self):
         return self.CHIPS if self.text_tabs_shown() else self.CHIPS + ("lyricsButton",)
-
-    text_tabs = (("queue", "Далее"), ("lyrics", "Текст"))
-
-    def text_tabs_shown(self):
-        return not self.p.landscape and "words" in self.order()
 
     def cover_radius(self, chosen):
         return 6.0
@@ -3154,23 +2649,14 @@ class YouTubeMusicStyle(_StartRowStyle):
         """Standing, the words open the lyrics and close them: the button has no place. Lying down, or with the words
         hidden, it is in the row."""
         _StartRowStyle.place_mode_buttons(self)
-        if self.text_tabs_shown():
+        if self.text_tabs_shown() and not self.lyrics_in_row():
             size = _dp(BUTTON)
             self.p.lyricsButton.layout(-2 * size, 0, -size, size)  # past the edge (park_lyrics)
             self.p.lyrics_slot = self.lyrics_back_spot()
 
-    def lyrics_button(self, progress):
-        _StartRowStyle.lyrics_button(self, progress)
-        lit = progress > 0.5
-        colors = self.p.plugin.sheet_fields.get(self.p.sheet, "colors") if lit != self.words_lit else None
-        if colors is not None:
-            self.words_lit = lit
-            self._text_tabs_color = None
-            self.color_text_tabs(colors)
-
     def measure_page(self, measure):
         _StartRowStyle.measure_page(self, measure)
-        for name in self.CHIPS:
+        for name in self.CHIPS if not self.own_row() else ():
             view = getattr(self.p, name)
             if view is not None:
                 measure(view, self.chip_w(), _dp(BUTTON))
@@ -3179,22 +2665,13 @@ class YouTubeMusicStyle(_StartRowStyle):
         _StartRowStyle.place_page(self, put)
         p = self.p
         self.stow((p.speedButton,))
-        tabs = self.text_tab_views()
-        if not self.text_tabs_shown():
-            self.stow(tuple((getattr(p, "text_tabs", None) or {}).values()))
-        for view in tabs:
-            if view.getVisibility() != 0:
-                view.setVisibility(0)  # back from lying down
-        if tabs:
-            left, right, _ = self.edges()
-            width = (right - left) // len(tabs)
-            for index, view in enumerate(tabs):
-                put(view, left + index * width, self.words_top)
 
     def decorate(self, colors):
         """The pills: tonal capsules, as YouTube Music's action buttons under the title."""
         p = self.p
-        self.color_text_tabs(colors)
+        if self.own_row():
+            _StartRowStyle.decorate(self, colors)
+            return
         text_c = int(colors.text)
         if getattr(self, "_chips_text", None) == text_c:
             return
@@ -3242,19 +2719,19 @@ class AppleMusicStyle(_StartRowStyle):
     more_in_header = False
     deep_pause = True
     shadow_pause = True
-    big_transport = True
-    volume_slider = True
+    pause_scale = 0.73
+    transport = "big"
     more_disc = True
     queue_tool = True
     menu_tools = ("add", "speed", "equalizer")
     title_row = ("moreButton", "like")
     ROW = tools = ("lyricsButton", "volume", "queue_tool")
+    row = ("lyrics", "volume", "queue")
     blocks = ("cover", "title", "seek", "play", "volume", "tools")
     under, cover_gap = 8.0, 24.0
     over_tools, over_volume, over_play, over_seek = 6.0, 2.0, 6.0, 22.0
     TIMES_GAP = 10.0
     ROW_SPAN = 0.8  # of the row's width, centered
-    DISC = 30  # dp: the ⋯'s disc
 
     def cover_radius(self, chosen):
         return 10.0
@@ -3275,64 +2752,43 @@ class AppleMusicStyle(_StartRowStyle):
     def fades_more(self):
         return False  # in the title's row, which stays with the lyrics open
 
-    def volume_box(self):
-        """The volume line's place: its speakers line up with the text's edges (VolumeLine draws them 9 dp in)."""
-        left, right, _ = self.edges()
-        return left - _dp(9), right + _dp(6)
-
-    def measure_page(self, measure):
-        _StartRowStyle.measure_page(self, measure)
-        line = getattr(self.p, "volume_line", None)
-        if line is not None:
-            start, end = self.volume_box()
-            measure(line, end - start, _dp(VOLUME_H))
-
     def place_page(self, put):
         _StartRowStyle.place_page(self, put)
         p = self.p
         put(p.moreButton, *self.row_spot(0))
         self.stow((p.add, p.speedButton, p.equalizer))
-        line = getattr(p, "volume_line", None)
-        if line is not None:
-            top = self.volume_top
-            if p.landscape or top is None:
-                self.stow((line,))  # lying down there is no row for it: the sound button stays
-            else:
-                if line.getVisibility() != 0:
-                    line.setVisibility(0)  # back from lying down
-                put(line, self.volume_box()[0], top)
-
-    def decorate(self, colors):
-        """The volume line's color and the ⋯'s faint disc, as Apple's round "more" button."""
-        _StartRowStyle.decorate(self, colors)
-        p = self.p
-        self.color_volume_line(colors)
-        text_c = int(colors.text)
-        if getattr(self, "_disc_text", None) == text_c and getattr(p, "more_disc_on", False):
-            return
-        self._disc_text = text_c
-        disc_c = int(jclass("androidx.core.graphics.ColorUtils").setAlphaComponent(text_c, 34))
-        disc = getattr(p, "more_disc", None)
-        if disc is None:
-            disc = p.more_disc = jclass("android.graphics.drawable.GradientDrawable")()
-            disc.setShape(1)  # OVAL
-        disc.setColors(jarray(jint)([disc_c, disc_c]))  # setColor after setColors keeps the old paint
-        if not getattr(p, "more_disc_on", False):
-            p.more_disc_on = True
-            inset = (_dp(BUTTON) - _dp(self.DISC)) // 2
-            p.moreButton.setBackground(jclass("android.graphics.drawable.InsetDrawable")(disc, inset))
 
 
 # ClassicStyle stays as the others' base, but is no longer a design of its own: its old value falls back to Sculpt
 STYLES = {DESIGN_SCULPT: SculptStyle, DESIGN_SUCCUBUS: SuccubusStyle, DESIGN_M3E: ExpressiveStyle, DESIGN_MORNYE: MornyeStyle,
           DESIGN_SPOTIFY: SpotifyStyle, DESIGN_YTMUSIC: YouTubeMusicStyle, DESIGN_APPLE: AppleMusicStyle}
+for _design, _style in STYLES.items():
+    _style.lists = _design  # whose lists, tiles and fields the tabs have (Theme.style takes its Look)
+
+
+BLOCKS = ("cover", "title", "tools", "seek", "play", "volume", "words")  # of every design: one it has not itself, a theme adds
+
+
+def tool_choices(design):
+    """The words of the buttons the tools' row of this design may have."""
+    without = "lyrics" if STYLES[design].material else "more"  # there the lyrics' button is beside the title, and the ⋯ in the row
+    return tuple(word for word in TOOLS if word != without)
+
+
+def whole_row(design, wanted):
+    """A row of tools a person wrote, as this design can have it."""
+    style = STYLES[design]
+    row = [word for word in dict.fromkeys(wanted) if word in tool_choices(design)][:MOST_TOOLS]
+    if style.material and "more" not in row:
+        row = row[:MOST_TOOLS - 1] + ["more"]
+    return tuple(row) or style.row
 
 
 def whole_order(design, wanted):
-    """An order of blocks a person wrote, as this design can have it: only its own blocks, each once, and those that have
-    to stay put back where the design has them. Without both the words and the tools there is no way to the lyrics."""
+    """An order of blocks a person wrote, as this design can have it: each once, and those that have to stay put back
+    where the design has them. Without both the words and the tools there is no way to the lyrics."""
     style = STYLES[design]
-    order = [name for name in dict.fromkeys(wanted) if name in style.blocks]
+    order = [name for name in dict.fromkeys(wanted) if name in BLOCKS]
     kept = style.KEPT if "words" not in style.blocks or "words" in order or "tools" in order else style.KEPT + ("words",)
     for name in style.blocks:
         if name in kept and name not in order:
@@ -3341,8 +2797,10 @@ def whole_order(design, wanted):
 
 
 def with_block(design, order, name):
-    """The order with a block back in it: under all that stand over it in the design."""
+    """The order with a block back in it: under all that stand over it in the design, or in the designs that have it (P-243)."""
     blocks = STYLES[design].blocks
+    if name not in blocks:
+        blocks = {"volume": blocks[:blocks.index("play") + 1] + ("volume",)}.get(name, blocks + (name,))
     over = [order.index(other) for other in blocks[:blocks.index(name)] if other in order]
     at = max(over) + 1 if over else 0
     return list(order[:at]) + [name] + list(order[at:])

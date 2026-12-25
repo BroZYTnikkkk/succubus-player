@@ -242,7 +242,7 @@ class ControlsColorsHook(_AreaColorsHook):
                     param.args[i] = JInteger(int(getattr(colors, name)))
             # the lyrics, queue and speed buttons are painted in Java right after this
             self.send("controlColors", None if colors is given else colors)
-            player.style.controls_colors(param.args, colors)
+            player.style.transport_colors(param.args, colors)
             from .styles import theme_get
             if colors is not None and int(theme_get(self.plugin, "play_style", 0)) == 1:
                 # "Как в exteraGram": the client's own pill in the accent over any design
@@ -723,7 +723,7 @@ class CoverSwapHook(_Hook):
         try:
             player = self.plugin.player
             cover = param.thisObject
-            if player is not None and (player._is_m3e() or player._sides()):
+            if player is not None and (player.watches_song()):
                 player._check_m3e_song_changed(force=True)
             if not self.swapped:
                 return
@@ -847,7 +847,7 @@ class SwipeHook(_Hook):
             if self.song() == song:
                 with ReadOnce():
                     self.method.invoke(delegate, JInteger(direction))
-                    if player._is_m3e() or player._sides():
+                    if player.watches_song():
                         player._check_m3e_song_changed()
             else:
                 player.coverView.cancelPendingSwipe()  # the song ended or a button changed it meanwhile
@@ -1096,7 +1096,7 @@ class BindHook(_Hook):
                 player._lyrics_at_zero = False
                 player._album_alpha = None
                 player._like_alpha = None
-                if player._is_m3e():
+                if player.style.transport == "material":
                     reset_tr = sculpt_method("sculpt.Frame", "resetTransportTouch")
                     if reset_tr is not None:
                         try:
@@ -1118,7 +1118,7 @@ class BindHook(_Hook):
                     return
                 if self.same and not player.bind_dirty:
                     # client bound the exact same song again (e.g. play/pause or duplicate notify): skip heavy refresh
-                    if player._is_m3e():
+                    if player.style.plated():
                         player.style.m3e_apply_tray()
                     return
                 player.bind_dirty = False
@@ -1136,7 +1136,7 @@ class BindHook(_Hook):
                 if in_wave:
                     words.after_bind(self.plugin, param.thisObject, new_album)
                     player.recenter()
-                if player._is_m3e() or player._sides():
+                if player.watches_song():
                     player._check_m3e_song_changed()
                     player._refresh_m3e_carousel_covers()  # the side covers: CoverSwapHook set them with the middle one
                 recheck_colors(self.plugin)
@@ -1874,8 +1874,9 @@ class OrderButtonsHook(_Hook):
                 smart.order_buttons(param.thisObject)
             player = self.plugin.player
             if player is not None and player.sheet == param.thisObject:
-                if player._is_m3e():
+                if player.style.plated():
                     player.style.m3e_apply_tray()
+                if player.style.m3e_top_right_action() >= 0:
                     player.style.m3e_update_top_right()
                 if player.queue_screen is not None and player.queue_visible():
                     player.queue_screen.sync_order_pills()
@@ -1902,10 +1903,11 @@ class ToggleColorsHook(_Hook):
     def after_hooked_method(self, param):
         try:
             player = self.plugin.player
-            if player is not None and player.sheet == param.thisObject and player._is_m3e():
+            if player is not None and player.sheet == param.thisObject and player.style.plated():
                 colors = self.plugin.sheet_fields.get(param.thisObject, "colors")
                 player.style.m3e_apply_tray(colors)
-                player.style._apply_lyrics_button(player.style._m3e_palette(colors))
+                if player._is_m3e():
+                    player.style._apply_lyrics_button(player.style._m3e_palette(colors))
         except Exception as e:
             self.fail(e)
 
@@ -1919,7 +1921,7 @@ class SpeedButtonsHook(_Hook):
             if speed is not None:
                 speed.update_button(param.thisObject, param.args[0])
             player = self.plugin.player
-            if player is not None and player.sheet == param.thisObject and player._is_m3e():
+            if player is not None and player.sheet == param.thisObject and player.style.plated():
                 colors = self.plugin.sheet_fields.get(param.thisObject, "colors")
                 player.style.m3e_apply_tray(colors)
         except Exception as e:

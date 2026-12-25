@@ -222,7 +222,7 @@ class TagWindow:
         self.screen = TagScreen(owner, self.path, close=self.close)
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         from . import m3e
-        if m3e.is_m3e(player.plugin):
+        if m3e.has(player.plugin, "lists"):
             solid = int(m3e.tonal_palette(owner.colors)["surface"])
         else:
             solid = ColorUtils.setAlphaComponent(owner.color("background"), 255)

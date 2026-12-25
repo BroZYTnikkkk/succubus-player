@@ -354,7 +354,7 @@ class Panel:
         ColorUtils = jclass("androidx.core.graphics.ColorUtils")
         Filter = jclass("android.graphics.PorterDuffColorFilter")
         mode = jclass("android.graphics.PorterDuff$Mode").SRC_IN
-        if m3e.is_m3e(self.plugin):
+        if m3e.has(self.plugin, "bar"):
             pal = m3e.tonal_palette(colors)
             for card in (self.card, self.list_card):
                 plate = jclass("android.graphics.drawable.GradientDrawable")()

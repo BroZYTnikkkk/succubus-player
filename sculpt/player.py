@@ -461,7 +461,7 @@ class Player:
         self.gestures = TabPager(self)
         from .immersive import Immersive
         self.immersive = Immersive(self)
-        if self._is_m3e():
+        if self.borrows():
             self._ensure_m3e_attached()
         # the covers a first swipe shows are read now too: after Telegram restarts, no song starts to do it
         run_on_ui_thread(lambda: self.plugin.warm_neighbors(), 600)
@@ -590,7 +590,7 @@ class Player:
             tab.setScaleY(1.0)
         self.main_tab = index
         tab = self.tabs[index] if index is not None else None
-        if tab is not None and not self._is_m3e():
+        if tab is not None and not self.takes("bar"):
             tab.setBackground(self.search_pill)
             # it stands out over the bar's edge (MAIN_LIFT): drawn over the mini player sitting on that edge, no shadow
             tab.setOutlineProvider(None)
@@ -737,7 +737,7 @@ class Player:
         kept, self.dock = self.dock, dock
         try:
             pos = self.dock_pos(self.active_tab)
-            if self._is_m3e():
+            if self.takes("bar"):
                 self._sync_m3e_dock_pill(jump=False)
             elif pos >= 0 and self.style.tab_marker == "floor":
                 self.floor_light("go", JFloat(float(self.light_at(pos))), JBoolean(False))
@@ -761,7 +761,7 @@ class Player:
         """(view, x, y) for each tab in dock, its name, its count and the line under the open one: how far from its place
         it stands with the tabs of the other panel. upright: all of them stand below the screen's edge instead."""
         def middle(tabs, index):
-            margin = _dp(self._m3e_dock_metrics()["margin_h_dp"]) if self._is_m3e() else 0
+            margin = _dp(self._m3e_dock_metrics()["margin_h_dp"]) if self.takes("bar") else 0
             slot = (self.content_span()[1] - 2 * margin) / float(max(1, len(tabs)))
             return margin + (tabs.index(index) + 0.5 if index in tabs else -0.5) * slot
 
@@ -796,7 +796,7 @@ class Player:
 
     def dock_rest(self, view):
         """How far up a tab and its name stand while it is open (paint_tabs)."""
-        if self._is_m3e() or self.style.tab_marker != "floor" or not 0 <= self.active_tab < len(self.tabs):
+        if self.takes("bar") or self.style.tab_marker != "floor" or not 0 <= self.active_tab < len(self.tabs):
             return 0.0
         index = self.active_tab
         own = [self.tabs[index]] + ([self.labels[index]] if index < len(self.labels) else [])
@@ -857,7 +857,7 @@ class Player:
                 badge.setVisibility(8)
                 continue
             if colors is not None:
-                if self._is_m3e():
+                if self.takes("bar"):
                     pal = m3e.tonal_palette(colors)
                     badge.setBackground(self.rounded_plate(int(pal["primary"]), _dp(8)))
                     badge.setTextColor(int(pal["on_primary"]))
@@ -949,7 +949,7 @@ class Player:
         self.cover_player(index in PANEL_STACKS or index == PANEL_QUEUE)
         if index == PANEL_ACTIVE:
             self.flush_bind()
-        if self._is_m3e():
+        if self.takes("screen"):
             if index != PANEL_ACTIVE and self._m3e_over_lyrics:
                 self._m3e_over_lyrics = False
                 if self.mini is not None:
@@ -974,7 +974,7 @@ class Player:
             self.layout.requestLayout()  # over the Queue they stand at the screen's bottom, over a tab on its bar
         self.paint_tabs(colors)
         self.place_indicator()
-        if self._is_m3e():
+        if self.takes("bar"):
             self._sync_m3e_scrim(colors)
             notices.reposition_snackbar(self)
         if getattr(self, "backdrop", None) is not None:
@@ -1071,7 +1071,7 @@ class Player:
         if self.mini is not None and self.mini.root is not None:
             self.mini.to_front()
         self.selection.raise_up()
-        if self._is_m3e():
+        if self.takes("bar"):
             self._raise_m3e_dock_chrome()
 
     def ready_lyrics(self):
@@ -1154,7 +1154,7 @@ class Player:
 
     def runs_under(self):
         """The tabs' lists go on under the tab bar: it is glass, or Material 3's floating one."""
-        return self.under_bar() or self._is_m3e() and not self.landscape and bool(self._m3e_dock_metrics()["floating"])
+        return self.under_bar() or self.takes("bar") and not self.landscape and bool(self._m3e_dock_metrics()["floating"])
 
     def queue_under(self):
         """The Queue runs down to the screen's end: open whole, and as a tab where the other tabs do."""
@@ -1169,7 +1169,7 @@ class Player:
         from .mini_player import M3E_EDGE_BOTTOM
         card = 0
         if self.mini is not None and self.mini.shown and self.mini.over_queue(PANEL_QUEUE):
-            gap = M3E_EDGE_BOTTOM if self._is_m3e() else self.mini.gap_dp()
+            gap = M3E_EDGE_BOTTOM if self.takes("bar") else self.mini.gap_dp()
             card = _dp(self.mini.card_height_dp() + gap) + self.mini.extra()
         return self.nav_bottom() + _dp(8) + max(card, self.selection.room())
 
@@ -1190,7 +1190,7 @@ class Player:
             alone = self.fold.alone(self.active_tab)  # no bar beside it: the page keeps its width
             left, width = f.int(lay, "contentLeft"), f.int(lay, "contentWidth")
             layout_w = left + width + int(self.sheet.getRightInset())
-            if self._is_m3e():
+            if self.takes("bar"):
                 dock_w = _dp(80)
                 margin_outer = _dp(24)
                 inner_gap = _dp(8)
@@ -1252,7 +1252,7 @@ class Player:
     def slot_size(self):
         """px along the bar for one tab."""
         count = max(1, len(self.dock))
-        if self._is_m3e():
+        if self.takes("bar"):
             m = self._m3e_dock_metrics()
             if self.dock_side == "bottom":
                 inner = max(1, self.content_span()[1] - 2 * _dp(m["margin_h_dp"]))
@@ -1265,7 +1265,7 @@ class Player:
 
     def slot_top(self, pos):
         """Where the tab's slot begins down a bar at a side."""
-        if self._is_m3e() and self.dock_side != "bottom":
+        if self.takes("bar") and self.dock_side != "bottom":
             top, bottom = self._m3e_side_span()
             count = max(1, len(self.dock))
             slot = max(1, (bottom - top) // count)
@@ -1290,7 +1290,7 @@ class Player:
         if not self.landscape:
             return left, width, 0, 0
         full = self.layout.getMeasuredWidth()
-        if self.dock_side == "bottom" or self.under_bar() or (self._is_m3e() and self.dock_side != "bottom"):
+        if self.dock_side == "bottom" or self.under_bar() or (self.takes("bar") and self.dock_side != "bottom"):
             return 0, full, left, max(0, full - left - width)
         if self.dock_side == "right":
             return 0, self.dock_bar[0], left, max(0, self.dock_bar[0] - left - width)
@@ -1329,7 +1329,7 @@ class Player:
 
     def dock_labels_shown(self):
         """Labels under tab icons: hidden in the compact 48 dp landscape dock."""
-        if self._is_m3e():
+        if self.takes("bar"):
             return bool(self._m3e_dock_metrics()["labels"])
         return bool(self.style.tab_labels) and not self.landscape
 
@@ -1338,7 +1338,7 @@ class Player:
         how much for one tab to the right: the line's x and y, the pill's place and step, the light's place and step."""
         marks = [0.0] * 6
         pos = self.dock_pos(self.active_tab)
-        if self._is_m3e():
+        if self.takes("bar"):
             pill = self.m3e_dock_bg if pos >= 0 and self._m3e_dock_pill_attached else None
             if pill is not None:
                 marks[2] = self._m3e_dock_pill_center(pos)
@@ -1687,7 +1687,7 @@ class Player:
 
     def go_back(self):
         """One step back: up the library, out of the queue's search, out of the queue or the lyrics."""
-        if self._is_m3e() and self.m3e_lyrics is not None and self.m3e_lyrics.menu_open:
+        if self.takes("screen") and self.m3e_lyrics is not None and self.m3e_lyrics.menu_open:
             self.m3e_lyrics.toggle_menu(False)
             return
         if self.library_visible():
@@ -1723,7 +1723,7 @@ class Player:
                     self.effects.state(view)
             except Exception as e:
                 self.plugin.report("lyrics button", e)
-        if self._is_m3e():
+        if self.borrows():
             self._ensure_m3e_lyrics()
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
             if self.effects is not None:
@@ -1792,7 +1792,7 @@ class Player:
 
     @m3e.steady
     def paint_tabs(self, colors, moving=False):
-        if self._is_m3e():
+        if self.takes("bar"):
             self._paint_m3e_tabs(colors, moving)
             return
         marker = self.style.tab_marker
@@ -1894,7 +1894,7 @@ class Player:
                 self._tint(("tab", self.main_tab), self.tabs[self.main_tab], on_accent)
 
     def place_indicator(self):
-        if self._is_m3e():
+        if self.takes("bar"):
             if self.indicator is not None:
                 self.indicator.layout(0, 0, 0, 0)
             self._sync_m3e_dock_pill(jump=False)
@@ -1988,16 +1988,27 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None or self._is_m3e():
             self.tint_like(colors, path, favorite)
-        if self._is_m3e() or self._sides():
+        if self.watches_song():
             self._check_m3e_song_changed()
 
+    def watches_song(self):
+        """Whether the covers beside this one or Material 3's lyrics have to be told of another song."""
+        return self._sides() or self.takes("screen")
+
+    def color_plates(self, colors=None):
+        """The buttons colored with the plates under them, and the button in the corner: Material 3's, or a theme's."""
+        style = self.style
+        try:
+            if style.plated():
+                style.m3e_apply_tray(colors)
+            if style.m3e_top_right_action() >= 0:
+                style.m3e_update_top_right(colors)
+        except Exception:
+            pass
+
     def tint_like(self, colors, path, favorite):
-        if self._is_m3e():
-            try:
-                self.style.m3e_apply_tray(colors)
-                self.style.m3e_update_top_right(colors)
-            except Exception:
-                pass
+        self.color_plates(colors)
+        if self._is_m3e() or self.style.plated() and "like" in self.style.row_words():
             return
         # A song from a chat cannot be marked: the heart stays visible, dimmed, and says why when pressed.
         from . import theme_colors
@@ -2335,7 +2346,7 @@ class Player:
             view.setEnabled(not hidden)
         for view in [self.light_holder] + list(self.badges.values()):
             view.setAlpha(0.0 if alone else 1.0)
-        if self._is_m3e():
+        if self.takes("bar"):
             m3e_hide = hidden or self._m3e_immersive_hidden
             for view in (self.m3e_dock_bg, self.m3e_scrim):
                 if view is not None:
@@ -2368,7 +2379,7 @@ class Player:
         from .common import PLAY_BEATS, PLAY_GLOW, PLAY_MOTION
         from .styles import theme_get
         look = int(theme_get(self.plugin, "play_style", PLAY_BY_DESIGN))
-        if self._is_m3e():
+        if self.style.transport == "material":
             if look == PLAY_BY_DESIGN:
                 try:
                     self.style.m3e_decorate_transport(colors)
@@ -2453,7 +2464,7 @@ class Player:
             halo_beat = beat and not power.cut_vis and not power.cut_glow and not power.cut_beats
             # Material 3 Expressive's play is a wide rounded shape: it glows in that shape, a round halo is not its own
             m3e_glow = 0
-            if self._is_m3e() and look < 2:
+            if self.style.transport == "material" and look < 2:
                 halo_color, m3e_glow = 0, halo_color
             halo_state = (halo_color, halo_beat, m3e_glow)
             if self._halo_last != halo_state:
@@ -2593,12 +2604,7 @@ class Player:
             self.sheet.updateOrderButtons(True)
         except Exception as e:
             self.plugin.report("orderButtons", e)
-        if self._is_m3e():
-            try:
-                self.style.m3e_apply_tray()
-                self.style.m3e_update_top_right()
-            except Exception:
-                pass
+        self.color_plates()
         if self.queue_screen is not None and self.queue_visible():
             self.queue_screen.refresh_soon()
 
@@ -2945,16 +2951,14 @@ class Player:
         want_neighbor_covers(self.plugin, self)
         if getattr(self, "quality", None) is not None:
             self.quality.update()
-        if self._sides() and not self._is_m3e():
+        if self.watches_song():
             self._check_m3e_song_changed(force=True)
         if self._is_m3e():
-            self._check_m3e_song_changed(force=True)
             try:
                 self.style.m3e_style_quality_pill()
-                self.style.m3e_apply_tray()
-                self.style.m3e_update_top_right()
             except Exception:
                 pass
+        self.color_plates()
         from . import words
         words.finish()  # the player is only coming into view: its words are the new song's at once
 
@@ -2988,9 +2992,10 @@ class Player:
                  if stack is not None and (not moving or stack.visible)]
         big = [lambda: self._color_tools(colors), lambda: self._color_design(colors),
                lambda: self._color_play(colors, moving)]
-        if self._is_m3e() and not moving:
+        if self.borrows() and not moving:
             big.append(lambda: self._color_m3e(colors))
-            (over if self.mode() == MODE_PLAYER else big).append(lambda: self._color_m3e_lyrics(colors))
+            if self.m3e_lyrics is not None:
+                (over if self.mode() == MODE_PLAYER else big).append(lambda: self._color_m3e_lyrics(colors))
         elif self._sides() and not moving:
             big.append(lambda: self._paint_m3e_carousel(colors))
         if covered and moving:
@@ -3006,7 +3011,7 @@ class Player:
             self.selection.colors(colors)
         if self.queue_visible():
             self.queue_screen.set_colors(colors)
-        if self._is_m3e() and not moving:
+        if self.takes("bar") and not moving:
             notices.recolor_snackbar(self, colors)
         if self.divider is not None and not moving:
             tg_tabs = theme_colors.palette(colors, plugin=self.plugin, area="tabs")
@@ -3036,7 +3041,7 @@ class Player:
         if getattr(self, "remote_button", None) is not None:  # Mornye Link's remote: was left in the icon's own black
             self._tint("remote", self.remote_button, icon_c)
         if self.like is not None:
-            if not self._is_m3e():
+            if not self._is_m3e():  # there its tray does it, after the rest (decorate)
                 path = local_path(self.playing())
                 self.tint_like(colors, path, path is not None and self.plugin.music.is_favorite(path))
             if not self.style.containers:
@@ -3049,8 +3054,8 @@ class Player:
 
     def _color_design(self, colors):
         self.style.decorate(colors)
-        if self._is_m3e():
-            self._enforce_m3e_glow_cut()
+        self.style.color_extras(colors)
+        self._enforce_m3e_glow_cut()
 
     def _color_play(self, colors, moving):
         self.apply_play(colors)
@@ -3129,9 +3134,9 @@ class Player:
         self._add_ring_color = None
         self._halo_last = None
         self._play_beat_cached = None
-        was_m3e = self._is_m3e()
         framed = getattr(getattr(self, "style", None), "containers", None)
-        if was_m3e:
+        old = getattr(self, "style", None)
+        if old is not None and (old.borrows() or self.m3e_lyrics is not None or self.m3e_dock_bg is not None):
             self._cleanup_m3e(disposing=False)
         # what the old style hid under open lyrics is known only to it: a setting changed there left the tray's
         # "more" button gone for good
@@ -3154,17 +3159,8 @@ class Player:
         if self.backdrop is not None:
             self.backdrop.settings_changed()
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
-        if self._is_m3e():
-            self._ensure_m3e_attached()
-        else:
-            if self.mini is not None:
-                self.mini.sync_m3e()
-            if self.effects is not None:
-                try:
-                    self.effects.sync_m3e(colors=colors, force=True)
-                except Exception:
-                    pass
-            self._sync_m3e_carousel(colors)
+        self._ensure_m3e_attached()
+        if not self.takes("lists"):
             seg_fn = sculpt_method("sculpt.QueueList", "setSegmented")
             if seg_fn is not None:
                 try:
@@ -3189,7 +3185,7 @@ class Player:
     def lyrics_layout(self, progress):
         self.style.lyrics_layout(progress)
         self._fade_m3e_carousel(max(0.0, min(1.0, float(progress))))
-        if self._is_m3e():
+        if self.takes("screen"):
             self._sync_m3e_lyrics_chrome(progress)
 
     def more_spot(self):
@@ -3208,7 +3204,7 @@ class Player:
         self._lyrics_at_zero = False
         self._album_alpha = None
         self._like_alpha = None
-        if self._is_m3e():
+        if self.borrows():
             self._m3e_dock_style_cache = None
             self._m3e_dock_rect = None
             if self.m3e_lyrics is not None:
@@ -3264,7 +3260,7 @@ class Player:
         if self.landscape:
             self.style.landscape_geometry(height)
             self.page_floor = self.panel_top
-            if self._is_m3e():
+            if self.takes("bar"):
                 if self.dock_side == "bottom":
                     m = self._m3e_dock_metrics()
                     self.panel_h = _dp(m["footprint_dp"])
@@ -3281,7 +3277,7 @@ class Player:
                 self.panel_top = height + _dp(MAIN_LIFT)  # under the keyboard, with the raised main tab
         else:
             self.land = None
-            if self._is_m3e():
+            if self.takes("bar"):
                 m = self._m3e_dock_metrics()
                 self.panel_h = _dp(m["footprint_dp"])
             else:
@@ -3312,7 +3308,7 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if colors is not None and self.tabs:
             self.paint_tabs(colors)
-            if self._is_m3e():
+            if self.takes("bar"):
                 self._sync_m3e_dock_pill(colors, jump=True)
             else:
                 self.place_indicator()
@@ -3328,10 +3324,11 @@ class Player:
             view.measure(spec.makeMeasureSpec(max(0, int(width)), exact), spec.makeMeasureSpec(max(0, int(height)), exact))
 
         self.style.measure_page(measure)
+        self.style.measure_extras(measure)
         if self._sides():
             self._measure_m3e_carousel(measure)
-        is_m3e = self._is_m3e()
-        if is_m3e:
+        is_m3e = self.takes("bar")
+        if self.takes("screen"):
             self._measure_m3e_lyrics_view(measure)
         else:
             floor = self.lyrics_floor()
@@ -3537,7 +3534,7 @@ class Player:
         """Where the visualizer's bars stand on the lyrics screen when they are over the title (Settings -> Lyrics ->
         Визуализатор при тексте: Над названием), in the layout's coordinates: their base line, as Visualizer.frame
         puts the strip. None with the bars at the top or without a visualizer."""
-        if self._is_m3e() or self.landscape or not self.bars_under_lyrics():
+        if self.takes("screen") or self.landscape or not self.bars_under_lyrics():
             return None
         title_top = self.plugin.layout_fields.int(self.layout, "titleTop")
         if title_top <= 0:
@@ -3579,7 +3576,8 @@ class Player:
                     put(self.headerSubtitle, text_left, text_top + self.headerTitle.getMeasuredHeight())
 
         self.style.place_page(put)
-        is_m3e = self._is_m3e()
+        self.style.place_extras(put)
+        is_m3e = self.takes("bar")
         content_left, content_width = self.content_span()
         slot = self.slot_size()
         side = self.dock_side != "bottom"
@@ -3595,8 +3593,12 @@ class Player:
         self._like_alpha = None
         if self.backdrop is not None:
             self.backdrop.invalidate_box()
-        if is_m3e:
+        if self.takes("screen"):
             self._place_m3e_lyrics_view()
+        else:
+            self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
+                                   self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
+        if is_m3e:
             self._place_m3e_dock(put, content_left, content_width)
         else:
             strip_left, strip_width = self.strip()
@@ -3614,8 +3616,6 @@ class Player:
                 holder.setRotation(0.0 if not side else -90.0 if self.dock_side == "right" else 90.0)
             # on glass the tab bar has an edge of its own
             self.divider.setVisibility(4 if self.backdrop is not None and self.backdrop.plate_shown() else 0)
-            self.lyricsView.layout(self.lyricsView.getLeft(), self.lyricsView.getTop(), self.lyricsView.getRight(),
-                                   self.lyricsView.getTop() + self.lyricsView.getMeasuredHeight())
             show_labels = self.dock_labels_shown()
             lift = _dp(8) if show_labels else 0  # the icons make room for their names under them
             for index, tab in enumerate(self.tabs):
@@ -3654,8 +3654,8 @@ class Player:
         if getattr(self, "swipes", None) is not None:
             self.swipes.place(put, f.float(lay, "coverLeft"), f.float(lay, "coverTop"), f.float(lay, "coverSize"))
         self._place_m3e_carousel(put)
-        if not is_m3e and getattr(self, "quality", None) is not None:
-            if getattr(self.style, "inline_quality_pill", False):
+        if (not self._is_m3e() or self.quality is not None and self.quality.cornered()) and getattr(self, "quality", None) is not None:
+            if self.style.pill_in_times():
                 self.style.place_inline_quality_pill(put)
             else:
                 over = None
@@ -3680,9 +3680,9 @@ class Player:
         self.selection.place(put, content_left, self.float_floor() + rise)
         if self.queue_screen is not None:
             put(self.queue_screen.root, 0 if self.fold.alone(PANEL_QUEUE) and self.landscape else tab_left, 0)
+        if self.m3e_lyrics is not None:
+            self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)
         if is_m3e:
-            if self.m3e_lyrics is not None:
-                self.m3e_lyrics.layout_bounds(lay.getWidth(), lay.getHeight(), self.landscape, self.fold.on)
             floating = not self.landscape and self._m3e_dock_metrics()["floating"]
             self.room_under_bar(max(self.panel_h, lay.getHeight() - self.panel_top) if floating else 0)
             self._raise_m3e_dock_chrome()
@@ -3711,7 +3711,20 @@ class Player:
     # =========================================================================
 
     def _is_m3e(self):
+        """Whether the page is Material 3's own. Its tab bar, lyrics, lists and transport go by takes(): a theme of any
+        design may have them, and one of Material 3 may do without (P-243)."""
         return getattr(self.style, "key", None) == DESIGN_M3E
+
+    def takes(self, part):
+        """Whether this part is Material 3's: "bar", "screen", "lines" or "lists" (style_parts.Parts.takes)."""
+        style = getattr(self, "style", None)
+        return style is not None and style.takes(part)
+
+    def borrows(self):
+        """Whether anything of Material 3's is in the player."""
+        style = getattr(self, "style", None)
+        return style is not None and (style.material or style.transport == "material" or style.plated() or style.m3e_cover_glow()
+                                      or any(style.takes(part) for part in ("bar", "screen", "lines", "lists")))
 
     def _m3e_dock_metrics(self):
         """Returns Material 3 Expressive dock dimensions, margins, pill size, and options."""
@@ -3859,7 +3872,7 @@ class Player:
     def _sync_m3e_dock_glass(self, rect, radius_px, pal, colors):
         m = self._m3e_dock_metrics()
         want = (
-            self._is_m3e()
+            self.takes("bar")
             and m["glass"]
             and not self.panel_hidden
             and not self.fold.whole()
@@ -3933,7 +3946,7 @@ class Player:
         return float(pad + (pos_frac + 0.5) * slot)
 
     def _sync_m3e_dock_pill(self, colors=None, jump=False):
-        if not self._is_m3e() or self.m3e_dock_bg is None:
+        if not self.takes("bar") or self.m3e_dock_bg is None:
             return
         if colors is None:
             colors = self.plugin.sheet_fields.get(self.sheet, "colors")
@@ -3985,7 +3998,7 @@ class Player:
         if self.m3e_scrim is None:
             return
         show = (
-            self._is_m3e()
+            self.takes("bar")
             and not self.landscape
             and not self.panel_hidden
             and not self.fold.whole()
@@ -4584,7 +4597,7 @@ class Player:
     # -- M3E Lyrics, Auto-Immersive & Mini-Player Coordination
 
     def _ensure_m3e_lyrics(self):
-        if not self._is_m3e() or self.context is None or self.m3e_lyrics is not None:
+        if not self.takes("screen") or self.context is None or self.m3e_lyrics is not None:
             return
         try:
             from .m3e_lyrics import M3eLyricsController
@@ -4685,7 +4698,7 @@ class Player:
                 pass
 
     def _on_m3e_lyrics_tick(self):
-        if not self._m3e_lyrics_tick_on or not self._is_m3e() or self.m3e_lyrics is None:
+        if not self._m3e_lyrics_tick_on or not self.takes("screen") or self.m3e_lyrics is None:
             self._m3e_lyrics_tick_on = False
             return
         try:
@@ -4781,7 +4794,7 @@ class Player:
         p = max(0.0, min(1.0, float(progress)))
         fading = max(0.0, 1.0 - p * 2.0)
         hidden = p >= 0.5
-        targets = (
+        targets = self.style.page_views() + (
             self.collapseButton, self.headerTitle, self.headerSubtitle,
             getattr(self, "m3e_top_right_btn", None), getattr(self, "remote_button", None),
             self.titleView, self.artistView, self.seekBar, self.timeView, self.durationView,
@@ -4863,7 +4876,7 @@ class Player:
         self._refresh_m3e_carousel_covers(force=True)
 
     def _enforce_m3e_glow_cut(self):
-        if self._is_m3e() and bool(self.plugin.power.cut_glow):
+        if self.style.m3e_cover_glow() and self._is_m3e() and bool(self.plugin.power.cut_glow):
             method = sculpt_method("sculpt.Frame", "setM3eSurface")
             if method is not None:
                 try:
@@ -4872,8 +4885,11 @@ class Player:
                     pass
 
     def _ensure_m3e_attached(self):
-        m3e.apply_java(self.plugin, force=True)
-        self._ensure_m3e_dock_views()
+        """What the design or the theme has of Material 3, on the player; the rest gets its own back."""
+        if self.borrows():
+            m3e.apply_java(self.plugin, force=True)
+        if self.takes("bar"):
+            self._ensure_m3e_dock_views()
         self._ensure_m3e_lyrics()
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         if self.mini is not None:
@@ -4885,7 +4901,7 @@ class Player:
                 pass
         self._sync_m3e_carousel(colors)
         self._enforce_m3e_glow_cut()
-        if self.mode() == MODE_LYRICS and self.m3e_lyrics is not None:
+        if self.mode() == MODE_LYRICS and self.m3e_lyrics is not None and self.takes("screen"):
             self.m3e_lyrics.set_mode(1.0, True)
             self._start_m3e_lyrics_tick()
 
@@ -4921,7 +4937,7 @@ class Player:
         colors = self.plugin.sheet_fields.get(self.sheet, "colors")
         m3e.apply_java(self.plugin, force=True)
         self.plugin.invalidate_visual_cache()
-        if not self._is_m3e():
+        if not self.borrows():
             if self.mini is not None:
                 self.mini.sync_m3e()
             if self.effects is not None:
@@ -4931,7 +4947,8 @@ class Player:
                     pass
             return
         try:
-            self.style.m3e_sync_config(colors=colors, force=True)
+            if self._is_m3e():
+                self.style.m3e_sync_config(colors=colors, force=True)
         except Exception as e:
             self.plugin.report("m3e sync_config", e)
         self._enforce_m3e_glow_cut()

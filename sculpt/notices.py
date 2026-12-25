@@ -490,7 +490,7 @@ def show_snackbar(player, text, action_label=None, action=None, duration_ms=None
     if player is None:
         return False
     from . import m3e
-    if not m3e.is_m3e(getattr(player, "plugin", None)):
+    if not m3e.has(getattr(player, "plugin", None), "bar"):
         return False
     ctrl = getattr(player, "_m3e_snackbar", None)
     if ctrl is None or ctrl.disposed:

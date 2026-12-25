@@ -216,10 +216,10 @@ COMMON = {
 
 
 def theme():
-    """The person's theme in use, when it grows from Material 3 (P-262): it keeps these settings, the design its own."""
+    """The person's theme in use: it keeps these settings, the design its own (P-262). One of another design may have
+    Material 3's details too, and what it doesn't say is as they come (P-243)."""
     from . import styles
-    own = styles.active_theme
-    return own if own is not None and own.base == styles.DESIGN_M3E else None
+    return styles.active_theme
 
 
 def put(plugin, key, value):
@@ -252,6 +252,8 @@ def get(plugin, key):
         if own.has_setting(common):
             value = own.setting(common)
             return ours(value) if ours is not None else _coerce(spec, value)
+        if not own.style().material:
+            return spec["default"]  # what was chosen for the design itself is not this theme's
     try:
         raw = plugin.get_setting(key, spec["default"])
     except Exception:
@@ -289,6 +291,14 @@ def cfg(plugin):
     if _passes and plugin is not None:
         _pass_cfg = values
     return values
+
+
+def has(plugin, part):
+    """Whether this part is Material 3's, in its own design or in a person's theme: "bar", "screen", "lines", "lists"."""
+    if plugin is None:
+        return False
+    from .styles import style_of
+    return style_of(plugin).takes(part)
 
 
 def is_m3e(plugin):

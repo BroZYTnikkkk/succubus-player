@@ -3,7 +3,7 @@
 """Material 3 Expressive Lyrics Screen, Auto-Immersive Mode, Horizontal Track Swipes,
 and Instrumental Track View (ROADMAP Stage 2B / Stage 3).
 
-Self-contained overlay controller attached by Player only when DESIGN_M3E is active.
+Self-contained overlay controller attached by Player only while the lyrics screen is Material 3's (Parts.screen).
 Uses FrameLayout.LayoutParams exclusively inside PlayerLayout, INVISIBLE (4) for hidden
 views, zero borders/outlines, tonal colors from m3e.tonal_palette(colors), and Java DEX
 springs (sculpt.LyricsFx / sculpt.M3eShapes / sculpt.M3eControls) with zero Python
@@ -371,9 +371,9 @@ class M3eLyricsController:
 
         # Preserve pre-existing user centering preference if m3e_lyrics_align was never explicitly saved
         try:
-            from .styles import DESIGN_M3E, theme_get
+            from .styles import theme_get
             if m3e.theme() is None and self.plugin.get_setting("m3e_lyrics_align", None) is None:
-                if int(theme_get(self.plugin, "lyrics_align", 0, design=DESIGN_M3E)) == 1:
+                if int(theme_get(self.plugin, "lyrics_align", 0)) == 1:
                     self.plugin.set_setting("m3e_lyrics_align", m3e.ALIGN_CENTER)
             self._last_m3e_align = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         except Exception:
@@ -400,8 +400,8 @@ class M3eLyricsController:
         return self
 
     def is_active(self):
-        """True when attached, not disposed, and DESIGN_M3E is the active player design."""
-        return self.attached and not self.disposed and m3e.is_m3e(self.plugin)
+        """True when attached, not disposed, and the design or the theme has Material 3's lyrics screen."""
+        return self.attached and not self.disposed and m3e.has(self.plugin, "screen")
 
     def set_mode(self, progress, open_now):
         """Updates overlay visibility, mode transition transform, and auto-immersive lifecycle."""
@@ -712,11 +712,11 @@ class M3eLyricsController:
         prog_h = _dp(18)
         extra_top = 0
         try:
-            from .styles import DESIGN_M3E, theme_get
+            from .styles import theme_get
             if (not self.plugin.power.cut_vis
-                    and (bool(theme_get(self.plugin, "vis_top", True, design=DESIGN_M3E))
-                         or bool(theme_get(self.plugin, "vis_bottom", True, design=DESIGN_M3E)))
-                    and int(theme_get(self.plugin, "lyrics_vis", 0, design=DESIGN_M3E)) == 1):
+                    and (bool(theme_get(self.plugin, "vis_top", True))
+                         or bool(theme_get(self.plugin, "vis_bottom", True)))
+                    and int(theme_get(self.plugin, "lyrics_vis", 0)) == 1):
                 extra_top = _dp(38)
         except Exception:
             extra_top = 0
@@ -1655,12 +1655,12 @@ class M3eLyricsController:
         self._sync_menu_badges()
 
     def _on_menu_align(self):
-        from .styles import DESIGN_M3E, theme_set
+        from .styles import theme_set
         cur = int(m3e.get(self.plugin, "m3e_lyrics_align"))
         nxt = m3e.ALIGN_LEFT if cur == m3e.ALIGN_CENTER else m3e.ALIGN_CENTER
         self._last_m3e_align = int(nxt)
         m3e.put(self.plugin, "m3e_lyrics_align", int(nxt))
-        theme_set(self.plugin, "lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0, design=DESIGN_M3E)
+        theme_set(self.plugin, "lyrics_align", 1 if nxt == m3e.ALIGN_CENTER else 0)
         self._sync_menu_badges()
         effects = getattr(self.player, "effects", None)
         if effects is not None:
@@ -1708,11 +1708,14 @@ class M3eLyricsController:
 
     def _sync_align_to_pane(self, force=False):
         try:
-            from .styles import DESIGN_M3E, theme_get, theme_set
+            from .styles import theme_get, theme_set
             want = 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
-            cur = int(theme_get(self.plugin, "lyrics_align", 0, design=DESIGN_M3E))
-            if force or cur != want:
-                theme_set(self.plugin, "lyrics_align", want, design=DESIGN_M3E)
+            cur = int(theme_get(self.plugin, "lyrics_align", 0))
+            if m3e.theme() is not None:  # a theme has one word for both, and may say "end"
+                if force:
+                    self._notify_lyrics_pane_align()
+            elif force or cur != want:
+                theme_set(self.plugin, "lyrics_align", want)
                 self._notify_lyrics_pane_align()
         except Exception as e:
             _log("m3e align sync: %s" % e)

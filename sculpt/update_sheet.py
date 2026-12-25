@@ -70,7 +70,7 @@ class UpdateSheet:
         self.on_sc = self.accent
         if plugin is not None:
             from . import m3e
-            if m3e.is_m3e(plugin):
+            if m3e.has(plugin, "lists"):
                 self.m3e = True
                 src = None
                 try:

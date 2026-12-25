@@ -82,6 +82,7 @@ public final class LyricsFx {
     private static volatile boolean m3eBlurInactive = true;
     private static volatile boolean m3eWordSweep = true;
     private static volatile boolean m3eCentered = false;
+    private static volatile boolean m3eEnd = false;
     private static volatile float m3eTextSp = 22f;
     private static volatile int m3ePrimaryColor = 0;
     private static volatile int m3eOnSurfaceColor = 0;
@@ -183,6 +184,11 @@ public final class LyricsFx {
         }
     }
 
+    /** A theme may put the lines at the end too (P-243): "centered" of setM3eOptions knows only the other two. */
+    public static void setM3eEnd(boolean end) {
+        m3eEnd = end;
+    }
+
     /** Propagates graphics/power cuts so M3E blur & motion respect cut_blur / cut_motion even from Frame.java. */
     public static void setM3ePowerCuts(boolean cutBlur, boolean cutMotion) {
         m3eCutBlur = cutBlur;
@@ -210,8 +216,8 @@ public final class LyricsFx {
                 }
                 return;
             }
-            int mode = m3eCentered ? 1 : 0;
-            int gravity = m3eCentered ? Gravity.CENTER_HORIZONTAL : Gravity.START;
+            int mode = m3eCentered ? 1 : m3eEnd ? 2 : 0;
+            int gravity = m3eCentered ? Gravity.CENTER_HORIZONTAL : m3eEnd ? Gravity.END : Gravity.START;
             if (lines != null) {
                 align(lines, mode);
                 for (int i = 0; i < lines.size(); i++) {

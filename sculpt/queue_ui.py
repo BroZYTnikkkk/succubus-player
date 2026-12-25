@@ -374,7 +374,7 @@ class QueueScreen:
             self.methods[self.STATIC[name]].invoke(None, self.list, *args)
 
     def _is_m3e(self):
-        return m3e.is_m3e(self.plugin)
+        return m3e.has(self.plugin, "lists")
 
     def _sync_segmented(self, colors=None):
         """Pushes M3E segmented/flat grouped list state to sculpt.QueueList (or resets when not M3E)."""

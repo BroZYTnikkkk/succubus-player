@@ -3147,7 +3147,7 @@ class LibraryView:
         # PlayerColors is a Java object: each field read goes through reflection, so a value is read once per change
         value = self.color_cache.get(role)
         if value is None:
-            if m3e.is_m3e(self.plugin):
+            if m3e.has(self.plugin, "lists"):
                 pal = m3e.tonal_palette(self.colors)
                 m3e_map = {
                     "background": pal["surface"],
@@ -3441,7 +3441,7 @@ class LibraryView:
                     plate = jclass("android.graphics.drawable.GradientDrawable")()
                     plate.setShape(1)  # oval
                     plate.setColor(accent)
-                    if not m3e.is_m3e(self.plugin):
+                    if not m3e.has(self.plugin, "lists"):
                         plate.setStroke(_dp(2), self.color("background"))
                     else:
                         plate.setStroke(0, 0)
@@ -3780,7 +3780,7 @@ class LibraryView:
                 from . import theme_colors
                 self.colors = theme_colors.source(self.plugin.sheet_fields.get(self.player.sheet, "colors"), self.plugin, "tabs")
                 self.color_cache = {}
-            self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.is_m3e(self.plugin) else tab_scrim(self.colors))
+            self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.has(self.plugin, "lists") else tab_scrim(self.colors))
             if self.root.getWidth() == 0:  # later Player.fit_tab keeps them: any change here lays the whole player out
                 self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
             colors, screen = self.colors, self.first_screen(slowly)
@@ -3889,7 +3889,7 @@ class LibraryView:
         self.colors_dirty = False
         self.colors_at = time.monotonic()
         try:
-            self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.is_m3e(self.plugin) else tab_scrim(self.colors))
+            self.root.setBackgroundColor(int(m3e.tonal_palette(self.colors)["surface"]) if m3e.has(self.plugin, "lists") else tab_scrim(self.colors))
             for screen in list(self.stack):
                 yield
                 if type(screen).retint is Screen.retint:

@@ -16,7 +16,7 @@ from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jfloat, jint
 from java.lang import Float as JFloat, Integer as JInteger, Long as JLong
 
-from . import m3e, part_settings, styles, themes
+from . import m3e, part_settings, style_parts, styles, themes
 from .common import (COLORS, MODE_LYRICS, MODE_PLAYER, PANEL_ACTIVE, PANEL_LIBRARY, PANEL_QUEUE, PANEL_SEARCH, PANEL_SETTINGS,
                      PANEL_STACKS, PLAY_STYLES, SEEK_STYLES, VIS_COLORS, VIS_STYLES, _dp, _log, fenced_scroll, sculpt_method)
 from .ext_ui import ExtScreen
@@ -34,6 +34,7 @@ PARTS = (
     ("page", "Расположение", ON_PLAYER, ("page",)),
     ("title", "Название", ON_PLAYER, ("title",)),
     ("author", "Автор", ON_PLAYER, ("author",)),
+    ("tools", "Ряд кнопок", ON_PLAYER, ("tools",)),
     ("background", "Фон", ON_PLAYER, ("background",)),
     ("colors", "Цвета", ON_PLAYER, ("colors", "colors-from")),
     ("seek", "Полоска", ON_PLAYER, ("seek",)),
@@ -41,6 +42,7 @@ PARTS = (
     ("bars", "Визуализатор", ON_PLAYER, ("bars",)),
     ("lyrics", "Текст песни", ON_LYRICS, ("lyrics",)),
     ("tabs", "Нижняя панель", ON_HOME, ("tabs",)),
+    ("lists", "Вид списков", ON_HOME, ("lists",)),
     ("header", "Заголовки", ON_HOME, ("header",)),
     ("tile", "Плитки", ON_HOME, ("tile",)),
     ("field", "Поле поиска", ON_HOME, ("field",)),
@@ -52,7 +54,7 @@ PARTS = (
 # the player's blocks (P-242) by name; a tap on one that is no part of its own opens "Расположение"
 BLOCKS = {"cover": "Обложка", "title": "Название и автор", "tools": "Ряд инструментов", "seek": "Полоска и время", "play": "Плей и перемотка",
           "volume": "Громкость", "words": "Далее и Текст"}
-PLAIN = ("tools", "volume", "words")
+PLAIN = ("volume", "words")
 PART = {part[0]: part for part in PARTS}
 BLOCK_PART = {block: part[0] for part in PARTS for block in part[3]}
 
@@ -78,7 +80,13 @@ NAMES = {
     ("mini", "cover-radius"): "Скругление обложки", ("mini", "side"): "Отступ по бокам", ("queue", "current"): "Играющая песня",
     ("chip", "chosen"): "Выбранный фильтр", ("chip", "height"): "Высота фильтров", ("chip", "radius"): "Скругление фильтров",
     ("card", "radius"): "Скругление карточек", ("button", "radius"): "Скругление кнопок",
-    ("page", "corner-button"): "Кнопка справа сверху", ("cover", "carousel"): "Карусель обложек", ("cover", "shrink"): "Уменьшать на паузе",
+    ("page", "corner-button"): "Кнопка справа сверху", ("cover", "carousel"): "Карусель обложек", ("cover", "pause-size"): "Размер на паузе",
+    ("cover", "pause-shadow"): "Тень тает на паузе", ("page", "now-playing"): "«Сейчас играет» сверху",
+    ("page", "handle"): "Ручка вместо шапки", ("title", "album"): "Альбом под автором", ("title", "more-disc"): "Круг под ⋯",
+    ("tools", "buttons"): "Кнопки в ряду", ("tools", "names"): "Подписи под кнопками", ("tools", "plate"): "Подложка под кнопками",
+    ("play", "skips"): "Плей и перемотка", ("lyrics", "soft-edges"): "Мягкие края текста", ("lyrics", "backdrop"): "Обложка за текстом",
+    ("lyrics", "lines"): "Строки текста", ("lyrics", "screen"): "Экран текста", ("tabs", "bar"): "Панель и мини-плеер",
+    ("lists", "from"): "Списки, плитки и поля из дизайна",
     ("background", "cover-glow"): "Свечение от обложки", ("seek", "line"): "Полоска Material 3", ("play", "shape"): "Форма кнопки Play",
     ("play", "morph"): "Кнопки меняют форму", ("play", "springs"): "Пружинные движения", ("lyrics", "size"): "Размер шрифта текста",
     ("lyrics", "sweep"): "Пословная заливка", ("lyrics", "blur"): "Размытие неактивных строк", ("lyrics", "alone"): "Прятать всё, кроме текста",
@@ -94,8 +102,14 @@ _FROM = {"auto": "Как в плеере", "cover": "С обложки", "telegr
 # what a word is called: by (block, property), else by the property alone
 WORDS = {
     "align": _ALIGN, "weight": _WEIGHT, "title-weight": _WEIGHT,
-    ("cover", "quality"): {"none": "Не показывать", "under": "Под обложкой", "corner": "В углу обложки"},
-    ("page", "corner-button"): {"queue": "Очередь", "lyrics": "Текст", "like": "Лайк", "equalizer": "Эквалайзер", "info": "О треке"},
+    ("cover", "quality"): {"none": "Не показывать", "under": "Под обложкой", "corner": "В углу обложки", "times": "Между временем"},
+    ("tools", "plate"): {"none": "Нет", "pills": "У каждой своя", "joined": "Группа Material 3"},
+    ("play", "skips"): {"plain": "Обычные", "big": "Большие, без фона", "material": "Material 3"},
+    ("lyrics", "lines"): {"own": "Обычные", "material": "Material 3"},
+    ("lyrics", "screen"): {"own": "Обычный", "material": "Material 3"},
+    ("tabs", "bar"): {"own": "Обычные", "material": "Material 3"},
+    ("lists", "from"): {themes.BASE_WORDS[design]: label for design, label in styles.DESIGN_CHOICES},
+    ("page", "corner-button"): {"none": "Нет", "queue": "Очередь", "lyrics": "Текст", "like": "Лайк", "equalizer": "Эквалайзер", "info": "О треке"},
     ("seek", "line"): {"wave": "Волна M3E", "thin": "Тонкая", "capsule": "Капсула"},
     ("play", "shape"): {"square": "Квадрат 20dp", "capsule": "Капсула", "cookie": "Cookie 12"},
     ("lyrics", "instrumental"): {"shape": "Фигура M3E", "dots": "Точки"},
@@ -113,17 +127,57 @@ WORDS = {
     ("chip", "chosen"): {"tint": "Подкрашен", "accent": "Главный цвет", "inverse": "Цвет текста"},
     ("queue", "current"): {"plate": "Плашка", "tonal": "Мягкий цвет", "accent": "Главный цвет", "band": "Полоса", "card": "Карточка"},
 }
-# choices a design has no use for
-NOT_IN = {styles.DESIGN_M3E: {("cover", "quality"): ("corner",), ("lyrics", "align"): ("end",)}}
+# choices a design has no use for: Material 3 has the quality between the times, and its corner always has a button
+NOT_IN = {styles.DESIGN_M3E: {("cover", "quality"): ("under",), ("page", "corner-button"): ("none",)}}
+
+
+def _material(block, prop):
+    """Works while this word says Material 3."""
+    return lambda say: say(block, prop) == themes.FIELDS[block][prop].kind.read("material")
+
+
+def _own(block, prop):
+    material = _material(block, prop)
+    return lambda say: not material(say)
+
+
+_BAR, _LINES, _LISTS, _SKIPS = _material("tabs", "bar"), _material("lyrics", "lines"), _material("lists", "from"), _material("play", "skips")
+
+
+def _SCREEN(say):
+    return _BAR(say) and _material("lyrics", "screen")(say)
+
+
+def _springy(say):
+    """Something of Material 3's moves in this theme."""
+    return any(has(say) for has in (_BAR, _LISTS, _SKIPS)) or say("tools", "plate") != "none"
+
+
+def _row_there(say):
+    return "tools" in say("page", "blocks")
+
+
 # a property -> whether it does something with the others as they are; say(block, property): the theme's value now
 WORKS = {
+    ("page", "now-playing"): lambda say: not say("page", "handle"),
+    ("cover", "pause-shadow"): lambda say: say("cover", "shadow"),
+    ("tools", "buttons"): _row_there, ("tools", "names"): _row_there, ("tools", "plate"): _row_there,
     ("seek", "one-ui"): lambda say: say("seek", "style") == themes._SEEK.values["one-ui"],
     ("seek", "line"): lambda say: say("seek", "style") == themes._SEEK.values["by-design"],
-    ("play", "shape"): lambda say: say("play", "style") == themes._PLAY.values["by-design"],
-    ("lyrics", "alone-after"): lambda say: say("lyrics", "alone"),
-    ("tabs", "compact"): lambda say: say("tabs", "dock") == 0,
-    ("tabs", "names"): lambda say: say("tabs", "dock") != 0 or not say("tabs", "compact"),
+    ("play", "shape"): lambda say: _SKIPS(say) and say("play", "style") == themes._PLAY.values["by-design"],
+    ("play", "morph"): _springy, ("play", "springs"): _springy,
+    ("lyrics", "size"): _LINES, ("lyrics", "sweep"): _LINES, ("lyrics", "blur"): _LINES,
+    ("lyrics", "soft-edges"): lambda say: not _SCREEN(say), ("lyrics", "backdrop"): lambda say: not _SCREEN(say),
+    ("lyrics", "alone"): _SCREEN, ("lyrics", "instrumental"): _SCREEN,
+    ("lyrics", "alone-after"): lambda say: _SCREEN(say) and say("lyrics", "alone"),
+    ("tabs", "labels"): _own("tabs", "bar"), ("tabs", "marker"): _own("tabs", "bar"),
+    ("tabs", "dock"): _BAR, ("tabs", "glass"): _BAR,
+    ("tabs", "compact"): lambda say: _BAR(say) and say("tabs", "dock") == 0,
+    ("tabs", "names"): lambda say: _BAR(say) and (say("tabs", "dock") != 0 or not say("tabs", "compact")),
+    ("row", "list"): _LISTS, ("row", "compact"): _LISTS, ("tile", "carousel"): _LISTS,
 }
+WORKS.update({("mini", prop): _own("tabs", "bar") for prop in themes.FIELDS["mini"]})
+LEADS = (("lyrics", "alone"), ("tabs", "compact"), ("page", "handle"), ("cover", "shadow"))  # switches other controls come and go with
 SWATCHES = (0xFF5AA0, 0xFF6B57, 0xFFB03A, 0xF4E04D, 0x69D36E, 0x35C9B4, 0x4AA8FF, 0x7B7CFF, 0xB26BFF, 0xFFFFFF, 0x9AA0A6, 0x16131A)
 
 
@@ -144,8 +198,11 @@ def value_now(plugin, theme, block, prop):
     if (block, prop) in theme.values:
         return theme.values[block, prop]
     if field.place == "set":
-        said = m3e.said(plugin, field.attr) if theme.base == styles.DESIGN_M3E else None
-        return styles.theme_default(theme.base, field.attr, field.born) if said is None else said
+        style = styles.STYLES[theme.base]
+        said = m3e.said(plugin, field.attr) if style.material else None
+        if said is None:
+            said = styles.theme_default(theme.base, field.attr, field.born if style.material else field.others)
+        return themes.in_times(style, said) if prop == "quality" else said
     if field.place in ("style", "look"):
         style = theme.style()
         return getattr(style if field.place == "style" else style.look, field.attr, None)
@@ -422,7 +479,7 @@ class ThemeEditor:
             line = self.box(player.seekBar)
             if line is not None:
                 found.append(("seek", (line[0], line[1] + _dp(38), line[2], line[3])))
-            found += [(name, self.block_box(name)) for name in PLAIN]
+            found += [(name, self.block_box(name)) for name in ("tools",) + PLAIN]
             if self.page == ON_LYRICS:
                 found.append(("lyrics", self.box(player.lyricsView)))
             else:
@@ -484,7 +541,7 @@ class ThemeEditor:
         part = "page" if part in PLAIN else part
         other, self.part = part != self.part, part
         page = PART[part][2]
-        if page != self.page and not (part in ("title", "author", "seek", "play") and self.page == ON_LYRICS):
+        if page != self.page and not (part in ("title", "author", "tools", "seek", "play") and self.page == ON_LYRICS):
             self.turn_to(page)
         self.screen.show_look()
         if other:
@@ -548,6 +605,8 @@ class ThemeEditor:
             player.layout.invalidate()
         elif field.attr == "m3e_lyrics_size" and player.effects is not None:
             player.effects.sync_m3e(force=True)
+        elif field.attr == "pause_scale":
+            plugin.frame.push()
 
     def done(self, block, prop, value):
         """A change that stays."""
@@ -556,6 +615,14 @@ class ThemeEditor:
         self.theme.put(block, prop, value)
         if field.attr == "cover_carousel":
             self.theme.put("bars", "fixed", False)  # another cover: the bars are scaled to it again
+        elif (block, prop) == ("lyrics", "screen") and value == "material":
+            self.theme.put("tabs", "bar", "material")  # its mini player stands under these lyrics
+        elif (block, prop) == ("tabs", "bar") and value == "own" and self.theme.style().screen == "material":
+            self.theme.put("lyrics", "screen", "own")
+        elif (block, prop) == ("background", "cover-glow") and value and self.player.backdrop is not None:
+            from .styles import BACKDROP_GLOW
+            if self.player.backdrop.kind() != BACKDROP_GLOW:
+                self.theme.put("background", "style", BACKDROP_GLOW)  # the only one it is drawn over
         self.keep(before)
         self.whole(field)
 
@@ -591,6 +658,16 @@ class ThemeEditor:
         self.marked = name if name in whole else None
         self.screen.show_look_kept()
 
+    def reorder_tools(self, row):
+        """The buttons of the tools' row in another order, or one of them taken out or put in."""
+        if len(row) > style_parts.MOST_TOOLS:
+            self.screen.say(tr("В ряду помещается не больше %d кнопок.") % style_parts.MOST_TOOLS)
+        elif not row:
+            self.screen.say(tr("Одна кнопка остаётся. Весь ряд прячется в «Расположении»."))
+        else:
+            self.done("tools", "buttons", styles.whole_row(self.theme.base, row))
+        self.screen.show_look_kept()
+
     def keep(self, before):
         """The text before a change goes to "undo", the one after it into the file."""
         if before != self.theme.text:
@@ -599,10 +676,10 @@ class ThemeEditor:
 
     def whole(self, field=None):
         """The whole player takes the theme. field: the only one that changed."""
-        if self.theme.base == styles.DESIGN_M3E:
+        if self.player.borrows():
             m3e.apply_java(self.plugin, force=True)
         self.plugin.settings_changed()
-        if (field is None or field.place == "look" or field.attr.startswith("m3e_")) and self.page not in (ON_PLAYER, ON_LYRICS):
+        if (field is None or field.place == "look" or field.attr.startswith("m3e_") or field.attr in ("lists", "bar", "tab_labels")) and self.page not in (ON_PLAYER, ON_LYRICS):
             self.fill_page()
         self.paint()
         self.place_soon(80)
@@ -654,7 +731,12 @@ class ThemeEditor:
         """The part as the design has it."""
         whole = themes.of_design(self.theme.base, self.theme.name)
         text = self.theme.text
-        for block, prop, field in fields_of(part, self.theme.base):
+        fields = fields_of(part, self.theme.base)
+        if part == "lists":  # its rows and tiles come with it
+            fields += [(block, prop, field) for block, names in themes.FIELDS.items() for prop, field in names.items() if field.place == "look"]
+        else:
+            whole.put_look(self.theme.style().lists)
+        for block, prop, field in fields:
             if (block, prop) in whole.values and self.theme.values.get((block, prop), self) != whole.values[block, prop]:
                 text = themes.change(text, block, prop, field.kind.write(whole.values[block, prop]))
         if text != self.theme.text:
@@ -848,42 +930,55 @@ class EditorScreen(ExtScreen):
         elif isinstance(kind, themes.Switch):
             def turned(on):
                 editor.done(block, prop, bool(on))
-                if (block, prop) in (("lyrics", "alone"), ("tabs", "compact")):  # other controls come and go with it
+                if (block, prop) in LEADS:
                     self.rows_later()
             self.item_row(self.body, name, None, trailing=self.switch(bool(value), turned, name))
         elif isinstance(kind, themes.Color):
             self.add_color(block, prop, name, value)
+        elif isinstance(kind, themes.Row):
+            self.add_tools(name, tuple(value))
         elif isinstance(kind, themes.Blocks):
             self.add_blocks(name, tuple(value))
         else:
             self.add_words(block, prop, name, value, kind)
 
     def add_blocks(self, name, order):
-        """The player's blocks as they stand, top to bottom: the arrows move one, the switch hides it."""
+        """The player's blocks as they stand, top to bottom."""
+        base = self.editor.theme.base
+        self.add_order(name, order, styles.STYLES[base].blocks + styles.BLOCKS, BLOCKS, styles.STYLES[base].KEPT, (tr("Выше"), tr("Ниже")),
+                       self.editor.reorder, lambda block: styles.with_block(base, order, block))
+
+    def add_tools(self, name, order):
+        """The buttons in the tools' row, the first at the start."""
+        base = self.editor.theme.base
+        self.add_order(name, order, styles.tool_choices(base), {word: called for word, (_, called) in style_parts.TOOLS.items()},
+                       ("more",), (tr("Левее"), tr("Правее")), lambda _, row: self.editor.reorder_tools(row), lambda word: order + (word,))
+
+    def add_order(self, name, order, choices, names, kept, sides, changed, with_one):
+        """A list in its order: the arrows move one, the switch hides it."""
         self.heading(name)
-        editor, design = self.editor, styles.STYLES[self.editor.theme.base]
         LinearLayout = jclass("android.widget.LinearLayout")
-        for block in order + tuple(block for block in design.blocks if block not in order):
-            label, shown = tr(BLOCKS[block]), block in order
+        for one in order + tuple(dict.fromkeys(other for other in choices if other not in order)):
+            label, shown = tr(names[one]), one in order
             ways = LinearLayout(self.owner.context)
             ways.setGravity(16)
-            for side, icon, where in ((-1, "msg_go_up", tr("Выше")), (1, "msg_go_down", tr("Ниже"))) if shown else ():
-                at = order.index(block)
+            for side, icon, where in ((-1, "msg_go_up", sides[0]), (1, "msg_go_down", sides[1])) if shown else ():
+                at = order.index(one)
                 usable = 0 <= at + side < len(order)
 
-                def move(at=at, side=side, block=block):
+                def move(at=at, side=side, one=one):
                     moved = list(order)
                     moved.insert(at + side, moved.pop(at))
-                    editor.reorder(block, moved)
+                    changed(one, moved)
                 button = self.icon_button((icon,), "%s: %s" % (label, where), move)
                 button.setEnabled(usable)
                 button.setAlpha(1.0 if usable else 0.3)
                 ways.addView(button, self.owner.params(44, 44))
-            if block in design.KEPT:
-                ways.addView(jclass("android.view.View")(self.owner.context), self.owner.params(52 if design.key == styles.DESIGN_M3E else 46, 1))
+            if one in kept:
+                ways.addView(jclass("android.view.View")(self.owner.context), self.owner.params(52 if self.look.key == "m3e" else 46, 1))
             else:
-                def show(on, block=block):
-                    editor.reorder(block, styles.with_block(editor.theme.base, order, block) if on else [name for name in order if name != block])
+                def show(on, one=one):
+                    changed(one, with_one(one) if on else [other for other in order if other != one])
                 ways.addView(self.switch(shown, show, label))
             self.item_row(self.body, label, None, trailing=ways)
 

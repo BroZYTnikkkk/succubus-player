@@ -1109,6 +1109,7 @@ public final class Frame {
     public static final int PAUSE_SHADOW = 32;  // the cover's shadow fades as the paused cover sinks (Backdrop.SHADOW_PAUSE)
     public static final int VIDEO_PAUSE = 64;  // the Canvas video stands still while the song is paused
     public static final int SWIPE_STUCK = 128;  // Python could not draw the videos of a swipe: they move with the cover
+    public static final int M3E_PARTS = 256;  // a theme of another design has Material 3's transport or the cover's glow (P-243)
 
     private static volatile int flags2;
     private static volatile int canvasBlurMode;
@@ -1127,7 +1128,7 @@ public final class Frame {
         dotDp = dotDpValue;
         boolean deeper = ((flags2 ^ bits) & DEEP_PAUSE) != 0;
         flags2 = bits;
-        if ((bits & CONTAINERS) == 0) {
+        if ((bits & (CONTAINERS | M3E_PARTS)) == 0) {
             // Non-M3E style active: ensure M3E transport, surface, and pause overrides step aside cleanly.
             if (m3eSurfaceMode != M3E_SURFACE_OFF) {
                 m3eSurfaceMode = M3E_SURFACE_OFF;

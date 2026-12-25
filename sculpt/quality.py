@@ -13,7 +13,7 @@ from .i18n import tr
 from .common import add_own_view, _dp, sculpt_method
 
 TRACK_QUALITY = "com.exteragram.messenger.player.TrackQuality"
-OFF, UNDER, CORNER = 0, 1, 2
+OFF, UNDER, CORNER, TIMES = 0, 1, 2, 3  # TIMES: between the two times, only a theme says so (P-243)
 HEIGHT = 24
 ANCHOR_START, ANCHOR_CENTER, ANCHOR_END = 0, 1, 2  # sculpt.Words
 
@@ -152,17 +152,17 @@ class QualityPill:
         self._cu = None
 
     def where(self):
-        if self.player._is_m3e():
-            from . import m3e
+        from . import m3e
+        if self.player._is_m3e() and m3e.theme() is None:
             return UNDER if m3e.get(self.plugin, "m3e_quality_pill") else OFF
         from .styles import theme_get
         return int(theme_get(self.plugin, "quality_pill", UNDER))
 
     def cornered(self):
         """In the cover's corner: chosen so, or the player lies down on a screen too low for it over the title."""
-        if self.player._is_m3e():
-            return False
         where = self.where()
+        if self.player._is_m3e():
+            return where == CORNER  # else between the times, lying down too
         land = self.player.land if getattr(self.player, "landscape", False) else None
         if where == UNDER and land is None and not self.player.style.under_cover():
             return True  # a theme with every block over the cover
@@ -247,7 +247,7 @@ class QualityPill:
     def colors(self, colors):
         if self.view is None or colors is None:
             return
-        if self.player._is_m3e():
+        if self.player._is_m3e() and not self.cornered():
             self._last_colors = None
             self.corner = False
             try:
@@ -364,8 +364,8 @@ class QualityPill:
         invisible pill still took the taps meant for the lyrics' button under it ("save the lyrics in the song")."""
         if self.view is None:
             return
-        if not self.cornered() and (getattr(getattr(self.player, "style", None), "pill_in_lyrics", False)
-                                    or (getattr(self.player, "landscape", False) and not self.player._is_m3e())):
+        if not self.player.takes("screen") and not self.cornered() and (getattr(getattr(self.player, "style", None), "pill_in_lyrics", False)
+                                    or getattr(self.player, "landscape", False)):
             # the design keeps the pill over the lyrics' title (SuccubusStyle); lying down the title does not move at
             # all, the lyrics open in the other half (on M3E they take the whole screen)
             progress = 0.0

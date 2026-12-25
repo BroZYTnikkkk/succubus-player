@@ -7,7 +7,7 @@ with the same words (settings_ui.py; check_part_settings compares them). How a p
 
 from java import jclass
 
-from . import devmode, m3e, styles
+from . import devmode, styles
 from .common import CONFIG, no_player_tab
 
 
@@ -186,8 +186,9 @@ def _rows():
 
 
 def material():
-    """Whether the theme in the editor grows from Material 3: its lyrics have ways of their own for some of these."""
-    return m3e.theme() is not None
+    """Whether the theme in the editor has Material 3's lyrics screen: it has ways of its own for some of these."""
+    theme = styles.active_theme
+    return theme is not None and theme.style().takes("screen")
 
 
 def groups_of(plugin, part):

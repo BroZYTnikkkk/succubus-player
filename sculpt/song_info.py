@@ -234,7 +234,7 @@ class SongInfo:
         FrameLayout = jclass("android.widget.FrameLayout")
         panel = FrameLayout(context)
         from . import m3e
-        m3e_on = m3e.is_m3e(player.plugin)
+        m3e_on = m3e.has(player.plugin, "lists")
         if m3e_on:
             solid = int(m3e.tonal_palette(owner.colors)["surface_high"])
         else:

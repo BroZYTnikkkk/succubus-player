@@ -34,8 +34,8 @@ WHICH = {"draw": 0, "visible": 1, "position": 2, "cover_draw": 3, "cover_rect": 
          "mode_segment": 8, "speed_colors": 9, "transitions": 10, "mode_segments": 11, "colors": 12, "switcher": 13,
          "pause": 14, "pause_handover": 15, "canvas_draw": 18}
 # Frame's second state bits (state2)
-ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE, BIG_TRANSPORT, PAUSE_SHADOW, VIDEO_PAUSE, SWIPE_STUCK = (
-    1, 2, 4, 8, 16, 32, 64, 128)
+ROUND_PLAY, CONTAINERS, SPEED_DOT, DEEP_PAUSE, BIG_TRANSPORT, PAUSE_SHADOW, VIDEO_PAUSE, SWIPE_STUCK, M3E_PARTS = (
+    1, 2, 4, 8, 16, 32, 64, 128, 256)
 EVERY = 0.25  # seconds between two looks of the thread
 ALBUM_EVERY = 4  # looks between two of the album line (once a second: the file's tags come with nothing to tell)
 
@@ -453,13 +453,15 @@ class FrameLink:
         bits = ((ROUND_PLAY if style.round_play else 0) | (CONTAINERS if style.containers else 0)
                 | (SPEED_DOT if speed is not None and speed._dot_ok and speed.active_per_song else 0)
                 | (DEEP_PAUSE if getattr(style, "deep_pause", False) else 0)
-                | (BIG_TRANSPORT if getattr(style, "big_transport", False) else 0)
+                | (BIG_TRANSPORT if style.transport == "big" else 0) | (M3E_PARTS if style.transport == "material" or style.m3e_cover_glow() else 0)
                 | (PAUSE_SHADOW if getattr(style, "shadow_pause", False) else 0)
                 | (VIDEO_PAUSE if plugin.canvas_pause else 0) | (SWIPE_STUCK if player.canvas_swipe_broken else 0))
         from .speed import TOGGLE_DOT_DP
         state = (bits, int(getattr(plugin, "canvas_blur_mode", 0)), float(plugin.canvas_cover_alpha()),
                  float(plugin.dp14_jfloat().floatValue()), float(TOGGLE_DOT_DP))
-        pause_scale = float(getattr(style, "pause_scale", 0.0) or 0.0)
+        pause_scale = float(style.pause_scale)
+        if abs(pause_scale - 0.94) < 0.001:
+            pause_scale = 0.0  # the client's own
         if pause_scale != self.sent_pause_scale:
             self.sent_pause_scale = pause_scale
             pause_fn = self.method("setStylePauseScale")

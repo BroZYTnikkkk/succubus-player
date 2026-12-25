@@ -141,8 +141,8 @@ class Morph:
 
     def on_lyrics(self, player=None):
         """Material 3's lyrics are a screen of their own, over the player: its picture is kept the way a tab's is."""
-        from .styles import DESIGN_M3E
-        return design_of(self.plugin) == DESIGN_M3E and self.mode(player) == MODE_LYRICS
+        from . import m3e
+        return m3e.has(self.plugin, "screen") and self.mode(player) == MODE_LYRICS
 
     def page(self, tab):
         """What the kept picture of a tab is of: the design may change while the player is closed."""
@@ -229,7 +229,7 @@ class Morph:
         lyrics are a screen of their own over the player: there is nothing to take from under them."""
         if player.landscape or player.mode() != MODE_LYRICS:
             return self.place(player)
-        if player._is_m3e():
+        if player.takes("screen"):
             return None
         text = self.scene(self.file())
         place = tuple(float(v) for v in text.split("\n")[2].split(" ")[1:5]) if text else None
@@ -258,7 +258,7 @@ class Morph:
             self.colors = (song,) + self.player_colors(player)
             mode = player.mode()
             place = self.place_or_kept(player)
-            if place is None and mode == MODE_LYRICS and not player.landscape and not player._is_m3e():
+            if place is None and mode == MODE_LYRICS and not player.landscape and not player.takes("screen"):
                 place = (0.0, 0.0, 0.0, 0.0)  # not known: MorphScene.read
             if player.fold.on:
                 self.warm()

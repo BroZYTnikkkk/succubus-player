@@ -437,7 +437,7 @@ class Palette:
         self.edge = with_alpha(self.text, 22)
         self.danger = WARNING_RED
         plugin = _owner_plugin(owner)
-        self.m3e = bool(plugin is not None and m3e.is_m3e(plugin))
+        self.m3e = bool(plugin is not None and m3e.has(plugin, "lists"))
         self.pal = None
         if self.m3e:
             raw = _owner_raw_colors(owner)

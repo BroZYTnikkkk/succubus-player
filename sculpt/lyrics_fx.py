@@ -101,7 +101,7 @@ class LyricsEffects:
         """Pushes M3E progressive focus/blur, typography, and color options to sculpt.LyricsFx.
 
         Zero impact on non-M3E themes or LyricFy's Pane: when M3E is inactive, options are cleared once."""
-        active = m3e.is_m3e(self.plugin)
+        active = m3e.has(self.plugin, "lines")
         power = getattr(self.plugin, "power", None)
         cut_blur = bool(getattr(power, "cut_blur", False))
         cut_motion = bool(getattr(power, "cut_motion", False))
@@ -144,6 +144,9 @@ class LyricsEffects:
         if not changed:
             return active
 
+        set_end = sculpt_method("sculpt.LyricsFx", "setM3eEnd")
+        if set_end is not None:
+            set_end.invoke(None, JBoolean(bool(active) and self._align_mode() == 2))
         setter = sculpt_method("sculpt.LyricsFx", "setM3eOptions")
         if setter is not None:
             try:
@@ -270,7 +273,7 @@ class LyricsEffects:
                 _log("m3e lyrics set: %s" % e)
 
     def _align_mode(self):
-        if m3e.is_m3e(self.plugin):
+        if m3e.is_m3e(self.plugin) and m3e.theme() is None:
             return 1 if int(m3e.get(self.plugin, "m3e_lyrics_align")) == m3e.ALIGN_CENTER else 0
         from .styles import theme_get
         mode = int(theme_get(self.plugin, "lyrics_align", 0))
@@ -335,7 +338,7 @@ class LyricsEffects:
         # only over a text (BroNik 2026-12-11): not while it loads, not over "not found"
         wanted = wanted and self._field_int(view, "state") == STATE_READY and self._field_get(view, "lyrics") is not None
         # In M3E the full-screen LyricFy action lives in the M3E lyrics top-bar overflow menu instead of a corner circle
-        if m3e.is_m3e(self.plugin):
+        if m3e.has(self.plugin, "screen"):
             wanted = False
         if self.full is not None and self.full.getParent() is None:
             self.full = None
@@ -404,7 +407,7 @@ class LyricsEffects:
         button.setMinHeight(_dp(36))
         frame = jclass("android.graphics.drawable.GradientDrawable")()
         frame.setCornerRadius(float(_dp(18)))
-        if m3e.is_m3e(self.plugin):
+        if m3e.has(self.plugin, "screen"):
             try:
                 colors = self.plugin.sheet_fields.get(self.player.sheet, "colors")
             except Exception:

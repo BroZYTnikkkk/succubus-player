@@ -736,7 +736,7 @@ def _is_m3e_owner(owner):
     if getattr(look, "key", None) == "m3e":
         return True
     plugin = getattr(owner, "plugin", None)
-    return plugin is not None and m3e.is_m3e(plugin)
+    return plugin is not None and m3e.has(plugin, "lists")
 
 
 def _m3e_signed(color):

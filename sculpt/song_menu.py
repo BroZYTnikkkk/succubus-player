@@ -571,6 +571,13 @@ class PlayerSongMenu(SongMenu):
             menu.add(self.icon("msg_speed", "msg_settings"), tr("Скорость"), later(player.open_speed_sheet))
         if "equalizer" in wanted:
             menu.add(self.icon("msg_photo_settings", "msg_settings"), tr("Эквалайзер"), later(self.plugin.show_equalizer))
+        if "sound" in wanted:
+            menu.add(self.icon("msg_call_speaker", "msg_settings"), tr("Громкость"), later(self.plugin.show_volume))
+        for word, icon, name, open_menu in (("repeat", "player_new_repeatall", tr("Повтор"), player.repeat_menu),
+                                            ("shuffle", "player_new_shuffle", tr("Перемешивание"), player.shuffle_menu)):
+            if word in wanted:  # a theme took the button out of the row (P-243)
+                menu.add(self.icon(icon, "msg_shuffle" if word == "shuffle" else "msg_repeat"), name,
+                         later(lambda act=open_menu: run_on_ui_thread(lambda: act(anchor), 120)))
 
     def show(self):
         menu = self.plugin.sheet_menu(self.player.sheet, self.anchor, True)

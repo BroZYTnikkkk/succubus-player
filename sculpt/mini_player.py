@@ -429,7 +429,7 @@ class MiniPlayer(SongCover):
 
     def sync_m3e(self):
         """Switches views cleanly between the M3E 60dp Pill layout and the card with the design's numbers (looks.py)."""
-        want = m3e.is_m3e(self.plugin)
+        want = m3e.has(self.plugin, "bar")
         if self.root is None:
             return want
         look, lying = self.player.style.look, bool(self.player.landscape)
