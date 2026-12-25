@@ -125,6 +125,10 @@ class Parts:
         """Whether the buttons of the row are colored and pressed with the plates under them."""
         return self.material or self.own_row() and self.plate != "none" and not self.tools_gone()
 
+    def bare_row(self):
+        """The theme took the plates out from under the buttons."""
+        return self.own_row() and self.plate == "none"
+
     def names_now(self):
         """(button, name) of every name that stands under the row now."""
         if not self.named:
@@ -154,7 +158,7 @@ class Parts:
                 put(tray, self.edges()[0], p.plugin.layout_fields.int(p.layout, "toolbarTop"))
                 if tray.getVisibility() != 0 and tray.getAlpha() > 0.02:  # not under the open lyrics
                     tray.setVisibility(0)
-        if self.plate == "none":
+        if self.bare_row():
             self.hide_tray()
         if self.named:
             self.place_names(put, words)

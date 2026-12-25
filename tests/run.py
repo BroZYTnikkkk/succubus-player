@@ -1955,8 +1955,14 @@ def blocks_stand(bad, theme, width, height, fold, remote=True, said=""):
     hidden = [name for name in style.ROW + tuple(styles.TOOLS[word][0] for word in style.row) if "tools" not in order and name in shown(player)]
     if hidden:
         bad.append(where + "a hidden row shows %s" % hidden)
-    if style.takes("screen"):
-        return  # these lyrics have a screen of their own
+    if style.takes("screen"):  # these lyrics have a screen of their own; what the theme took out stays out on the way there and back
+        for progress in (0.3, 1.0, 0.3, 0.0):
+            player.plugin.sheet_fields.store["modeProgress"] = progress
+            style.lyrics_layout(progress)
+            tray = getattr(player, "m3e_tray", None)
+            if tray is not None and tray.getVisibility() == 0 and style.own_row() and style.plate == "none":
+                bad.append(where + "the plates are back with the lyrics %d%% open" % (progress * 100))
+        return
     for name in PAGE_VIEWS:
         view = getattr(player, name)
         view.setTranslationY(0.0)

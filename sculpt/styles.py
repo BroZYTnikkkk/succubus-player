@@ -1571,7 +1571,7 @@ class ExpressiveStyle(_BaseStartStyle):
             top_btn.setVisibility(0)
             top_btn.setAlpha(1.0)
             tray = self._ensure_m3e_tray()
-            tray.setVisibility(0)
+            tray.setVisibility(4 if self.bare_row() else 0)
             tray.setAlpha(1.0)
         self.stow(self._not_here())
         self.m3e_sync_config(force=True)
@@ -1876,7 +1876,7 @@ class ExpressiveStyle(_BaseStartStyle):
     def lyrics_layout(self, progress):
         _BaseStartStyle.lyrics_layout(self, progress)
         p = self.p
-        tray = getattr(p, "m3e_tray", None)
+        tray = getattr(p, "m3e_tray", None) if not self.bare_row() else None
         if self.screen != "material":
             pass  # the lyrics end over the title, the page under it stays
         elif p.landscape and progress < 0.5:
