@@ -565,7 +565,8 @@ class ModuleHost:
                 if dev_on and (not _is_dev_version(cur) or dev_newer(ver, cur)):
                     found.append(e)
             elif e.get("signed_by") and newer(ver, cur):
-                found.append(e)
+                if not (dev_on and _is_dev_version(cur)):
+                    found.append(e)
         return found
 
 
