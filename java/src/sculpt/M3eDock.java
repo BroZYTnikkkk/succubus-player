@@ -375,6 +375,7 @@ public final class M3eDock {
 
         private final Spring1D ampSpring = Spring1D.create(0f, Spring1D.DEFAULT_SPATIAL_Z, Spring1D.DEFAULT_SPATIAL_K);
         private final Spring1D bgSpring = Spring1D.create(1f, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
+        private final Spring1D bgOpacity = Spring1D.create(1f, Spring1D.DEFAULT_EFFECTS_Z, Spring1D.DEFAULT_EFFECTS_K);
 
         private WeakReference<View> playBgRef = new WeakReference<>(null);
         private float progress;
@@ -461,10 +462,15 @@ public final class M3eDock {
                 stateInitialized = true;
                 ampSpring.snap(targetAmp);
                 bgSpring.snap(targetBg);
+                bgOpacity.snap(targetBg);
                 applyPlayBgTransform();
             } else {
                 ampSpring.setTarget(targetAmp);
                 bgSpring.setTarget(targetBg);
+                bgOpacity.setTarget(targetBg);
+                if (Spring1D.motionCut()) {
+                    applyPlayBgTransform();
+                }
             }
 
             if (stateChanged || progChanged || shouldAnimate()) {
@@ -474,7 +480,8 @@ public final class M3eDock {
         }
 
         private boolean shouldAnimate() {
-            return (playing && !Spring1D.motionCut()) || !ampSpring.isSettled() || !bgSpring.isSettled();
+            return (playing && !Spring1D.motionCut()) || !ampSpring.isSettled()
+                    || !bgSpring.isSettled() || !bgOpacity.isSettled();
         }
 
         private void applyPlayBgTransform() {
@@ -483,7 +490,7 @@ public final class M3eDock {
                 return;
             }
             float raw = Math.max(0f, bgSpring.value);
-            float alpha = clamp01(raw);
+            float alpha = clamp01(bgOpacity.value);
             if (alpha < 0.01f) {
                 bgView.setAlpha(0f);
                 bgView.setScaleX(0.06f);
@@ -540,12 +547,16 @@ public final class M3eDock {
             boolean cut = Spring1D.motionCut();
             ampSpring.setTarget(playing && !cut ? 1f : 0f);
             bgSpring.setTarget(playing ? 0f : 1f);
+            bgOpacity.setTarget(playing ? 0f : 1f);
 
             boolean animating = false;
             if (ampSpring.step(dt)) {
                 animating = true;
             }
             if (bgSpring.step(dt)) {
+                animating = true;
+            }
+            if (bgOpacity.step(dt)) {
                 animating = true;
             }
             applyPlayBgTransform();

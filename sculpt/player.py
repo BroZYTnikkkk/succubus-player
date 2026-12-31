@@ -2332,12 +2332,13 @@ class Player:
         self._lyrics_at_zero = False
         if self.backdrop is not None:
             self.backdrop.invalidate_box()
-        extra = [self.mini.root] if self.mini is not None and self.mini.root is not None else []
-        if self.selection.root() is not None:
-            extra.append(self.selection.root())
-        for view in extra if typed != self.keyboard_hid else ():  # over the player open whole they are not shown anyway
-            view.setAlpha(0.0 if self.keyboard_hid else 1.0)
-            view.setEnabled(not self.keyboard_hid)
+        if typed != self.keyboard_hid:
+            if self.mini is not None and self.mini.root is not None:
+                self.mini.keyboard_changed(self.keyboard_hid)
+            view = self.selection.root()
+            if view is not None:
+                view.setAlpha(0.0 if self.keyboard_hid else 1.0)
+                view.setEnabled(not self.keyboard_hid)
         if hidden == was:
             return
         for view in self.tabs + self.labels + [self.divider, self.indicator]:
@@ -2369,7 +2370,10 @@ class Player:
             tab.setVisibility(0 if self.dock_pos(index) >= 0 and not alone else 4)
             if self.fold.on and not hidden and self.fold.target is None and not self.fold.rising:
                 tab.setAlpha(0.0)
-                tab.animate().alpha(1.0).setDuration(160).start()
+                if self.takes("bar"):
+                    m3e.fade(tab, 1.0)
+                else:
+                    tab.animate().alpha(1.0).setDuration(160).start()
 
     def apply_play(self, colors=None):
         """The play button's look chosen in the settings (sculpt.PlayLook), with the player's colors of the moment."""
@@ -4272,6 +4276,8 @@ class Player:
 
     def _release_m3e_dock(self):
         if self.m3e_dock_bg is not None:
+            for view in self._m3e_dock_chrome_views():
+                m3e.stop_motion(view)
             rel = sculpt_method("sculpt.M3eDock", "releasePill")
             if rel is not None:
                 try:
@@ -4629,7 +4635,6 @@ class Player:
         self._m3e_immersive_hidden = hidden
         if self.mini is not None:
             self.mini.set_immersive_hidden(hidden)
-        cut = bool(self.plugin.power.cut_motion)
         dock_hidden = hidden or self.panel_hidden or self.fold.whole()
         if dock_hidden:
             self._hide_m3e_dock_glass()
@@ -4640,10 +4645,7 @@ class Player:
                 if view is self.m3e_scrim and (self.landscape or self.active_tab == PANEL_ACTIVE):
                     continue
                 target = 0.0 if dock_hidden else 1.0
-                if cut:
-                    view.setAlpha(target)
-                else:
-                    view.animate().alpha(target).setDuration(220 if dock_hidden else 160).start()
+                m3e.fade(view, target)
                 view.setEnabled(not dock_hidden)
             except Exception:
                 pass
@@ -4664,10 +4666,7 @@ class Player:
                 try:
                     extra.animate().cancel()
                     target = 0.0 if hidden else 1.0
-                    if cut:
-                        extra.setAlpha(target)
-                    else:
-                        extra.animate().alpha(target).setDuration(220 if hidden else 160).start()
+                    m3e.fade(extra, target)
                     extra.setEnabled(not hidden)
                     extra.setClickable(not hidden)
                     if hasattr(extra, "getChildCount"):

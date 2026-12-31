@@ -1100,8 +1100,8 @@ class M3eLyricsController:
         inst_btn.setClickable(True)
         inst_btn.setOnClickListener(OnClickListener(lambda _: self._close_lyrics()))
         self._clickable_views.append(inst_btn)
-        self._attach_press_morph(inst_btn, 22, 14, 22, 0xFF3A3A3A, 0xFF3A3A3A, False)
-        btn_lp = LLParams(-2, _dp(44))
+        self._attach_press_morph(inst_btn, 24, 14, 24, 0xFF3A3A3A, 0xFF3A3A3A, False)
+        btn_lp = LLParams(-2, _dp(48))
         btn_lp.gravity = 1
         btn_lp.topMargin = _dp(18)
         inst_box.addView(inst_btn, btn_lp)
@@ -1129,8 +1129,8 @@ class M3eLyricsController:
         close_btn.setClickable(True)
         close_btn.setOnClickListener(OnClickListener(lambda _: self._close_lyrics()))
         self._clickable_views.append(close_btn)
-        self._attach_press_morph(close_btn, 20, 12, 20, 0, 0x22FFFFFF, False)
-        top_bar.addView(close_btn, LLParams(_dp(40), _dp(40)))
+        self._attach_press_morph(close_btn, 24, 12, 24, 0, 0x22FFFFFF, False)
+        top_bar.addView(close_btn, LLParams(_dp(48), _dp(48)))
         self.close_btn = close_btn
 
         center_col = LinearLayout(ctx)
@@ -1139,8 +1139,8 @@ class M3eLyricsController:
         center_col.setClipChildren(False)
         center_col.setClipToPadding(False)
         center_lp = LLParams(0, -2, 1.0)
-        center_lp.leftMargin = _dp(12)
-        center_lp.rightMargin = _dp(12)
+        center_lp.leftMargin = _dp(4)
+        center_lp.rightMargin = _dp(4)
         top_bar.addView(center_col, center_lp)
 
         title_v = TextView(ctx)
@@ -1156,7 +1156,7 @@ class M3eLyricsController:
 
         time_v = TextView(ctx)
         time_v.setText("0:00 / 0:00")
-        time_v.setTextSize(2, 11.5)
+        time_v.setTextSize(2, 12.0)
         time_v.setIncludeFontPadding(False)
         time_v.setSingleLine(True)
         time_v.setGravity(17)
@@ -1173,8 +1173,8 @@ class M3eLyricsController:
         menu_btn.setClickable(True)
         menu_btn.setOnClickListener(OnClickListener(lambda _: self.toggle_menu()))
         self._clickable_views.append(menu_btn)
-        self._attach_press_morph(menu_btn, 20, 12, 14, 0, 0xFF3A3A3A, False)
-        top_bar.addView(menu_btn, LLParams(_dp(40), _dp(40)))
+        self._attach_press_morph(menu_btn, 24, 12, 14, 0, 0xFF3A3A3A, False)
+        top_bar.addView(menu_btn, LLParams(_dp(48), _dp(48)))
         self.menu_btn = menu_btn
 
         # 5. Thin Interactive Progress Bar under top bar
@@ -1569,8 +1569,9 @@ class M3eLyricsController:
             self.menu_card.setAlpha(0.0)
             self.menu_card.setScaleX(0.88)
             self.menu_card.setScaleY(0.88)
-            self.menu_card.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(180).start()
+            m3e.move(self.menu_card, fast=True)
         else:
+            m3e.stop_motion(self.menu_card)
             self.menu_card.setAlpha(0.0)
             self.menu_card.setVisibility(4)
             self._on_menu_closed_done()
@@ -1834,10 +1835,10 @@ class M3eLyricsController:
         alpha = 0.0 if hidden else 1.0
         if self.top_bar is not None:
             self.top_bar.animate().cancel()
-            self.top_bar.animate().alpha(alpha).translationY(float(-_dp(28) if hidden else 0)).setDuration(220).start()
+            m3e.move(self.top_bar, y=-_dp(28) if hidden else 0, alpha=alpha)
         if self.progress_wrap is not None:
             self.progress_wrap.animate().cancel()
-            self.progress_wrap.animate().alpha(alpha).translationY(float(-_dp(20) if hidden else 0)).setDuration(220).start()
+            m3e.move(self.progress_wrap, y=-_dp(20) if hidden else 0, alpha=alpha)
 
     # =========================================================================
     # Horizontal Swipe Track Switching
@@ -1966,10 +1967,7 @@ class M3eLyricsController:
             try:
                 ctrl.animate().cancel()
                 ctrl.setTranslationX(0.0)
-                if want_ctrl_alpha > 0.5:
-                    ctrl.animate().alpha(1.0).setDuration(180).start()
-                else:
-                    ctrl.setAlpha(0.0)
+                m3e.fade(ctrl, want_ctrl_alpha)
             except Exception:
                 pass
         fn = sculpt_method("sculpt.LyricsFx", "settleM3eSwipe")
@@ -1981,9 +1979,11 @@ class M3eLyricsController:
                 pass
         if content is not None:
             content.animate().cancel()
-            if committed:
-                content.setTranslationX(float(start_px))
-            content.animate().translationX(0.0).scaleX(1.0).scaleY(1.0).alpha(1.0).setDuration(240).start()
+            # A missing DEX must not leave a half-swiped song on screen.
+            content.setTranslationX(0.0)
+            content.setScaleX(1.0)
+            content.setScaleY(1.0)
+            content.setAlpha(1.0)
         for pill in (self.pill_prev, self.pill_next):
             if pill is not None:
                 pill.setAlpha(0.0)
@@ -2732,6 +2732,7 @@ class M3eLyricsController:
             orig_fg = entry[8] if len(entry) > 8 else None
             try:
                 self._invoke_release("sculpt.M3eControls", "releasePressMorph", view)
+                m3e.stop_motion(view)
                 view.animate().cancel()
                 view.setTranslationX(0.0)
                 view.setAlpha(1.0)

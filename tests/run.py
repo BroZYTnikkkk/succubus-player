@@ -1688,8 +1688,9 @@ def check_material_contrast():
     pairs = [(fg, bg, ratio) for fg, ratio in (("primary", 3), ("on_surface", 4.5), ("on_surface_var", 4.5))
              for bg in ramp]
     pairs += [("on_" + bg, bg, 4.5) for bg in ("primary", "primary_container", "secondary_container")]
+    pairs.append(("on_primary_container_var", "primary_container", 4.5))
     samples = [(0x303030, 0x888888), (0x595959, 0xf8f8f8), (0x7663ad, 0x5d72d1),
-               (0xfffcfa, 0xf3bf99), (0x000000, 0xffffff), (0xffffff, 0x000000)]
+               (0xfffcfa, 0xf3bf99), (0x000000, 0xffffff), (0xffffff, 0x000000), (0xe0e0e0, 0x404040)]
     with patch.object(theme_colors, "palette", return_value=None):
         for bg, accent in samples:
             pal = m3e.tonal_palette(dict(background=bg, accent=accent))
@@ -1697,6 +1698,63 @@ def check_material_contrast():
                 ratio = m3e.contrast_ratio(pal[fg], pal[surface])
                 if ratio < required:
                     bad.append("%06x/%06x: %s on %s %.4f < %s" % (bg, accent, fg, surface, ratio, required))
+    return bad
+
+
+def check_material_controls():
+    from sculpt import ext_ui, library_ui, looks, mini_player
+    bad = []
+    owner = types.SimpleNamespace(context=None, colors=COLORS)
+    on_change = []
+    with patch.object(ext_ui, "sculpt_method", return_value=None), patch.object(m3e, "sculpt_method", return_value=None):
+        for rtl in (False, True):
+            with patch.object(FakeView, "getLayoutDirection", return_value=int(rtl)):
+                track, flip = ext_ui.make_m3e_switch(owner, False, on_change.append, "Switch")
+                thumb = track.getChildAt(0)
+                off, on = (24, 4) if rtl else (4, 24)
+                if thumb.tx != D * off:
+                    bad.append("wrong initial switch position")
+                flip.onClick(track)
+                if not ext_ui.is_switch_checked(track) or thumb.tx != D * on:
+                    bad.append("switch tap did not move the thumb")
+                ext_ui.set_switch_checked(track, False, animate=False)
+                if ext_ui.is_switch_checked(track) or thumb.tx != D * off:
+                    bad.append("cannot reset switch")
+                ext_ui.release_m3e_switch(track)
+        if on_change != [True, True]:
+            bad.append("switch action called by programmatic change")
+        tile = FakeView()
+        holder = {"frame": tile, "image": FakeView()}
+        for compact, side in ((True, 44), (False, 52)):
+            library_ui._m3e_art(holder, looks.ExpressiveLook, compact)
+            if tile.lp.width != D * side or tile.lp.height != D * side:
+                bad.append("recycled row kept the old cover size")
+        finished = []
+        m3e.move(tile, y=24, alpha=0, done=library_ui.Run(lambda: finished.append(True)))
+        if tile.ty != 24 or tile.alpha != 0 or finished != [True]:
+            bad.append("motion without a DEX did not finish")
+    mini = mini_player.MiniPlayer.__new__(mini_player.MiniPlayer)
+    mini.slider, mini.runs, mini._m3e_active, mini.disposed = FakeView(), [], True, False
+    mini.plugin = types.SimpleNamespace(power=types.SimpleNamespace(cut_motion=False))
+    mini.root, mini.card, mini.m3e_ring_wrap = FakeView(), FakeView(), FakeView()
+    mini.shown, mini.readied, mini.offset = True, False, 20
+    mini._hide_m3e_glass = mini._sync_m3e_glass = lambda: None
+    with patch.object(m3e, "sculpt_method", return_value=None):
+        for keyboard, immersive in ((True, False), (False, True), (False, False)):
+            mini.immersive_hidden = immersive
+            mini.keyboard_changed(keyboard)
+            visible = not (keyboard or immersive)
+            if (mini.root.vis == 0) != visible or mini.card.enabled != visible or mini.m3e_ring_wrap.enabled != visible:
+                bad.append("keyboard left the mini player or its controls in the wrong state")
+    method = FakeMethod()
+    with patch.object(mini_player, "sculpt_method", return_value=method) as find:
+        mini.slide(60, 0, 180, 0, None, speed=-150)
+        if find.call_args.args != ("sculpt.Slide", "spring") or method.calls[-1][1][5].floatValue() != -150 or mini.runs:
+            bad.append("swipe return lost speed or retained a callback")
+        mini._m3e_active = False
+        mini.slide(60, 0, 180, 0, None)
+        if find.call_args.args != ("sculpt.Slide", "run"):
+            bad.append("other designs got the M3E swipe")
     return bad
 
 
@@ -2962,7 +3020,8 @@ def check_theme_sharing():
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady, check_material_contrast,
+                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
+                  check_material_contrast, check_material_controls,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source, check_every_detail, check_dragged_parts, check_background_redraw, check_theme_sharing):
         try:

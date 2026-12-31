@@ -6,6 +6,8 @@ import java.util.ArrayList;
 
 /** Android's own by a clock the test turns (tick). */
 public class ValueAnimator extends Animator {
+    public static boolean enabled = true;
+    public static boolean areAnimatorsEnabled() { return enabled; }
     public interface AnimatorUpdateListener { void onAnimationUpdate(ValueAnimator animator); }
 
     private static final ArrayList<ValueAnimator> RUNNING = new ArrayList<>();

@@ -589,6 +589,23 @@ public final class M3eControls {
         }
     }
 
+    /** The 24dp thumb scales about its center. Its left edge at rest is 8dp when off and 24dp when on. */
+    public static void toggleSwitch(View track, View thumb, boolean on, boolean animate,
+                                    int bg, int activeBg, int fg, int activeFg) {
+        GradientDrawable rail = (GradientDrawable) track.getBackground();
+        GradientDrawable handle = (GradientDrawable) thumb.getBackground();
+        float dp = track.getResources().getDisplayMetrics().density;
+        boolean rtl = track.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        M3eMotion.toggle(track, on, animate, (position, color) -> {
+            float scale = (16f + 8f * position) / 24f;
+            thumb.setTranslationX(dp * (4f + 20f * (rtl ? 1f - position : position)));
+            thumb.setScaleX(scale);
+            thumb.setScaleY(scale);
+            rail.setColor(Tint.blend(bg, activeBg, color));
+            handle.setColor(Tint.blend(fg, activeFg, color));
+        });
+    }
+
     private static final class ConnectedGroup {
         private static final float PRESS_INNER_DP = 14f;
         private static final float ACTIVE_WEIGHT = 1.18f;
@@ -609,6 +626,7 @@ public final class M3eControls {
 
         private Spring1D[] innerRadii = new Spring1D[0];
         private Spring1D[] weights = new Spring1D[0];
+        private Spring1D[] selection = new Spring1D[0];
         private boolean[] pressed = new boolean[0];
         private GradientDrawable[] drawables = new GradientDrawable[0];
         private float[][] radiiBuf = new float[0][0];
@@ -641,8 +659,8 @@ public final class M3eControls {
             activeFgColor = actFg;
             reactiveWidth = reactive;
             syncChildren(snap);
-            applyColors();
             updateTargets(snap);
+            applyColors();
             applyVisuals(true);
             if (!snap) {
                 wake();
@@ -656,14 +674,12 @@ public final class M3eControls {
             fgColor = fg;
             activeFgColor = actFg;
             ViewGroup row = rowRef.get();
-            boolean offscreen = row == null || !row.isAttachedToWindow() || !row.isShown();
+            boolean offscreen = row == null || !row.isAttachedToWindow() || !row.isShown() || M3eMotion.reduced();
             syncChildren(offscreen);
-            applyColors();
             updateTargets(offscreen);
-            if (offscreen) {
-                applyVisuals(true);
-            } else {
-                applyVisuals(true);
+            applyColors();
+            applyVisuals(true);
+            if (!offscreen) {
                 wake();
             }
         }
@@ -719,6 +735,9 @@ public final class M3eControls {
             }
             if (any || snap) {
                 updateTargets(snap);
+                if (snap) {
+                    applyColors();
+                }
                 applyVisuals(false);
             }
         }
@@ -737,6 +756,7 @@ public final class M3eControls {
             if (resized) {
                 Spring1D[] nextR = new Spring1D[count];
                 Spring1D[] nextW = new Spring1D[count];
+                Spring1D[] nextS = new Spring1D[count];
                 boolean[] nextP = new boolean[count];
                 GradientDrawable[] nextD = new GradientDrawable[count];
                 float[][] nextBuf = new float[count][8];
@@ -744,17 +764,20 @@ public final class M3eControls {
                     if (i < innerRadii.length) {
                         nextR[i] = innerRadii[i];
                         nextW[i] = weights[i];
+                        nextS[i] = selection[i];
                         nextP[i] = pressed[i];
                         nextD[i] = drawables[i];
                         nextBuf[i] = radiiBuf[i];
                     } else {
                         nextR[i] = Spring1D.create(innerRestPx, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
                         nextW[i] = Spring1D.create(1f, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
+                        nextS[i] = Spring1D.create(0f, Spring1D.DEFAULT_EFFECTS_Z, Spring1D.DEFAULT_EFFECTS_K);
                         nextD[i] = makeSolidDrawable(bgColor);
                     }
                 }
                 innerRadii = nextR;
                 weights = nextW;
+                selection = nextS;
                 pressed = nextP;
                 drawables = nextD;
                 radiiBuf = nextBuf;
@@ -813,12 +836,16 @@ public final class M3eControls {
             }
             int count = Math.min(row.getChildCount(), drawables.length);
             for (int i = 0; i < count; i++) {
-                boolean active = (activeMask & (1 << i)) != 0;
-                drawables[i].setColor(active ? activeBgColor : bgColor);
-                int fg = active ? activeFgColor : fgColor;
-                if (fg != 0) {
-                    tintView(row.getChildAt(i), fg, 0);
-                }
+                paintChild(row, i);
+            }
+        }
+
+        private void paintChild(ViewGroup row, int i) {
+            float t = selection[i].value;
+            drawables[i].setColor(Tint.blend(bgColor, activeBgColor, t));
+            // The player's tray only supplies plates. Its icons belong to the client.
+            if (fgColor != 0 || activeFgColor != 0) {
+                tintView(row.getChildAt(i), Tint.blend(fgColor, activeFgColor, t), 0);
             }
         }
 
@@ -829,22 +856,6 @@ public final class M3eControls {
             }
             int count = Math.min(row.getChildCount(), innerRadii.length);
             boolean morph = Spring1D.morphOn();
-            int pressedIdx = -1;
-            int visibleCount = 0;
-            int activeVisible = 0;
-            for (int i = 0; i < count; i++) {
-                View c = row.getChildAt(i);
-                if (c == null || c.getVisibility() == View.GONE) {
-                    continue;
-                }
-                visibleCount++;
-                if ((activeMask & (1 << i)) != 0) {
-                    activeVisible++;
-                }
-                if (pressed[i]) {
-                    pressedIdx = i;
-                }
-            }
             for (int i = 0; i < count; i++) {
                 boolean active = (activeMask & (1 << i)) != 0;
                 float targetR;
@@ -861,9 +872,11 @@ public final class M3eControls {
                 if (snap) {
                     innerRadii[i].snap(targetR);
                     weights[i].snap(targetScale);
+                    selection[i].snap(active ? 1f : 0f);
                 } else {
                     innerRadii[i].setTarget(targetR);
                     weights[i].setTarget(targetScale);
+                    selection[i].setTarget(active ? 1f : 0f);
                 }
             }
         }
@@ -902,6 +915,10 @@ public final class M3eControls {
                 }
                 if (weights[i].step(dt)) {
                     moving = true;
+                }
+                if (!selection[i].isSettled()) {
+                    moving |= selection[i].step(dt);
+                    paintChild(row, i);
                 }
             }
             applyVisuals(false);

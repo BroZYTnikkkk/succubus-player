@@ -13,7 +13,7 @@ from .i18n import tr
 from .common import fence_scroll_to, fenced_scroll, text_grow, _dp
 from .kit import apply_segmented_group
 from .music import format_time, songs_label, sort_text
-from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, _is_m3e_look, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
+from .library_ui import RootScreen, Screen, SearchScreen, SongsScreen, TextChanged, _is_m3e_look, _m3e_art, chip_colors, chip_plate, field_plate, field_radius, field_roles, later_batch
 from .looks import current as look_now
 from .spread import run
 from .rows import EditorAction
@@ -992,7 +992,9 @@ class HomeScreen(Screen):
                 row.setLayoutParams(lp)
             track = tracks[index]
             owner.bind_more(holder, index)
-            if not is_m3e:
+            if is_m3e:
+                _m3e_art(holder, look, bool(m3e_cfg["m3e_compact_rows"]))
+            else:
                 owner.mark_row(row, holder, owner.player.selection.has(track["path"]), base=holder["base"])
             owner.bind_cover(holder["image"], track["path"], 48)
             holder["title"].setText(track["title"])

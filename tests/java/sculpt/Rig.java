@@ -134,6 +134,14 @@ public final class Rig {
                 case "act":
                     now.setAction(Integer.parseInt(words[1]));
                     return "";
+                case "motion":
+                    MotionChecks.run();
+                    return "ok";
+                case "frames":
+                    for (int i = 0; i < Integer.parseInt(words[1]); i++) {
+                        Choreographer.getInstance().frame((i + 1) * 8_333_333L);
+                    }
+                    return String.valueOf(Choreographer.getInstance().pending());
                 case "tick":
                     SystemClock.now += Long.parseLong(words[1]);
                     ValueAnimator.tick(Long.parseLong(words[1]));

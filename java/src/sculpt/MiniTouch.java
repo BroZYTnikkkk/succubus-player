@@ -74,6 +74,9 @@ public final class MiniTouch implements View.OnTouchListener {
         }
         card.removeCallbacks(LONG);
         card.setOnTouchListener(null);
+        M3eMotion.cancel(root);
+        M3eMotion.cancel(hintLeft);
+        M3eMotion.cancel(hintRight);
         card = root = slider = hintLeft = hintRight = null;
         python = null;
         gesture = NONE;
@@ -119,6 +122,10 @@ public final class MiniTouch implements View.OnTouchListener {
             card.removeCallbacks(LONG);
             card.postDelayed(LONG, LONG_MS);
             root.animate().cancel();
+            if (M3eMotion.cancel(root)) {
+                root.setScaleX(1f);
+                root.setScaleY(1f);
+            }
             root.setAlpha(1f);
             restSlider();
             return true;
@@ -163,6 +170,8 @@ public final class MiniTouch implements View.OnTouchListener {
             } else if (was == LIFT) {
                 if (up && dy < 0f && (-dy > LIFT_DP * density || -speed(YS) > FLING)) {
                     ask(LIFTED, 0);
+                } else if (wide) {
+                    M3eMotion.move(root, -offset, 1f, 1f, false, null);
                 } else {
                     root.animate().translationY(-offset).setInterpolator(new DecelerateInterpolator(1.6f)).setDuration(200).start();
                 }
@@ -211,6 +220,7 @@ public final class MiniTouch implements View.OnTouchListener {
         slider.setTranslationX(0f);
         for (View hint : new View[]{hintLeft, hintRight}) {
             if (hint != null) {
+                M3eMotion.cancel(hint);
                 hint.animate().cancel();
                 hint.setAlpha(0f);
             }

@@ -73,6 +73,7 @@ class FakeView:
     def setBackground(self, bg): self.bg = bg
     def getBackground(self): return self.bg
     def getLayoutParams(self): return self.lp
+    def getLayoutDirection(self): return 0
     def setLayoutParams(self, lp): self.lp = lp
     def setContentDescription(self, d): self.desc = d
     def setText(self, s, *a): self.text = s
