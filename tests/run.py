@@ -1701,6 +1701,56 @@ def check_material_contrast():
     return bad
 
 
+def check_queue_header():
+    from sculpt import queue_ui
+    bad = []
+    for density in (0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.625, 2.75, 3, 3.25, 3.5, 4):
+        def dp(value):
+            return int(value * density + 0.5)
+
+        ideal = dp(48), dp(2), dp(8)
+        buttons = 5 * dp(48)
+        row = buttons + 4 * dp(2) + 2 * dp(8)
+        for width in range(row + 2):
+            got = queue_ui._header_metrics(width, dp)
+            side, gap, edge = got
+            if not width or width >= row:
+                ok = got == ideal
+            else:
+                ok = (all(type(v) is int and v >= 0 for v in got) and 5 * side + 4 * gap + 2 * edge <= width
+                      and side == min(dp(48), width // 5) and gap <= dp(2) and edge <= dp(8)
+                      and (edge == 0 or gap == dp(2)))
+            if not ok:
+                bad.append("header %s at %s px, density %s" % (got, width, density))
+                break
+
+    class Container(FakeView):
+        def addView(self, child, params):
+            child.setLayoutParams(params)
+            super().addView(child)
+
+    screen = queue_ui.QueueScreen.__new__(queue_ui.QueueScreen)
+    screen._m3e_header_mode = None
+    screen._m3e_morph_attached = False
+    for name in ("head bar search_icon search_clear search search_row collapse m3e_spacer play_button sort_button "
+                 "more_button close m3e_title_box picker picker_text chevron holder order_row counts_box "
+                 "position_text length_text").split():
+        setattr(screen, name, Container())
+    for material, pills in ((True, False), (False, True), (True, False), (False, False)):
+        screen.look = types.SimpleNamespace(queue_order_pills=pills)
+        screen._sync_m3e_header(material)
+        sizes = screen.search_icon.lp.width, screen.search_clear.lp.width, screen.picker.lp.height
+        expected = (22, 48, 48) if material else (32, 36, 48 if pills else 56)
+        if sizes != tuple(queue_ui._dp(v) for v in expected):
+            bad.append("queue header mode %s kept wrong sizes %s" % (screen._m3e_header_mode, sizes))
+        if material:
+            for width in (220, 240, 320):
+                screen._fit_header(queue_ui._dp(width))
+                if any(v.lp.width != queue_ui._dp(min(48, width // 5)) for v in screen.head.children if v is not screen.m3e_spacer):
+                    bad.append("queue buttons did not adapt to %s dp" % width)
+    return bad
+
+
 def check_material_controls():
     from sculpt import ext_ui, library_ui, looks, mini_player
     bad = []
@@ -3021,7 +3071,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_material_contrast, check_material_controls,
+                  check_material_contrast, check_queue_header, check_material_controls,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source, check_every_detail, check_dragged_parts, check_background_redraw, check_theme_sharing):
         try:
