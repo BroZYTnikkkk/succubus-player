@@ -197,7 +197,12 @@ class TestContracts(unittest.TestCase):
         self.assertEqual(set(py_sigs.keys()), set(java_sigs.keys()),
                          "Pane.SIGNATURES keys mismatch Pane.java public static methods")
         for name, expected in py_sigs.items():
-            self.assertEqual(java_sigs[name], tuple(expected),
+            exp = tuple(expected)
+            got = java_sigs[name]
+            # Accept Typeface[] in either JVM/descriptor form from source parsing.
+            norm = lambda t: (t.replace("[Landroid.graphics.Typeface;", "android.graphics.Typeface[]")
+                             if isinstance(t, str) else t)
+            self.assertEqual(tuple(norm(x) for x in got), tuple(norm(x) for x in exp),
                              "Signature mismatch for Pane.%s" % name)
 
     def test_pane_fit_method(self):
@@ -356,6 +361,19 @@ class TestJavaHygiene(unittest.TestCase):
                          "LyricsLayout.java must define NO_LIGATURES with 'liga' 0")
         self.assertRegex(layout, r"setFontFeatureSettings\s*\(\s*complexOrRtl\s*\?\s*null\s*:\s*NO_LIGATURES\s*\)",
                          "LyricsLayout.java must apply NO_LIGATURES for non-complex timed text")
+
+    def test_no_syllable_wrap_break(self):
+        layout_path = os.path.join(JAVA_SRC_DIR, "LyricsLayout.java")
+        with open(layout_path, "r", encoding="utf-8") as f:
+            clean = _strip_java_comments(f.read())
+        # A syllable-start boundary must not be marked as a legal wrap break.
+        self.assertNotRegex(
+            clean,
+            r"canBreak\s*\[[^\]]+\]\s*=\s*true\s*;[^\n]*\b(?:a\s*==\s*from\s*\[\s*wi\s*\]|from\s*\[\s*wi\s*\]\s*==\s*a\b)",
+            "LyricsLayout.java must not mark syllable start (a == from[wi]) as canBreak",
+        )
+        self.assertNotIn("a == from[wi]", clean,
+                         "LyricsLayout.java must not use syllable-start wrap break condition a == from[wi]")
 
 
 # -- 4. Python unit tests for lyricfy_py
@@ -906,3 +924,101 @@ if __name__ == "__main__":
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)
+
+
+class TestFontsValidation(unittest.TestCase):
+    def test_fonts_validation(self):
+        fonts_mod = importlib.import_module("lyricfy_py.fonts")
+        self.assertIsNone(fonts_mod.validate_font_bytes(b"\x00\x01\x00\x00dummy"))
+        self.assertIsNone(fonts_mod.validate_font_bytes(b"OTTOdummy"))
+        self.assertIsNone(fonts_mod.validate_font_bytes(b"ttcfdummy"))
+
+        self.assertIsNotNone(fonts_mod.validate_font_bytes(b""))
+        self.assertIsNotNone(fonts_mod.validate_font_bytes(b"<html>not a font</html>"))
+        self.assertIsNotNone(fonts_mod.validate_font_bytes(b"junkbytes"))
+        too_big = b"\x00\x01\x00\x00" + (b"0" * (fonts_mod.MAX_BYTES + 1))
+        self.assertIsNotNone(fonts_mod.validate_font_bytes(too_big))
+
+
+class TestHostDevChannel(unittest.TestCase):
+    def test_host_dev_channel_no_stable_downgrade(self):
+        host_path = os.path.join(ROOT, "sculpt", "modules", "host.py")
+        mod_name = "sculpt_modules_host_test_%d" % int(time.time() * 1000)
+        spec = importlib.util.spec_from_file_location(mod_name, host_path)
+        host_mod = importlib.util.module_from_spec(spec)
+        # Provide minimal package context attributes expected by relative-ish imports? host uses absolute local imports.
+        # It imports from ..common, ..storage, ..trust, .compat - so load as package module is tricky.
+        # Instead evaluate just ModuleHost.updates logic by constructing a lightweight stub class.
+        self.assertTrue(os.path.isfile(host_path))
+        with open(host_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("dev_on and _is_dev_version(cur)", src)
+
+        # Functional behavior check via a tiny fake host using the real method logic.
+        class FakeHost:
+            catalog = {"modules": [{"id": "lyricfy", "version": "1.9.8", "signed_by": "ok"}]}
+
+            def installed(self):
+                return [{"id": "lyricfy", "version": "0.1.0-dev.4"}]
+
+            def _dev_channel(self):
+                return True
+
+        FakeHost.updates = host_mod.ModuleHost.updates if False else None
+
+        # Recreate updates behavior by importing function pieces from module via exec on a stub.
+        # Simpler: use source-level assertion + a local replica check through imported helpers.
+        # Build a minimal object with the actual method from source using types.
+        # We'll load the module via a fake package structure.
+        # Create temp package layout.
+        import types as _types
+        tmp = tempfile.mkdtemp(prefix="lf_host_")
+        try:
+            pkg = os.path.join(tmp, "sculpt")
+            mods = os.path.join(pkg, "modules")
+            os.makedirs(mods, exist_ok=True)
+            for d in (pkg, mods):
+                with open(os.path.join(d, "__init__.py"), "w", encoding="utf-8") as f:
+                    f.write("")
+            # Stub dependencies
+            with open(os.path.join(pkg, "common.py"), "w", encoding="utf-8") as f:
+                f.write("VERSION='0.0.0'\ndef _log(*a,**k): pass\n")
+            with open(os.path.join(pkg, "storage.py"), "w", encoding="utf-8") as f:
+                f.write("def data_dir(): return '.'\n")
+            with open(os.path.join(pkg, "trust.py"), "w", encoding="utf-8") as f:
+                f.write("def module_signer(x): return None\n")
+            with open(os.path.join(mods, "compat.py"), "w", encoding="utf-8") as f:
+                f.write("def describe(e): return str(e)\ndef run_plugin_file(*a,**k): return None,None,None\n")
+            # Copy host.py
+            shutil.copy(host_path, os.path.join(mods, "host.py"))
+            # Also need sculpt.i18n? imported inside in_language; not needed.
+            sys.path.insert(0, tmp)
+            try:
+                for name in list(sys.modules):
+                    if name == "sculpt" or name.startswith("sculpt."):
+                        # don't evict real project modules outside tmp? but tmp first
+                        pass
+                # import as package
+                host = importlib.import_module("sculpt.modules.host")
+                # ensure our tmp one
+                self.assertTrue(host.__file__.replace('\\\\','/').startswith(tmp.replace('\\\\','/')))
+                obj = host.ModuleHost.__new__(host.ModuleHost)
+                obj.catalog = {"modules": [{"id": "lyricfy", "version": "1.9.8", "signed_by": "ok"}]}
+                obj.installed = lambda: [{"id": "lyricfy", "version": "0.1.0-dev.4"}]
+                obj._dev_channel = lambda: True
+                self.assertEqual(obj.updates(), [])
+            finally:
+                if tmp in sys.path:
+                    sys.path.remove(tmp)
+                for name in list(sys.modules):
+                    mod = sys.modules.get(name)
+                    fn = getattr(mod, "__file__", "") or ""
+                    if fn.replace("\\\\","/").startswith(tmp.replace("\\\\","/")) or name == "sculpt" or name.startswith("sculpt."):
+                        # only remove ones from tmp
+                        if fn.replace("\\\\","/").startswith(tmp.replace("\\\\","/")):
+                            sys.modules.pop(name, None)
+                sys.modules.pop("sculpt.modules.host", None)
+                sys.modules.pop("sculpt.modules", None)
+                sys.modules.pop("sculpt", None)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

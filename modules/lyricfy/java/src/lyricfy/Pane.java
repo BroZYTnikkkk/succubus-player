@@ -112,6 +112,7 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     private static final ArrayList<Pane> LIVE = new ArrayList<>();
     private static volatile float glowMultiplier = 1f;
+    private static Typeface[] defaultCustomFonts;
     private static Field hostColorField;
     private static boolean hostColorLooked;
 
@@ -136,6 +137,7 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     // Text styling state
     private Typeface face;
+    private Typeface[] customFonts;
     private float textPx;
     private int color = 0xFFFFFFFF;
     private long hostColorCheckedAt;
@@ -177,6 +179,11 @@ public final class Pane extends View implements LyricsTouch.Host {
         super(context);
         density = touchDensity = context.getResources().getDisplayMetrics().density;
         touch = new LyricsTouch(this, model, layout, renderer);
+        if (defaultCustomFonts != null) {
+            customFonts = defaultCustomFonts.clone();
+            layout.setCustomFonts(customFonts);
+            renderer.setCustomFonts(customFonts);
+        }
     }
 
     // -- Static external contract (exact match with succubus.py Pane.SIGNATURES)
@@ -421,6 +428,47 @@ public final class Pane extends View implements LyricsTouch.Host {
     public static boolean busy(ViewGroup host) {
         final Pane pane = find(host);
         return pane != null && pane.touch.isBusy();
+    }
+
+    public static void fonts(ViewGroup host, Typeface[] faces) {
+        if (host == null) {
+            defaultCustomFonts = copyFonts(faces);
+            for (Pane pane : new ArrayList<>(LIVE)) {
+                pane.setCustomFonts(defaultCustomFonts);
+            }
+            return;
+        }
+        final Pane pane = find(host);
+        if (pane != null) {
+            pane.setCustomFonts(faces);
+        }
+    }
+
+    private static Typeface[] copyFonts(Typeface[] faces) {
+        if (faces == null || faces.length == 0) {
+            return null;
+        }
+        final Typeface[] copy = new Typeface[LyricsMath.SCRIPT_COUNT];
+        boolean any = false;
+        final int n = Math.min(faces.length, LyricsMath.SCRIPT_COUNT);
+        for (int i = 0; i < n; i++) {
+            copy[i] = faces[i];
+            if (faces[i] != null) {
+                any = true;
+            }
+        }
+        return any ? copy : null;
+    }
+
+    private void setCustomFonts(Typeface[] faces) {
+        customFonts = copyFonts(faces);
+        layout.setCustomFonts(customFonts);
+        renderer.setCustomFonts(customFonts);
+        renderer.releaseRenderNodes();
+        model.markUnrecorded();
+        layout.laidWidth = -1;
+        ensureLayout(getWidth());
+        invalidate();
     }
 
     // -- Popup card instance contract (sculpt.Popup invokes by reflection)

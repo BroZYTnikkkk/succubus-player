@@ -46,7 +46,36 @@ final class LyricsLayout {
 
     private Typeface normalFace;
     private Typeface normalFaceFor;
+    private Typeface[] customFonts;
+    private final Paint.FontMetrics tmpFm = new Paint.FontMetrics();
     private float[] scratchAdv = new float[0];
+
+    void setCustomFonts(Typeface[] faces) {
+        this.customFonts = faces;
+    }
+
+    static Typeface resolveFont(Typeface[] customFonts, int slot, Typeface fallback) {
+        if (customFonts != null) {
+            if (slot >= 0 && slot < customFonts.length && customFonts[slot] != null) {
+                return customFonts[slot];
+            }
+            if (customFonts.length > LyricsMath.SCRIPT_DEFAULT
+                    && customFonts[LyricsMath.SCRIPT_DEFAULT] != null) {
+                return customFonts[LyricsMath.SCRIPT_DEFAULT];
+            }
+        }
+        return fallback;
+    }
+
+    private Typeface resolveFont(int slot, Typeface fallback) {
+        return resolveFont(customFonts, slot, fallback);
+    }
+
+    private boolean hasDefaultCustomFont() {
+        return customFonts != null
+                && customFonts.length > LyricsMath.SCRIPT_DEFAULT
+                && customFonts[LyricsMath.SCRIPT_DEFAULT] != null;
+    }
 
     int laidWidth = -1;
     int lastPad;
@@ -101,12 +130,13 @@ final class LyricsLayout {
         laidWidth = width;
         lastPad = pad;
         final int inner = Math.max(1, width - 2 * pad);
-        if (normalFaceFor != face) {
-            normalFaceFor = face;
-            normalFace = Typeface.create(face, Typeface.NORMAL);
+        final Typeface baseFace = resolveFont(LyricsMath.SCRIPT_DEFAULT, face);
+        if (normalFaceFor != baseFace) {
+            normalFaceFor = baseFace;
+            normalFace = Typeface.create(baseFace, Typeface.NORMAL);
         }
 
-        mainPaint.setTypeface(face);
+        mainPaint.setTypeface(baseFace);
         mainPaint.setTextSize(size);
         mainPaint.setColor(color);
         mainPaint.setShader(null);
@@ -127,7 +157,7 @@ final class LyricsLayout {
         backingPaint.setFontFeatureSettings(null);
 
         subPaint.set(mainPaint);
-        subPaint.setTypeface(normalFace);
+        subPaint.setTypeface(hasDefaultCustomFont() ? baseFace : normalFace);
         subPaint.setTextSize(size * 0.62f);
         subPaint.setFontFeatureSettings(null);
 
@@ -434,6 +464,68 @@ final class LyricsLayout {
         }
     }
 
+    /**
+     * Groups contiguous graphemes resolving to the same Typeface into font runs and measures
+     * HarfBuzz advances into scratchAdv[0..runLen-1], restoring paint's base Typeface in finally.
+     */
+    private void measureRunAdvancesByFont(char[] chars, int runStart, int runEnd,
+                                          int ctxStart, int ctxEnd, boolean isRtl,
+                                          int[] graphemes, byte[] gScript, int gFrom, int gTo,
+                                          TextPaint paint, Typeface baseFace) {
+        final int runLen = runEnd - runStart;
+        if (runLen <= 0) {
+            return;
+        }
+        if (customFonts == null || gFrom >= gTo) {
+            measureRunAdvances(chars, runStart, runEnd, ctxStart, ctxEnd, isRtl, graphemes, gFrom, gTo, paint);
+            return;
+        }
+        ensureScratchAdv(runLen);
+        for (int i = 0; i < runLen; i++) {
+            scratchAdv[i] = 0f;
+        }
+        final Typeface savedFace = paint.getTypeface();
+        try {
+            int g = gFrom;
+            while (g < gTo) {
+                final Typeface runFace = resolveFont(gScript[g], baseFace);
+                int gNext = g + 1;
+                while (gNext < gTo && resolveFont(gScript[gNext], baseFace) == runFace) {
+                    gNext++;
+                }
+                final int segStart = Math.max(runStart, graphemes[g]);
+                final int segEnd = Math.min(runEnd, graphemes[gNext]);
+                if (segEnd > segStart) {
+                    paint.setTypeface(runFace);
+                    final int segLen = segEnd - segStart;
+                    final int segCtxStart = (g == gFrom && gNext == gTo) ? ctxStart : segStart;
+                    final int segCtxEnd = (g == gFrom && gNext == gTo) ? ctxEnd : segEnd;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        paint.getTextRunAdvances(chars, segStart, segLen,
+                                segCtxStart, segCtxEnd - segCtxStart, isRtl,
+                                scratchAdv, segStart - runStart);
+                    } else {
+                        float prevX = 0f;
+                        for (int k = g; k < gNext; k++) {
+                            final int a = Math.max(segStart, graphemes[k]);
+                            final int b = Math.min(segEnd, graphemes[k + 1]);
+                            if (b <= a) {
+                                continue;
+                            }
+                            final float nextX = paint.getRunAdvance(
+                                    chars, segStart, segEnd, segCtxStart, segCtxEnd, isRtl, b);
+                            scratchAdv[a - runStart] = Math.max(0f, nextX - prevX);
+                            prevX = nextX;
+                        }
+                    }
+                }
+                g = gNext;
+            }
+        } finally {
+            paint.setTypeface(savedFace);
+        }
+    }
+
     private static int findWordIndex(int charPos, int[] from, int[] to) {
         if (from == null || to == null) {
             return -1;
@@ -478,21 +570,29 @@ final class LyricsLayout {
             }
         }
         final int[] gWord = new int[gCount];
+        final byte[] gScript = new byte[gCount];
+        byte prevSlot = (byte) LyricsMath.SCRIPT_DEFAULT;
         for (int g = 0; g < gCount; g++) {
             final int a = graphemes[g];
-            final int wi = findWordIndex(a, from, to);
-            gWord[g] = wi;
-            if (wi >= 0 && a == from[wi]) {
-                canBreak[g] = true;
+            gWord[g] = findWordIndex(a, from, to);
+            final int cp = Character.codePointAt(chars, a);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                gScript[g] = prevSlot;
+            } else {
+                final byte slot = (byte) LyricsMath.classifyScript(cp);
+                gScript[g] = slot;
+                prevSlot = slot;
             }
         }
 
         // Disable optional Latin ligatures on non-complex timed text so per-glyph animation never splits fi/fl/ffi
         final String prevFeatures = paint.getFontFeatureSettings();
+        final Typeface baseFace = paint.getTypeface();
         paint.setFontFeatureSettings(complexOrRtl ? null : NO_LIGATURES);
         try {
             // Initial HarfBuzz advance pass for greedy line-wrap estimation
-            measureRunAdvances(chars, 0, len, 0, len, complexOrRtl, graphemes, 0, gCount, paint);
+            measureRunAdvancesByFont(chars, 0, len, 0, len, complexOrRtl,
+                    graphemes, gScript, 0, gCount, paint, baseFace);
             final float[] estAdv = new float[gCount];
             for (int g = 0; g < gCount; g++) {
                 float sum = 0f;
@@ -526,11 +626,6 @@ final class LyricsLayout {
                     }
                     slices.add(new int[]{rowStartG, split});
                     rowStartG = split;
-                    // Trim leading untimed whitespace on wrapped continuation lines
-                    while (rowStartG < gCount && gWord[rowStartG] < 0
-                            && Character.isWhitespace(chars[graphemes[rowStartG]])) {
-                        rowStartG++;
-                    }
                     g = rowStartG;
                     lineW = 0f;
                     continue;
@@ -542,16 +637,44 @@ final class LyricsLayout {
                 slices.add(new int[]{rowStartG, gCount});
             }
 
-            final Paint.FontMetrics fm = paint.getFontMetrics();
-            final float lineHeight = fm.descent - fm.ascent;
+            final Paint.FontMetrics baseFm = paint.getFontMetrics();
             final LyricsModel.VisualRow[] out = new LyricsModel.VisualRow[slices.size()];
+            float cursorY = 0f;
 
             // Re-shape each VisualRow on its exact wrapped [r.charStart, r.charEnd) slice
             for (int ri = 0; ri < slices.size(); ri++) {
                 final int gStart = slices.get(ri)[0];
                 final int gEnd = slices.get(ri)[1];
-                out[ri] = shapeVisualRow(chars, graphemes, gWord, gStart, gEnd,
-                        starts, ends, paint, inner, align, complexOrRtl, fm, lineHeight, ri);
+                float rowAscent = baseFm.ascent;
+                float rowDescent = baseFm.descent;
+                if (customFonts != null && gEnd > gStart) {
+                    int seenMask = 0;
+                    final Typeface saved = paint.getTypeface();
+                    try {
+                        for (int k = gStart; k < gEnd; k++) {
+                            final int slot = gScript[k];
+                            final int bit = 1 << slot;
+                            if ((seenMask & bit) != 0) {
+                                continue;
+                            }
+                            seenMask |= bit;
+                            final Typeface tf = resolveFont(slot, baseFace);
+                            if (tf != saved) {
+                                paint.setTypeface(tf);
+                                paint.getFontMetrics(tmpFm);
+                                if (tmpFm.ascent < rowAscent) rowAscent = tmpFm.ascent;
+                                if (tmpFm.descent > rowDescent) rowDescent = tmpFm.descent;
+                            }
+                        }
+                    } finally {
+                        paint.setTypeface(saved);
+                    }
+                }
+                final float rowHeight = rowDescent - rowAscent;
+                out[ri] = shapeVisualRow(chars, graphemes, gWord, gScript, gStart, gEnd,
+                        starts, ends, paint, baseFace, inner, align, complexOrRtl,
+                        rowAscent, rowHeight, cursorY);
+                cursorY += rowHeight;
             }
 
             // Compute wrapped multi-row word continuity (segOffset, totalWidth)
@@ -591,29 +714,31 @@ final class LyricsLayout {
     }
 
     private LyricsModel.VisualRow shapeVisualRow(char[] chars, int[] graphemes, int[] gWord,
-                                                 int gStart, int gEnd,
+                                                 byte[] gScript, int gStart, int gEnd,
                                                  double[] starts, double[] ends,
-                                                 TextPaint paint, int inner, int align,
-                                                 boolean complexOrRtl, Paint.FontMetrics fm,
-                                                 float lineHeight, int rowIndex) {
+                                                 TextPaint paint, Typeface baseFace,
+                                                 int inner, int align,
+                                                 boolean complexOrRtl, float rowAscent,
+                                                 float lineHeight, float topY) {
         final LyricsModel.VisualRow row = new LyricsModel.VisualRow();
         row.charStart = graphemes[gStart];
         row.charEnd = graphemes[gEnd];
         row.height = lineHeight;
-        row.topY = rowIndex * lineHeight;
-        row.bottomY = row.topY + lineHeight;
-        row.baselineY = row.topY - fm.ascent;
+        row.topY = topY;
+        row.bottomY = topY + lineHeight;
+        row.baselineY = topY - rowAscent;
         row.glyphCount = gEnd - gStart;
 
         if (!complexOrRtl) {
             row.isRtl = false;
-            measureRunAdvances(chars, row.charStart, row.charEnd,
-                    row.charStart, row.charEnd, false, graphemes, gStart, gEnd, paint);
+            measureRunAdvancesByFont(chars, row.charStart, row.charEnd,
+                    row.charStart, row.charEnd, false, graphemes, gScript, gStart, gEnd, paint, baseFace);
 
             final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
             float cumX = 0f;
             float visibleWidth = 0f;
             int rowGlyphIdx = 0;
+            byte prevRowSlot = (byte) LyricsMath.SCRIPT_DEFAULT;
             int g = gStart;
             while (g < gEnd) {
                 final int wi = gWord[g];
@@ -653,6 +778,8 @@ final class LyricsLayout {
                 final int mergedCount = LyricsMath.mergeZeroAdvanceClusters(
                         cStarts, cCounts, cAdvs, cWs, rawCount);
                 word.glyphs = new LyricsModel.GlyphNode[mergedCount];
+                byte wordSlot = prevRowSlot;
+                boolean wordSlotSet = false;
                 for (int k = 0; k < mergedCount; k++) {
                     final LyricsModel.GlyphNode gn = new LyricsModel.GlyphNode();
                     gn.charStart = cStarts[k];
@@ -660,12 +787,24 @@ final class LyricsLayout {
                     gn.rowGlyphIdx = rowGlyphIdx++;
                     gn.baseX = cumX;
                     gn.advance = cAdvs[k];
+                    final int cp = Character.codePointAt(chars, gn.charStart);
+                    if (cWs[k] || Character.isSpaceChar(cp)) {
+                        gn.scriptSlot = prevRowSlot;
+                    } else {
+                        gn.scriptSlot = (byte) LyricsMath.classifyScript(cp);
+                        prevRowSlot = gn.scriptSlot;
+                        if (!wordSlotSet) {
+                            wordSlot = gn.scriptSlot;
+                            wordSlotSet = true;
+                        }
+                    }
                     cumX += cAdvs[k];
                     if (!cWs[k]) {
                         visibleWidth = cumX;
                     }
                     word.glyphs[k] = gn;
                 }
+                word.scriptSlot = wordSlot;
                 word.width = cumX - word.left;
                 wordNodes.add(word);
                 g = gNext;
@@ -723,8 +862,8 @@ final class LyricsLayout {
                 continue;
             }
 
-            measureRunAdvances(chars, runStart, runEnd,
-                    row.charStart, row.charEnd, runRtl, graphemes, rgStart, rgEnd, paint);
+            measureRunAdvancesByFont(chars, runStart, runEnd,
+                    row.charStart, row.charEnd, runRtl, graphemes, gScript, rgStart, rgEnd, paint, baseFace);
 
             // Collect logical word segments inside this visual run
             final ArrayList<LyricsModel.WordNode> runWords = new ArrayList<>();
@@ -732,8 +871,10 @@ final class LyricsLayout {
             int g = rgStart;
             while (g < rgEnd) {
                 final int wi = gWord[g];
+                final Typeface wordFace = customFonts != null ? resolveFont(gScript[g], baseFace) : null;
                 int gNext = g + 1;
-                while (gNext < rgEnd && gWord[gNext] == wi) {
+                while (gNext < rgEnd && gWord[gNext] == wi
+                        && (wordFace == null || resolveFont(gScript[gNext], baseFace) == wordFace)) {
                     gNext++;
                 }
                 final LyricsModel.WordNode word = new LyricsModel.WordNode();
@@ -749,6 +890,8 @@ final class LyricsLayout {
                 }
                 final float wLogStart = logX;
                 word.glyphs = new LyricsModel.GlyphNode[gNext - g];
+                byte wordSlot = gScript[g];
+                boolean wordSlotSet = false;
                 for (int k = g; k < gNext; k++) {
                     final int a = Math.max(runStart, graphemes[k]);
                     final int b = Math.min(runEnd, graphemes[k + 1]);
@@ -759,11 +902,20 @@ final class LyricsLayout {
                     final LyricsModel.GlyphNode gn = new LyricsModel.GlyphNode();
                     gn.charStart = a;
                     gn.charCount = Math.max(0, b - a);
+                    gn.scriptSlot = gScript[k];
                     gn.baseX = logX;
                     gn.advance = adv;
+                    if (!wordSlotSet && a < b) {
+                        final int cp = Character.codePointAt(chars, a);
+                        if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                            wordSlot = gScript[k];
+                            wordSlotSet = true;
+                        }
+                    }
                     logX += adv;
                     word.glyphs[k - g] = gn;
                 }
+                word.scriptSlot = wordSlot;
                 word.left = wLogStart;
                 word.width = logX - wLogStart;
                 runWords.add(word);
@@ -796,6 +948,18 @@ final class LyricsLayout {
                 }
             }
             visX += runWidth;
+        }
+
+        // Order WordNodes logically by charStart while preserving visual w.left / gn.baseX coordinates,
+        // so timed state propagation (punctuation/spaces after RTL words) follows singing order.
+        for (int i = 1; i < wordNodes.size(); i++) {
+            final LyricsModel.WordNode key = wordNodes.get(i);
+            int j = i - 1;
+            while (j >= 0 && wordNodes.get(j).charStart > key.charStart) {
+                wordNodes.set(j + 1, wordNodes.get(j));
+                j--;
+            }
+            wordNodes.set(j + 1, key);
         }
 
         row.words = wordNodes.toArray(new LyricsModel.WordNode[0]);

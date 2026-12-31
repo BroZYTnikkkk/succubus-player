@@ -10,6 +10,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
 import android.os.SystemClock;
@@ -17,42 +18,85 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Random;
 
 public final class BackdropView extends View {
     private static final int TAG = 0x4c794264;
     private static final long CROSSFADE_MS = 700L;
-    private static final int DISC_SIZE = 128;
     private static final int[] DEFAULT_PALETTE = {0xff101127, 0xff36305c, 0xff4b294f, 0xff174a50};
-    private static final double[] PERIODS = {14.0, 19.0, 23.0, 29.0};
     private static final ArrayList<BackdropView> LIVE = new ArrayList<>();
     private static Bitmap grainTile;
-    private static Bitmap radialMask;
+    private static RuntimeShader sharedShader;
+    private static boolean shaderInitialized;
+    private static boolean audioInitialized;
+    private static Method getCurrent;
+    private static Field tapAnalyzer, tapPosition, tapPositionAt, analyzerFrame, analyzerTimes, analyzerBands;
+    private static final String AGSL =
+        "uniform float2 uSize; uniform float uPhase, uBass, uMid, uHigh, uKick, uDim, uVignette, uGrain;" +
+        "uniform float3 c0, c1, c2, c3;" +
+        "float hash(float2 p){return fract(sin(dot(p,float2(127.1,311.7)))*43758.5453);}" +
+        "half4 main(float2 p){ float2 uv=p/uSize; float extent=max(uSize.x,uSize.y);" +
+        "float3 sum=c0*0.9; float weight=0.9;" +
+        "for(int i=0;i<4;i++){ float f=float(i); float t=uPhase/(1.0+f*0.31)+f*1.7;" +
+        "float2 center=float2(0.5+0.30*sin(t)*(1.0+uMid*0.12),0.5+0.32*cos(t*0.73+f)*(1.0+uHigh*0.12))*uSize;" +
+        "float2 d=(p-center)/extent; float r=0.48*(1.0+uBass*0.24+uKick*0.28);" +
+        "float a=exp(-dot(d,d)/(r*r))*0.85; float3 c=i==0?c0:(i==1?c1:(i==2?c2:c3));" +
+        "sum+=c*a*(1.0+min(0.26,uBass*0.10+uKick*0.16)); weight+=a;}" +
+        "float3 col=sum/weight; float2 v=(uv-0.5)*2.0; float vig=smoothstep(0.25,1.35,length(v));" +
+        "col*=1.0-uVignette*0.67*vig; col*=1.0-uDim;" +
+        "float noise=hash(p)+hash(p+17.3)-1.0; col+=noise/255.0;" +
+        "col+=(hash(p+uPhase*13.0)-0.5)*uGrain*0.06; return half4(half3(clamp(col,0.0,1.0)),1.0);}";
+
 
     private final int[] prevPalette = DEFAULT_PALETTE.clone();
     private final int[] currPalette = DEFAULT_PALETTE.clone();
     private final int[] targetPalette = DEFAULT_PALETTE.clone();
     private final float[] hsv = new float[3];
-    private final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint dimPaint = new Paint();
+    private final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint dimPaint = new Paint(Paint.DITHER_FLAG);
     private final Paint meshGrainPaint = new Paint();
     private final Matrix blobMatrix = new Matrix();
+    private final Paint shaderPaint = new Paint(Paint.DITHER_FLAG);
+    private final RadialGradient[] blobs = new RadialGradient[4];
+    private RuntimeShader runtimeShader;
+    private boolean shaderFailed;
+    private final long[] qTime = new long[64];
+    private final float[] qBass = new float[64], qMid = new float[64], qHigh = new float[64];
+    private final float[] peaks = new float[24];
+    private int head, count;
+    private Object lastTap;
+    private long lastFrame = -1, freshAt, lastTick;
+    private float bass, mid, high, targetBass, targetMid, targetHigh, bassSlow, beatKick, animPhase;
     private long fadeStart;
     private boolean fading;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!canAnimate()) return;
-            updatePalette(SystemClock.uptimeMillis());
+            long now = SystemClock.uptimeMillis();
+            float dt = lastTick == 0 ? 0f : Math.min(0.1f, (now - lastTick) / 1000f);
+            lastTick = now;
+            boolean wasFading = fading;
+            updatePalette(now);
+            if (wasFading && runtimeShader == null) prepareBlobs();
+            pollAudio(now, dt);
+            animPhase += dt * (0.35f + bass * 2.4f + beatKick * 4.5f + mid * 0.7f);
             invalidate();
-            postDelayed(this, fading ? 16L : 33L);
+            postDelayed(this, fading || bass + mid + high + beatKick > 0.01f ? 16L : 33L);
         }
     };
 
     private BackdropView(Context context) {
         super(context);
-        if (radialMask == null) radialMask = makeRadialMask();
+        initAudio();
+        if (Build.VERSION.SDK_INT >= 33) {
+            try { runtimeShader = getShader(); shaderPaint.setShader(runtimeShader); }
+            catch (Throwable ignored) { shaderFailed = true; }
+        }
+        prepareBlobs();
         prepareOverlay();
     }
 
@@ -198,6 +242,7 @@ public final class BackdropView extends View {
 
     private void scheduleTick() {
         removeCallbacks(tick);
+        lastTick = 0;
         if (canAnimate()) post(tick);
     }
 
@@ -252,38 +297,128 @@ public final class BackdropView extends View {
         meshGrainPaint.setAlpha(Math.round(255f * Math.min(0.45f, LyricsConfig.grain() / 100f * 0.45f)));
     }
 
-    private static Bitmap makeRadialMask() {
-        int[] pixels = new int[DISC_SIZE * DISC_SIZE];
-        for (int y = 0; y < DISC_SIZE; y++) {
-            for (int x = 0; x < DISC_SIZE; x++) {
-                float dx = (x + 0.5f - DISC_SIZE * 0.5f) / (DISC_SIZE * 0.5f);
-                float dy = (y + 0.5f - DISC_SIZE * 0.5f) / (DISC_SIZE * 0.5f);
-                float d = Math.min(1f, (float) Math.sqrt(dx * dx + dy * dy));
-                float falloff = 1f - d * d * (3f - 2f * d);
-                pixels[y * DISC_SIZE + x] = Math.round(220f * falloff) << 24;
-            }
+    private static synchronized RuntimeShader getShader() {
+        if (!shaderInitialized) {
+            shaderInitialized = true;
+            sharedShader = new RuntimeShader(AGSL);
         }
-        Bitmap mask = Bitmap.createBitmap(DISC_SIZE, DISC_SIZE, Bitmap.Config.ALPHA_8);
-        mask.setPixels(pixels, 0, DISC_SIZE, 0, 0, DISC_SIZE, DISC_SIZE);
-        return mask;
+        return sharedShader;
+    }
+
+    private static synchronized void initAudio() {
+        if (audioInitialized) return;
+        audioInitialized = true;
+        try {
+            Class<?> tap = Class.forName("com.exteragram.messenger.player.rhythm.RhythmTap");
+            Class<?> analyzer = Class.forName("com.exteragram.messenger.player.rhythm.RhythmAnalyzer");
+            getCurrent = tap.getDeclaredMethod("getCurrent"); getCurrent.setAccessible(true);
+            tapAnalyzer = field(tap, "analyzer"); tapPosition = field(tap, "positionUs");
+            tapPositionAt = field(tap, "positionAtNs"); analyzerFrame = field(analyzer, "frame");
+            analyzerTimes = field(analyzer, "pendingTime"); analyzerBands = field(analyzer, "bandLevel");
+        } catch (Throwable ignored) { getCurrent = null; }
+    }
+
+    private static Field field(Class<?> owner, String name) throws Exception {
+        Field f = owner.getDeclaredField(name); f.setAccessible(true); return f;
+    }
+
+    private void pollAudio(long now, float dt) {
+        try {
+            Object tap = getCurrent == null ? null : getCurrent.invoke(null, (Object[]) null);
+            if (tap != lastTap) {
+                lastTap = tap; head = count = 0; lastFrame = -1; freshAt = 0;
+                targetBass = targetMid = targetHigh = 0f;
+                java.util.Arrays.fill(peaks, 0.05f);
+            }
+            if (tap != null) {
+                Object analyzer = tapAnalyzer.get(tap);
+                if (analyzer != null) {
+                    long frame = analyzerFrame.getLong(analyzer);
+                    if (frame < lastFrame) { head = count = 0; }
+                    if (frame > 0 && frame != lastFrame) {
+                        lastFrame = frame;
+                        long[] times = (long[]) analyzerTimes.get(analyzer);
+                        float[] levels = (float[]) analyzerBands.get(analyzer);
+                        if (times != null && times.length >= 64 && levels != null && levels.length >= 24) {
+                            float lo = 0, middle = 0, hi = 0;
+                            for (int i = 0; i < 24; i++) {
+                                float level = Math.max(0f, levels[i]);
+                                peaks[i] = Math.max(0.04f, Math.max(level, peaks[i] * 0.994f));
+                                float v = Math.max(0f, Math.min(1f, (level / peaks[i] - 0.55f) / 0.45f));
+                                if (i < 6) lo += v * v; else if (i < 14) middle += v; else hi += v;
+                            }
+                            if (count == 64) { head = (head + 1) & 63; count--; }
+                            int tail = (head + count) & 63;
+                            qTime[tail] = times[(int) ((frame - 1) % 64)];
+                            qBass[tail] = lo / 6f; qMid[tail] = middle / 8f; qHigh[tail] = hi / 10f; count++;
+                        }
+                    }
+                    long elapsed = (SystemClock.elapsedRealtimeNanos() - tapPositionAt.getLong(tap)) / 1000L;
+                    long position = tapPosition.getLong(tap) + 40000L + Math.max(0L, Math.min(120000L, elapsed));
+                    while (count > 0 && qTime[head] > position + 2000000L) { head = (head + 1) & 63; count--; }
+                    while (count > 0 && qTime[head] <= position) {
+                        targetBass = qBass[head]; targetMid = qMid[head]; targetHigh = qHigh[head];
+                        freshAt = now; head = (head + 1) & 63; count--;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { head = count = 0; }
+        if (freshAt == 0 || now - freshAt > 350L) targetBass = targetMid = targetHigh = 0f;
+        float fast = 1f - (float) Math.exp(-dt / 0.04f);
+        float slow = 1f - (float) Math.exp(-dt / 0.26f);
+        bass += (targetBass - bass) * (targetBass > bass ? fast : slow);
+        mid += (targetMid - mid) * (targetMid > mid ? fast : slow);
+        high += (targetHigh - high) * (targetHigh > high ? fast : slow);
+        bassSlow += (bass - bassSlow) * (1f - (float) Math.exp(-dt / 0.3f));
+        float kick = Math.min(1f, Math.max(0f, bass - bassSlow) * 2.8f);
+        beatKick += (kick - beatKick) * (kick > beatKick ? fast : slow);
+    }
+
+    private void prepareBlobs() {
+        for (int i = 0; i < 4; i++) {
+            int[] colors = new int[12]; float[] stops = new float[12];
+            for (int k = 0; k < 12; k++) {
+                float t = k / 11f; stops[k] = t;
+                int alpha = Math.round(210f * (float) Math.exp(-4f * t * t) * (1f - t * t));
+                colors[k] = (alpha << 24) | (currPalette[i] & 0xffffff);
+            }
+            blobs[i] = new RadialGradient(0f, 0f, 1f, colors, stops, Shader.TileMode.CLAMP);
+        }
+    }
+
+    private void setColorUniform(String name, int color) {
+        runtimeShader.setFloatUniform(name, Color.red(color) / 255f, Color.green(color) / 255f, Color.blue(color) / 255f);
     }
 
     @Override protected void onDraw(Canvas canvas) {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
+        if (runtimeShader != null && !shaderFailed) {
+            try {
+                runtimeShader.setFloatUniform("uSize", (float) w, (float) h);
+                runtimeShader.setFloatUniform("uPhase", animPhase);
+                runtimeShader.setFloatUniform("uBass", bass); runtimeShader.setFloatUniform("uMid", mid);
+                runtimeShader.setFloatUniform("uHigh", high); runtimeShader.setFloatUniform("uKick", beatKick);
+                runtimeShader.setFloatUniform("uDim", LyricsConfig.dim() / 255f);
+                runtimeShader.setFloatUniform("uVignette", LyricsConfig.vignette() / 100f);
+                runtimeShader.setFloatUniform("uGrain", LyricsConfig.grain() / 100f);
+                setColorUniform("c0", currPalette[0]); setColorUniform("c1", currPalette[1]);
+                setColorUniform("c2", currPalette[2]); setColorUniform("c3", currPalette[3]);
+                canvas.drawRect(0, 0, w, h, shaderPaint); return;
+            } catch (Throwable ignored) { shaderFailed = true; runtimeShader = null; }
+        }
         int base = currPalette[0];
         canvas.drawARGB(255, Color.red(base), Color.green(base), Color.blue(base));
-        double time = SystemClock.uptimeMillis() / 1000.0;
         float extent = Math.max(w, h);
         for (int i = 0; i < 4; i++) {
-            double phase = time * Math.PI * 2.0 / PERIODS[i] + i * 1.7;
-            float cx = w * (0.5f + 0.30f * (float) Math.sin(phase));
-            float cy = h * (0.5f + 0.32f * (float) Math.cos(phase * 0.73 + i));
-            float size = extent * (0.90f + 0.28f * (0.5f + 0.5f * (float) Math.sin(phase * 0.61)));
-            blobMatrix.setScale(size / DISC_SIZE, size / DISC_SIZE);
-            blobMatrix.postTranslate(cx - size * 0.5f, cy - size * 0.5f);
-            blobPaint.setColor(currPalette[i]);
-            canvas.drawBitmap(radialMask, blobMatrix, blobPaint);
+            float phase = animPhase / (1f + i * 0.31f) + i * 1.7f;
+            float cx = w * (0.5f + 0.30f * (float) Math.sin(phase) * (1f + mid * 0.12f));
+            float cy = h * (0.5f + 0.32f * (float) Math.cos(phase * 0.73f + i) * (1f + high * 0.12f));
+            float radius = extent * 0.8f * (1f + bass * 0.24f + beatKick * 0.28f);
+            blobMatrix.setScale(radius, radius); blobMatrix.postTranslate(cx, cy);
+            blobs[i].setLocalMatrix(blobMatrix); blobPaint.setShader(blobs[i]);
+            blobPaint.setAlpha(Math.min(255, Math.round(220f * (1f + bass * 0.10f + beatKick * 0.16f))));
+            canvas.drawRect(0, 0, w, h, blobPaint);
         }
         if (LyricsConfig.dim() > 0) canvas.drawRect(0, 0, w, h, dimPaint);
         if (vignettePaint.getShader() != null) canvas.drawRect(0, 0, w, h, vignettePaint);
@@ -341,8 +476,9 @@ public final class BackdropView extends View {
         final int[] pixels = new int[size * size];
         final Random random = new Random(0x4c794679L);
         for (int k = 0; k < pixels.length; k++) {
-            final int a = random.nextInt(256);
-            pixels[k] = (a << 24) | (random.nextBoolean() ? 0xFFFFFF : 0);
+            final int noise = random.nextInt(19) - random.nextInt(19);
+            final int a = 6 + Math.abs(noise);
+            pixels[k] = (a << 24) | (noise >= 0 ? 0xe9efff : 0x080c14);
         }
         return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888);
     }

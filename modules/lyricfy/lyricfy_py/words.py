@@ -405,6 +405,49 @@ WORDS = {
     "Debug-лог скопирован в буфер обмена": (
         "Debug-лог скопійовано до буфера обміну",
         "Debug log copied to clipboard"),
+    # fonts
+    "LyricFy: шрифты": ("LyricFy: шрифти", "LyricFy: fonts"),
+    "Свой шрифт": ("Свій шрифт", "Custom font"),
+    "Свой файл .ttf / .otf для текста песни: из файла, папки или по ссылке.": (
+        "Свій файл .ttf / .otf для тексту пісні: з файлу, папки або за посиланням.",
+        "Use your own .ttf / .otf file for lyrics: from a file, folder, or link."),
+    "Несколько шрифтов по языкам": ("Кілька шрифтів за мовами", "Different fonts by script"),
+    "Отдельный шрифт для кириллицы, латиницы, цифр и символов, иероглифов и арабской.": (
+        "Окремий шрифт для кирилиці, латиниці, цифр і символів, ієрогліфів та арабської.",
+        "Separate fonts for Cyrillic, Latin, digits and symbols, CJK, and Arabic."),
+    "Источник шрифта": ("Джерело шрифту", "Font source"),
+    "Выбрать файл (.ttf / .otf)": ("Вибрати файл (.ttf / .otf)", "Choose file (.ttf / .otf)"),
+    "Из папки Download/LyricFyFonts": ("З папки Download/LyricFyFonts", "From Download/LyricFyFonts folder"),
+    "Загрузить по ссылке": ("Завантажити за посиланням", "Download from link"),
+    "Сбросить": ("Скинути", "Reset"),
+    "Положите .ttf/.otf в Download/LyricFyFonts": (
+        "Покладіть .ttf/.otf у Download/LyricFyFonts",
+        "Put .ttf/.otf files in Download/LyricFyFonts"),
+    "Выберите шрифт": ("Виберіть шрифт", "Choose a font"),
+    "В этой версии нельзя вставить ссылку здесь": (
+        "У цій версії тут не можна вставити посилання",
+        "This version cannot paste a link here"),
+    "Загружаю шрифт...": ("Завантажую шрифт...", "Downloading font..."),
+    "Ссылка на шрифт": ("Посилання на шрифт", "Font link"),
+    "Вставьте прямую ссылку на .ttf или .otf файл.": (
+        "Вставте пряме посилання на .ttf або .otf файл.",
+        "Paste a direct link to a .ttf or .otf file."),
+    "Шрифт применён: %s": ("Шрифт застосовано: %s", "Font applied: %s"),
+    "Не удалось загрузить шрифт: %s": ("Не вдалося завантажити шрифт: %s", "Could not load font: %s"),
+    "Шрифт сброшен": ("Шрифт скинуто", "Font reset"),
+    "Сбросить все шрифты": ("Скинути всі шрифти", "Reset all fonts"),
+    "Удалить выбранные файлы шрифтов и вернуться к системному.": (
+        "Видалити вибрані файли шрифтів і повернутися до системного.",
+        "Remove selected font files and go back to system font."),
+    "Все шрифты сброшены": ("Усі шрифти скинуто", "All fonts reset"),
+    "Основной шрифт": ("Основний шрифт", "Main font"),
+    "Латиница": ("Латиниця", "Latin"),
+    "Кириллица": ("Кирилиця", "Cyrillic"),
+    "Цифры и символы": ("Цифри та символи", "Digits and symbols"),
+    "Иероглифы (CJK)": ("Ієрогліфи (CJK)", "CJK characters"),
+    "Арабский (RTL)": ("Арабська (RTL)", "Arabic (RTL)"),
+    "Резервный шрифт": ("Резервний шрифт", "Fallback font"),
+    "Системный": ("Системний", "System"),
 }
 UK = {key: pair[0] for key, pair in WORDS.items()}
 EN = {key: pair[1] for key, pair in WORDS.items()}

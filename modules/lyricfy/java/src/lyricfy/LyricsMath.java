@@ -5,6 +5,13 @@ package lyricfy;
 final class LyricsMath {
     static final int ALIGN_LEFT = 0, ALIGN_CENTER = 1, ALIGN_RIGHT = 2;
     static final float INACTIVE_SPACING_RATIO = 0.015f;
+    static final int SCRIPT_DEFAULT = 0;
+    static final int SCRIPT_LATIN = 1;
+    static final int SCRIPT_CYRILLIC = 2;
+    static final int SCRIPT_DIGITS_SYMBOLS = 3;
+    static final int SCRIPT_CJK = 4;
+    static final int SCRIPT_ARABIC = 5;
+    static final int SCRIPT_COUNT = 6;
 
     private LyricsMath() {}
 
@@ -56,11 +63,47 @@ final class LyricsMath {
                 && (p < vocalEnd + holdTail || (noWords && p < end));
     }
 
+    /**
+     * Locates the current song slice [start, end) in an Endless lyrics list.
+     * Excludes previous-song rows (past == true), leading dividers, and next-song rows after the next divider.
+     */
+    static void findCurrentSongRange(boolean[] past, boolean[] divider, int count, int[] outRange) {
+        int lastPast = -1;
+        for (int i = 0; i < count; i++) {
+            if (past[i]) {
+                lastPast = i;
+            }
+        }
+        int start = lastPast >= 0 ? lastPast + 1 : 0;
+        while (start < count && divider[start]) {
+            start++;
+        }
+        if (start >= count) {
+            outRange[0] = 0;
+            outRange[1] = 0;
+            return;
+        }
+        int end = start;
+        while (end < count && !divider[end]) {
+            end++;
+        }
+        outRange[0] = start;
+        outRange[1] = end;
+    }
+
     static void computeActiveRange(double p, double holdTail, double[] start, double[] vocalEnd,
                                    double[] end, boolean[] divider, boolean[] plain,
                                    boolean[] noWords, int count, int[] range) {
+        computeActiveRange(p, holdTail, start, vocalEnd, end, divider, plain, noWords, 0, count, range);
+    }
+
+    static void computeActiveRange(double p, double holdTail, double[] start, double[] vocalEnd,
+                                   double[] end, boolean[] divider, boolean[] plain,
+                                   boolean[] noWords, int fromIdx, int toIdx, int[] range) {
+        final int from = Math.max(0, fromIdx);
+        final int to = Math.min(start.length, Math.max(from, toIdx));
         int first = -1, last = -1;
-        for (int i = 0; i < count; i++) {
+        for (int i = from; i < to; i++) {
             if (isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, p)) {
                 if (first < 0) first = i;
                 last = i;
@@ -79,10 +122,21 @@ final class LyricsMath {
                                 double[] start, double[] vocalEnd, double[] end,
                                 boolean[] divider, boolean[] plain, boolean[] noWords,
                                 int count) {
+        return selectFocusIndex(p, scrollOffsetSec, holdTail, start, vocalEnd, end,
+                divider, plain, noWords, 0, count);
+    }
+
+    static int selectFocusIndex(double p, double scrollOffsetSec, double holdTail,
+                                double[] start, double[] vocalEnd, double[] end,
+                                boolean[] divider, boolean[] plain, boolean[] noWords,
+                                int fromIdx, int toIdx) {
+        final int from = Math.max(0, fromIdx);
+        final int to = Math.min(start.length, Math.max(from, toIdx));
+        if (from >= to) return -1;
         double time = p + scrollOffsetSec;
         int best = -1;
         int lastStarted = -1;
-        for (int i = 0; i < count; i++) {
+        for (int i = from; i < to; i++) {
             if (!divider[i] && !plain[i] && time >= start[i]) {
                 lastStarted = i;
             }
@@ -92,7 +146,7 @@ final class LyricsMath {
             }
         }
         if (best >= 0) {
-            for (int i = Math.max(0, best - 1); i <= Math.min(count - 1, best + 1); i++) {
+            for (int i = Math.max(from, best - 1); i <= Math.min(to - 1, best + 1); i++) {
                 if (i != best && Math.abs(start[i] - start[best]) <= 0.05
                         && isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
                     return Math.min(i, best);
@@ -102,7 +156,7 @@ final class LyricsMath {
         }
         if (lastStarted >= 0) {
             double refStart = start[lastStarted];
-            while (lastStarted > 0 && !divider[lastStarted - 1] && !plain[lastStarted - 1]
+            while (lastStarted > from && !divider[lastStarted - 1] && !plain[lastStarted - 1]
                     && Math.abs(start[lastStarted - 1] - refStart) <= 0.05) {
                 lastStarted--;
             }
@@ -114,10 +168,20 @@ final class LyricsMath {
     static int findDuetPartner(int focusIdx, double p, double scrollOffsetSec, double holdTail,
                                double[] start, double[] vocalEnd, double[] end,
                                boolean[] divider, boolean[] plain, boolean[] noWords, int count) {
-        if (focusIdx < 0 || focusIdx >= count) return -1;
+        return findDuetPartner(focusIdx, p, scrollOffsetSec, holdTail, start, vocalEnd, end,
+                divider, plain, noWords, 0, count);
+    }
+
+    static int findDuetPartner(int focusIdx, double p, double scrollOffsetSec, double holdTail,
+                               double[] start, double[] vocalEnd, double[] end,
+                               boolean[] divider, boolean[] plain, boolean[] noWords,
+                               int fromIdx, int toIdx) {
+        final int from = Math.max(0, fromIdx);
+        final int to = Math.min(start.length, Math.max(from, toIdx));
+        if (focusIdx < from || focusIdx >= to) return -1;
         double time = p + scrollOffsetSec;
         double refStart = start[focusIdx];
-        for (int i = Math.max(0, focusIdx - 1); i <= Math.min(count - 1, focusIdx + 1); i++) {
+        for (int i = Math.max(from, focusIdx - 1); i <= Math.min(to - 1, focusIdx + 1); i++) {
             if (i != focusIdx && Math.abs(start[i] - refStart) <= 0.05
                     && isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
                 return i;
@@ -143,9 +207,35 @@ final class LyricsMath {
     }
 
     static int blurStepForRow(int idx, int firstActive, int lastActive, float blurFactor, int maxSteps) {
-        int dist = blurDistanceToRange(idx, firstActive, lastActive);
-        return dist <= 1 ? 0 : Math.round(clamp01((dist - 1) / 5.0f)
-                * clamp01(blurFactor) * Math.max(0, maxSteps));
+        return blurStepForRow(idx, firstActive, lastActive, blurFactor, maxSteps, false);
+    }
+
+    static int blurStepForRow(int idx, int firstActive, int lastActive, float blurFactor, int maxSteps,
+                              boolean blurAllAbove) {
+        if (firstActive < 0 || lastActive < firstActive || maxSteps <= 0) {
+            return 0;
+        }
+        if (idx >= firstActive && idx <= lastActive) {
+            return 0;
+        }
+        final float factor = clamp01(blurFactor);
+        if (factor <= 0f) {
+            return 0;
+        }
+        if (idx < firstActive) {
+            final int dist = firstActive - idx;
+            if (blurAllAbove) {
+                final float ramp = Math.max(0.2f, clamp01(dist / 5.0f));
+                int step = Math.round(ramp * factor * maxSteps);
+                if (step < 1 && factor > 0.15f) {
+                    step = 1;
+                }
+                return step;
+            }
+            return dist <= 1 ? 0 : Math.round(clamp01((dist - 1) / 5.0f) * factor * maxSteps);
+        }
+        final int dist = idx - lastActive;
+        return dist <= 1 ? 0 : Math.round(clamp01((dist - 1) / 5.0f) * factor * maxSteps);
     }
 
     static float computePivotX(int align, float rowLeft, float innerWidth) {
@@ -160,7 +250,8 @@ final class LyricsMath {
 
     /**
      * Smooth per-glyph staggered rise progress in [0..1] across a word's glyphs.
-     * Rises smoothly with an ease-out curve (~180-260ms) and HOLDS at 1f (never drops mid-line).
+     * Strictly proportional to actual word/syllable duration (unclamped), with cubic ease-out,
+     * finishing at wordEnd and holding at 1f until the line exits.
      */
     static float glyphWaveProgress(double timeSec, double wordStart, double wordEnd,
                                    int glyphIdx, int glyphCount) {
@@ -169,9 +260,10 @@ final class LyricsMath {
         }
         final int count = Math.max(1, glyphCount);
         final int idx = glyphIdx < 0 ? 0 : (glyphIdx >= count ? count - 1 : glyphIdx);
-        final double dur = wordEnd > wordStart + 1e-4 ? (wordEnd - wordStart) : 0.22;
-        final double riseDur = Math.max(0.18, Math.min(0.26, dur * 0.45));
-        final double staggerSpan = count <= 1 ? 0.0 : Math.max(dur * 0.55, dur - riseDur);
+        final double dur = wordEnd - wordStart;
+        if (!(dur > 0.0)) return 1f;
+        final double riseDur = dur * 0.45;
+        final double staggerSpan = count <= 1 ? 0.0 : dur - riseDur;
         final double glyphStart = count <= 1
                 ? wordStart
                 : wordStart + (idx / (double) (count - 1)) * staggerSpan;
@@ -301,6 +393,70 @@ final class LyricsMath {
             alpha *= smoothstep((viewH - centerY) / bottomFadePx);
         }
         return clamp01(alpha);
+    }
+
+    /** Classifies a Unicode code point into a multi-script custom font slot (0..SCRIPT_COUNT-1). */
+    static int classifyScript(int cp) {
+        if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+            return SCRIPT_DEFAULT;
+        }
+        if ((cp >= 0x0600 && cp <= 0x06FF)
+                || (cp >= 0x0750 && cp <= 0x077F)
+                || (cp >= 0x08A0 && cp <= 0x08FF)
+                || (cp >= 0xFB50 && cp <= 0xFDFF)
+                || (cp >= 0xFE70 && cp <= 0xFEFF)) {
+            return SCRIPT_ARABIC;
+        }
+        if ((cp >= 0x0400 && cp <= 0x052F)
+                || (cp >= 0x2DE0 && cp <= 0x2DFF)
+                || (cp >= 0xA640 && cp <= 0xA69F)
+                || (cp >= 0x1C80 && cp <= 0x1C8F)) {
+            return SCRIPT_CYRILLIC;
+        }
+        if ((cp >= 0x3040 && cp <= 0x309F)
+                || (cp >= 0x30A0 && cp <= 0x30FF)
+                || (cp >= 0x3000 && cp <= 0x303F)
+                || (cp >= 0x1100 && cp <= 0x11FF)
+                || (cp >= 0x3130 && cp <= 0x318F)
+                || (cp >= 0x3400 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0x9FFF)
+                || (cp >= 0xAC00 && cp <= 0xD7AF)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0xFF00 && cp <= 0xFFEF)
+                || (cp >= 0x20000 && cp <= 0x2FA1F)) {
+            return SCRIPT_CJK;
+        }
+        if ((cp >= 'A' && cp <= 'Z')
+                || (cp >= 'a' && cp <= 'z')
+                || (cp >= 0x00C0 && cp <= 0x00D6)
+                || (cp >= 0x00D8 && cp <= 0x00F6)
+                || (cp >= 0x00F8 && cp <= 0x024F)
+                || (cp >= 0x1E00 && cp <= 0x1EFF)) {
+            return SCRIPT_LATIN;
+        }
+        if ((cp >= '0' && cp <= '9')
+                || (cp >= 0x21 && cp <= 0x7E)
+                || (cp >= 0x2000 && cp <= 0x206F)
+                || (cp >= 0x20A0 && cp <= 0x20CF)
+                || (cp >= 0x2100 && cp <= 0x27BF)
+                || Character.isDigit(cp)) {
+            return SCRIPT_DIGITS_SYMBOLS;
+        }
+        final int type = Character.getType(cp);
+        if (type == Character.CONNECTOR_PUNCTUATION
+                || type == Character.DASH_PUNCTUATION
+                || type == Character.START_PUNCTUATION
+                || type == Character.END_PUNCTUATION
+                || type == Character.INITIAL_QUOTE_PUNCTUATION
+                || type == Character.FINAL_QUOTE_PUNCTUATION
+                || type == Character.OTHER_PUNCTUATION
+                || type == Character.MATH_SYMBOL
+                || type == Character.CURRENCY_SYMBOL
+                || type == Character.MODIFIER_SYMBOL
+                || type == Character.OTHER_SYMBOL) {
+            return SCRIPT_DIGITS_SYMBOLS;
+        }
+        return SCRIPT_DEFAULT;
     }
 
     static long computeNextWakeMs(boolean playing, boolean synced, boolean animating,

@@ -162,6 +162,7 @@ def page(api, lyricfy, ui):
               "и ни один эффект ниже.", get("pane"), lambda on: (lyricfy.set_pane(on), ui.refresh()))
     if get("pane"):
         _effects(api, lyricfy, ui)
+        _fonts(api, lyricfy, ui)
     _search(api, lyricfy, ui)
     _text(api, lyricfy, ui, get)
     if get("pane"):
@@ -263,6 +264,98 @@ def _effects(api, lyricfy, ui):
         choices(ADV_PAUSE_CHOICES)
         if values[P_SCRUB] >= 0.5:
             choices(ADV_PILL_CHOICES)
+
+
+    def _fonts(api, lyricfy, ui):
+        from . import fonts
+
+        def apply():
+            lyricfy.configure_pane()
+
+        def set_custom(on):
+            fonts.set_custom_enabled(api, on)
+            apply()
+            ui.refresh()
+
+        def set_multi(on):
+            fonts.set_multi_enabled(api, on)
+            apply()
+            ui.refresh()
+
+        def after_pick(ok, msg):
+            if ok:
+                ui.toast(tr("Шрифт применён: %s") % msg)
+            else:
+                ui.toast(tr("Не удалось загрузить шрифт: %s") % msg)
+            apply()
+            ui.refresh()
+
+        def pick_slot(slot):
+            labels = [
+                "Выбрать файл (.ttf / .otf)",
+                "Из папки Download/LyricFyFonts",
+                "Загрузить по ссылке",
+                "Сбросить",
+            ]
+
+            def chosen(i):
+                if i == 0:
+                    fonts.pick_from_system(api, slot, after_pick)
+                elif i == 1:
+                    found = fonts.list_folder_fonts(api)
+                    if not found:
+                        ui.toast("Положите .ttf/.otf в Download/LyricFyFonts")
+                        return
+                    names = [it["name"] for it in found]
+
+                    def picked_file(j):
+                        ok, msg = fonts.install_from_local_path(api, slot, found[j]["path"])
+                        after_pick(ok, msg)
+
+                    ui.choice("Выберите шрифт", names, -1, picked_file)
+                elif i == 2:
+                    if not hasattr(ui, "ask_text"):
+                        ui.toast("В этой версии нельзя вставить ссылку здесь")
+                        return
+
+                    def typed(url):
+                        url = str(url or "").strip()
+                        if not url:
+                            return
+                        ui.toast("Загружаю шрифт...")
+                        fonts.install_from_url(api, slot, url, after_pick)
+
+                    ui.ask_text(tr("Ссылка на шрифт"), "", typed, "https://.../font.ttf",
+                                text=tr("Вставьте прямую ссылку на .ttf или .otf файл."))
+                elif i == 3:
+                    fonts.clear_slot(api, slot)
+                    apply()
+                    ui.toast("Шрифт сброшен")
+                    ui.refresh()
+
+            ui.choice("Источник шрифта", labels, -1, chosen)
+
+        def clear_all():
+            fonts.clear_all(api)
+            apply()
+            ui.toast("Все шрифты сброшены")
+            ui.refresh()
+
+    ui.section("LyricFy: шрифты")
+    ui.toggle("Свой шрифт", "Свой файл .ttf / .otf для текста песни: из файла, папки или по ссылке.",
+              fonts.is_custom_enabled(api), set_custom)
+    if not fonts.is_custom_enabled(api):
+        return
+
+    ui.toggle("Несколько шрифтов по языкам", "Отдельный шрифт для кириллицы, латиницы, цифр и символов, иероглифов и арабской.",
+              fonts.is_multi_enabled(api), set_multi)
+
+    slots = list(fonts.SLOT_ORDER_SINGLE if not fonts.is_multi_enabled(api) else fonts.SLOT_ORDER)
+    for slot in slots:
+        title = fonts.slot_label(slot)
+        status = fonts.slot_status(api, slot)
+        ui.action(title, status, lambda slot=slot: pick_slot(slot))
+    ui.action("Сбросить все шрифты", "Удалить выбранные файлы шрифтов и вернуться к системному.", clear_all)
 
 
 def _search(api, lyricfy, ui):

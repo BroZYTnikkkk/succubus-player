@@ -38,6 +38,7 @@ final class LyricsModel {
         int charStart;
         int charCount;
         int rowGlyphIdx;
+        byte scriptSlot;
         float baseX;
         float advance;
         float liftPx;
@@ -48,6 +49,7 @@ final class LyricsModel {
         int charStart;
         int charEnd;
         int wordIdx;
+        byte scriptSlot;
         double startSec;
         double endSec;
         boolean timed;
@@ -183,9 +185,11 @@ final class LyricsModel {
     double[] scratchVocalEnd = new double[0];
     double[] scratchEnd = new double[0];
     boolean[] scratchDivider = new boolean[0];
+    boolean[] scratchPast = new boolean[0];
     boolean[] scratchPlain = new boolean[0];
     boolean[] scratchNoWords = new boolean[0];
     final int[] scratchRange = new int[2];
+    final int[] scratchSongRange = new int[2];
 
     void ensureScratch(int count) {
         if (scratchY.length >= count) {
@@ -204,6 +208,7 @@ final class LyricsModel {
         scratchVocalEnd = new double[count];
         scratchEnd = new double[count];
         scratchDivider = new boolean[count];
+        scratchPast = new boolean[count];
         scratchPlain = new boolean[count];
         scratchNoWords = new boolean[count];
     }

@@ -11,6 +11,7 @@ import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -52,6 +53,7 @@ final class LyricsRenderer {
     private final TextPaint glowPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private LinearGradient sweepLtr;
     private LinearGradient sweepRtl;
+    private Typeface[] customFonts;
     private int shaderColor;
     private float shaderUnfilledAlpha = -1f;
     private boolean shadersReady;
@@ -123,6 +125,14 @@ final class LyricsRenderer {
     }
 
     /** Pre-allocates sweep shaders outside draw* whenever color or unfilledAlpha changes. */
+    void setCustomFonts(Typeface[] faces) {
+        this.customFonts = faces;
+    }
+
+    private Typeface resolveFont(int slot, Typeface fallback) {
+        return LyricsLayout.resolveFont(customFonts, slot, fallback);
+    }
+
     void prepareShaders(int color, float unfilledAlpha) {
         final float clamped = LyricsConfig.clamp(unfilledAlpha, 0.05f, 1f);
         if (shadersReady && shaderColor == color && Math.abs(shaderUnfilledAlpha - clamped) < 0.002f) {
@@ -316,28 +326,34 @@ final class LyricsRenderer {
             model.scratchVocalEnd[i] = r.vocalEnd;
             model.scratchEnd[i] = r.end;
             model.scratchDivider[i] = r.divider;
+            model.scratchPast[i] = r.past;
             model.scratchPlain[i] = r.plain;
             model.scratchNoWords[i] = r.wordStart == null && r.bgStart == null;
         }
+
+        LyricsMath.findCurrentSongRange(model.scratchPast, model.scratchDivider, count, model.scratchSongRange);
+        final int songStart = model.scratchSongRange[0];
+        final int songEnd = model.scratchSongRange[1];
+        final int fallbackFocus = (songStart >= 0 && songStart < count) ? songStart : 0;
 
         final double holdTail = Math.min(0.35, LyricsConfig.fadeOutSec() * 0.25);
         int firstActive = -1;
         int lastActive = -1;
         int scrollActive = -1;
         int duetPartner = -1;
-        if (synced) {
+        if (synced && songStart < songEnd) {
             LyricsMath.computeActiveRange(p, holdTail, model.scratchStart, model.scratchVocalEnd,
                     model.scratchEnd, model.scratchDivider, model.scratchPlain, model.scratchNoWords,
-                    count, model.scratchRange);
+                    songStart, songEnd, model.scratchRange);
             firstActive = model.scratchRange[0];
             lastActive = model.scratchRange[1];
             scrollActive = LyricsMath.selectFocusIndex(p, LyricsConfig.scrollOffsetSec(), holdTail,
                     model.scratchStart, model.scratchVocalEnd, model.scratchEnd,
-                    model.scratchDivider, model.scratchPlain, model.scratchNoWords, count);
+                    model.scratchDivider, model.scratchPlain, model.scratchNoWords, songStart, songEnd);
             if (scrollActive >= 0) {
                 duetPartner = LyricsMath.findDuetPartner(scrollActive, p, LyricsConfig.scrollOffsetSec(), holdTail,
                         model.scratchStart, model.scratchVocalEnd, model.scratchEnd,
-                        model.scratchDivider, model.scratchPlain, model.scratchNoWords, count);
+                        model.scratchDivider, model.scratchPlain, model.scratchNoWords, songStart, songEnd);
             }
         }
         active = firstActive >= 0 ? firstActive : (scrollActive >= 0 ? scrollActive : -1);
@@ -356,14 +372,15 @@ final class LyricsRenderer {
             for (int i = 0; i < count; i++) {
                 final LyricsModel.Row row = rows.get(i);
                 final boolean inBuffer = i >= hVisStart && i <= hVisEnd;
+                final boolean inCurrentSong = i >= songStart && i < songEnd;
 
                 if (row.collapsible) {
                     final float targetH;
                     if (row.isPause) {
                         final double dur = row.end - row.start;
-                        targetH = (dur >= 1.2 && p >= row.start - 0.15 && p <= row.end - 0.10) ? 1f : 0f;
+                        targetH = (inCurrentSong && dur >= 1.2 && p >= row.start - 0.15 && p <= row.end - 0.10) ? 1f : 0f;
                     } else if (row.isBg) {
-                        targetH = (p >= row.start - 0.20 && p <= row.vocalEnd + holdTail) ? 1f : 0f;
+                        targetH = (inCurrentSong && p >= row.start - 0.20 && p <= row.vocalEnd + holdTail) ? 1f : 0f;
                     } else {
                         targetH = 0f;
                     }
@@ -390,9 +407,9 @@ final class LyricsRenderer {
                 if (!row.isBg && row.bgVisualRows != null && row.bgVisualRows.length > 0) {
                     final float targetBgH;
                     if (row.bgStart != null && row.bgStart.length > 0) {
-                        targetBgH = (p >= row.bgStartSec - 0.20 && p <= row.bgEndSec + holdTail) ? 1f : 0f;
+                        targetBgH = (inCurrentSong && p >= row.bgStartSec - 0.20 && p <= row.bgEndSec + holdTail) ? 1f : 0f;
                     } else {
-                        final boolean rowAct = LyricsMath.isActive(row.divider, row.plain, true,
+                        final boolean rowAct = inCurrentSong && LyricsMath.isActive(row.divider, row.plain, true,
                                 row.start, row.vocalEnd, row.end, holdTail, p);
                         targetBgH = rowAct ? 1f : 0f;
                     }
@@ -436,7 +453,7 @@ final class LyricsRenderer {
 
         if (!userScroll) {
             if (synced) {
-                final int focusIdx = scrollActive >= 0 ? scrollActive : 0;
+                final int focusIdx = scrollActive >= 0 ? scrollActive : fallbackFocus;
                 model.scratchY[focusIdx] = rows.get(focusIdx).laidY;
                 model.scratchEffHeight[focusIdx] = rows.get(focusIdx).effHeight;
                 if (duetPartner >= 0 && duetPartner < count) {
@@ -518,11 +535,12 @@ final class LyricsRenderer {
                 (LyricsConfig.sweepSoft() ? LyricsConfig.sweepSoftDp() : 28f) * density);
         final int innerWidth = Math.max(1, width - 2 * pad);
 
-        final int blurFirst = firstActive >= 0 ? firstActive : (scrollActive >= 0 ? scrollActive : 0);
+        final int blurFirst = firstActive >= 0 ? firstActive : (scrollActive >= 0 ? scrollActive : fallbackFocus);
         final int blurLast = firstActive >= 0
                 ? lastActive
                 : (duetPartner >= 0 ? Math.max(blurFirst, duetPartner) : blurFirst);
-        final int leaderIdx = scrollActive >= 0 ? scrollActive : Math.max(0, firstActive);
+        final boolean blurAllAbove = LyricsConfig.focus() < 0.49f;
+        final int leaderIdx = scrollActive >= 0 ? scrollActive : (firstActive >= 0 ? firstActive : fallbackFocus);
         final boolean bigJump = Math.abs(scrollPx - prevScrollPx) > areaHeight * 1.5f;
 
         boolean anySpringMoving = false;
@@ -536,7 +554,8 @@ final class LyricsRenderer {
         for (int i = visStart; i <= visEnd; i++) {
             final LyricsModel.Row row = rows.get(i);
             final float targetScreenY = row.laidY - scrollPx;
-            final boolean isActive = synced && LyricsMath.isActive(
+            final boolean inCurrentSong = i >= songStart && i < songEnd;
+            final boolean isActive = synced && inCurrentSong && LyricsMath.isActive(
                     row.divider, row.plain, model.scratchNoWords[i],
                     row.start, row.vocalEnd, row.end, holdTail, p);
             final boolean isScrubTarget = scrubbing && touch.isScrubRow(i);
@@ -699,7 +718,9 @@ final class LyricsRenderer {
                 drawPlainRow(canvas, row, screenY, effectiveAlpha, color);
             } else if (row.visualRows != null && row.visualRows.length > 0) {
                 final float targetBlur = (!blurEnabled || isActive || isScrubTarget)
-                        ? 0f : LyricsMath.clamp01((LyricsMath.blurDistanceToRange(i, blurFirst, blurLast) - 1) / 5f) * blurFactor;
+                        ? 0f
+                        : LyricsMath.blurStepForRow(i, blurFirst, blurLast, blurFactor, BLUR_STEPS, blurAllAbove)
+                                / (float) BLUR_STEPS;
                 if (row.blurLevel < 0f) {
                     row.blurLevel = targetBlur;
                 } else {
@@ -719,14 +740,14 @@ final class LyricsRenderer {
                 final boolean hasBgWordSync = desiredBlurStep == 0 && wordFadeOn && bh >= 0.005f
                         && row.bgVisualRows != null && row.bgStart != null
                         && (isActive || row.activeMix >= 0.005f
-                        || (p >= row.bgStartSec - 0.05 && p <= row.bgEndSec + holdTail));
+                        || (inCurrentSong && p >= row.bgStartSec - 0.05 && p <= row.bgEndSec + holdTail));
 
                 final boolean rowAnimating = drawTimedRow(canvas, row, layout, screenY, baseAlpha, rowEdgeFade,
                         desiredBlurStep, hasWordSync, hasBgWordSync, bh, bgGapPx, unfilledAlpha, backingAlpha,
                         glowEnabled, configGlow, hardware, featherPx, p, innerWidth,
                         areaHeight, topFadePx, bottomFadePx, density, color);
-                if (rowAnimating || (hasWordSync && isActive)
-                        || (hasBgWordSync && p >= row.bgStartSec - 0.05 && p <= row.bgEndSec + holdTail)) {
+                if (rowAnimating || (hasWordSync && isActive && p <= row.vocalEnd)
+                        || (hasBgWordSync && inCurrentSong && p >= row.bgStartSec - 0.05 && p <= row.bgEndSec + holdTail)) {
                     anyWordSweeping = true;
                 }
             }
@@ -759,7 +780,8 @@ final class LyricsRenderer {
                 || anyBlurMoving || trackFadeMoving || pressMoving;
         final boolean touching = dragging || scrubbing || flinging;
         final boolean activeSweepOrPause = anyWordSweeping || anyPauseVisible;
-        final long nextEventDelayMs = computeNextEventDelayMs(rows, active, p, holdTail, freeScrolling, touch.userUntil, now);
+        final long nextEventDelayMs = computeNextEventDelayMs(
+                rows, active, songStart, songEnd, p, holdTail, freeScrolling, touch.userUntil, now);
 
         long wake = LyricsMath.computeNextWakeMs(playing, synced, animating, springsMoving,
                 touching, activeSweepOrPause, nextEventDelayMs);
@@ -1175,6 +1197,9 @@ final class LyricsRenderer {
         final float baseLiftPx = LyricsConfig.clamp(BASE_LIFT_DP * density * sizeScale, 1.4f * density, 3.4f * density);
         final float longExtraLiftPx = LyricsConfig.clamp(LONG_EXTRA_LIFT_DP * density * sizeScale, 0.6f * density, 1.4f * density);
         final float softOff = 1.1f * density;
+        final boolean hasCustomFonts = customFonts != null;
+        final Typeface baseFace = paint.getTypeface();
+        Typeface currentFace = baseFace;
         boolean drewAny = false;
 
         paint.setFontFeatureSettings(complexOrRtl ? null : LyricsLayout.NO_LIGATURES);
@@ -1247,6 +1272,13 @@ final class LyricsRenderer {
                                 configGlow, hold * sweepVis, wLongF * sweepVis, vrRowAlpha);
                         if (gAlpha <= 0.004f) {
                             continue;
+                        }
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
                         }
                         final float wx = vr.rowLeft + w.left;
                         final float lift = LyricsMath.glyphLiftPx(hold, wLongF, baseLiftPx, longExtraLiftPx);
@@ -1367,6 +1399,13 @@ final class LyricsRenderer {
                         if (gAlpha <= 0.004f) {
                             continue;
                         }
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveFont(g.scriptSlot, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                        }
                         final float lift = LyricsMath.glyphLiftPx(hold, longF, baseLiftPx, longExtraLiftPx);
                         final float gScale = LyricsMath.glyphScale(hold, longF, BASE_SCALE_BOOST, LONG_EXTRA_SCALE_BOOST);
                         final boolean transformed = lift > 0.05f || Math.abs(gScale - 1f) > 0.0005f;
@@ -1398,6 +1437,9 @@ final class LyricsRenderer {
                 }
             }
         } finally {
+            if (currentFace != baseFace) {
+                paint.setTypeface(baseFace);
+            }
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -1418,6 +1460,9 @@ final class LyricsRenderer {
         final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
         final float effExtra = extraPx * (1f - LyricsMath.clamp01(activeMix));
         final boolean usePerGlyphSpacing = !complexOrRtl && effExtra > 0.01f;
+        final boolean hasCustomFonts = customFonts != null;
+        final Typeface baseFace = paint.getTypeface();
+        Typeface currentFace = baseFace;
         paint.setFontFeatureSettings(complexOrRtl ? null : LyricsLayout.NO_LIGATURES);
         try {
             paint.setShader(null);
@@ -1450,6 +1495,13 @@ final class LyricsRenderer {
                                 if (g.charCount <= 0) {
                                     continue;
                                 }
+                                if (hasCustomFonts) {
+                                    final Typeface tf = resolveFont(g.scriptSlot, baseFace);
+                                    if (tf != currentFace) {
+                                        paint.setTypeface(tf);
+                                        currentFace = tf;
+                                    }
+                                }
                                 g.liftPx = 0f;
                                 g.scale = 1f;
                                 final float gx = vr.rowLeft + g.baseX
@@ -1458,6 +1510,56 @@ final class LyricsRenderer {
                                 canvas.drawTextRun(chars, g.charStart, g.charCount, rStart, rLen,
                                         gx, vr.baselineY, false, paint);
                             }
+                        }
+                    } else if (hasCustomFonts && vr.words != null) {
+                        int batchStart = 0;
+                        int batchEnd = 0;
+                        float batchX = 0f;
+                        Typeface batchFace = null;
+                        for (int wi = 0; wi < vr.words.length; wi++) {
+                            final LyricsModel.WordNode w = vr.words[wi];
+                            if (w.glyphs == null) {
+                                continue;
+                            }
+                            for (int gi = 0; gi < w.glyphs.length; gi++) {
+                                final LyricsModel.GlyphNode g = w.glyphs[gi];
+                                if (g.charCount <= 0) {
+                                    continue;
+                                }
+                                final Typeface tf = resolveFont(g.scriptSlot, baseFace);
+                                if (batchEnd > batchStart && batchEnd == g.charStart && batchFace == tf) {
+                                    batchEnd = g.charStart + g.charCount;
+                                } else {
+                                    if (batchEnd > batchStart) {
+                                        if (batchFace != currentFace) {
+                                            paint.setTypeface(batchFace);
+                                            currentFace = batchFace;
+                                        }
+                                        final int ctxS = (batchStart == rStart && batchEnd == rStart + rLen)
+                                                ? rStart : batchStart;
+                                        final int ctxL = (batchStart == rStart && batchEnd == rStart + rLen)
+                                                ? rLen : (batchEnd - batchStart);
+                                        canvas.drawTextRun(chars, batchStart, batchEnd - batchStart,
+                                                ctxS, ctxL, batchX, vr.baselineY, false, paint);
+                                    }
+                                    batchStart = g.charStart;
+                                    batchEnd = g.charStart + g.charCount;
+                                    batchX = vr.rowLeft + g.baseX;
+                                    batchFace = tf;
+                                }
+                            }
+                        }
+                        if (batchEnd > batchStart) {
+                            if (batchFace != currentFace) {
+                                paint.setTypeface(batchFace);
+                                currentFace = batchFace;
+                            }
+                            final int ctxS = (batchStart == rStart && batchEnd == rStart + rLen)
+                                    ? rStart : batchStart;
+                            final int ctxL = (batchStart == rStart && batchEnd == rStart + rLen)
+                                    ? rLen : (batchEnd - batchStart);
+                            canvas.drawTextRun(chars, batchStart, batchEnd - batchStart,
+                                    ctxS, ctxL, batchX, vr.baselineY, false, paint);
                         }
                     } else {
                         canvas.drawTextRun(chars, rStart, rLen, rStart, rLen,
@@ -1470,12 +1572,22 @@ final class LyricsRenderer {
                         if (wLen <= 0) {
                             continue;
                         }
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                        }
                         canvas.drawTextRun(chars, w.charStart, wLen, rStart, rLen,
                                 vr.rowLeft + w.left, vr.baselineY, w.rtl, paint);
                     }
                 }
             }
         } finally {
+            if (currentFace != baseFace) {
+                paint.setTypeface(baseFace);
+            }
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -1509,6 +1621,9 @@ final class LyricsRenderer {
         final float longExtraLiftPx = LyricsConfig.clamp(LONG_EXTRA_LIFT_DP * density * sizeScale, 0.6f * density, 1.4f * density);
         final float effExtra = extraPx * (1f - LyricsMath.clamp01(activeMix));
         final boolean noTrackOffset = Math.abs(effExtra) < 1e-4f;
+        final boolean hasCustomFonts = customFonts != null;
+        final Typeface baseFace = paint.getTypeface();
+        Typeface currentFace = baseFace;
         boolean anyAnimating = false;
 
         paint.setFontFeatureSettings(complexOrRtl ? null : LyricsLayout.NO_LIGATURES);
@@ -1544,6 +1659,13 @@ final class LyricsRenderer {
                         if (wLen <= 0) {
                             continue;
                         }
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                        }
                         final float wx = vr.rowLeft + w.left;
                         final float wRise;
                         final float wLongF;
@@ -1552,7 +1674,7 @@ final class LyricsRenderer {
                                     : LyricsMath.glyphWaveProgress(p, w.startSec, w.endSec, 0, 1);
                             wLongF = LyricsMath.longSyllableFloat(p, w.startSec, w.endSec, w.isLong, activeMix);
                             if ((wRise > 0.001f && wRise < 0.999f)
-                                    || (w.isLong && p > w.startSec && p < w.endSec)) {
+                                    || (p > w.startSec && p < w.endSec)) {
                                 anyAnimating = true;
                             }
                             lastWordRise = wRise;
@@ -1636,6 +1758,7 @@ final class LyricsRenderer {
                 int batchStart = 0;
                 int batchEnd = 0;
                 float batchX = 0f;
+                Typeface batchFace = null;
 
                 for (int wi = 0; wi < vr.words.length; wi++) {
                     final LyricsModel.WordNode w = vr.words[wi];
@@ -1655,6 +1778,7 @@ final class LyricsRenderer {
                     } else {
                         lastTimedSung = false;
                         wordMode = 3;
+                        anyAnimating = true;
                     }
 
                     final double segStartSec;
@@ -1699,10 +1823,10 @@ final class LyricsRenderer {
                         if (g.charCount <= 0) {
                             continue;
                         }
+                        final Typeface tf = hasCustomFonts ? resolveFont(g.scriptSlot, baseFace) : baseFace;
                         final float gx = vr.rowLeft + g.baseX
                                 + LyricsMath.glyphExtraSpacingOffset(
                                         g.rowGlyphIdx, vr.glyphCount, align, extraPx, activeMix);
-                        final float gx1 = gx + g.advance;
                         final boolean isSpace = Character.isWhitespace(chars[g.charStart]);
 
                         final float gRise;
@@ -1739,10 +1863,14 @@ final class LyricsRenderer {
                         }
 
                         if (!transformed && noTrackOffset && glyphMode != 3 && longF <= 0.01f) {
-                            if (batchState == glyphMode && batchEnd == g.charStart) {
+                            if (batchState == glyphMode && batchEnd == g.charStart && batchFace == tf) {
                                 batchEnd = g.charStart + g.charCount;
                             } else {
                                 if (batchState != 0 && batchEnd > batchStart) {
+                                    if (batchFace != currentFace) {
+                                        paint.setTypeface(batchFace);
+                                        currentFace = batchFace;
+                                    }
                                     flushGlyphBatch(canvas, chars, batchStart, batchEnd, rStart, rLen,
                                             batchX, vr.baselineY, batchState == 1 ? litColor : unlitColor, paint);
                                 }
@@ -1750,14 +1878,24 @@ final class LyricsRenderer {
                                 batchStart = g.charStart;
                                 batchEnd = g.charStart + g.charCount;
                                 batchX = gx;
+                                batchFace = tf;
                             }
                             continue;
                         }
 
                         if (batchState != 0 && batchEnd > batchStart) {
+                            if (batchFace != currentFace) {
+                                paint.setTypeface(batchFace);
+                                currentFace = batchFace;
+                            }
                             flushGlyphBatch(canvas, chars, batchStart, batchEnd, rStart, rLen,
                                     batchX, vr.baselineY, batchState == 1 ? litColor : unlitColor, paint);
                             batchState = 0;
+                        }
+
+                        if (tf != currentFace) {
+                            paint.setTypeface(tf);
+                            currentFace = tf;
                         }
 
                         if (transformed) {
@@ -1801,11 +1939,18 @@ final class LyricsRenderer {
                 }
 
                 if (batchState != 0 && batchEnd > batchStart) {
+                    if (batchFace != currentFace) {
+                        paint.setTypeface(batchFace);
+                        currentFace = batchFace;
+                    }
                     flushGlyphBatch(canvas, chars, batchStart, batchEnd, rStart, rLen,
                             batchX, vr.baselineY, batchState == 1 ? litColor : unlitColor, paint);
                 }
             }
         } finally {
+            if (currentFace != baseFace) {
+                paint.setTypeface(baseFace);
+            }
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -2154,11 +2299,13 @@ final class LyricsRenderer {
     }
 
     private static long computeNextEventDelayMs(ArrayList<LyricsModel.Row> rows, int activeIdx,
+                                                int songStart, int songEnd,
                                                 double p, double holdTail,
                                                 boolean freeScrolling, long userUntil, long now) {
         double nextSec = Double.POSITIVE_INFINITY;
-        final int start = Math.max(0, activeIdx);
-        final int limit = Math.min(rows.size(), start + 6);
+        final int boundEnd = Math.min(rows.size(), Math.max(0, songEnd));
+        final int start = activeIdx >= songStart && activeIdx < boundEnd ? activeIdx : Math.max(0, songStart);
+        final int limit = Math.min(boundEnd, start + 6);
         for (int i = start; i < limit; i++) {
             final LyricsModel.Row r = rows.get(i);
             if (r.divider) {
@@ -2198,7 +2345,7 @@ final class LyricsRenderer {
     }
 
     private static float segmentProgress(LyricsModel.WordNode w, double p) {
-        final double dur = w.endSec > w.startSec + 0.015 ? (w.endSec - w.startSec) : 0.25;
+        final double dur = w.endSec > w.startSec + 1e-4 ? (w.endSec - w.startSec) : 0.22;
         final float u = LyricsMath.clamp01((float) ((p - w.startSec) / dur));
         final float segW = Math.max(1f, w.width);
         if (w.totalWidth > segW + 0.5f) {

@@ -483,6 +483,9 @@ public final class EngineTests {
         final double end = 2.0;
         final int count = 5;
 
+        checkClose(LyricsMath.glyphWaveProgress(1.00005, 1.0, 1.00005, 0, 1), 1.0, 1e-6, "tiny positive duration completes on time");
+        checkClose(LyricsMath.glyphWaveProgress(1.01, 1.0, 1.0, 0, 1), 1.0, 1e-6, "zero duration completes immediately");
+        checkClose(LyricsMath.glyphWaveProgress(1.01, 1.0, 0.9, 0, 1), 1.0, 1e-6, "negative duration completes immediately");
         final float g0Early = LyricsMath.glyphWaveProgress(1.10, start, end, 0, count);
         final float g4Early = LyricsMath.glyphWaveProgress(1.10, start, end, 4, count);
         check(g0Early > g4Early, "glyph 0 rises before last glyph");
@@ -679,6 +682,111 @@ public final class EngineTests {
         checkClose(LyricsMath.edgeFadeAlpha(0f, 0f, 100f, 100f), 1.0, 1e-6, "no fade when viewH <= 0");
     }
 
+    private static void testUnclampedGlyphWave() {
+        // Fast 0.05s word: no 0.18s floor, all glyphs finish by word end
+        final double fastStart = 1.0;
+        final double fastEnd = 1.05;
+        final int count = 5;
+        for (int i = 0; i < count; i++) {
+            checkClose(LyricsMath.glyphWaveProgress(fastEnd, fastStart, fastEnd, i, count), 1.0, 1e-4,
+                    "fast 0.05s glyph finishes by word end idx=" + i);
+            checkClose(LyricsMath.glyphWaveProgress(fastEnd + 0.01, fastStart, fastEnd, i, count), 1.0, 1e-6,
+                    "fast 0.05s glyph holds after word end idx=" + i);
+        }
+        // Last glyph starts late but must still be mid-rise before word end (no 0.18s floor delay).
+        final float lastMid = LyricsMath.glyphWaveProgress(1.04, fastStart, fastEnd, count - 1, count);
+        check(lastMid > 0f && lastMid < 1f, "fast 0.05s last glyph mid-rise before word end");
+
+        // Slow 3.0s word: no 0.26s ceiling, rises proportionally across full duration
+        final double slowStart = 10.0;
+        final double slowEnd = 13.0; // 3.0s
+        final float at026 = LyricsMath.glyphWaveProgress(slowStart + 0.26, slowStart, slowEnd, 0, 1);
+        check(at026 > 0f && at026 < 0.5f, "slow 3.0s word still rising at 0.26s (no 0.26s ceiling)");
+        // Multi-glyph: stagger spans full duration, last glyph still rising late.
+        final float lastAt20 = LyricsMath.glyphWaveProgress(slowStart + 2.0, slowStart, slowEnd, 4, 5);
+        check(lastAt20 > 0f && lastAt20 < 1.0f, "slow 3.0s last glyph still rising at 2.0s (proportional)");
+        final float firstDone = LyricsMath.glyphWaveProgress(slowStart + 1.35, slowStart, slowEnd, 0, 5);
+        checkClose(firstDone, 1.0, 1e-3, "slow 3.0s first glyph finishes proportionally (45% of duration)");
+        checkClose(LyricsMath.glyphWaveProgress(slowEnd, slowStart, slowEnd, 4, 5), 1.0, 1e-4,
+                "slow 3.0s last glyph finishes at word end");
+        checkClose(LyricsMath.glyphWaveProgress(slowEnd + 5.0, slowStart, slowEnd, 4, 5), 1.0, 1e-6,
+                "slow 3.0s word holds after word end");
+    }
+
+    private static void testEndlessCurrentSongRange() {
+        final boolean[] past =    {true,  true,  false, false, false, false, false, false};
+        final boolean[] divider = {false, false, false, false, false, true,  false, false};
+        final int[] range = {-1, -1};
+        LyricsMath.findCurrentSongRange(past, divider, 8, range);
+        check(range[0] == 2, "current song range starts after past rows");
+        check(range[1] == 5, "current song range ends before divider/next song (exclusive)");
+
+        final boolean[] past2 = {false, false, false};
+        final boolean[] div2 =  {true,  false, false};
+        final int[] r2 = {-1, -1};
+        LyricsMath.findCurrentSongRange(past2, div2, 3, r2);
+        check(r2[0] == 1 && r2[1] == 3, "range skips leading divider when no past rows");
+
+        final boolean[] past3 = {true, true};
+        final boolean[] div3 =  {false, false};
+        final int[] r3 = {5, 5};
+        LyricsMath.findCurrentSongRange(past3, div3, 2, r3);
+        check(r3[0] == 0 && r3[1] == 0, "all-past yields empty range");
+
+        final double[] start =    {10.0, 10.0, 20.0, 99.0, 10.0};
+        final double[] vocalEnd = {11.0, 11.0, 21.0, 99.0, 11.0};
+        final double[] endArr =   {11.0, 11.0, 21.0, 99.0, 11.0};
+        final boolean[] divA =    {false, false, false, true, false};
+        final boolean[] plain =   {false, false, false, false, false};
+        final boolean[] noWords = {false, false, false, false, false};
+        final boolean[] pastA =   {true,  false, false, false, false};
+        final int[] songRange = {-1, -1};
+        LyricsMath.findCurrentSongRange(pastA, divA, 5, songRange);
+        check(songRange[0] == 1 && songRange[1] == 3, "song range excludes past and next song");
+
+        final int[] active = {-1, -1};
+        LyricsMath.computeActiveRange(10.5, 0.5, start, vocalEnd, endArr, divA, plain, noWords,
+                songRange[0], songRange[1], active);
+        check(active[0] == 1 && active[1] == 1, "slice-aware active range matches only current song row");
+
+        final int focus = LyricsMath.selectFocusIndex(10.5, 0.0, 0.5, start, vocalEnd, endArr,
+                divA, plain, noWords, songRange[0], songRange[1]);
+        check(focus == 1, "slice-aware focus selects current song row, not past/next duplicate");
+
+        final int partner = LyricsMath.findDuetPartner(1, 10.5, 0.0, 0.5, start, vocalEnd, endArr,
+                divA, plain, noWords, songRange[0], songRange[1]);
+        check(partner == -1, "slice-aware duet partner ignores duplicate timestamp outside slice");
+    }
+
+    private static void testBlurAllAboveWhenFocusHigh() {
+        final int stepAbove = LyricsMath.blurStepForRow(4, 5, 6, 1.0f, 10, true);
+        check(stepAbove > 0, "blurAllAbove=true blurs idx==firstActive-1 (dist==1)");
+
+        final int stepBelow = LyricsMath.blurStepForRow(7, 5, 6, 1.0f, 10, true);
+        check(stepBelow == 0, "blurAllAbove=true keeps idx==lastActive+1 at 0");
+
+        final int stepAboveOff = LyricsMath.blurStepForRow(4, 5, 6, 1.0f, 10, false);
+        check(stepAboveOff == 0, "blurAllAbove=false keeps dist==1 above at 0");
+
+        check(LyricsMath.blurStepForRow(5, 5, 6, 1.0f, 10, true) == 0, "active row not blurred (blurAllAbove=true)");
+        check(LyricsMath.blurStepForRow(6, 5, 6, 1.0f, 10, true) == 0, "last active row not blurred (blurAllAbove=true)");
+    }
+
+    private static void testClassifyScript() {
+        check(LyricsMath.classifyScript('A') == LyricsMath.SCRIPT_LATIN, "classify Latin A");
+        check(LyricsMath.classifyScript('e') == LyricsMath.SCRIPT_LATIN, "classify Latin e");
+        check(LyricsMath.classifyScript('\u042F') == LyricsMath.SCRIPT_CYRILLIC, "classify Cyrillic Ya");
+        check(LyricsMath.classifyScript('7') == LyricsMath.SCRIPT_DIGITS_SYMBOLS, "classify digit 7");
+        check(LyricsMath.classifyScript('!') == LyricsMath.SCRIPT_DIGITS_SYMBOLS, "classify symbol !");
+        check(LyricsMath.classifyScript('?') == LyricsMath.SCRIPT_DIGITS_SYMBOLS, "classify symbol ?");
+        check(LyricsMath.classifyScript('\u4E2D') == LyricsMath.SCRIPT_CJK, "classify CJK Han");
+        check(LyricsMath.classifyScript('\u3042') == LyricsMath.SCRIPT_CJK, "classify CJK Hiragana");
+        check(LyricsMath.classifyScript('\uD55C') == LyricsMath.SCRIPT_CJK, "classify CJK Hangul");
+        check(LyricsMath.classifyScript('\u0634') == LyricsMath.SCRIPT_ARABIC, "classify Arabic Sheen");
+        check(LyricsMath.classifyScript('\u0645') == LyricsMath.SCRIPT_ARABIC, "classify Arabic Meem");
+        check(LyricsMath.classifyScript(' ') == LyricsMath.SCRIPT_DEFAULT, "classify whitespace -> DEFAULT");
+    }
+
     public static void main(String[] args) {
         testSpring();
         testLyricsConfig();
@@ -699,6 +807,10 @@ public final class EngineTests {
         testMergeZeroAdvanceClusters();
         testComputeGlowAlpha();
         testEdgeFadeAlpha();
+        testUnclampedGlyphWave();
+        testEndlessCurrentSongRange();
+        testBlurAllAboveWhenFocusHigh();
+        testClassifyScript();
         System.out.println("EngineTests OK (" + passed + " assertions passed)");
     }
 }

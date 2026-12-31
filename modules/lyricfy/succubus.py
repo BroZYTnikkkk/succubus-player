@@ -297,6 +297,7 @@ class Pane:
         "past": ("android.view.ViewGroup", "boolean"),
         "goOn": ("android.view.ViewGroup", "java.lang.Object"),
         "busy": ("android.view.ViewGroup",),
+        "fonts": ("android.view.ViewGroup", "[Landroid.graphics.Typeface;"),
     }
 
     def __init__(self, api):
@@ -319,6 +320,8 @@ class Pane:
                     types.append(app_class("[F"))
                 elif type_name == "int[]":
                     types.append(app_class("[I"))
+                elif type_name.startswith("[L") and type_name.endswith(";"):
+                    types.append(app_class(type_name))
                 else:
                     types.append(app_class(type_name))
             found = self.methods[name] = self.api.java_class("lyricfy.Pane").getMethod(name, *types)
@@ -1175,7 +1178,7 @@ class LyricFy:
         try:
             from .lyricfy_py.settings import FX_DEFAULTS, P_ALIGN
             values = list(self.fx())
-            # the alignment is the player's own ("Выравнивание текста" in its lyrics settings), one setting for both
+            # the alignment is the player's own ("������������ ������" in its lyrics settings), one setting for both
             values += FX_DEFAULTS[len(values):]
             try:
                 values[P_ALIGN] = float(int(self.api.plugin.get_setting("lyrics_align", 0)))
@@ -1189,6 +1192,43 @@ class LyricFy:
                 pass
         except Exception as e:
             self.api.log("pane settings: %s" % e)
+        self.apply_fonts()
+
+    def apply_fonts(self, host=None):
+        try:
+            from .lyricfy_py import fonts
+            arr = fonts.build_typeface_array(self.api)
+        except Exception as e:
+            self.api.log("fonts: %s" % e)
+            arr = None
+        hosts = []
+        if host is not None:
+            hosts.append(host)
+        else:
+            try:
+                link = _state.get("link")
+                view = link.view() if link is not None else None
+                if view is not None:
+                    hosts.append(view)
+            except Exception:
+                pass
+            try:
+                small = _state.get("small")
+                if small is not None and small.host is not None:
+                    hosts.append(small.host)
+            except Exception:
+                pass
+            try:
+                root = viewer_root()
+                if root is not None:
+                    hosts.append(root)
+            except Exception:
+                pass
+        for h in hosts:
+            try:
+                self.pane.fonts(h, arr)
+            except Exception as e:
+                self.api.log("apply_fonts: %s" % e)
 
 
 class PaneLink:
@@ -1246,6 +1286,7 @@ class PaneLink:
             self.send_extras(lyrics)
         self.offer_save(self.own_text(lyrics))
         self.pane().show(view, lyrics, credit, utils.bold(), size, color)
+        self.lyricfy.apply_fonts(view)
         self.field("scrollView").get(view).setVisibility(4)  # INVISIBLE: laid out, not drawn, not touched
         self.lyricfy.bar.put(view, color, 6 + 36)  # a button higher: the player's visualizer lies over the lowest dp (BroNik 2026-12-13)
         follow_viewer(self.api, self.lyricfy, lyrics)
@@ -1623,6 +1664,7 @@ class SmallPane(PaneLink):
         if bool(app_class("com.exteragram.messenger.player.lyrics.Lyrics").getField("synced").getBoolean(lyrics)):
             self.send_extras(lyrics)
         self.pane().show(host, lyrics, "", utils.bold(), float(utils.dp(SYNCED_TEXT_DP)), WHITE)
+        self.lyricfy.apply_fonts(host)
         return True
 
     def hide(self, host):
@@ -2239,6 +2281,7 @@ def open_viewer(api, lyricfy):
     _viewer_cover(effects, viewer, lyricfy=lyricfy)
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    lyricfy.apply_fonts(root)
     # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
     lyricfy.pane.inset(root, int(utils.dp(56)), int(utils.dp(40)))
     if _state.get("link") is not None:
@@ -2551,6 +2594,7 @@ def follow_viewer(api, lyricfy, lyrics):
     from java import jclass
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(viewer["root"], lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
+    lyricfy.apply_fonts(viewer["root"])
     note = viewer.get("note")
     if note is not None:
         note.animate().cancel()
