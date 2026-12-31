@@ -169,6 +169,7 @@ class TestJavaEngine(unittest.TestCase):
         java = _find_jdk_bin("java")
         sources = [
             os.path.join(JAVA_SRC_DIR, "Spring.java"),
+            os.path.join(JAVA_SRC_DIR, "LyricsMath.java"),
             os.path.join(JAVA_SRC_DIR, "LyricsConfig.java"),
             os.path.join(JAVA_SRC_DIR, "Predict.java"),
             os.path.join(TEST_DIR, "EngineTests.java"),
@@ -301,6 +302,26 @@ class TestJavaHygiene(unittest.TestCase):
                         context, r"if\s*\(\s*\w+\s*!=\s*null\s*\)",
                         "Unguarded requestDisallowInterceptTouchEvent in %s:%d" % (os.path.basename(path), idx + 1),
                     )
+
+    def test_no_clip_rect_or_shadow_layer_in_renderer(self):
+        path = os.path.join(JAVA_SRC_DIR, "LyricsRenderer.java")
+        with open(path, "r", encoding="utf-8") as f:
+            clean = _strip_java_comments(f.read())
+        self.assertNotIn("clipRect(", clean)
+        self.assertNotIn("clipOutRect(", clean)
+        self.assertNotIn("setShadowLayer(", clean)
+
+    def test_no_legacy_wordbox(self):
+        for path in self._java_files():
+            with open(path, "r", encoding="utf-8") as f:
+                clean = _strip_java_comments(f.read())
+            self.assertNotIn("WordBox", clean, "Legacy WordBox found in %s" % os.path.basename(path))
+
+    def test_lyrics_math_pure_java(self):
+        path = os.path.join(JAVA_SRC_DIR, "LyricsMath.java")
+        with open(path, "r", encoding="utf-8") as f:
+            clean = _strip_java_comments(f.read())
+        self.assertNotRegex(clean, r"(?m)^\s*import\s+android\.", "LyricsMath.java must not import android.*")
 
 
 # -- 4. Python unit tests for lyricfy_py

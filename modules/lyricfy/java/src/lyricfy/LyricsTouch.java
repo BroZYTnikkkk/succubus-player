@@ -145,12 +145,37 @@ final class LyricsTouch {
         };
     }
 
+    boolean isFingerDown() {
+        return fingerDown;
+    }
+
+    boolean isDragging() {
+        return dragging;
+    }
+
+    boolean isFlinging() {
+        return !flinger.isFinished();
+    }
+
+    boolean isScrubbing() {
+        return scrubbing;
+    }
+
     boolean isFreeScrolling(long now) {
         return now < userUntil;
     }
 
+    boolean isBrowsed() {
+        return browsed;
+    }
+
     boolean isBusy() {
         return fingerDown || !flinger.isFinished() || SystemClock.elapsedRealtime() < userUntil;
+    }
+
+    int getScrubRowIndex() {
+        return scrubbing && timedIndices != null && notch >= 0 && notch < timedIndices.length
+                ? timedIndices[notch] : -1;
     }
 
     boolean isScrubRow(int rowIndex) {
@@ -220,14 +245,16 @@ final class LyricsTouch {
             return false;
         }
         final int action = event.getActionMasked();
-        if (past) {
-            if (action == MotionEvent.ACTION_DOWN) {
-                fingerDown = true;
+        if (action == MotionEvent.ACTION_DOWN) {
+            fingerDown = true;
+            if (past) {
                 browsed = true;
                 host.onStopLeaving();
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                fingerDown = false;
             }
+            host.requestRedraw();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            fingerDown = false;
+            host.requestRedraw();
         }
         if (tracker == null) {
             tracker = VelocityTracker.obtain();
@@ -395,8 +422,16 @@ final class LyricsTouch {
             if (row.blank || row.divider || row.plain) {
                 continue;
             }
-            final float top = row.y - renderer.scrollPx;
-            final float bottom = top + row.height * row.scale;
+            if (row.collapsible && row.heightSpring.getValue() < 0.1f) {
+                continue;
+            }
+            final float rowY = (row.springsInit && row.lastVisitedFrame == renderer.frameId)
+                    ? row.y : row.laidY;
+            final float screenY = rowY - renderer.scrollPx;
+            final float scale = row.isBg ? (0.90f + 0.10f * row.heightSpring.getValue()) * row.scale : row.scale;
+            final float pivot = row.isBg ? row.effHeight * 0.5f : row.pivotY;
+            final float top = screenY + pivot - pivot * scale;
+            final float bottom = screenY + pivot + (row.effHeight - pivot) * scale;
             if (y >= top && y <= bottom) {
                 return i;
             }
@@ -483,26 +518,48 @@ final class LyricsTouch {
             return;
         }
         final LyricsModel.Row row = model.rows.get(rowIndex);
-        if (row.layout == null) {
-            return;
-        }
         float left = Float.MAX_VALUE;
         float right = 0f;
-        for (int line = 0; line < row.layout.getLineCount(); line++) {
-            left = Math.min(left, row.layout.getLineLeft(line));
-            right = Math.max(right, row.layout.getLineRight(line));
+        float contentHeight = row.mainHeight;
+        float firstLineBottom = 0f;
+        final LyricsModel.VisualRow[] vrows = row.visualRows != null ? row.visualRows : row.bgVisualRows;
+        if (vrows != null && vrows.length > 0) {
+            for (int k = 0; k < vrows.length; k++) {
+                final LyricsModel.VisualRow vr = vrows[k];
+                left = Math.min(left, vr.rowLeft);
+                right = Math.max(right, vr.rowLeft + vr.width);
+            }
+            firstLineBottom = vrows[0].bottomY;
+            if (contentHeight <= 0f) {
+                contentHeight = vrows[vrows.length - 1].bottomY;
+            }
+        } else if (row.plainLayout != null) {
+            for (int line = 0; line < row.plainLayout.getLineCount(); line++) {
+                left = Math.min(left, row.plainLayout.getLineLeft(line));
+                right = Math.max(right, row.plainLayout.getLineRight(line));
+            }
+            contentHeight = row.plainLayout.getHeight();
+            firstLineBottom = row.plainLayout.getLineBottom(0);
+        } else {
+            return;
         }
-        final float top = row.y - renderer.scrollPx;
-        final float pivot = row.x + row.pivot;
+        if (left >= right) {
+            return;
+        }
+        final float rowY = (row.springsInit && row.lastVisitedFrame == renderer.frameId) ? row.y : row.laidY;
+        final float top = rowY - renderer.scrollPx;
+        final float pivotX = row.x + row.pivotX;
+        final float pivotY = top + row.pivotY;
         final float hPad = LyricsConfig.pillPadDp() * density;
         final float vPad = hPad * (2f / 3f);
         final float radPct = LyricsConfig.pillRadiusPct();
-        final float l = pivot + (row.x + left - pivot) * row.scale - hPad;
-        final float r = pivot + (row.x + right - pivot) * row.scale + hPad;
-        final float b = top + row.layout.getHeight() * row.scale + vPad;
-        pillRect.set(Math.max(0f, l), Math.max(0f, top - vPad), Math.min(host.getViewWidth(), r), b);
+        final float l = pivotX + (row.x + left - pivotX) * row.scale - hPad;
+        final float r = pivotX + (row.x + right - pivotX) * row.scale + hPad;
+        final float t = pivotY + (top - pivotY) * row.scale - vPad;
+        final float b = pivotY + (top + contentHeight - pivotY) * row.scale + vPad;
+        pillRect.set(Math.max(0f, l), Math.max(0f, t), Math.min(host.getViewWidth(), r), b);
         final float radius = Math.min(pillRect.height() * 0.5f,
-                (row.layout.getLineBottom(0) * row.scale + 2f * vPad) * 0.5f) * radPct;
+                (firstLineBottom * row.scale + 2f * vPad) * 0.5f) * radPct;
 
         final float fillAlpha = LyricsConfig.pillAlpha();
         if (fillAlpha > 0f && !LyricsConfig.pillOutline()) {

@@ -57,6 +57,11 @@ public final class Spring {
         velocity = 0f;
     }
 
+    public void offset(float delta) {
+        value += delta;
+        target += delta;
+    }
+
     public void setTarget(float t) {
         target = t;
     }

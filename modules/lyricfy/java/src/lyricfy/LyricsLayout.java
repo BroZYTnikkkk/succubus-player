@@ -1,4 +1,4 @@
-// LyricFy for Succubus Player. Zero-allocation-per-row StaticLayout & WordBox pre-computation.
+// LyricFy for Succubus Player. HarfBuzz-shaped VisualRow/WordNode/GlyphNode layout engine.
 package lyricfy;
 
 import android.content.Context;
@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.text.Html;
 import android.text.Layout;
 import android.text.Spanned;
@@ -17,17 +18,21 @@ import android.util.Log;
 
 import com.exteragram.messenger.player.lyrics.Lyrics;
 
+import java.text.Bidi;
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
- * Owns pre-allocated reusable TextPaints and builds StaticLayouts, pre-computed WordBoxes,
- * row coordinates, and clickable credit layouts once per load / width / config change.
+ * Owns pre-allocated reusable TextPaints and builds HarfBuzz-shaped VisualRow / WordNode / GlyphNode
+ * trees for synced rows, StaticLayout only for plain/divider/credit/subtext, dynamic Y coordinates,
+ * and clickable credit layouts once per load / width / config change.
  */
 final class LyricsLayout {
 
     static final float PLAIN_RATIO = 18f / 22f;
     static final float DIVIDER_RULE_DP = 40f;
     static final float DIVIDER_PAD_DP = 18f;
+    static final float BG_GAP_DP = 2f;
 
     // Pre-allocated reusable paints: ZERO per-row TextPaint or Typeface.create() allocations
     final TextPaint mainPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -40,6 +45,7 @@ final class LyricsLayout {
 
     private Typeface normalFace;
     private Typeface normalFaceFor;
+    private float[] scratchAdv = new float[0];
 
     int laidWidth = -1;
     int lastPad;
@@ -90,11 +96,10 @@ final class LyricsLayout {
     }
 
     void layout(LyricsModel model, int width, int pad, float size, Typeface face,
-                int color, int baseAlign, float density) {
+                int color, int baseAlign, float density, boolean compact) {
         laidWidth = width;
         lastPad = pad;
-        final int inner = Math.max(1, width - pad * 2);
-
+        final int inner = Math.max(1, width - 2 * pad);
         if (normalFaceFor != face) {
             normalFaceFor = face;
             normalFace = Typeface.create(face, Typeface.NORMAL);
@@ -103,6 +108,8 @@ final class LyricsLayout {
         mainPaint.setTypeface(face);
         mainPaint.setTextSize(size);
         mainPaint.setColor(color);
+        mainPaint.setShader(null);
+        mainPaint.setAlpha(255);
 
         dividerPaint.set(mainPaint);
         dividerPaint.setTypeface(normalFace);
@@ -122,239 +129,653 @@ final class LyricsLayout {
         creditPaint.setTextSize(13f * density);
         creditPaint.setColor(color);
 
-        final ArrayList<LyricsModel.Row> rows = model.rows;
-        final boolean synced = model.synced;
-        final boolean duetSetting = LyricsConfig.duet();
-        final float gapPx = LyricsConfig.gapDp() * density;
-
-        int firstCount = 0;
+        int first = 0;
+        int second = 0;
         boolean duet = false;
-        float cursorY = 0f;
+        final float bgGapPx = BG_GAP_DP * density;
+        final ArrayList<LyricsModel.Row> rows = model.rows;
 
-        for (int at = 0; at < rows.size(); at++) {
-            final LyricsModel.Row row = rows.get(at);
-            if (at == 0 || row.divider) {
-                firstCount = 0;
-                int secondCount = 0;
-                for (int i = row.divider ? at + 1 : at; i < rows.size() && !rows.get(i).divider; i++) {
-                    final LyricsModel.Row one = rows.get(i);
-                    if (one.blank || one.group || one.voice >= 2) {
+        for (int i = 0; i < rows.size(); i++) {
+            final LyricsModel.Row row = rows.get(i);
+            if (i == 0 || row.divider) {
+                first = 0;
+                second = 0;
+                for (int j = row.divider ? i + 1 : i; j < rows.size() && !rows.get(j).divider; j++) {
+                    final LyricsModel.Row r = rows.get(j);
+                    if (r.blank || r.group || r.voice >= 2) {
                         continue;
                     }
-                    if (one.voice == Lyrics.VOICE_SECOND) {
-                        secondCount++;
+                    if (r.voice == Lyrics.VOICE_SECOND) {
+                        second++;
                     } else {
-                        firstCount++;
+                        first++;
                     }
                 }
-                duet = duetSetting && firstCount >= 2 && secondCount >= 2;
+                duet = LyricsConfig.duet() && first >= 2 && second >= 2;
             }
 
-            int rowAlign = baseAlign;
-            if (synced && duetSetting) {
-                if (row.group || row.voice >= 2) {
-                    if (duet || firstCount >= 2) {
-                        rowAlign = 1;
-                    }
+            int align = baseAlign;
+            if (model.synced && LyricsConfig.duet()) {
+                if ((row.group || row.voice >= 2) && (duet || first >= 2)) {
+                    align = LyricsMath.ALIGN_CENTER;
                 } else if (duet) {
-                    rowAlign = row.voice == Lyrics.VOICE_SECOND ? 2 : 0;
+                    align = row.voice == Lyrics.VOICE_SECOND ? LyricsMath.ALIGN_RIGHT : LyricsMath.ALIGN_LEFT;
                 }
             }
-            if (!synced) {
-                rowAlign = baseAlign;
+            if (row.divider) {
+                align = LyricsMath.ALIGN_CENTER;
             }
-            final int effectiveAlign = row.divider ? 1 : rowAlign;
 
+            row.align = align;
             row.x = pad;
-            row.pivot = effectiveAlign == 1 ? inner * 0.5f : (effectiveAlign == 2 ? inner : 0f);
+            row.pivotX = LyricsMath.computePivotX(align, 0f, inner);
 
-            if (row.kept && row.laidSize == size && row.align == effectiveAlign
-                    && (row.blank || row.layout != null)) {
-                row.kept = false;
-                if (row.wordStart != null && row.wordBoxes == null && row.layout != null) {
-                    row.wordBoxes = computeWordBoxes(row.layout, row.wordFrom, row.wordTo);
-                }
-                if (row.bgStart != null && row.bgBoxes == null && row.backingLayout != null) {
-                    row.bgBoxes = computeWordBoxes(row.backingLayout, row.bgFrom, row.bgTo);
-                }
-            } else {
-                row.kept = false;
-                row.laidSize = size;
-                row.align = effectiveAlign;
-                final Layout.Alignment alignment = effectiveAlign == 1
-                        ? Layout.Alignment.ALIGN_CENTER
-                        : (effectiveAlign == 2 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL);
+            final Layout.Alignment alignment = align == LyricsMath.ALIGN_CENTER
+                    ? Layout.Alignment.ALIGN_CENTER
+                    : align == LyricsMath.ALIGN_RIGHT ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
 
-                row.backingLayout = null;
-                row.subLayout = null;
-                row.wordBoxes = null;
-                row.bgBoxes = null;
+            row.isPause = row.synthetic;
+            row.collapsible = row.isPause || row.isBg;
 
-                if (row.divider) {
-                    final int room = Math.max(1, inner - Math.round(2f * DIVIDER_RULE_DP * density));
-                    final int wanted = (int) Math.ceil(Layout.getDesiredWidth(row.text, dividerPaint));
-                    row.layout = StaticLayout.Builder.obtain(row.text, 0, row.text.length(), dividerPaint,
-                                    Math.max(1, Math.min(wanted, room)))
-                            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                            .setIncludePad(false)
-                            .setMaxLines(1)
-                            .setEllipsize(TextUtils.TruncateAt.END)
-                            .build();
-                    row.height = row.layout.getHeight() + 2f * DIVIDER_PAD_DP * density;
-                } else if (row.blank) {
-                    row.layout = null;
-                    row.height = 24f * density;
-                } else if (row.plain) {
-                    final String shown = row.displayText != null ? row.displayText : row.text;
-                    row.layout = StaticLayout.Builder.obtain(shown, 0, shown.length(), plainPaint, inner)
-                            .setAlignment(alignment)
-                            .setIncludePad(false)
-                            .build();
-                    row.height = row.layout.getHeight();
-                } else {
-                    final String shown = row.displayText != null ? row.displayText : row.text;
-                    row.layout = StaticLayout.Builder.obtain(shown, 0, shown.length(), mainPaint, inner)
-                            .setAlignment(alignment)
-                            .setIncludePad(false)
-                            .build();
-                    row.height = row.layout.getHeight();
-                    if (row.wordStart != null) {
-                        row.wordBoxes = computeWordBoxes(row.layout, row.wordFrom, row.wordTo);
-                    }
-                }
-
-                if (row.backing != null) {
-                    final String shownBg = row.backingDisplay != null ? row.backingDisplay : row.backing;
-                    row.backingLayout = StaticLayout.Builder.obtain(shownBg, 0, shownBg.length(), backingPaint, inner)
-                            .setAlignment(alignment)
-                            .setIncludePad(false)
-                            .build();
-                    row.height += row.backingLayout.getHeight() + 2f * density;
-                    if (row.bgStart != null) {
-                        row.bgBoxes = computeWordBoxes(row.backingLayout, row.bgFrom, row.bgTo);
-                    }
-                }
-
-                if (row.sub != null && !row.sub.isEmpty()) {
-                    row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), subPaint, inner)
-                            .setAlignment(alignment)
-                            .setIncludePad(false)
-                            .build();
-                    row.height += row.subLayout.getHeight() + 3f * density;
-                }
-
-                row.recorded = false;
-                row.blurStep = -1;
-            }
-
-            row.laidY = cursorY;
+            // Preserve spring states across width/font relayout instead of resetting active rows to 0
             if (!row.springsInit) {
-                row.y = cursorY;
-                row.targetY = cursorY;
-                row.prevTargetY = cursorY;
+                row.heightSpring.snap(row.collapsible ? 0f : 1f);
+                row.bgHeightSpring.snap(0f);
+                row.springScale.snap(1f);
+                row.activeMixSpring.snap(0f);
+            } else if (!row.collapsible) {
+                row.heightSpring.snap(1f);
             }
-            cursorY += row.height + gapPx;
+
+            row.chars = null;
+            row.bgChars = null;
+            row.visualRows = null;
+            row.bgVisualRows = null;
+            row.isComplexOrRtl = false;
+            row.bgComplexOrRtl = false;
+            row.plainLayout = null;
+            row.subLayout = null;
+            row.mainHeight = 0f;
+            row.bgFullHeight = 0f;
+            row.subHeight = 0f;
+
+            if (row.isPause) {
+                row.mainHeight = 26f * density;
+            } else if (row.isBg && compact) {
+                final String shown = row.backingDisplay != null ? row.backingDisplay
+                        : row.backing != null ? row.backing : row.text != null ? row.text : "";
+                row.plainLayout = StaticLayout.Builder.obtain(shown, 0, shown.length(), backingPaint, inner)
+                        .setAlignment(alignment).setIncludePad(false).setMaxLines(1)
+                        .setEllipsize(TextUtils.TruncateAt.END).build();
+                row.mainHeight = row.plainLayout.getHeight();
+            } else if (row.isBg) {
+                if (row.backing != null && !row.backing.trim().isEmpty()) {
+                    row.bgChars = (row.backingDisplay != null ? row.backingDisplay : row.backing).toCharArray();
+                    row.bgComplexOrRtl = isComplexOrRtl(row.bgChars);
+                    row.bgVisualRows = buildVisualRows(row.bgChars, row.bgFrom, row.bgTo,
+                            row.bgStart, row.bgEnd, backingPaint, inner, align, row.bgComplexOrRtl);
+                    row.bgFullHeight = visualRowsHeight(row.bgVisualRows);
+                } else if (row.text != null && !row.text.trim().isEmpty()) {
+                    row.chars = (row.displayText != null ? row.displayText : row.text).toCharArray();
+                    row.isComplexOrRtl = isComplexOrRtl(row.chars);
+                    row.visualRows = buildVisualRows(row.chars, row.wordFrom, row.wordTo,
+                            row.wordStart, row.wordEnd, backingPaint, inner, align, row.isComplexOrRtl);
+                    row.mainHeight = visualRowsHeight(row.visualRows);
+                }
+            } else if (row.blank) {
+                row.mainHeight = 24f * density;
+            } else if (row.divider) {
+                final int room = Math.max(1, inner - Math.round(2f * DIVIDER_RULE_DP * density));
+                final int wanted = (int) Math.ceil(Layout.getDesiredWidth(row.text, dividerPaint));
+                row.plainLayout = StaticLayout.Builder
+                        .obtain(row.text, 0, row.text.length(), dividerPaint, Math.max(1, Math.min(wanted, room)))
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setIncludePad(false)
+                        .setMaxLines(1)
+                        .setEllipsize(TextUtils.TruncateAt.END)
+                        .build();
+                row.mainHeight = row.plainLayout.getHeight() + 2f * DIVIDER_PAD_DP * density;
+            } else if (row.plain || !model.synced || compact) {
+                final String shown = row.displayText != null ? row.displayText : (row.text != null ? row.text : "");
+                row.chars = shown.toCharArray();
+                final TextPaint textPaint = compact && model.synced ? mainPaint : plainPaint;
+                final StaticLayout.Builder builder = StaticLayout.Builder.obtain(shown, 0, shown.length(), textPaint, inner)
+                        .setAlignment(alignment).setIncludePad(false);
+                if (compact) builder.setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END);
+                row.plainLayout = builder.build();
+                row.mainHeight = row.plainLayout.getHeight();
+            } else {
+                final String shown = row.displayText != null ? row.displayText : (row.text != null ? row.text : "");
+                row.chars = shown.toCharArray();
+                row.isComplexOrRtl = isComplexOrRtl(row.chars);
+                row.visualRows = buildVisualRows(row.chars, row.wordFrom, row.wordTo,
+                        row.wordStart, row.wordEnd, mainPaint, inner, align, row.isComplexOrRtl);
+                row.mainHeight = visualRowsHeight(row.visualRows);
+                if (row.backing != null && !row.backing.trim().isEmpty()) {
+                    row.bgChars = (row.backingDisplay != null ? row.backingDisplay : row.backing).toCharArray();
+                    row.bgComplexOrRtl = isComplexOrRtl(row.bgChars);
+                    row.bgVisualRows = buildVisualRows(row.bgChars, row.bgFrom, row.bgTo,
+                            row.bgStart, row.bgEnd, backingPaint, inner, align, row.bgComplexOrRtl);
+                    row.bgFullHeight = visualRowsHeight(row.bgVisualRows);
+                } else {
+                    row.bgHeightSpring.snap(0f);
+                }
+            }
+
+            if (!compact && row.sub != null && !row.sub.isEmpty()) {
+                row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), subPaint, inner)
+                        .setAlignment(alignment)
+                        .setIncludePad(false)
+                        .build();
+                row.subHeight = row.subLayout.getHeight() + 3f * density;
+            }
+
+            final float bgExtra = row.bgFullHeight > 0f
+                    ? row.bgFullHeight + (row.mainHeight > 0f ? bgGapPx : 0f)
+                    : 0f;
+            row.fullHeight = row.mainHeight + bgExtra + row.subHeight;
+            row.pivotY = (row.mainHeight > 0f ? row.mainHeight : row.fullHeight) * 0.5f;
+            row.laidSize = size;
+            row.recorded = false;
+            row.blurStep = -1;
+            row.recordedBgFactor = -1f;
         }
-        totalHeight = Math.max(0f, cursorY - (rows.isEmpty() ? 0f : gapPx));
+
+        model.ensureScratch(rows.size());
+        recomputeDynamicY(model, -1, LyricsConfig.gapDp() * density, bgGapPx);
+        for (int i = 0; i < rows.size(); i++) {
+            final LyricsModel.Row row = rows.get(i);
+            if (!row.springsInit) {
+                row.y = row.laidY;
+                row.targetY = row.laidY;
+                row.prevTargetY = row.laidY;
+            }
+        }
         layoutCredits(model, inner, baseAlign, color, density);
     }
 
-    /**
-     * Pre-computes visual bounding boxes for every word (and every wrapped line segment of a multi-line word)
-     * so LyricsRenderer NEVER calls Layout.getPrimaryHorizontal() in onDraw().
-     */
-    static LyricsModel.WordBox[] computeWordBoxes(StaticLayout layout, int[] fromArr, int[] toArr) {
-        if (layout == null || fromArr == null || toArr == null || fromArr.length == 0) {
-            return null;
+    float recomputeDynamicY(LyricsModel model, int anchorIdx, float gapPx, float bgGapPx) {
+        final int count = model.rows.size();
+        model.ensureScratch(count);
+        for (int i = 0; i < count; i++) {
+            final LyricsModel.Row r = model.rows.get(i);
+            model.scratchY[i] = r.laidY;
+            model.scratchMain[i] = r.mainHeight;
+            model.scratchBg[i] = r.bgFullHeight;
+            model.scratchSub[i] = r.subHeight;
+            model.scratchFull[i] = r.fullHeight;
+            model.scratchHeightFactor[i] = r.heightSpring.getValue();
+            model.scratchBgFactor[i] = r.bgHeightSpring.getValue();
+            model.scratchCollapsible[i] = r.collapsible;
         }
-        final int textLen = layout.getText().length();
-        final int count = Math.min(fromArr.length, toArr.length);
-        final ArrayList<LyricsModel.WordBox> boxes = new ArrayList<>(count + 4);
+        final float delta = LyricsMath.recomputeLayoutY(
+                model.scratchY, model.scratchMain, model.scratchBg,
+                model.scratchSub, model.scratchFull, model.scratchHeightFactor, model.scratchBgFactor,
+                model.scratchCollapsible, count, gapPx, bgGapPx, anchorIdx, model.scratchTotal);
+        for (int i = 0; i < count; i++) {
+            final LyricsModel.Row r = model.rows.get(i);
+            r.laidY = model.scratchY[i];
+            final float effBgGap = (r.bgFullHeight > 0f && r.mainHeight > 0f) ? bgGapPx : 0f;
+            r.effHeight = LyricsMath.effectiveContentHeight(
+                    r.mainHeight, r.bgFullHeight, effBgGap,
+                    r.subHeight, r.bgHeightSpring.getValue(), r.fullHeight,
+                    r.heightSpring.getValue(), r.collapsible);
+            model.scratchEffHeight[i] = r.effHeight;
+        }
+        model.totalHeight = model.scratchTotal[0];
+        totalHeight = model.totalHeight;
+        return delta;
+    }
 
-        for (int w = 0; w < count; w++) {
-            final int a = Math.max(0, Math.min(textLen, fromArr[w]));
-            final int b = Math.max(a, Math.min(textLen, toArr[w]));
+    private static float visualRowsHeight(LyricsModel.VisualRow[] rows) {
+        return rows == null || rows.length == 0 ? 0f : rows[rows.length - 1].bottomY;
+    }
+
+    private static boolean isComplexOrRtl(char[] chars) {
+        if (chars == null || chars.length == 0) {
+            return false;
+        }
+        if (Bidi.requiresBidi(chars, 0, chars.length)) {
+            return true;
+        }
+        for (int i = 0; i < chars.length;) {
+            final int cp = Character.codePointAt(chars, i);
+            if ((cp >= 0x0590 && cp <= 0x0DFF)
+                    || (cp >= 0xFB1D && cp <= 0xFDFF)
+                    || (cp >= 0xFE70 && cp <= 0xFEFF)) {
+                return true;
+            }
+            i += Character.charCount(cp);
+        }
+        return false;
+    }
+
+    private static int[] boundaries(String text, boolean character) {
+        final ArrayList<Integer> out = new ArrayList<>();
+        try {
+            final android.icu.text.BreakIterator it = character
+                    ? android.icu.text.BreakIterator.getCharacterInstance(Locale.getDefault())
+                    : android.icu.text.BreakIterator.getLineInstance(Locale.getDefault());
+            it.setText(text);
+            for (int p = it.first(); p != android.icu.text.BreakIterator.DONE; p = it.next()) {
+                out.add(p);
+            }
+        } catch (Throwable e) {
+            final java.text.BreakIterator it = character
+                    ? java.text.BreakIterator.getCharacterInstance(Locale.getDefault())
+                    : java.text.BreakIterator.getLineInstance(Locale.getDefault());
+            it.setText(text);
+            for (int p = it.first(); p != java.text.BreakIterator.DONE; p = it.next()) {
+                if (character && p > 0 && p < text.length()) {
+                    final int cp = text.codePointAt(p);
+                    final int prev = text.codePointBefore(p);
+                    final int type = Character.getType(cp);
+                    if (type == Character.NON_SPACING_MARK
+                            || type == Character.COMBINING_SPACING_MARK
+                            || type == Character.ENCLOSING_MARK
+                            || cp == 0x200D
+                            || prev == 0x200D
+                            || (cp >= 0xFE00 && cp <= 0xFE0F)) {
+                        continue;
+                    }
+                }
+                out.add(p);
+            }
+        }
+        final int[] result = new int[out.size()];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = out.get(i);
+        }
+        return result;
+    }
+
+    private void ensureScratchAdv(int len) {
+        if (scratchAdv.length < len) {
+            scratchAdv = new float[len];
+        }
+    }
+
+    /**
+     * Measures exact HarfBuzz glyph advances for chars[runStart..runEnd) in shaping context
+     * chars[ctxStart..ctxEnd) into scratchAdv[0..runLen-1]. Never calls measureText(singleChar).
+     */
+    private void measureRunAdvances(char[] chars, int runStart, int runEnd,
+                                    int ctxStart, int ctxEnd, boolean isRtl,
+                                    int[] graphemes, int gFrom, int gTo, TextPaint paint) {
+        final int runLen = runEnd - runStart;
+        if (runLen <= 0) {
+            return;
+        }
+        ensureScratchAdv(runLen);
+        if (Build.VERSION.SDK_INT >= 29) {
+            paint.getTextRunAdvances(chars, runStart, runLen, ctxStart, ctxEnd - ctxStart, isRtl, scratchAdv, 0);
+            return;
+        }
+        for (int i = 0; i < runLen; i++) {
+            scratchAdv[i] = 0f;
+        }
+        float prevX = 0f;
+        for (int g = gFrom; g < gTo; g++) {
+            final int a = Math.max(runStart, graphemes[g]);
+            final int b = Math.min(runEnd, graphemes[g + 1]);
             if (b <= a) {
                 continue;
             }
-            final int startLine = layout.getLineForOffset(a);
-            final int endLine = layout.getLineForOffset(Math.max(a, b - 1));
-            if (startLine == endLine) {
-                final float[] lr = measureSegment(layout, startLine, a, b);
-                final float width = Math.max(1f, lr[1] - lr[0]);
-                final boolean rtl = layout.isRtlCharAt(a);
-                boxes.add(new LyricsModel.WordBox(
-                        w, a, b, startLine,
-                        lr[0], lr[1],
-                        layout.getLineTop(startLine), layout.getLineBottom(startLine),
-                        rtl, 0f, width));
-            } else {
-                // Multi-line wrapped word: measure each line segment and sum total width
-                final int segCount = endLine - startLine + 1;
-                final int[] segFrom = new int[segCount];
-                final int[] segTo = new int[segCount];
-                final float[] segLeft = new float[segCount];
-                final float[] segRight = new float[segCount];
-                final boolean[] segRtl = new boolean[segCount];
-                float totalW = 0f;
-                for (int s = 0; s < segCount; s++) {
-                    final int line = startLine + s;
-                    final int sf = s == 0 ? a : layout.getLineStart(line);
-                    final int st = s == segCount - 1 ? b : Math.min(b, layout.getLineVisibleEnd(line));
-                    segFrom[s] = sf;
-                    segTo[s] = Math.max(sf, st);
-                    final float[] lr = measureSegment(layout, line, segFrom[s], segTo[s]);
-                    segLeft[s] = lr[0];
-                    segRight[s] = lr[1];
-                    segRtl[s] = sf < textLen && layout.isRtlCharAt(sf);
-                    totalW += Math.max(0f, lr[1] - lr[0]);
-                }
-                if (totalW < 1f) {
-                    totalW = 1f;
-                }
-                float acc = 0f;
-                for (int s = 0; s < segCount; s++) {
-                    final int line = startLine + s;
-                    final float segW = Math.max(0f, segRight[s] - segLeft[s]);
-                    if (segW > 0f || segCount == 1) {
-                        boxes.add(new LyricsModel.WordBox(
-                                w, segFrom[s], segTo[s], line,
-                                segLeft[s], segRight[s],
-                                layout.getLineTop(line), layout.getLineBottom(line),
-                                segRtl[s], acc, totalW));
+            final float nextX = paint.getRunAdvance(chars, runStart, runEnd, ctxStart, ctxEnd, isRtl, b);
+            scratchAdv[a - runStart] = Math.max(0f, nextX - prevX);
+            prevX = nextX;
+        }
+    }
+
+    private static int findWordIndex(int charPos, int[] from, int[] to) {
+        if (from == null || to == null) {
+            return -1;
+        }
+        final int n = Math.min(from.length, to.length);
+        for (int w = 0; w < n; w++) {
+            if (charPos >= from[w] && charPos < to[w]) {
+                return w;
+            }
+        }
+        return -1;
+    }
+
+    private LyricsModel.VisualRow[] buildVisualRows(char[] chars, int[] from, int[] to,
+                                                    double[] starts, double[] ends,
+                                                    TextPaint paint, int inner, int align,
+                                                    boolean complexOrRtl) {
+        final int len = chars.length;
+        if (len == 0) {
+            return new LyricsModel.VisualRow[0];
+        }
+        final String text = new String(chars);
+        final int[] graphemes = boundaries(text, true);
+        final int gCount = Math.max(0, graphemes.length - 1);
+        if (gCount == 0) {
+            return new LyricsModel.VisualRow[0];
+        }
+        final int[] lineBreaks = boundaries(text, false);
+
+        // Mark line-break opportunities at grapheme indices
+        final boolean[] canBreak = new boolean[gCount + 1];
+        canBreak[0] = true;
+        canBreak[gCount] = true;
+        int lbIdx = 0;
+        for (int g = 0; g <= gCount; g++) {
+            final int pos = graphemes[g];
+            while (lbIdx < lineBreaks.length && lineBreaks[lbIdx] < pos) {
+                lbIdx++;
+            }
+            if (lbIdx < lineBreaks.length && lineBreaks[lbIdx] == pos) {
+                canBreak[g] = true;
+            }
+        }
+        final int[] gWord = new int[gCount];
+        for (int g = 0; g < gCount; g++) {
+            final int a = graphemes[g];
+            final int wi = findWordIndex(a, from, to);
+            gWord[g] = wi;
+            if (wi >= 0 && a == from[wi]) {
+                canBreak[g] = true;
+            }
+        }
+
+        // Initial HarfBuzz advance pass for greedy line-wrap estimation
+        measureRunAdvances(chars, 0, len, 0, len, complexOrRtl, graphemes, 0, gCount, paint);
+        final float[] estAdv = new float[gCount];
+        for (int g = 0; g < gCount; g++) {
+            float sum = 0f;
+            for (int c = graphemes[g]; c < graphemes[g + 1]; c++) {
+                sum += scratchAdv[c];
+            }
+            estAdv[g] = sum;
+        }
+
+        // Greedy wrapping into VisualRow grapheme slices [sliceStart, sliceEnd),
+        // reserving inactive extra letterSpacing margin for non-complex LTR rows so activeMix==0 never clips
+        final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
+        final ArrayList<int[]> slices = new ArrayList<>();
+        int rowStartG = 0;
+        float lineW = 0f;
+        int g = 0;
+        while (g < gCount) {
+            final float adv = estAdv[g];
+            final float gapExtra = g > rowStartG ? extraPx : 0f;
+            final boolean isSpace = Character.isWhitespace(chars[graphemes[g]]);
+            if (g > rowStartG && !isSpace && lineW + gapExtra + adv > inner) {
+                int split = -1;
+                for (int k = g; k > rowStartG; k--) {
+                    if (canBreak[k]) {
+                        split = k;
+                        break;
                     }
-                    acc += segW;
+                }
+                if (split <= rowStartG) {
+                    split = g;
+                }
+                slices.add(new int[]{rowStartG, split});
+                rowStartG = split;
+                // Trim leading untimed whitespace on wrapped continuation lines
+                while (rowStartG < gCount && gWord[rowStartG] < 0
+                        && Character.isWhitespace(chars[graphemes[rowStartG]])) {
+                    rowStartG++;
+                }
+                g = rowStartG;
+                lineW = 0f;
+                continue;
+            }
+            lineW += adv + gapExtra;
+            g++;
+        }
+        if (rowStartG < gCount) {
+            slices.add(new int[]{rowStartG, gCount});
+        }
+
+        final Paint.FontMetrics fm = paint.getFontMetrics();
+        final float lineHeight = fm.descent - fm.ascent;
+        final LyricsModel.VisualRow[] out = new LyricsModel.VisualRow[slices.size()];
+
+        // Re-shape each VisualRow on its exact wrapped [r.charStart, r.charEnd) slice
+        for (int ri = 0; ri < slices.size(); ri++) {
+            final int gStart = slices.get(ri)[0];
+            final int gEnd = slices.get(ri)[1];
+            out[ri] = shapeVisualRow(chars, graphemes, gWord, gStart, gEnd,
+                    starts, ends, paint, inner, align, complexOrRtl, fm, lineHeight, ri);
+        }
+
+        // Compute wrapped multi-row word continuity (segOffset, totalWidth)
+        if (from != null && starts != null && ends != null && from.length > 0) {
+            final int wordCount = Math.min(from.length, Math.min(starts.length, ends.length));
+            final float[] totals = new float[wordCount];
+            for (LyricsModel.VisualRow vr : out) {
+                for (LyricsModel.WordNode w : vr.words) {
+                    if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
+                        w.segOffset = totals[w.wordIdx];
+                        totals[w.wordIdx] += w.width;
+                    }
+                }
+            }
+            for (LyricsModel.VisualRow vr : out) {
+                for (LyricsModel.WordNode w : vr.words) {
+                    if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
+                        w.totalWidth = totals[w.wordIdx];
+                    } else {
+                        w.segOffset = 0f;
+                        w.totalWidth = w.width;
+                    }
+                }
+            }
+        } else {
+            for (LyricsModel.VisualRow vr : out) {
+                for (LyricsModel.WordNode w : vr.words) {
+                    w.segOffset = 0f;
+                    w.totalWidth = w.width;
                 }
             }
         }
-        return boxes.isEmpty() ? null : boxes.toArray(new LyricsModel.WordBox[0]);
+        return out;
     }
 
-    private static float[] measureSegment(StaticLayout layout, int line, int segFrom, int segTo) {
-        final int lineVisEnd = layout.getLineVisibleEnd(line);
-        final int lineEnd = layout.getLineEnd(line);
-        final boolean rtl = segFrom < layout.getText().length() && layout.isRtlCharAt(segFrom);
-        final float x1 = layout.getPrimaryHorizontal(segFrom);
-        final float x2;
-        if (segTo >= lineVisEnd || segTo >= lineEnd) {
-            x2 = rtl ? layout.getLineLeft(line) : layout.getLineRight(line);
-        } else {
-            x2 = layout.getPrimaryHorizontal(segTo);
+    private LyricsModel.VisualRow shapeVisualRow(char[] chars, int[] graphemes, int[] gWord,
+                                                 int gStart, int gEnd,
+                                                 double[] starts, double[] ends,
+                                                 TextPaint paint, int inner, int align,
+                                                 boolean complexOrRtl, Paint.FontMetrics fm,
+                                                 float lineHeight, int rowIndex) {
+        final LyricsModel.VisualRow row = new LyricsModel.VisualRow();
+        row.charStart = graphemes[gStart];
+        row.charEnd = graphemes[gEnd];
+        row.height = lineHeight;
+        row.topY = rowIndex * lineHeight;
+        row.bottomY = row.topY + lineHeight;
+        row.baselineY = row.topY - fm.ascent;
+        row.glyphCount = gEnd - gStart;
+
+        if (!complexOrRtl) {
+            row.isRtl = false;
+            measureRunAdvances(chars, row.charStart, row.charEnd,
+                    row.charStart, row.charEnd, false, graphemes, gStart, gEnd, paint);
+
+            final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
+            float cumX = 0f;
+            float visibleWidth = 0f;
+            int g = gStart;
+            while (g < gEnd) {
+                final int wi = gWord[g];
+                int gNext = g + 1;
+                while (gNext < gEnd && gWord[gNext] == wi) {
+                    gNext++;
+                }
+                final LyricsModel.WordNode word = new LyricsModel.WordNode();
+                word.wordIdx = wi;
+                word.charStart = graphemes[g];
+                word.charEnd = graphemes[gNext];
+                word.rtl = false;
+                word.timed = wi >= 0 && starts != null && ends != null && wi < starts.length && wi < ends.length;
+                if (word.timed) {
+                    word.startSec = starts[wi];
+                    word.endSec = ends[wi];
+                    word.isLong = word.endSec - word.startSec >= 0.60;
+                }
+                word.left = cumX;
+                word.glyphs = new LyricsModel.GlyphNode[gNext - g];
+                for (int k = g; k < gNext; k++) {
+                    final int a = graphemes[k];
+                    final int b = graphemes[k + 1];
+                    float adv = 0f;
+                    for (int c = a; c < b; c++) {
+                        adv += scratchAdv[c - row.charStart];
+                    }
+                    final LyricsModel.GlyphNode gn = new LyricsModel.GlyphNode();
+                    gn.charStart = a;
+                    gn.charCount = b - a;
+                    gn.rowGlyphIdx = k - gStart;
+                    gn.baseX = cumX;
+                    gn.advance = adv;
+                    cumX += adv;
+                    if (!Character.isWhitespace(chars[a])) {
+                        visibleWidth = cumX;
+                    }
+                    word.glyphs[k - g] = gn;
+                }
+                word.width = cumX - word.left;
+                wordNodes.add(word);
+                g = gNext;
+            }
+            row.words = wordNodes.toArray(new LyricsModel.WordNode[0]);
+            row.width = visibleWidth > 0f ? visibleWidth : cumX;
+            row.rowLeft = align == LyricsMath.ALIGN_RIGHT
+                    ? inner - row.width
+                    : align == LyricsMath.ALIGN_CENTER ? (inner - row.width) * 0.5f : 0f;
+            return row;
         }
-        float left = Math.min(x1, x2);
-        float right = Math.max(x1, x2);
-        final float lineL = layout.getLineLeft(line);
-        final float lineR = layout.getLineRight(line);
-        if (left < lineL) {
-            left = lineL;
+
+        // Complex / Bidi / RTL path: reorder visual runs and shape each run with full VisualRow context
+        final int rLen = row.charEnd - row.charStart;
+        final Bidi bidi = new Bidi(new String(chars, row.charStart, rLen), Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
+        row.isRtl = !bidi.baseIsLeftToRight();
+        final int runCount = Math.max(1, bidi.getRunCount());
+        final int[][] runs = new int[runCount][3];
+        final byte[] levels = new byte[runCount];
+        for (int r = 0; r < runCount; r++) {
+            final int rs = row.charStart + bidi.getRunStart(r);
+            final int re = row.charStart + bidi.getRunLimit(r);
+            final int level = bidi.getRunLevel(r);
+            runs[r][0] = rs;
+            runs[r][1] = re;
+            runs[r][2] = (level & 1) != 0 ? 1 : 0;
+            levels[r] = (byte) level;
         }
-        if (right > lineR) {
-            right = lineR;
+        if (runCount > 1) {
+            Bidi.reorderVisually(levels, 0, runs, 0, runCount);
         }
-        if (right < left) {
-            right = left;
+
+        final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
+        float visX = 0f;
+        int rowGlyphIdx = 0;
+
+        for (int r = 0; r < runCount; r++) {
+            final int runStart = runs[r][0];
+            final int runEnd = runs[r][1];
+            final boolean runRtl = runs[r][2] != 0;
+            if (runEnd <= runStart) {
+                continue;
+            }
+            // Locate graphemes inside [runStart, runEnd)
+            int rgStart = gStart;
+            while (rgStart < gEnd && graphemes[rgStart + 1] <= runStart) {
+                rgStart++;
+            }
+            int rgEnd = rgStart;
+            while (rgEnd < gEnd && graphemes[rgEnd] < runEnd) {
+                rgEnd++;
+            }
+            if (rgEnd <= rgStart) {
+                continue;
+            }
+
+            measureRunAdvances(chars, runStart, runEnd,
+                    row.charStart, row.charEnd, runRtl, graphemes, rgStart, rgEnd, paint);
+
+            // Collect logical word segments inside this visual run
+            final ArrayList<LyricsModel.WordNode> runWords = new ArrayList<>();
+            float logX = 0f;
+            int g = rgStart;
+            while (g < rgEnd) {
+                final int wi = gWord[g];
+                int gNext = g + 1;
+                while (gNext < rgEnd && gWord[gNext] == wi) {
+                    gNext++;
+                }
+                final LyricsModel.WordNode word = new LyricsModel.WordNode();
+                word.wordIdx = wi;
+                word.charStart = Math.max(runStart, graphemes[g]);
+                word.charEnd = Math.min(runEnd, graphemes[gNext]);
+                word.rtl = runRtl;
+                word.timed = wi >= 0 && starts != null && ends != null && wi < starts.length && wi < ends.length;
+                if (word.timed) {
+                    word.startSec = starts[wi];
+                    word.endSec = ends[wi];
+                    word.isLong = word.endSec - word.startSec >= 0.60;
+                }
+                final float wLogStart = logX;
+                word.glyphs = new LyricsModel.GlyphNode[gNext - g];
+                for (int k = g; k < gNext; k++) {
+                    final int a = Math.max(runStart, graphemes[k]);
+                    final int b = Math.min(runEnd, graphemes[k + 1]);
+                    float adv = 0f;
+                    for (int c = a; c < b; c++) {
+                        adv += scratchAdv[c - runStart];
+                    }
+                    final LyricsModel.GlyphNode gn = new LyricsModel.GlyphNode();
+                    gn.charStart = a;
+                    gn.charCount = Math.max(0, b - a);
+                    gn.baseX = logX;
+                    gn.advance = adv;
+                    logX += adv;
+                    word.glyphs[k - g] = gn;
+                }
+                word.left = wLogStart;
+                word.width = logX - wLogStart;
+                runWords.add(word);
+                g = gNext;
+            }
+
+            final float runWidth = logX;
+            if (runRtl) {
+                // Mirror logical offsets into visual left-to-right coordinates within [visX, visX + runWidth]
+                for (int i = runWords.size() - 1; i >= 0; i--) {
+                    final LyricsModel.WordNode w = runWords.get(i);
+                    w.left = visX + (runWidth - (w.left + w.width));
+                    for (int k = w.glyphs.length - 1; k >= 0; k--) {
+                        final LyricsModel.GlyphNode gn = w.glyphs[k];
+                        gn.baseX = visX + (runWidth - (gn.baseX + gn.advance));
+                        gn.rowGlyphIdx = rowGlyphIdx++;
+                    }
+                    wordNodes.add(w);
+                }
+            } else {
+                for (int i = 0; i < runWords.size(); i++) {
+                    final LyricsModel.WordNode w = runWords.get(i);
+                    w.left = visX + w.left;
+                    for (int k = 0; k < w.glyphs.length; k++) {
+                        final LyricsModel.GlyphNode gn = w.glyphs[k];
+                        gn.baseX = visX + gn.baseX;
+                        gn.rowGlyphIdx = rowGlyphIdx++;
+                    }
+                    wordNodes.add(w);
+                }
+            }
+            visX += runWidth;
         }
-        return new float[]{left, right};
+
+        row.words = wordNodes.toArray(new LyricsModel.WordNode[0]);
+        row.glyphCount = rowGlyphIdx;
+        row.width = visX;
+        row.rowLeft = align == LyricsMath.ALIGN_RIGHT
+                ? inner - row.width
+                : align == LyricsMath.ALIGN_CENTER ? (inner - row.width) * 0.5f : 0f;
+        return row;
     }
 
     void layoutCredits(LyricsModel model, int inner, int baseAlign, int color, float density) {
@@ -362,7 +783,8 @@ final class LyricsLayout {
         pastTop = Float.NaN;
         creditPaint.setTextSize(13f * density);
         creditPaint.setColor(color);
-        final Layout.Alignment align = baseAlign == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL;
+        final Layout.Alignment align = baseAlign == LyricsMath.ALIGN_CENTER
+                ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL;
 
         final CharSequence ownSrc = linked != null ? linked : plainCredit;
         creditLayout = buildCreditLayout(ownSrc, inner, align);
@@ -398,12 +820,12 @@ final class LyricsLayout {
         final ArrayList<LyricsModel.Row> rows = model.rows;
         if (end > 0 && end < rows.size()) {
             final LyricsModel.Row above = rows.get(end - 1);
-            final float from = above.y + above.height * above.scale;
+            final float from = above.y + above.effHeight * above.scale;
             final float gap = rows.get(end).y + DIVIDER_PAD_DP * density - from - layout.getHeight();
             return from + Math.max(0f, gap * 0.3f);
         }
         final LyricsModel.Row last = rows.get(rows.size() - 1);
-        return last.y + last.height * last.scale + 28f * density;
+        return last.y + last.effHeight * last.scale + 28f * density;
     }
 
     boolean handleCreditTap(Context context, float x, float y, float density) {
@@ -421,7 +843,8 @@ final class LyricsLayout {
         if (in < -slack || in > layout.getHeight() + slack) {
             return false;
         }
-        final int line = layout.getLineForVertical(Math.round(LyricsConfig.clamp(in, 0f, Math.max(0f, layout.getHeight() - 1f))));
+        final int line = layout.getLineForVertical(Math.round(
+                LyricsConfig.clamp(in, 0f, Math.max(0f, layout.getHeight() - 1f))));
         final float at = x - lastPad;
         if (at < layout.getLineLeft(line) - slack || at > layout.getLineRight(line) + slack) {
             return false;

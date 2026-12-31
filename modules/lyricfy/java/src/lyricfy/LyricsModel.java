@@ -1,8 +1,6 @@
 // LyricFy for Succubus Player. Lyric data model, endless-text reconciliation, Predict, and O(log N) lookup.
 package lyricfy;
 
-import android.graphics.RenderNode;
-import android.os.Build;
 import android.os.SystemClock;
 import android.text.StaticLayout;
 
@@ -18,8 +16,9 @@ import java.util.Objects;
 import java.util.WeakHashMap;
 
 /**
- * Pure lyric data model holding rows, pre-computed word boxes, spring states, endless-text reconciliation,
- * AyuGram 13.1 / exteraGram 13.2 extras, Predict integration, and O(log N) active-line search.
+ * Pure lyric data model holding rows, VisualRow/WordNode/GlyphNode trees, spring states,
+ * endless-text reconciliation, AyuGram 13.1 / exteraGram 13.2 extras, Predict integration,
+ * and O(log N) active-line search.
  */
 final class LyricsModel {
 
@@ -35,38 +34,47 @@ final class LyricsModel {
     // AyuGram 13.1 words/voices/backing and exteraGram 13.2 3rd-voice/ensemble metadata
     private static final WeakHashMap<Object, String> EXTRAS = new WeakHashMap<>();
 
-    /** Pre-computed visual bounding box for one word (or one wrapped line segment of a word). */
-    static final class WordBox {
-        final int wordIndex;
-        final int charFrom;
-        final int charTo;
-        final int line;
-        final float left;
-        final float right;
-        final float top;
-        final float bottom;
-        final boolean rtl;
-        final float segOffset;
-        final float totalWidth;
-
-        WordBox(int wordIndex, int charFrom, int charTo, int line,
-                float left, float right, float top, float bottom,
-                boolean rtl, float segOffset, float totalWidth) {
-            this.wordIndex = wordIndex;
-            this.charFrom = charFrom;
-            this.charTo = charTo;
-            this.line = line;
-            this.left = left;
-            this.right = right;
-            this.top = top;
-            this.bottom = bottom;
-            this.rtl = rtl;
-            this.segOffset = segOffset;
-            this.totalWidth = totalWidth;
-        }
+    static final class GlyphNode {
+        int charStart;
+        int charCount;
+        int rowGlyphIdx;
+        float baseX;
+        float advance;
+        float liftPx;
+        float scale = 1f;
     }
 
-    /** One lyric line (or synthetic pause / endless divider). */
+    static final class WordNode {
+        int charStart;
+        int charEnd;
+        int wordIdx;
+        double startSec;
+        double endSec;
+        boolean timed;
+        boolean isLong;
+        boolean rtl;
+        float left;
+        float width;
+        float segOffset;
+        float totalWidth;
+        GlyphNode[] glyphs;
+    }
+
+    static final class VisualRow {
+        int charStart;
+        int charEnd;
+        int glyphCount;
+        float baselineY;
+        float topY;
+        float bottomY;
+        float rowLeft;
+        float width;
+        float height;
+        boolean isRtl;
+        WordNode[] words;
+    }
+
+    /** One lyric line (or synthetic pause / standalone backing / endless divider). */
     static final class Row {
         String text;
         String displayText;
@@ -95,31 +103,53 @@ final class LyricsModel {
         double[] bgEnd;
         int[] bgFrom;
         int[] bgTo;
+        double bgStartSec;
+        double bgEndSec;
 
         String sub;
 
         boolean kept;
         long came;
 
-        // Layout
+        // Visual tree (Stage 1+)
+        char[] chars;
+        char[] bgChars;
+        VisualRow[] visualRows;
+        VisualRow[] bgVisualRows;
+        boolean isComplexOrRtl;
+        boolean bgComplexOrRtl;
+        boolean collapsible;
+        boolean isPause;
+        boolean isBg;
+
+        // StaticLayout ONLY for plain/divider/credit and translation/romanization subtext
+        StaticLayout plainLayout;
+        StaticLayout subLayout;
+
+        // Layout metrics
         float laidY;
         float laidSize;
-        float height;
         float x;
-        float pivot;
         int align;
-        StaticLayout layout;
-        StaticLayout backingLayout;
-        StaticLayout subLayout;
-        WordBox[] wordBoxes;
-        WordBox[] bgBoxes;
+        float pivotX;
+        float pivotY;
+        float mainHeight;
+        float bgFullHeight;
+        float subHeight;
+        float fullHeight;
+        float effHeight;
 
-        // GPU cache (API 29+)
-        RenderNode node;
+        // Discrete blur RenderNode pool slot (API 31+)
+        float blurLevel = -1f;
+        int blurNodeSlot = -1;
         boolean recorded;
         int blurStep = -1;
+        float recordedBgFactor = -1f;
 
         // Fluid spring motion
+        final Spring heightSpring = new Spring(180f, 27f);
+        final Spring bgHeightSpring = new Spring(180f, 27f);
+        final Spring activeMixSpring = Spring.forAlpha();
         final Spring springY = Spring.forScroll();
         final Spring springScale = Spring.forScale();
         final Spring springAlpha = Spring.forAlpha();
@@ -138,6 +168,46 @@ final class LyricsModel {
     }
 
     final ArrayList<Row> rows = new ArrayList<>();
+    float totalHeight;
+    float[] scratchY = new float[0];
+    float[] scratchMain = new float[0];
+    float[] scratchBg = new float[0];
+    float[] scratchSub = new float[0];
+    float[] scratchFull = new float[0];
+    float[] scratchHeightFactor = new float[0];
+    float[] scratchBgFactor = new float[0];
+    float[] scratchEffHeight = new float[0];
+    final float[] scratchTotal = new float[1];
+    boolean[] scratchCollapsible = new boolean[0];
+    double[] scratchStart = new double[0];
+    double[] scratchVocalEnd = new double[0];
+    double[] scratchEnd = new double[0];
+    boolean[] scratchDivider = new boolean[0];
+    boolean[] scratchPlain = new boolean[0];
+    boolean[] scratchNoWords = new boolean[0];
+    final int[] scratchRange = new int[2];
+
+    void ensureScratch(int count) {
+        if (scratchY.length >= count) {
+            return;
+        }
+        scratchY = new float[count];
+        scratchMain = new float[count];
+        scratchBg = new float[count];
+        scratchSub = new float[count];
+        scratchFull = new float[count];
+        scratchHeightFactor = new float[count];
+        scratchBgFactor = new float[count];
+        scratchEffHeight = new float[count];
+        scratchCollapsible = new boolean[count];
+        scratchStart = new double[count];
+        scratchVocalEnd = new double[count];
+        scratchEnd = new double[count];
+        scratchDivider = new boolean[count];
+        scratchPlain = new boolean[count];
+        scratchNoWords = new boolean[count];
+    }
+
     boolean synced;
     Lyrics lyrics;
 
@@ -250,11 +320,10 @@ final class LyricsModel {
     }
 
     static void discard(Row row) {
-        if (Build.VERSION.SDK_INT >= 29 && row.node != null) {
-            row.node.discardDisplayList();
-        }
+        row.blurNodeSlot = -1;
         row.recorded = false;
         row.blurStep = -1;
+        row.recordedBgFactor = -1f;
     }
 
     void markUnrecorded() {
@@ -391,6 +460,15 @@ final class LyricsModel {
         if (!RICH && carryFrom != null) {
             carryWords(carryFrom, carryShift);
         }
+        for (int i = 0; i < rows.size(); i++) {
+            final Row row = rows.get(i);
+            if (!row.divider && !row.plain && !row.synthetic
+                    && row.backing != null && !row.backing.trim().isEmpty()
+                    && (row.text == null || row.text.trim().isEmpty())) {
+                row.isBg = true;
+                row.blank = false;
+            }
+        }
         computeRowEnds();
         if (synced && LyricsConfig.autoPause()) {
             insertAutoPauses();
@@ -458,14 +536,25 @@ final class LyricsModel {
                     }
                 }
             }
-            if (row.bgEnd != null) {
+            double bgMin = Double.POSITIVE_INFINITY;
+            double bgMax = -1.0;
+            if (row.bgStart != null && row.bgEnd != null && row.bgStart.length > 0) {
                 hasTimed = true;
-                for (double e : row.bgEnd) {
-                    if (e > vocal) {
-                        vocal = e;
+                final int bn = Math.min(row.bgStart.length, row.bgEnd.length);
+                for (int k = 0; k < bn; k++) {
+                    if (row.bgStart[k] < bgMin) {
+                        bgMin = row.bgStart[k];
+                    }
+                    if (row.bgEnd[k] > bgMax) {
+                        bgMax = row.bgEnd[k];
+                    }
+                    if (row.bgEnd[k] > vocal) {
+                        vocal = row.bgEnd[k];
                     }
                 }
             }
+            row.bgStartSec = bgMin < Double.POSITIVE_INFINITY ? bgMin : row.start;
+            row.bgEndSec = bgMax > 0.0 ? bgMax : row.end;
             if (row.ownEnd > vocal) {
                 vocal = row.ownEnd;
                 hasTimed = true;
@@ -602,25 +691,57 @@ final class LyricsModel {
             }
             final Row was = old.get(at++);
             row.came = was.came;
-            if (!carryLook || was.layout == null || row.blank || row.divider != was.divider || row.plain != was.plain
+            final boolean hasLaid = was.visualRows != null || was.bgVisualRows != null || was.plainLayout != null;
+            if (!carryLook || !hasLaid || row.blank || row.divider != was.divider || row.plain != was.plain
+                    || row.isBg != was.isBg
                     || !Objects.equals(row.displayText, was.displayText)
                     || !Objects.equals(row.backingDisplay, was.backingDisplay)
                     || !Objects.equals(row.sub, was.sub)) {
                 continue;
             }
             row.kept = true;
-            row.layout = was.layout;
-            row.backingLayout = was.backingLayout;
+            row.chars = was.chars;
+            row.bgChars = was.bgChars;
+            row.visualRows = was.visualRows;
+            row.bgVisualRows = was.bgVisualRows;
+            row.isComplexOrRtl = was.isComplexOrRtl;
+            row.bgComplexOrRtl = was.bgComplexOrRtl;
+            row.plainLayout = was.plainLayout;
             row.subLayout = was.subLayout;
-            row.wordBoxes = was.wordBoxes;
-            row.bgBoxes = was.bgBoxes;
-            row.height = was.height;
+            row.mainHeight = was.mainHeight;
+            row.bgFullHeight = was.bgFullHeight;
+            row.subHeight = was.subHeight;
+            row.fullHeight = was.fullHeight;
+            row.effHeight = was.effHeight;
             row.align = was.align;
+            row.pivotX = was.pivotX;
+            row.pivotY = was.pivotY;
             row.laidSize = was.laidSize;
-            row.node = was.node;
-            row.recorded = was.recorded;
-            row.blurStep = was.blurStep;
-            was.node = null;
+            row.isPause = was.isPause;
+            row.collapsible = was.collapsible;
+            if (was.springsInit) {
+                row.heightSpring.snap(was.heightSpring.getValue());
+                row.heightSpring.setTarget(was.heightSpring.getTarget());
+                row.bgHeightSpring.snap(was.bgHeightSpring.getValue());
+                row.bgHeightSpring.setTarget(was.bgHeightSpring.getTarget());
+                row.activeMixSpring.snap(was.activeMixSpring.getValue());
+                row.activeMixSpring.setTarget(was.activeMixSpring.getTarget());
+                row.springScale.snap(was.springScale.getValue());
+                row.springScale.setTarget(was.springScale.getTarget());
+                row.springAlpha.snap(was.springAlpha.getValue());
+                row.springAlpha.setTarget(was.springAlpha.getTarget());
+                row.springY.snap(was.springY.getValue());
+                row.springY.setTarget(was.springY.getTarget());
+                row.springsInit = true;
+                row.y = was.y;
+                row.scale = was.scale;
+                row.alpha = was.alpha;
+                row.activeMix = was.activeMix;
+            }
+            row.blurNodeSlot = -1;
+            row.recorded = false;
+            row.blurStep = -1;
+            row.recordedBgFactor = -1f;
         }
         for (; i < rows.size(); i++) {
             rows.get(i).came = now;

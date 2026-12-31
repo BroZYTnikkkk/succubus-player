@@ -315,6 +315,261 @@ public final class EngineTests {
         checkClose(farOut[2], 1.5, 1e-9, "divergent rhyme rates (>30%) not merged (line 2)");
     }
 
+    private static void testSpringOffsetPreservesVelocity() {
+        final Spring s = Spring.forScroll();
+        s.snap(10f);
+        s.setTarget(50f);
+        s.step(1f / 60f);
+        final float value = s.getValue();
+        final float target = s.getTarget();
+        final float velocity = s.getVelocity();
+        check(Math.abs(velocity) > 1e-4f, "spring gained velocity before offset");
+        s.offset(7.5f);
+        checkClose(s.getValue(), value + 7.5f, 1e-6, "offset shifts value");
+        checkClose(s.getTarget(), target + 7.5f, 1e-6, "offset shifts target");
+        checkClose(s.getVelocity(), velocity, 1e-6, "offset preserves velocity");
+    }
+
+    private static void testDynamicCollapseZeroDoubleGap() {
+        final float[] mainHeight = {20f, 10f, 20f, 20f};
+        final float[] bgFullHeight = {0f, 0f, 0f, 0f};
+        final float[] subHeight = {0f, 0f, 0f, 0f};
+        final float[] fullHeight = {20f, 10f, 10f, 20f};
+        final float[] bgFactor = {0f, 0f, 0f, 0f};
+        final boolean[] collapsible = {false, true, true, false};
+        final float[] layoutY = new float[4];
+        final float[] totalHeight = new float[1];
+        final float gapPx = 8f;
+        final float bgGapPx = 4f;
+
+        final float[] factors0 = {1f, 0f, 0f, 1f};
+        LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factors0, bgFactor, collapsible, 4, gapPx, bgGapPx, -1, totalHeight);
+        checkClose(layoutY[0], 0.0, 1e-6, "collapsed layout row0");
+        checkClose(layoutY[1], 28.0, 1e-6, "collapsed layout row1");
+        checkClose(layoutY[2], 28.0, 1e-6, "collapsed layout row2");
+        checkClose(layoutY[3], 28.0, 1e-6, "collapsed layout row3");
+        checkClose(layoutY[3] - (layoutY[0] + mainHeight[0]), gapPx, 1e-6, "single gap when adjacent pauses collapsed");
+        checkClose(totalHeight[0], 56.0, 1e-6, "total height when adjacent pauses collapsed");
+
+        final float[] factorsMid = {1f, 0.5f, 0.5f, 1f};
+        LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factorsMid, bgFactor, collapsible, 4, gapPx, bgGapPx, -1, totalHeight);
+        checkClose(layoutY[3], 46.0, 1e-6, "mid-collapse layout row3");
+        checkClose(LyricsMath.heightContribution(10f, 0f, 0f, 0f, 0f, 10f, 0.5f, true, gapPx), 9.0, 1e-6, "collapsible mid contribution");
+
+        final float[] factors1 = {1f, 1f, 1f, 1f};
+        LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factors1, bgFactor, collapsible, 4, gapPx, bgGapPx, -1, totalHeight);
+        checkClose(layoutY[3], 64.0, 1e-6, "expanded layout row3");
+        checkClose(LyricsMath.heightContribution(10f, 0f, 0f, 0f, 0f, 10f, 0f, true, gapPx), 0.0, 1e-6, "collapsible zero contribution");
+        checkClose(LyricsMath.heightContribution(10f, 0f, 0f, 0f, 0f, 10f, 1f, true, gapPx), 18.0, 1e-6, "collapsible full contribution");
+    }
+
+    private static void testAnchorCompensationAboveAndBelow() {
+        final float[] mainHeight = {20f, 10f, 20f};
+        final float[] bgFullHeight = {0f, 0f, 0f};
+        final float[] subHeight = {0f, 0f, 0f};
+        final float[] fullHeight = {20f, 10f, 20f};
+        final float[] bgFactor = {0f, 0f, 0f};
+        final boolean[] collapsible = {false, true, false};
+        final float[] layoutY = {0f, 28f, 46f};
+        final float[] totalHeight = new float[1];
+        final float[] factorsCollapsed = {1f, 0f, 1f};
+        final float[] factorsExpanded = {1f, 1f, 1f};
+        final float gapPx = 8f;
+        final float bgGapPx = 4f;
+
+        final float deltaAbove = LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factorsCollapsed, bgFactor, collapsible, 3, gapPx, bgGapPx, 2, totalHeight);
+        checkClose(deltaAbove, -18.0, 1e-6, "anchor delta when row above collapses");
+        checkClose(layoutY[2], 28.0, 1e-6, "anchor row moved up after collapse");
+
+        layoutY[0] = 0f;
+        layoutY[1] = 28f;
+        layoutY[2] = 46f;
+        final float deltaBelow = LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factorsCollapsed, bgFactor, collapsible, 3, gapPx, bgGapPx, 0, totalHeight);
+        checkClose(deltaBelow, 0.0, 1e-6, "anchor delta when row below collapses");
+        checkClose(layoutY[0], 0.0, 1e-6, "anchor row stays when row below collapses");
+
+        layoutY[0] = 0f;
+        layoutY[1] = 28f;
+        layoutY[2] = 28f;
+        final float deltaExpand = LyricsMath.recomputeLayoutY(layoutY, mainHeight, bgFullHeight, subHeight, fullHeight, factorsExpanded, bgFactor, collapsible, 3, gapPx, bgGapPx, 2, totalHeight);
+        checkClose(deltaExpand, 18.0, 1e-6, "anchor delta when row above expands");
+    }
+
+    private static void testMultiActiveOverlapAndDuetFocus() {
+        final double[] start = {1.0, 2.0, 10.0};
+        final double[] vocalEnd = {6.0, 6.0, 11.0};
+        final double[] end = {6.0, 6.0, 11.0};
+        final boolean[] divider = {false, false, false};
+        final boolean[] plain = {false, false, false};
+        final boolean[] noWords = {false, false, false};
+        final int[] range = {-1, -1};
+        LyricsMath.computeActiveRange(5.0, 0.5, start, vocalEnd, end, divider, plain, noWords, 3, range);
+        check(range[0] == 0 && range[1] == 1, "computeActiveRange includes overlapping active lines");
+        LyricsMath.computeActiveRange(20.0, 0.5, start, vocalEnd, end, divider, plain, noWords, 3, range);
+        check(range[0] == -1 && range[1] == -1, "computeActiveRange empty when no active lines");
+
+        final double[] duetStart = {1.0, 1.02, 5.0};
+        final double[] duetVocalEnd = {2.0, 2.0, 6.0};
+        final double[] duetEnd = {2.0, 2.0, 6.0};
+        final int focus = LyricsMath.selectFocusIndex(1.2, 0.0, 0.5, duetStart, duetVocalEnd, duetEnd, divider, plain, noWords, 3);
+        check(focus == 0, "selectFocusIndex anchors duet pair to earlier row");
+        final int partner = LyricsMath.findDuetPartner(0, 1.2, 0.0, 0.5, duetStart, duetVocalEnd, duetEnd, divider, plain, noWords, 3);
+        check(partner == 1, "findDuetPartner finds adjacent duet row");
+        check(LyricsMath.findDuetPartner(1, 1.2, 0.0, 0.5, duetStart, duetVocalEnd, duetEnd, divider, plain, noWords, 3) == 0, "findDuetPartner symmetric");
+
+        final float[] laidY = {100f, 140f, 300f};
+        final float[] effHeight = {30f, 30f, 30f};
+        checkClose(LyricsMath.computeFocusCenterY(0, 1, laidY, effHeight, 3), 135.0, 1e-6, "duet focus centers on pair midpoint");
+        checkClose(LyricsMath.computeFocusCenterY(2, -1, laidY, effHeight, 3), 315.0, 1e-6, "single focus centers on row");
+
+        final double[] gapStart = {1.0, 10.0};
+        final double[] gapVocalEnd = {2.0, 11.0};
+        final double[] gapEnd = {2.0, 11.0};
+        final boolean[] gapDivider = {false, false};
+        final boolean[] gapPlain = {false, false};
+        final boolean[] gapNoWords = {false, false};
+        final int held = LyricsMath.selectFocusIndex(5.0, 0.0, 0.5, gapStart, gapVocalEnd, gapEnd, gapDivider, gapPlain, gapNoWords, 2);
+        check(held == 0, "selectFocusIndex holds last started line during instrumental gap");
+
+        final double[] duetGapStart = {1.0, 1.02};
+        final double[] duetGapEnd = {2.0, 2.0};
+        final int heldDuet = LyricsMath.selectFocusIndex(5.0, 0.0, 0.5, duetGapStart, duetGapEnd, duetGapEnd, gapDivider, gapPlain, gapNoWords, 2);
+        check(heldDuet == 0, "selectFocusIndex holds earlier duet row during gap");
+    }
+
+    private static void testBlurDistanceAndSmoothFactor() {
+        check(LyricsMath.blurDistanceToRange(0, 2, 3) == 2, "blur distance before range");
+        check(LyricsMath.blurDistanceToRange(2, 2, 3) == 0, "blur distance inside range");
+        check(LyricsMath.blurDistanceToRange(5, 2, 3) == 2, "blur distance after range");
+        check(LyricsMath.blurDistanceToRange(1, -1, -1) == 0, "blur distance with no active range");
+
+        check(LyricsMath.blurStepForRow(2, 2, 3, 1.0f, 10) == 0, "active row has no blur");
+        check(LyricsMath.blurStepForRow(1, 2, 3, 1.0f, 10) == 0, "adjacent row has no blur");
+        check(LyricsMath.blurStepForRow(0, 2, 3, 1.0f, 10) == 2, "distance 2 uses smooth factor curve");
+        check(LyricsMath.blurStepForRow(0, 2, 3, 0.0f, 10) == 0, "blurFactor 0 disables blur");
+        check(LyricsMath.blurStepForRow(0, 2, 3, 0.5f, 10) == 1, "blurFactor scales blur");
+        check(LyricsMath.blurStepForRow(0, 2, 3, 1.0f, 10) >= LyricsMath.blurStepForRow(0, 2, 3, 0.5f, 10), "blur monotonic with blurFactor");
+        check(LyricsMath.blurStepForRow(0, 2, 3, 0.5f, 10) >= LyricsMath.blurStepForRow(0, 2, 3, 0.0f, 10), "blur monotonic from zero");
+    }
+
+    private static void testPivotXAndSweepEdge() {
+        checkClose(LyricsMath.computePivotX(LyricsMath.ALIGN_LEFT, 10f, 100f), 10.0, 1e-6, "pivot left");
+        checkClose(LyricsMath.computePivotX(LyricsMath.ALIGN_CENTER, 10f, 100f), 60.0, 1e-6, "pivot center");
+        checkClose(LyricsMath.computePivotX(LyricsMath.ALIGN_RIGHT, 10f, 100f), 110.0, 1e-6, "pivot right");
+
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 0.0f, 10f, false), 40.0, 1e-6, "ltr sweep start");
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 0.5f, 10f, false), 95.0, 1e-6, "ltr sweep mid");
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 1.0f, 10f, false), 150.0, 1e-6, "ltr sweep end");
+
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 0.0f, 10f, true), 150.0, 1e-6, "rtl sweep start");
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 0.5f, 10f, true), 95.0, 1e-6, "rtl sweep mid");
+        checkClose(LyricsMath.computeSweepEdge(50f, 100f, 1.0f, 10f, true), 40.0, 1e-6, "rtl sweep end");
+    }
+
+    private static void testIdleSleepScheduler() {
+        check(LyricsMath.computeNextWakeMs(false, true, false, false, false, false, 100L) == -1L, "paused settled returns -1");
+        check(LyricsMath.computeNextWakeMs(true, false, false, false, false, false, 100L) == -1L, "unsynced settled returns -1");
+        check(LyricsMath.computeNextWakeMs(true, true, true, false, false, false, 100L) == 0L, "animating returns 0");
+        check(LyricsMath.computeNextWakeMs(true, true, false, true, false, false, 100L) == 0L, "moving springs returns 0");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, true, false, 100L) == 0L, "touching returns 0");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, true, 100L) == 0L, "active sweep while playing returns 0");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 5L) == 16L, "next wake clamps to min");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 100L) == 100L, "next wake keeps mid value");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 500L) == 200L, "next wake clamps to max");
+    }
+
+    private static void testGlyphWaveRiseAndHold() {
+        final double start = 1.0;
+        final double end = 2.0;
+        final int count = 5;
+
+        final float g0Early = LyricsMath.glyphWaveProgress(1.10, start, end, 0, count);
+        final float g4Early = LyricsMath.glyphWaveProgress(1.10, start, end, 4, count);
+        check(g0Early > g4Early, "glyph 0 rises before last glyph");
+        check(g0Early > 0f && g0Early <= 1f, "early glyph 0 in (0,1]");
+        check(g4Early >= 0f && g4Early < 1f, "early last glyph not finished before first");
+
+        for (int i = 0; i < count; i++) {
+            checkClose(LyricsMath.glyphWaveProgress(3.0, start, end, i, count), 1.0, 1e-6, "glyph hold at 3.0 idx=" + i);
+            checkClose(LyricsMath.glyphWaveProgress(10.0, start, end, i, count), 1.0, 1e-6, "glyph hold at 10.0 idx=" + i);
+        }
+
+        checkClose(LyricsMath.glyphHoldFactor(1f, 1.0f), 1.0, 1e-6, "hold factor full at activeMix 1");
+        checkClose(LyricsMath.glyphHoldFactor(1f, 0.5f), 0.5, 1e-6, "hold factor tracks activeMix 0.5");
+        checkClose(LyricsMath.glyphHoldFactor(1f, 0.0f), 0.0, 1e-6, "hold factor tracks activeMix 0");
+        float prev = 1.0f;
+        for (int k = 10; k >= 0; k--) {
+            final float mix = k / 10f;
+            final float v = LyricsMath.glyphHoldFactor(1f, mix);
+            check(v >= 0f && v <= 1f, "hold factor bounded mix=" + mix);
+            check(v <= prev + 1e-6f, "hold factor decays with lineActiveMix");
+            checkClose(v, mix, 1e-6, "hold factor equals activeMix when rise is 1");
+            prev = v;
+        }
+    }
+
+    private static void testGlyphLiftScaleAndLongSyllable() {
+        checkClose(LyricsMath.longSyllableFloat(1.0, 1.0, 2.0, false, 1.0f), 0.0, 1e-6, "longSyllableFloat zero when !isLong");
+        checkClose(LyricsMath.longSyllableFloat(0.5, 1.0, 2.0, true, 1.0f), 0.0, 1e-6, "longSyllableFloat zero before wordStart");
+
+        final double s = 1.0;
+        final double e = 1.8; // 0.8s long syllable (>= 0.60s)
+        final float fMid = LyricsMath.longSyllableFloat(1.4, s, e, true, 1.0f);
+        final float fEnd = LyricsMath.longSyllableFloat(1.8, s, e, true, 1.0f);
+        check(fMid > 0f && fMid < 1f, "longSyllableFloat rises smoothly mid-way for long syllable");
+        checkClose(fEnd, 1.0, 1e-4, "longSyllableFloat reaches 1 at end for long syllable");
+        check(fEnd >= fMid - 1e-6f, "longSyllableFloat monotonic over progress");
+
+        final float atFull = LyricsMath.longSyllableFloat(1.8, s, e, true, 1.0f);
+        final float atHalf = LyricsMath.longSyllableFloat(1.8, s, e, true, 0.5f);
+        final float atZero = LyricsMath.longSyllableFloat(1.8, s, e, true, 0.0f);
+        checkClose(atHalf, atFull * 0.5f, 1e-6, "longSyllableFloat decays linearly with lineActiveMix");
+        checkClose(atZero, 0.0, 1e-6, "longSyllableFloat zero when lineActiveMix is 0");
+        check(atFull >= atHalf && atHalf >= atZero, "longSyllableFloat monotonic with lineActiveMix");
+
+        float prevLift = -1f;
+        float prevScale = 0f;
+        for (int k = 0; k <= 10; k++) {
+            final float h = k / 10f;
+            final float lift = LyricsMath.glyphLiftPx(h, h, 2.0f, 1.5f);
+            final float scale = LyricsMath.glyphScale(h, h, 0.06f, 0.04f);
+            check(lift >= 0f && lift <= 3.5f + 1e-6f, "glyphLiftPx bounded");
+            check(scale >= 1f && scale <= 1.1f + 1e-6f, "glyphScale bounded");
+            check(lift >= prevLift - 1e-6f, "glyphLiftPx monotonic with factors");
+            check(scale >= prevScale - 1e-6f, "glyphScale monotonic with factors");
+            prevLift = lift;
+            prevScale = scale;
+        }
+        checkClose(LyricsMath.glyphLiftPx(0f, 0f, 2.0f, 1.5f), 0.0, 1e-6, "glyphLiftPx zero at rest");
+        checkClose(LyricsMath.glyphScale(0f, 0f, 0.06f, 0.04f), 1.0, 1e-6, "glyphScale 1 at rest");
+    }
+
+    private static void testExtraLetterSpacingCompensation() {
+        final int count = 5;
+        final float extra = 2.0f;
+        for (int i = 0; i < count; i++) {
+            checkClose(LyricsMath.glyphExtraSpacingOffset(i, count, LyricsMath.ALIGN_LEFT, extra, 1.0f), 0.0, 1e-6, "extra spacing zero at activeMix 1 left idx=" + i);
+            checkClose(LyricsMath.glyphExtraSpacingOffset(i, count, LyricsMath.ALIGN_CENTER, extra, 1.0f), 0.0, 1e-6, "extra spacing zero at activeMix 1 center idx=" + i);
+            checkClose(LyricsMath.glyphExtraSpacingOffset(i, count, LyricsMath.ALIGN_RIGHT, extra, 1.0f), 0.0, 1e-6, "extra spacing zero at activeMix 1 right idx=" + i);
+        }
+
+        checkClose(LyricsMath.glyphExtraSpacingOffset(0, count, LyricsMath.ALIGN_LEFT, extra, 0.0f), 0.0, 1e-6, "ALIGN_LEFT anchors glyph 0");
+        checkClose(LyricsMath.glyphExtraSpacingOffset(4, count, LyricsMath.ALIGN_LEFT, extra, 0.0f), 8.0, 1e-6, "ALIGN_LEFT grows to the right");
+
+        checkClose(LyricsMath.glyphExtraSpacingOffset(4, count, LyricsMath.ALIGN_RIGHT, extra, 0.0f), 0.0, 1e-6, "ALIGN_RIGHT anchors last glyph");
+        checkClose(LyricsMath.glyphExtraSpacingOffset(0, count, LyricsMath.ALIGN_RIGHT, extra, 0.0f), -8.0, 1e-6, "ALIGN_RIGHT grows to the left");
+
+        checkClose(LyricsMath.glyphExtraSpacingOffset(2, count, LyricsMath.ALIGN_CENTER, extra, 0.0f), 0.0, 1e-6, "ALIGN_CENTER anchors middle glyph");
+        final float left = LyricsMath.glyphExtraSpacingOffset(0, count, LyricsMath.ALIGN_CENTER, extra, 0.0f);
+        final float right = LyricsMath.glyphExtraSpacingOffset(4, count, LyricsMath.ALIGN_CENTER, extra, 0.0f);
+        checkClose(left, -4.0, 1e-6, "ALIGN_CENTER left offset");
+        checkClose(right, 4.0, 1e-6, "ALIGN_CENTER right offset");
+        checkClose(left + right, 0.0, 1e-6, "ALIGN_CENTER symmetric around middle");
+
+        final float midMix = LyricsMath.glyphExtraSpacingOffset(4, count, LyricsMath.ALIGN_LEFT, extra, 0.25f);
+        checkClose(midMix, 6.0, 1e-6, "extra spacing closes proportionally to activeMix");
+    }
+
     public static void main(String[] args) {
         testSpring();
         testLyricsConfig();
@@ -322,6 +577,16 @@ public final class EngineTests {
         testPredictBoundedLru();
         testPredictCurvesAndWindows();
         testPredictJoinAndRhyme();
+        testSpringOffsetPreservesVelocity();
+        testDynamicCollapseZeroDoubleGap();
+        testAnchorCompensationAboveAndBelow();
+        testMultiActiveOverlapAndDuetFocus();
+        testBlurDistanceAndSmoothFactor();
+        testPivotXAndSweepEdge();
+        testIdleSleepScheduler();
+        testGlyphWaveRiseAndHold();
+        testGlyphLiftScaleAndLongSyllable();
+        testExtraLetterSpacingCompensation();
         System.out.println("EngineTests OK (" + passed + " assertions passed)");
     }
 }

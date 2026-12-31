@@ -222,6 +222,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         }
 
         pane.set((Lyrics) lyrics, credit, face, textPx, color);
+        pane.ensureLayout(pane.getWidth());
         if (comesIn) {
             pane.setAlpha(0f);
             pane.animate().alpha(1f).setDuration(COME_IN_MS).start();
@@ -266,7 +267,10 @@ public final class Pane extends View implements LyricsTouch.Host {
         for (Pane pane : new ArrayList<>(LIVE)) {
             pane.fallbackVignetteKey = -1;
             pane.renderer.invalidateBlurCache();
+            pane.renderer.prepareShaders(pane.color, LyricsConfig.unfilledAlpha());
+            pane.renderer.prepareBlurEffects(LyricsConfig.blurDp() * pane.density);
             pane.rebuild(null, 0, false);
+            pane.ensureLayout(pane.getWidth());
         }
     }
 
@@ -275,6 +279,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         if (pane != null) {
             pane.setPadding(0, top, 0, bottom);
             pane.full = true;
+            pane.ensureLayout(pane.getWidth());
             pane.invalidate();
         }
     }
@@ -329,7 +334,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         for (int i = 0; i < rows.size(); i++) {
             final LyricsModel.Row row = rows.get(i);
             if (row.divider) {
-                return row.y + row.height * row.scale - pane.renderer.scrollPx <= 0f;
+                return row.y + row.effHeight * row.scale - pane.renderer.scrollPx <= 0f;
             }
         }
         return false;
@@ -423,7 +428,9 @@ public final class Pane extends View implements LyricsTouch.Host {
             layout.invalidateLayout();
             renderer.placed = false;
             renderer.invalidateBlurCache();
+            renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
         }
+        ensureLayout(getWidth());
         invalidate();
     }
 
@@ -450,8 +457,33 @@ public final class Pane extends View implements LyricsTouch.Host {
         if (w != oldW) {
             layout.invalidateLayout();
         }
+        ensureLayout(w);
         if (smallPx > 0f && !touch.dragging && !touch.isFreeScrolling(SystemClock.elapsedRealtime())) {
             renderer.placed = false;
+        }
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) {
+            if (renderer != null) renderer.releaseRenderNodes();
+            removeCallbacks(watch);
+            removeCallbacks(paced);
+        } else if (!model.rows.isEmpty()) {
+            invalidate();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) {
+            if (!playing) {
+                removeCallbacks(watch);
+            }
+        } else if (getVisibility() == VISIBLE && !model.rows.isEmpty()) {
+            invalidate();
         }
     }
 
@@ -467,6 +499,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         removeCallbacks(paced);
         touch.detach();
         if (releaseNodes) {
+            renderer.releaseRenderNodes();
             model.discardAll();
         }
     }
@@ -565,6 +598,8 @@ public final class Pane extends View implements LyricsTouch.Host {
         this.textPx = textPx;
         this.color = color;
         this.hostColorCheckedAt = 0L;
+        renderer.prepareShaders(color, LyricsConfig.unfilledAlpha());
+        renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
 
         if (!same) {
             renderer.resetForNewSong(false);
@@ -612,12 +647,20 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     private void rebuild(ArrayList<LyricsModel.Row> carryFrom, int carryShift, boolean carryLook) {
         final int prevWidth = layout.laidWidth;
+        renderer.releaseRenderNodes();
         layout.invalidateLayout();
         model.build(model.lyrics, carryFrom, carryShift, carryLook);
         if (carryFrom == null || prevWidth <= 0) {
             requestLayout();
         }
+        ensureLayout(getWidth());
         invalidate();
+    }
+
+    private void ensureLayout(int width) {
+        if (width > 0 && layout.laidWidth != width) {
+            layout.layout(model, width, pad(), letters(), face, color, align(), density, smallExact);
+        }
     }
 
     // -- Drawing & clock
@@ -643,9 +686,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         final long now = SystemClock.elapsedRealtime();
         followHost(now);
 
-        if (layout.laidWidth != w) {
-            layout.layout(model, w, pad(), letters(), face, color, align(), density);
-        }
+        if (layout.laidWidth <= 0) ensureLayout(w);
 
         final double p = position();
         final double dur = message != null ? message.getDuration() : 0.0;
@@ -672,7 +713,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             canvas.restore();
         }
 
-        // Smart idle sleep scheduling
+        // Strict idle sleep scheduling: stop postInvalidateOnAnimation() when settled
         removeCallbacks(paced);
         removeCallbacks(watch);
         if (nextWakeMs == 0L) {
@@ -683,7 +724,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             }
         } else if (nextWakeMs > 0L) {
             postDelayed(paced, pace > 0 ? Math.max(pace, nextWakeMs) : nextWakeMs);
-        } else {
+        } else if (isAttachedToWindow() && getVisibility() == VISIBLE && hasWindowFocus()) {
             postDelayed(watch, WATCH_MS);
         }
     }
@@ -739,6 +780,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         }
         color = value;
         layout.updateColors(value);
+        renderer.prepareShaders(value, LyricsConfig.unfilledAlpha());
         model.markUnrecorded();
         invalidate();
     }
