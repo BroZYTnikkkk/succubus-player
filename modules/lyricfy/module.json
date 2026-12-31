@@ -1,14 +1,14 @@
 {
   "id": "lyricfy",
-  "name": "LyricFy",
-  "version": "1.9.8",
-  "description": "Синхронизированный текст песен: поиск в семи сервисах сразу, караоке по словам, анимации строк, заливка, размытие, .lrc из Избранного. LyricFy, переписанный модулем плеера.",
+  "name": "LyricFY",
+  "version": "0.1.0-dev.1",
+  "description": "Lyric For You (Reborn) — переписанный с нуля движок текста песен: плавная пружинная анимация, пословная заливка с подъёмом, размытие глубины, поиск в 7 сервисах, .lrc из Избранного.",
   "translations": {
     "uk": {
-      "description": "Синхронізований текст пісень: пошук у семи сервісах одразу, караоке за словами, анімації рядків, заливка, розмиття, .lrc зі Збереженого. LyricFy, переписаний модулем плеєра."
+      "description": "Lyric For You (Reborn) — переписаний з нуля рушій тексту пісень: плавна пружинна анімація, послова заливка з підйомом, розмиття глибини, пошук у 7 сервісах, .lrc зі Збереженого."
     },
     "en": {
-      "description": "Synced lyrics: a search in seven services at once, karaoke by words, line animations, sweep, blur, .lrc from Saved Messages. LyricFy rewritten as a module of the player."
+      "description": "Lyric For You (Reborn) — ground-up rewrite of the synced lyrics engine: fluid spring animations, word-by-word sweep with lift, depth blur, 7-service search, .lrc from Saved Messages."
     }
   },
   "authors": [

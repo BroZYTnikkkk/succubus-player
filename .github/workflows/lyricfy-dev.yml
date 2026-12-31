@@ -1,0 +1,88 @@
+# Dev auto-publish for LyricFY (Reborn): every push to lyricfy-dev (or manual dispatch) compiles
+# lyricfy.dex from scratch, runs the full Java+Python test suite, packs LyricFY-dev.sbm, and
+# updates the rolling GitHub pre-release "lyricfy-dev" without touching the public catalog (index.json).
+name: LyricFY Dev build
+
+on:
+  push:
+    branches: [lyricfy-dev, "twentis/lyricfy-*"]
+    paths:
+      - "modules/lyricfy/**"
+      - "tests/lyricfy/**"
+      - "modules/pack_sbm.py"
+      - "build_dex.py"
+      - ".github/workflows/lyricfy-dev.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lyricfy-dev-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Ensure Android SDK 35 & build-tools 35.0.0
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "Android SDK not found on runner" >&2
+            exit 1
+          fi
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -f "$SDK/build-tools/35.0.0/lib/d8.jar" ]; then
+            yes | "$SDKMGR" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          fi
+          echo "SCULPT_JDK=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "SCULPT_ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+
+      - name: Build lyricfy.dex
+        run: python build_dex.py --module lyricfy
+
+      - name: Run LyricFY automated tests
+        run: python tests/lyricfy/test_lyricfy.py -v
+
+      - name: Stamp dev version and pack .sbm
+        run: |
+          base=$(python -c "import json, re; v=json.load(open('modules/lyricfy/module.json', encoding='utf-8'))['version']; print(re.sub(r'-dev\.\d+$', '', v))")
+          ver="${base}-dev.${GITHUB_RUN_NUMBER}"
+          echo "VER=${ver}" >> "$GITHUB_ENV"
+          python modules/pack_sbm.py lyricfy --version "$ver" --out "dist/LyricFY-dev.sbm"
+          cp "dist/LyricFY-dev.sbm" "dist/LyricFY-${ver}.sbm"
+          sha=$(sha256sum "dist/LyricFY-dev.sbm" | awk '{print $1}')
+          echo "SHA=${sha}" >> "$GITHUB_ENV"
+
+      - name: Publish LyricFY dev pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            printf 'version: %s\n' "$VER"
+            printf 'branch: %s\n' "$GITHUB_REF_NAME"
+            printf 'commit: %s\n' "$GITHUB_SHA"
+            printf 'sha256 (LyricFY-dev.sbm): %s\n\n' "$SHA"
+            printf '## Latest change\n%s\n\n' "$(git log -1 --format=%s)"
+            printf '### How to install\nDownload `LyricFY-dev.sbm`, send it to Saved Messages in Telegram, and tap the file — Succubus Player will install it directly.\n'
+          } > notes.txt
+          gh release delete lyricfy-dev --cleanup-tag --yes || true
+          gh release create lyricfy-dev \
+            "dist/LyricFY-dev.sbm" \
+            "dist/LyricFY-${VER}.sbm" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "LyricFY Dev $VER (Reborn)" \
+            --notes-file notes.txt

@@ -17,6 +17,10 @@ final class Predict {
     static final double LAST_WINDOW = 2.5;     // the last line's window
     static final double SOUND_GAP_SHARE = 0.0; // E5 disabled: uniform inter-sound micro-gaps hurt perceptual timing
     static final int MIN_BLOCK_LINES = 4;
+    static final double JOIN_MAX_BORROW_SHARE = 0.5;
+    static final double JOIN_TAIL_BOOST = 2.0;
+    static final double RHYME_RATE_TOLERANCE = 0.30;
+    static final int RHYME_MIN_GROUP = 2;
 
     private Predict() {
     }
@@ -60,6 +64,14 @@ final class Predict {
 
     static int[][] given(String text) {
         return GIVEN.get(text);
+    }
+
+    static int givenSize() {
+        return GIVEN.size();
+    }
+
+    static void clearGiven() {
+        GIVEN.clear();
     }
 
     static int[][] syllables(String text) {
@@ -285,6 +297,84 @@ final class Predict {
 
     // -- the timing model
 
+    /**
+     * Explicit end-based window capping (E1-E2): when ownEnd > start is present, caps the vocal
+     * window by ownEnd - start (safely clamped) instead of stretching across trailing silences.
+     */
+    static double effectiveWindow(double start, double nextStart, double ownEnd, int syllables) {
+        final int n = Math.max(1, syllables);
+        final boolean hasNext = nextStart > start + 1e-6;
+        final double raw = hasNext ? Math.max(0.05, nextStart - start) : LAST_WINDOW;
+        if (ownEnd > start + 1e-6) {
+            final double explicit = ownEnd - start;
+            final double maxReasonable = Math.max(6.0, n * 3.0);
+            final double clamped = Math.max(0.05, Math.min(maxReasonable, explicit));
+            return hasNext ? Math.min(raw, clamped) : clamped;
+        }
+        return raw;
+    }
+
+    /** Multi-hop JOIN tempo-borrowing plan for a contiguous block of lines. */
+    static final class JoinPlan {
+        final double[] borrow;
+        final double[] donate;
+        final boolean[] joined;
+
+        JoinPlan(int size) {
+            this.borrow = new double[size];
+            this.donate = new double[size];
+            this.joined = new boolean[size];
+        }
+    }
+
+    /**
+     * Multi-hop JOIN borrowing inside a contiguous block [blockStart, blockEnd).
+     * Densely packed lines (window < n * minSound - 0.05) borrow spare tempo from subsequent
+     * surplus donors in the same block (capped at JOIN_MAX_BORROW_SHARE of each donor's window).
+     */
+    static JoinPlan joinPlan(int[] sylCounts, double[] windows, double[] minSounds, boolean[] want,
+                             int blockStart, int blockEnd) {
+        final int len = sylCounts.length;
+        final JoinPlan plan = new JoinPlan(len);
+        final int start = Math.max(0, blockStart);
+        final int end = Math.min(len, blockEnd);
+        for (int i = start; i < end; i++) {
+            if (!want[i] || sylCounts[i] <= 0) {
+                continue;
+            }
+            final double deficit = sylCounts[i] * minSounds[i] - windows[i];
+            if (deficit <= 0.05) {
+                continue;
+            }
+            double rem = deficit;
+            double totalBorrow = 0.0;
+            for (int j = i + 1; j < end && rem > 1e-6; j++) {
+                if (!want[j] || sylCounts[j] <= 0) {
+                    break;
+                }
+                final double donorMin = sylCounts[j] * minSounds[j];
+                if (windows[j] < donorMin) {
+                    break;
+                }
+                final double capByShare = JOIN_MAX_BORROW_SHARE * windows[j] - plan.donate[j];
+                final double capByFloor = windows[j] - donorMin - plan.donate[j];
+                final double avail = Math.min(capByShare, capByFloor);
+                if (avail <= 1e-6) {
+                    break;
+                }
+                final double take = Math.min(rem, avail);
+                plan.donate[j] += take;
+                totalBorrow += take;
+                rem -= take;
+            }
+            if (totalBorrow > 0.05) {
+                plan.borrow[i] = totalBorrow;
+                plan.joined[i] = true;
+            }
+        }
+        return plan;
+    }
+
     /** Singing time of a line of n sounds in its window, before repeats are considered. */
     static double singing(int n, double window, double minSound) {
         if (n * minSound >= window) {
@@ -295,8 +385,39 @@ final class Predict {
         return Math.max(n * minSound, window - pause);
     }
 
+    private static void applyMinFloor(double[] d) {
+        final int n = d.length;
+        for (int pass = 0; pass < n; pass++) {
+            double deficit = 0;
+            double spare = 0;
+            for (double x : d) {
+                deficit += Math.max(0, MIN_SOUND - x);
+                spare += Math.max(0, x - MIN_SOUND);
+            }
+            if (deficit < 1e-9 || spare <= deficit) {
+                break;
+            }
+            for (int i = 0; i < n; i++) {
+                d[i] = d[i] < MIN_SOUND ? MIN_SOUND : d[i] - (d[i] - MIN_SOUND) / spare * deficit;
+            }
+        }
+    }
+
     /** Onsets (seconds from the line's start) and shown durations of n sounds over sing seconds. */
     static double[][] curve(int n, double sing) {
+        return curve(n, sing, false);
+    }
+
+    /**
+     * Onsets and shown durations of n sounds over sing seconds.
+     * When joined is true and n >= 3, applies conservative v2 tail boost within sing so words never
+     * exceed the line boundary or overlap negatively.
+     */
+    static double[][] curve(int n, double sing, boolean joined) {
+        if (n <= 0) {
+            return new double[][]{new double[0], new double[0]};
+        }
+        sing = Math.max(0.0, sing);
         final double[] onset = new double[n];
         final double[] shown = new double[n];
         final double[] d = new double[n];
@@ -305,35 +426,220 @@ final class Predict {
         } else {
             double sum = 0;
             for (int i = 0; i < n; i++) {
-                d[i] = Math.pow((i + 1) / (double) n, CURVE_POWER);
-                sum += d[i];
+                double w = Math.pow((i + 1) / (double) n, CURVE_POWER);
+                if (joined && n >= 3) {
+                    final double frac = i / (double) (n - 1);
+                    w *= 1.0 + JOIN_TAIL_BOOST * frac * frac;
+                }
+                d[i] = w;
+                sum += w;
             }
             for (int i = 0; i < n; i++) {
                 d[i] = d[i] / sum * sing;
             }
-            // the floor: a sound under MIN_SOUND takes it from the longest ones
-            for (int pass = 0; pass < n; pass++) {
-                double deficit = 0;
-                double spare = 0;
-                for (double x : d) {
-                    deficit += Math.max(0, MIN_SOUND - x);
-                    spare += Math.max(0, x - MIN_SOUND);
-                }
-                if (deficit < 1e-9 || spare <= deficit) {
-                    break;
-                }
-                for (int i = 0; i < n; i++) {
-                    d[i] = d[i] < MIN_SOUND ? MIN_SOUND : d[i] - (d[i] - MIN_SOUND) / spare * deficit;
-                }
-            }
+            applyMinFloor(d);
         }
         double t = 0;
         for (int i = 0; i < n; i++) {
             onset[i] = t;
-            shown[i] = i < n - 1 ? Math.max(MIN_SOUND, d[i] * (1.0 - SOUND_GAP_SHARE)) : d[i];
+            final double floor = Math.min(MIN_SOUND, d[i]);
+            shown[i] = i < n - 1 ? Math.min(d[i], Math.max(floor, d[i] * (1.0 - SOUND_GAP_SHARE))) : d[i];
             t += d[i];
         }
         return new double[][]{onset, shown};
+    }
+
+    /** Normalized EN/RU rhyme suffix key for the last spoken word of a line, or "" when unavailable. */
+    static String rhymeKey(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String src = stripParenthetical(text);
+        String word = lastAlphaWord(src);
+        if (word.isEmpty()) {
+            word = lastAlphaWord(text);
+        }
+        if (word.isEmpty()) {
+            return "";
+        }
+        final String low = word.toLowerCase(Locale.ROOT);
+        if (hasCyrillic(low)) {
+            final StringBuilder norm = new StringBuilder(low.length());
+            for (int i = 0; i < low.length(); i++) {
+                final char c = low.charAt(i);
+                if (c == 'ъ' || c == 'ь') {
+                    continue;
+                }
+                switch (c) {
+                    case 'ё': norm.append('о'); break;
+                    case 'ы': norm.append('и'); break;
+                    case 'э': norm.append('е'); break;
+                    case 'я': norm.append('а'); break;
+                    case 'ю': norm.append('у'); break;
+                    default: norm.append(c); break;
+                }
+            }
+            int lastV = -1;
+            int prevV = -1;
+            for (int i = 0; i < norm.length(); i++) {
+                if ("аеиоуіїє".indexOf(norm.charAt(i)) >= 0) {
+                    prevV = lastV;
+                    lastV = i;
+                }
+            }
+            if (lastV < 0) {
+                return "";
+            }
+            final int cut = (lastV == norm.length() - 1 && prevV >= 0) ? prevV : lastV;
+            return "ru:" + norm.substring(cut);
+        }
+        if (isAscii(low)) {
+            String w = low;
+            if (w.length() >= 3 && w.charAt(w.length() - 1) == 'e') {
+                final char prev = w.charAt(w.length() - 2);
+                final boolean syllabicLe = prev == 'l' && w.length() >= 4 && !vowel(w, w.length() - 3);
+                if (!syllabicLe) {
+                    boolean earlierVowel = false;
+                    for (int i = 0; i < w.length() - 1; i++) {
+                        if (vowel(w, i)) {
+                            earlierVowel = true;
+                            break;
+                        }
+                    }
+                    if (earlierVowel) {
+                        w = w.substring(0, w.length() - 1);
+                    }
+                }
+            }
+            int vs = -1;
+            int ve = -1;
+            for (int i = w.length() - 1; i >= 0; i--) {
+                if (vowel(w, i)) {
+                    ve = i + 1;
+                    vs = i;
+                    while (vs > 0 && vowel(w, vs - 1)) {
+                        vs--;
+                    }
+                    break;
+                }
+            }
+            if (vs < 0) {
+                return "";
+            }
+            String vg = w.substring(vs, ve).replace('y', 'i');
+            if ("ea".equals(vg) || "ee".equals(vg) || "ie".equals(vg) || "ei".equals(vg)) {
+                vg = "i";
+            } else if ("oo".equals(vg)) {
+                vg = "u";
+            } else if ("ou".equals(vg) || "ow".equals(vg)) {
+                vg = "o";
+            } else if ("ai".equals(vg) || "ay".equals(vg)) {
+                vg = "a";
+            }
+            final String coda = w.substring(ve).replace("ck", "k");
+            return "en:" + vg + coda;
+        }
+        return "";
+    }
+
+    private static String stripParenthetical(String text) {
+        final StringBuilder sb = new StringBuilder(text.length());
+        int depth = 0;
+        for (int i = 0; i < text.length(); i++) {
+            final char c = text.charAt(i);
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if ((c == ')' || c == ']') && depth > 0) {
+                depth--;
+            } else if (depth == 0) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String lastAlphaWord(String text) {
+        int end = text.length() - 1;
+        while (end >= 0 && (!Character.isLetter(text.charAt(end)) || wide(text.charAt(end)))) {
+            end--;
+        }
+        if (end < 0) {
+            return "";
+        }
+        int start = end;
+        while (start > 0 && Character.isLetter(text.charAt(start - 1)) && !wide(text.charAt(start - 1))) {
+            start--;
+        }
+        return text.substring(start, end + 1);
+    }
+
+    private static boolean hasCyrillic(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c >= 0x0400 && c <= 0x04FF) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Rhyme-pair tempo stabilization (optional, default off): normalizes sec/sound tempo between
+     * adjacent (i+1) or alternate (i+2) rhyming EN/RU lines inside [blockStart, blockEnd) when
+     * their natural rates agree within +/-30%. Never exceeds any line's window.
+     */
+    static double[] stabilizeRhymeTempo(String[] texts, int[] sylCounts, double[] windows,
+                                        double[] sing, boolean[] want,
+                                        int blockStart, int blockEnd, boolean rhymeSync) {
+        final double[] out = sing.clone();
+        if (!rhymeSync || texts == null || sylCounts == null || windows == null || want == null) {
+            return out;
+        }
+        final int start = Math.max(0, blockStart);
+        final int end = Math.min(texts.length, blockEnd);
+        if (end - start < RHYME_MIN_GROUP) {
+            return out;
+        }
+        final String[] rKeys = new String[end - start];
+        for (int i = start; i < end; i++) {
+            if (want[i] && sylCounts[i] > 0 && texts[i] != null && !cjk(texts[i])) {
+                rKeys[i - start] = rhymeKey(texts[i]);
+            } else {
+                rKeys[i - start] = "";
+            }
+        }
+        final boolean[] paired = new boolean[end - start];
+        for (int i = start; i < end; i++) {
+            final int li = i - start;
+            if (paired[li] || rKeys[li].isEmpty()) {
+                continue;
+            }
+            int match = -1;
+            for (int step = 1; step <= 2; step++) {
+                final int j = i + step;
+                if (j < end && !paired[j - start] && rKeys[li].equals(rKeys[j - start])) {
+                    match = j;
+                    break;
+                }
+            }
+            if (match < 0) {
+                continue;
+            }
+            final double r1 = out[i] / sylCounts[i];
+            final double r2 = out[match] / sylCounts[match];
+            final double maxR = Math.max(r1, r2);
+            if (maxR <= 1e-6 || Math.abs(r1 - r2) > RHYME_RATE_TOLERANCE * maxR) {
+                continue;
+            }
+            final double avgRate = 0.5 * (r1 + r2);
+            final double floor1 = Math.min(windows[i], sylCounts[i] * MIN_SOUND);
+            final double floor2 = Math.min(windows[match], sylCounts[match] * MIN_SOUND);
+            out[i] = Math.min(windows[i], Math.max(floor1, avgRate * sylCounts[i]));
+            out[match] = Math.min(windows[match], Math.max(floor2, avgRate * sylCounts[match]));
+            paired[li] = true;
+            paired[match - start] = true;
+        }
+        return out;
     }
 
     static double percentile(ArrayList<Double> values, double q, double fallback) {

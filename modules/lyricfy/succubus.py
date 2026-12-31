@@ -17,6 +17,7 @@ settings:lyricfy: the module's own screen in Settings -> Модули (lyricfy_p
     text; lyrics_settings: the same page inside the lyrics settings, for players before 0.63.
 """
 
+import collections
 import html
 import json
 import os
@@ -41,8 +42,10 @@ LYRICS_VIEW = "com.exteragram.messenger.player.ui.LyricsView"
 DEFAULTS = {
     "order": ",".join(search.ORDER),
     "race_wait": 1.0,  # LyricFy waited 0; a second lets a text by words beat one by lines more often. Seconds to wait for a service higher in the order once something sure has come
+    "parallel_search": True,  # True: race all providers in parallel; False: query sequentially in priority order
     "server": True,
     "server_url": search.SERVER_URL,
+    "remote_tokenizer": False,  # optional VPS /tokenize batch pass (off by default, falls back to local syllables.py)
     "saved": True,
     "beside": True,  # a .lrc file with the song's name beside its file on the phone
     "offset": 0.0,  # seconds every LyricFy text is moved by (positive: the lines come later); a song's own adds to it
@@ -217,6 +220,10 @@ def setup(api):
         lyricfy.pane.method("remove")  # now: teardown runs after the host forgot the module's DEX
     except Exception as e:
         api.log("pane: %s" % e)
+    try:
+        lyricfy.backdrop.method("remove")
+    except Exception as e:
+        api.log("backdrop: %s" % e)
     if lyricfy.setting("saved"):
         saved.refresh(api.log)  # the files in Saved Messages listed now, in the background, not at the first song
     from android_utils import run_on_ui_thread
@@ -338,6 +345,44 @@ class Pane:
         return call
 
 
+class Backdrop:
+    """lyricfy.BackdropView's static methods, called via reflection with cached Method handles."""
+
+    SIGNATURES = {
+        "attach": ("android.view.ViewGroup",),
+        "setCover": ("android.view.ViewGroup", "android.graphics.Bitmap"),
+        "configure": ("float[]",),
+        "remove": ("android.view.ViewGroup",),
+    }
+
+    def __init__(self, api):
+        self.api = api
+        self.methods = {}
+
+    def method(self, name):
+        found = self.methods.get(name)
+        if found is None:
+            types = []
+            for type_name in self.SIGNATURES[name]:
+                if type_name == "float[]":
+                    types.append(app_class("[F"))
+                else:
+                    types.append(app_class(type_name))
+            found = self.methods[name] = self.api.java_class("lyricfy.BackdropView").getMethod(name, *types)
+        return found
+
+    def __getattr__(self, name):
+        if name not in self.SIGNATURES:
+            raise AttributeError(name)
+        method = self.method(name)
+
+        def call(*args):
+            return method.invoke(None, *args)
+
+        self.__dict__[name] = call
+        return call
+
+
 class LyricFy:
     def __init__(self, api):
         self.api = api
@@ -357,10 +402,51 @@ class LyricFy:
         self.upgrade_path = os.path.join(own, "upgrade_tried.json")
         self.upgrade_tried = None  # cache key -> last upgrade check epoch (lazy-loaded under self.lock)
         self._prewarmed_key = None
+        self.diag = collections.deque(maxlen=400)  # lock-minimal in-memory ring buffer (zero disk writes, PIT-31)
         self.lock = threading.Lock()
         self.retry_epoch = 0
         self.closed = False
         self.pane = Pane(api)
+        self.backdrop = Backdrop(api)
+
+    def record(self, event, detail=""):
+        """Appends a lightweight diagnostic event (ms timestamp) without locks or disk I/O."""
+        try:
+            self.diag.append((int(time.time() * 1000), str(event), str(detail)))
+        except Exception:
+            pass
+
+    def export_diag(self):
+        """Formats the in-memory ring buffer and Pane.describe(view, 5) summary for one-tap clipboard export."""
+        need_predict, need_sounds = self.token_flags()
+        lines = [
+            "=== LyricFy Debug Log ===",
+            "pane=%s parallel=%s remote_tok=%s predict=%s sounds=%s" % (
+                bool(self.setting("pane")),
+                bool(self.setting("parallel_search")),
+                bool(self.setting("remote_tokenizer")),
+                need_predict,
+                need_sounds,
+            ),
+            "order=%s" % ",".join(self.order()),
+        ]
+        pane_info = "no pane"
+        try:
+            link = _state.get("link")
+            view = link.view() if link is not None else None
+            if view is not None:
+                pane_info = str(self.pane.describe(view, 5))
+        except Exception as e:
+            pane_info = "describe error: %s" % e
+        lines.append("--- Pane ---")
+        lines.append(pane_info)
+        entries = list(self.diag)
+        lines.append("--- Events (%d) ---" % len(entries))
+        for ts_ms, event, detail in entries:
+            sec, ms = divmod(int(ts_ms), 1000)
+            stamp = time.strftime("%H:%M:%S", time.localtime(sec)) + (".%03d" % ms)
+            lines.append("%s [%s] %s" % (stamp, event, detail) if detail else "%s [%s]" % (stamp, event))
+        return "\n".join(lines)
 
     def setting(self, key):
         return self.api.get(key, DEFAULTS[key])
@@ -387,8 +473,14 @@ class LyricFy:
         if not need_predict and not need_sounds:
             return
         try:
-            tokens.give(song, self.pane, self.api.log, need_predict=need_predict, need_sounds=need_sounds)
+            tokens.give(
+                song, self.pane, self.api.log,
+                need_predict=need_predict, need_sounds=need_sounds,
+                remote=bool(self.setting("remote_tokenizer")),
+                server_url=str(self.setting("server_url") or ""),
+            )
         except Exception as e:
+            self.record("error", "syllables: %s" % e)
             self.api.log("syllables: %s" % e)
 
     def find(self, title, artist, duration, cache_only=False):
@@ -496,9 +588,10 @@ class LyricFy:
             from_cache = False
         if song is None and not cache_only:
             song = self.look(track)
-        elif from_cache and not cache_only and self.setting("cache_upgrade") and not self.choices.chosen(key):
+        elif from_cache:
             tier = search.tier_for(track, song)
-            if tier < 2:
+            self.record("cache_hit", "%s source=%s tier=%s" % (track, song.source or "?", tier))
+            if not cache_only and self.setting("cache_upgrade") and not self.choices.chosen(key) and tier < 2:
                 self.maybe_upgrade_cache(track, tier)
         return self._prepare_song(song, track, key)
 
@@ -671,27 +764,34 @@ class LyricFy:
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
         self.with_isrc(track)
+        parallel = bool(self.setting("parallel_search"))
         race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
-                           str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
+                           str(self.setting("server_url") or ""), bool(self.setting("server")),
+                           skip=blocked, parallel=parallel)
         found = race.run()
         if found is None and blocked:
             # every text the services have is turned down: the bans start over, so the song is not left without
             # one (BroNik 2026-12-11: they do not pile up)
             race = search.Race(track, self.order(), float(self.setting("race_wait") or 0),
-                               str(self.setting("server_url") or ""), bool(self.setting("server")))
+                               str(self.setting("server_url") or ""), bool(self.setting("server")),
+                               parallel=parallel)
             found = race.run()
             if found is not None:
                 self.choices.update(track.cache_key, lambda entry: entry.pop("blocked", None))
                 self.api.log("%s: every text was turned down, the bans start over" % track)
         if found is None:
-            self.api.log("%s: nothing in %.1f s" % (track, time.time() - started))
+            elapsed = time.time() - started
+            self.record("search_miss", "%s in %.1fs (parallel=%s)" % (track, elapsed, parallel))
+            self.api.log("%s: nothing in %.1f s" % (track, elapsed))
             if self.setting("retry"):
                 self.retry(track)
             return None
         name, song = found
-        self.api.log("%s: %s, rank %d in %.1f s" % (track, song.source, song.rank(), time.time() - started))
+        elapsed = time.time() - started
+        self.record("search_win", "%s -> %s rank=%d in %.1fs (parallel=%s)" % (track, song.source, song.rank(), elapsed, parallel))
+        self.api.log("%s: %s, rank %d in %.1f s" % (track, song.source, song.rank(), elapsed))
         self.keep(track, song)
-        if race.pending() or race.note.get("more"):
+        if (race.parallel and race.pending()) or race.note.get("more"):
             threading.Thread(target=self.late, args=(race, track), name="lyricfy-late", daemon=True).start()
         return song
 
@@ -719,6 +819,7 @@ class LyricFy:
                 continue
             name, song = found
             tier = search.tier_for(track, song)
+            self.record("cache_upgrade", "late %s -> %s rank=%d" % (track, song.source, song.rank()))
             self.api.log("%s: late upgrade to %s (rank %d)" % (track, song.source, song.rank()))
             self.keep(track, song)
             self.show_again(track)
@@ -794,7 +895,8 @@ class LyricFy:
                 blocked = self.choices.blocked(key)
                 self.with_isrc(track)
                 race = search.Race(track, services, float(self.setting("race_wait") or 0),
-                                   str(self.setting("server_url") or ""), bool(self.setting("server")), skip=blocked)
+                                   str(self.setting("server_url") or ""), bool(self.setting("server")),
+                                   skip=blocked, parallel=bool(self.setting("parallel_search")))
                 found = race.run()
                 delivered_tier = cached_tier
                 best = None
@@ -805,6 +907,7 @@ class LyricFy:
                         delivered_tier = tier
                 if best is not None and not self.closed and not self.choices.chosen(key):
                     if fingerprint(best[1]) not in self.choices.blocked(key):
+                        self.record("cache_upgrade", "%s -> %s tier %s->%s" % (track, best[1].source, cached_tier, delivered_tier))
                         self.api.log("%s: cache upgrade to %s (tier %d -> %d)" % (track, best[1].source, cached_tier, delivered_tier))
                         self.keep(track, best[1])
                         self.show_again(track)
@@ -908,8 +1011,10 @@ class LyricFy:
                 variant = variants[attempt % len(variants)]
                 try:
                     found = search.Race(variant, self.order(), 0.0, str(self.setting("server_url") or ""),
-                                        bool(self.setting("server"))).run()
+                                        bool(self.setting("server")),
+                                        parallel=bool(self.setting("parallel_search"))).run()
                 except Exception as e:
+                    self.record("error", "retry: %s" % e)
                     self.api.log("retry: %s" % e)
                     continue
                 if found is not None:
@@ -954,7 +1059,7 @@ class LyricFy:
             except Exception as e:
                 self.api.log("saved messages: %s" % e)
         race = search.Race(self.with_isrc(track), self.order(), 0.0, str(self.setting("server_url") or ""),
-                           bool(self.setting("server")))
+                           bool(self.setting("server")), parallel=bool(self.setting("parallel_search")))
         candidates += race.everything()
         now = time.time()
         fresh = sorted(((k, v) for k, v in self.found.items() if now - v[0] < 900), key=lambda kv: kv[1][0])[-19:]
@@ -1076,7 +1181,12 @@ class LyricFy:
                 values[P_ALIGN] = float(int(self.api.plugin.get_setting("lyrics_align", 0)))
             except Exception:
                 pass
-            self.pane.configure(jarray(jfloat)(values))  # a short or empty array keeps the defaults
+            arr = jarray(jfloat)(values)
+            self.pane.configure(arr)  # a short or empty array keeps the defaults
+            try:
+                self.backdrop.configure(arr)
+            except Exception:
+                pass
         except Exception as e:
             self.api.log("pane settings: %s" % e)
 
@@ -1379,6 +1489,7 @@ class PaneLink:
                 part = own_part([text for _, text in client])
                 matched = extras_for(song, client, part, meta_only=True)
                 if matched is not None:
+                    self.lyricfy.record("extras_match", "rich meta %d/%d" % (sum(1 for x in matched if x), len(matched)))
                     self.pane().extras(lyrics, json.dumps(matched, ensure_ascii=False, separators=(",", ":")))
                 return
             client = self.client_lines(lyrics)
@@ -1404,6 +1515,7 @@ class PaneLink:
                     if matched is not None:
                         json_text = json.dumps(matched, ensure_ascii=False, separators=(",", ":"))
                         self.extras = matched
+                        self.lyricfy.record("extras_match", "ram %d/%d" % (sum(1 for x in matched if x), len(matched)))
                 self.pane().extras(lyrics, json_text)
                 return
             self.pane().extras(lyrics, None)
@@ -1426,6 +1538,7 @@ class PaneLink:
                     self.song_kept = (stamp, loaded)
                     self.extras = matched
                     if json_text is not None:
+                        self.lyricfy.record("extras_match", "async %d/%d" % (sum(1 for x in matched if x), len(matched)))
                         self.pane().extras(lyrics, json_text)
 
                 run_on_ui_thread(commit)
@@ -1433,6 +1546,7 @@ class PaneLink:
             # after the frame that shows the lyrics: beside it this thread held the UI thread for a third of a second
             run_on_ui_thread(threading.Thread(target=work, name="lyricfy-extras", daemon=True).start)
         except Exception as e:
+            self.lyricfy.record("error", "extras: %s" % e)
             self.api.log("extras: %s" % e)
 
     def hide(self, view):
@@ -1451,8 +1565,10 @@ class PaneLink:
         try:
             view = self.view()
             if view is not None:
+                self.lyricfy.record("pane_attach", "view=%d" % _identity_of(view))
                 self.state(view)
         except Exception as e:
+            self.lyricfy.record("error", "attach: %s" % e)
             self.api.log("attach: %s" % e)
 
     def detach(self):
@@ -1463,6 +1579,7 @@ class PaneLink:
             view = None
         if view is None:
             return
+        self.lyricfy.record("pane_detach", "view=%d" % _identity_of(view))
 
         def run():
             try:
@@ -2011,6 +2128,8 @@ def _close_viewer(lyricfy, viewer=None):
     if viewer is None or viewer.get("closed"):
         return
     viewer["closed"] = True
+    if lyricfy is not None:
+        lyricfy.record("viewer_close")
     if _state.get("viewer") is viewer:
         _state.pop("viewer", None)
     fade = viewer.get("fade")
@@ -2041,6 +2160,10 @@ def _close_viewer(lyricfy, viewer=None):
     root = viewer.get("root")
     if root is not None and lyricfy is not None:
         try:
+            lyricfy.backdrop.remove(root)
+        except Exception:
+            pass
+        try:
             lyricfy.pane.remove(root)
         except Exception:
             pass
@@ -2050,9 +2173,42 @@ def _close_viewer(lyricfy, viewer=None):
             pass
 
 
+def _apply_immersive(dialog):
+    """Hides status and navigation bars cleanly across API 26-35 with display cutout edge-to-edge."""
+    try:
+        from java import jclass
+        window = dialog.getWindow()
+        if window is None:
+            return
+        sdk = int(jclass("android.os.Build$VERSION").SDK_INT)
+        if sdk >= 28:
+            try:
+                lp = window.getAttributes()
+                lp.layoutInDisplayCutoutMode = 1  # LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.setAttributes(lp)
+            except Exception:
+                pass
+        if sdk >= 30:
+            try:
+                window.setDecorFitsSystemWindows(False)
+            except Exception:
+                pass
+            ctrl = window.getInsetsController()
+            if ctrl is not None:
+                ctrl.hide(int(jclass("android.view.WindowInsets$Type").systemBars()))
+                ctrl.setSystemBarsBehavior(2)  # BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                return
+        decor = window.getDecorView()
+        if decor is not None:
+            flags = 0x100 | 0x200 | 0x400 | 0x2 | 0x4 | 0x1000  # LAYOUT_* | HIDE_NAV | FULLSCREEN | IMMERSIVE_STICKY
+            decor.setSystemUiVisibility(int(flags))
+    except Exception:
+        pass
+
+
 def open_viewer(api, lyricfy):
-    """"Свой экран": the lyrics of the player's lyrics screen, full screen over the song's blurred cover (LFy
-    VisualFeatures' backdrop: the pane darkens it, adds a vignette and grain). It follows the player to the next song."""
+    """"Свой экран": the lyrics of the player's lyrics screen, full screen over the song's cover (BackdropView
+    handles 400 ms crossfade, 106% edge zoom, dim, vignette, and grain). It follows the player to the next song."""
     from java import jclass
     player = api.player()
     effects = getattr(player, "effects", None) if player is not None else None
@@ -2074,12 +2230,13 @@ def open_viewer(api, lyricfy):
     dialog = Dialog(context, jclass("android.R$style").Theme_Black_NoTitleBar_Fullscreen)
     root = jclass("android.widget.FrameLayout")(context)
     root.setBackgroundColor(BLACK)
-    cover = jclass("android.widget.ImageView")(context)
-    cover.setScaleType(jclass("android.widget.ImageView$ScaleType").CENTER_CROP)
-    root.addView(cover, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
-    viewer = {"root": root, "cover": cover, "dialog": dialog, "bitmap": None, "closed": False}
+    try:
+        lyricfy.backdrop.attach(root)
+    except Exception as e:
+        api.log("backdrop attach: %s" % e)
+    viewer = {"root": root, "dialog": dialog, "bitmap": None, "closed": False}
     _state["viewer"] = viewer
-    _viewer_cover(effects, viewer)
+    _viewer_cover(effects, viewer, lyricfy=lyricfy)
     utils = jclass("org.telegram.messenger.AndroidUtilities")
     lyricfy.pane.show(root, lyrics, "", utils.bold(), float(utils.dp(VIEWER_TEXT_DP)), WHITE)
     # the lines keep clear of the camera and the gesture bar; the backdrop covers the whole screen
@@ -2093,7 +2250,9 @@ def open_viewer(api, lyricfy):
     dialog.setContentView(root)
     _sleep_player(player, view, dialog, lyricfy, viewer)
     dialog.show()
+    _apply_immersive(dialog)
     fade.restart()
+    lyricfy.record("viewer_open")
 
 
 class ViewerFade:
@@ -2352,7 +2511,7 @@ def viewer_state(link, view):
         viewer["fade"].front()
 
 
-def _viewer_cover(effects, expected=None, require_showing=False):
+def _viewer_cover(effects, expected=None, require_showing=False, lyricfy=None):
     viewer = _state.get("viewer")
     if viewer is None or viewer.get("closed") or effects is None:
         return
@@ -2367,9 +2526,18 @@ def _viewer_cover(effects, expected=None, require_showing=False):
     except Exception:
         pass
     bitmap = getattr(effects, "backdrop", None)
-    if bitmap is not None and not _same_java(bitmap, viewer["bitmap"]):
-        viewer["bitmap"] = bitmap
-        viewer["cover"].setImageBitmap(bitmap)
+    if not _same_java(bitmap, viewer["bitmap"]):
+        viewer["bitmap"] = bitmap  # PIT-20: never call Bitmap.recycle(); drop/replace reference cleanly
+        lf = lyricfy or _state.get("lyricfy")
+        if lf is not None:
+            try:
+                lf.backdrop.setCover(viewer["root"], bitmap)
+                return
+            except Exception:
+                pass
+        cover = viewer.get("cover")
+        if cover is not None:
+            cover.setImageBitmap(bitmap)
 
 
 def follow_viewer(api, lyricfy, lyrics):
@@ -2397,4 +2565,4 @@ def follow_viewer(api, lyricfy, lyrics):
     effects = getattr(player, "effects", None) if player is not None else None
     from android_utils import run_on_ui_thread
     for delay in (300, 1200):
-        run_on_ui_thread(lambda v=viewer: _viewer_cover(effects, v, require_showing=True), delay=delay)
+        run_on_ui_thread(lambda v=viewer: _viewer_cover(effects, v, require_showing=True, lyricfy=lyricfy), delay=delay)

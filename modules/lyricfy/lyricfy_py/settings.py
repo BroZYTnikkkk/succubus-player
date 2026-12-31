@@ -32,37 +32,18 @@ P_PILL_PAD_DP, P_PILL_RADIUS_PCT = 62, 63
 
 WAITS = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
 OFFSETS = (-1.0, -0.5, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.5, 1.0)  # players before 0.74.5: no field to type in
-CURVES = ("Линейная", "Синус", "Плавная", "Квадрат", "Куб", "Четвёртая степень", "Круговая")
-SWEEP_CURVES = ("Круговая", "Квадрат", "Куб", "Четвёртая степень", "Экспонента", "Синус", "Линейная")
-SWEEP_WORD_CURVES = ("Вокальная", "Линейная", "Сглаженная", "Затухание", "По кривой заливки")
 PAUSE_CURVES = ("Сглаженная", "Линейная", "Разгон", "Затухание")
 
 # (title, index, [(label, value)])
 # under "Анимация строки" while it is on (P_BRIGHTNESS 2 is the switch's "off")
 LINE_CHOICES = (
-    ("Как загорается", P_BRIGHTNESS, [("Плавно", 0), ("Заливка по словам (Sweep)", 1)]),
-    ("Кривая строки", P_CURVE, [(label, i) for i, label in enumerate(CURVES)]),
-    ("Окно строки", P_ANCHOR, [("Вокруг начала", 0), ("С начала", 1)]),
-    ("Полная яркость, % строки", P_HOLD, [(str(v), v) for v in (0, 15, 30, 50, 70, 90)]),
     ("Гаснет после слов, мс", P_FADE_OUT_MS, [(str(v), v) for v in (0, 150, 350, 600, 1000)]),
-)
-SWEEP_CHOICES = (
-    ("Заливка гасит спетое после, % строки", P_SWEEP_OUT, [(str(v), v) for v in (30, 45, 60, 80, 100)]),
-    ("Кривая заливки", P_SWEEP_CURVE, [(label, i) for i, label in enumerate(SWEEP_CURVES)]),
-)
-# under "Анимация прокрутки" (P_SCROLL 2 is its "off")
-SCROLL_CHOICES = (
-    ("Как едут строки", P_SCROLL, [("Кинетически", 0), ("Вместе со строкой", 1)]),
-)
-SLIDE_CHOICES = (
-    ("Скорость прокрутки, мс", P_SLIDE_MS, [(str(v), v) for v in (600, 1000, 1500, 2200)]),
 )
 SCROLL_TIMING_CHOICES = (
     ("Возврат после прокрутки, с", P_FREE_SCROLL_SEC, [("Сразу", 0)] + [(str(v), v) for v in (1, 2, 3, 5, 8, 10, 15)]),
     ("Опережение прокрутки, с", P_SCROLL_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.4, 0.7, 1.0)]),
 )
 VIEW_CHOICES = (
-    ("Текст без таймингов", P_WHEEL, [("Мельница", 0), ("Барабан", 1), ("Плоско", 2)]),
     ("Размер текста", P_TEXT_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)]),
     ("Прозрачность остальных строк", P_INACTIVE_ALPHA, [("%d%%" % round(v * 100), v) for v in (0.2, 0.3, 0.38, 0.5, 0.65)]),
     ("Размер остальных строк", P_INACTIVE_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.86, 0.92, 0.96, 1.0)]),
@@ -80,7 +61,6 @@ ALL_CAPS_BG_TOGGLE = (
 # effects that are only on or off: (title, note, index)
 ON_OFF_EFFECTS = (
     ("Слова по их таймингам", "Каждое слово загорается в своё время, а не вся строка сразу.", P_WORD_FADE),
-    ("Слова по буквам", "Слово загорается буква за буквой.", P_CHAR_RAMP),
     ("Свечение спетого", "Мягкий свет вокруг уже спетых слов.", P_GLOW),
     ("Размытие дальних строк", "Чем дальше строка от текущей, тем она размытее.", P_BLUR),
 )
@@ -132,31 +112,17 @@ VIEWER_EFFECTS = (
      ("Сила зерна", [("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)])),
 )
 # advanced fine-tuning groups (behind advanced_fx switch)
-ADV_SWEEP_CHOICES = (
-    ("Кривая пословной заливки", P_SWEEP_WORD_CURVE, [(label, i) for i, label in enumerate(SWEEP_WORD_CURVES)]),
-    ("Запас края заливки, %", P_SWEEP_EARLY, [(str(v), v) for v in (0, 5, 10, 15, 25)]),
-)
 ADV_SWEEP_SOFT_CHOICE = (
     ("Ширина мягкого края, dp", P_SWEEP_SOFT_DP, [(str(v), v) for v in (16, 28, 40, 60, 80)]),
 )
-ADV_CHAR_RAMP_CHOICE = (
-    ("Проявление буквы, % слова", P_CHAR_RAMP_PCT, [(str(v), v) for v in (20, 40, 60, 80, 100)]),
-)
 ADV_UNFILLED_CHOICE = (
     ("Яркость неспетых слов", P_UNFILLED_ALPHA, PERCENT((0.25, 0.35, 0.45, 0.6, 0.75))),
-)
-ADV_DECEL_CHOICE = (
-    ("Резкость замедления прокрутки", P_DECELERATE, [("%g" % v, v) for v in (1.2, 1.8, 2.6, 3.5, 4.5)]),
 )
 ADV_BLUR_CHOICE = (
     ("Сила размытия, dp", P_BLUR_DP, [("%g" % v, v) for v in (2.0, 3.2, 4.8, 7.0, 10.0)]),
 )
 ADV_GAP_CHOICE = (
     ("Отступ между строками, dp", P_GAP_DP, [(str(v), v) for v in (8, 12, 16, 22, 28)]),
-)
-ADV_WHEEL_CHOICES = (
-    ("Радиус мельницы, %", P_WHEEL_RADIUS, [("%d%%" % v, v) for v in (80, 110, 150, 220, 350)]),
-    ("Дрейф колеса на строке, %", P_WHEEL_DRIFT, [("%d%%" % v, v) for v in (15, 35, 55, 75, 100)]),
 )
 ADV_PAUSE_CHOICES = (
     ("Загорание паузы, мс", P_PAUSE_LIT_MS, [("Авто", 0)] + [(str(v), v) for v in (200, 400, 700, 1000, 1500)]),
@@ -234,8 +200,6 @@ def _effects(api, lyricfy, ui):
         for title, index, options in items:
             def pick(i, index=index, options=options):
                 _set_fx(api, lyricfy, index, options[i][1])
-                if index in (P_BRIGHTNESS, P_SCROLL, P_WHEEL):  # other rows depend on it
-                    ui.refresh()
 
             ui.choice(title, [label for label, _ in options], _nearest(options, values[index]), pick)
 
@@ -256,15 +220,9 @@ def _effects(api, lyricfy, ui):
     if switch("Анимация строки", "Текущая строка загорается плавно или заливается по словам; выключено — сразу "
               "целиком.", P_BRIGHTNESS, 2, 0):
         choices(LINE_CHOICES)
-        if int(values[P_BRIGHTNESS]) == 1:
-            choices(SWEEP_CHOICES)
-            switch("Мягкие края заливки", "", P_SWEEP_SOFT, 0, 1)
     for title, note, index in ON_OFF_EFFECTS:
         switch(title, note, index, 0, 1)
-    if switch("Анимация прокрутки", "Строки плавно едут к текущей; выключено — переходят сразу.", P_SCROLL, 2, 0):
-        choices(SCROLL_CHOICES)
-        if int(values[P_SCROLL]) == 0:
-            choices(SLIDE_CHOICES)
+    switch("Анимация прокрутки", "Строки плавно едут к текущей; выключено — переходят сразу.", P_SCROLL, 2, 0)
     choices(SCROLL_TIMING_CHOICES)
     strong(SHADOW_EFFECT)
 
@@ -291,26 +249,17 @@ def _effects(api, lyricfy, ui):
 
     ui.section("LyricFy: тонкая настройка")
     adv = bool(lyricfy.setting("advanced_fx"))
-    ui.toggle("Тонкая настройка эффектов", "Дополнительные параметры заливки, размытия, колеса, пауз и плашки.",
+    ui.toggle("Тонкая настройка эффектов", "Дополнительные параметры заливки, размытия, отступов, пауз и плашки.",
               adv, lambda on: (api.set("advanced_fx", bool(on)), ui.refresh()))
     if adv:
-        if int(values[P_BRIGHTNESS]) == 1:
-            choices(ADV_SWEEP_CHOICES)
-            switch("Обратная заливка по словам", "Гасить спетые слова по их таймингам, а не равномерно.",
-                   P_SWEEP_REVERSE, 0, 1)
-            if values[P_SWEEP_SOFT] >= 0.5:
+        if int(values[P_BRIGHTNESS]) != 2 and values[P_WORD_FADE] >= 0.5:
+            if switch("Мягкие края заливки", "", P_SWEEP_SOFT, 0, 1):
                 choices(ADV_SWEEP_SOFT_CHOICE)
-        elif int(values[P_BRIGHTNESS]) == 0 and values[P_WORD_FADE] >= 0.5 and values[P_CHAR_RAMP] >= 0.5:
-            choices(ADV_CHAR_RAMP_CHOICE)
         if int(values[P_BRIGHTNESS]) != 2:
             choices(ADV_UNFILLED_CHOICE)
-        if int(values[P_SCROLL]) == 0:
-            choices(ADV_DECEL_CHOICE)
         if values[P_BLUR] >= 0.5:
             choices(ADV_BLUR_CHOICE)
         choices(ADV_GAP_CHOICE)
-        if int(values[P_WHEEL]) != 2:
-            choices(ADV_WHEEL_CHOICES)
         choices(ADV_PAUSE_CHOICES)
         if values[P_SCRUB] >= 0.5:
             choices(ADV_PILL_CHOICES)
@@ -347,6 +296,8 @@ def _search(api, lyricfy, ui):
               lambda on: lyricfy.set_for_texts("beside", bool(on)))
     ui.toggle("Повторять поиск в фоне", "Если текста нет нигде: ещё 6 попыток за 6 минут, с другими формами названия.",
               get("retry"), setter("retry"))
+    ui.toggle("Параллельный поиск", "Опрашивать все сервисы одновременно; выключено — по очереди, по порядку выше "
+              "(экономит трафик и батарею).", get("parallel_search"), setter("parallel_search"))
     ui.toggle("Улучшать тексты в кэше", "Раз в сутки проверять в фоне, появился ли текст по словам вместо построчного "
               "или обычного.", get("cache_upgrade"), setter("cache_upgrade"))
     ui.toggle("Копия в Загрузки", "Каждый найденный текст ещё и в Download/LyricFy как .ttml.",
@@ -380,6 +331,24 @@ def _developer(api, lyricfy, ui):
 
         ui.action("Адрес сервера LyricFy", current + ("" if current != search.SERVER_URL else tr(" (по умолчанию)")),
                   lambda: ui.ask_text(tr("Адрес сервера LyricFy"), current, changed, tr("http://адрес:порт")))
+    ui.toggle("Токенизация с сервера", "Запрашивать разбиение на слоги с сервера LyricFy (/tokenize); при ошибке "
+              "используется локальный разбор.", bool(get("remote_tokenizer")),
+              lambda on: api.set("remote_tokenizer", bool(on)))
+
+    def copy_debug_log():
+        try:
+            text = lyricfy.export_diag()
+            from java import jclass
+            ctx = jclass("org.telegram.messenger.ApplicationLoader").applicationContext
+            clipboard = ctx.getSystemService(jclass("android.content.Context").CLIPBOARD_SERVICE)
+            clip = jclass("android.content.ClipData").newPlainText("LyricFy Debug Log", text)
+            clipboard.setPrimaryClip(clip)
+            ui.toast("Debug-лог скопирован в буфер обмена")
+        except Exception as e:
+            lyricfy.record("error", "copy_log: %s" % e)
+            ui.toast(tr("Не вышло: %s") % e)
+
+    ui.action("Скопировать debug-лог", "Журнал событий в памяти и состояние панели (Pane.describe).", copy_debug_log)
 
 
 def experimental(api, lyricfy):

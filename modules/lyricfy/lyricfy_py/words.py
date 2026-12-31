@@ -357,6 +357,9 @@ WORDS = {
         "Check in the background once a day for word-synced lyrics to replace line-synced or plain cached ones."),
     "LyricFy: тонкая настройка": ("LyricFy: тонке налаштування", "LyricFy: fine tuning"),
     "Тонкая настройка эффектов": ("Тонке налаштування ефектів", "Fine-tune effects"),
+    "Дополнительные параметры заливки, размытия, отступов, пауз и плашки.": (
+        "Додаткові параметри заливки, розмиття, відступів, пауз і плашки.",
+        "Extra tuning for sweep, blur, line spacing, pause dots, and scrub plate."),
     "Дополнительные параметры заливки, размытия, колеса, пауз и плашки.": (
         "Додаткові параметри заливки, розмиття, колеса, пауз і плашки.",
         "Extra tuning for sweep, blur, untimed wheel, pause dots, and scrub plate."),
@@ -386,6 +389,22 @@ WORDS = {
     "Кривая угасания паузы": ("Крива згасання паузи", "Pause fade-out curve"),
     "Отступ плашки, dp": ("Відступ плашки, dp", "Scrub plate padding, dp"),
     "Скругление плашки": ("Заокруглення плашки", "Scrub plate corner radius"),
+    # stage 2: parallel search, remote tokenizer, debug log
+    "Параллельный поиск": ("Паралельний пошук", "Parallel search"),
+    "Опрашивать все сервисы одновременно; выключено — по очереди, по порядку выше (экономит трафик и батарею).": (
+        "Опитувати всі сервіси одночасно; вимкнено — по черзі, за порядком вище (заощаджує трафік і батарею).",
+        "Query all services at once; off queries sequentially in priority order to save bandwidth and battery."),
+    "Токенизация с сервера": ("Токенізація з сервера", "Server tokenization"),
+    "Запрашивать разбиение на слоги с сервера LyricFy (/tokenize); при ошибке используется локальный разбор.": (
+        "Запитувати розбиття на склади з сервера LyricFy (/tokenize); у разі помилки використовується локальний розбір.",
+        "Request syllable spans from the LyricFy server (/tokenize); falls back to local tokenization on error."),
+    "Скопировать debug-лог": ("Скопіювати debug-лог", "Copy debug log"),
+    "Журнал событий в памяти и состояние панели (Pane.describe).": (
+        "Журнал подій у пам’яті та стан панелі (Pane.describe).",
+        "In-memory event ring buffer and pane status (Pane.describe)."),
+    "Debug-лог скопирован в буфер обмена": (
+        "Debug-лог скопійовано до буфера обміну",
+        "Debug log copied to clipboard"),
 }
 UK = {key: pair[0] for key, pair in WORDS.items()}
 EN = {key: pair[1] for key, pair in WORDS.items()}

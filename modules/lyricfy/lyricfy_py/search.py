@@ -621,24 +621,28 @@ def judge(track, song):
 
 
 class Race:
-    """One song's search. Every service starts at once; the answer is the first sure word-level text of the
-    highest service in the order, or after `wait` seconds since the first hit the best of what came."""
+    """One song's search. When parallel=True (default), every service starts at once; the answer is the first sure
+    word-level text of the highest service in the order, or after `wait` seconds since the first hit the best of what
+    came. When parallel=False, services are queried strictly one-by-one in priority order until the first confident
+    match."""
 
-    def __init__(self, track, order, wait=0.0, server_url=SERVER_URL, use_server=True, skip=()):
+    def __init__(self, track, order, wait=0.0, server_url=SERVER_URL, use_server=True, skip=(), parallel=True):
         self.track = track
         self.skip = set(skip or ())  # fingerprints (choices.fingerprint) of texts the listener turned down
         self.order = [name for name in order if name in SERVICES and (use_server or name != "server")]
         self.wait = wait
         self.server_url = server_url
+        self.parallel = bool(parallel)
         self.started = time.time()
         self.results = {}  # name -> Song or None
         self.note = {}  # what the server said besides the text (server)
         self.done = threading.Event()
         self.lock = threading.Condition()
         self.delivered = None
-        pool = _get_search_pool()
-        for name in self.order:
-            pool.submit(self._run, name)
+        if self.parallel:
+            pool = _get_search_pool()
+            for name in self.order:
+                pool.submit(self._run, name)
 
     def _run(self, name):
         try:
@@ -659,6 +663,8 @@ class Race:
             self.lock.notify_all()
 
     def pending(self):
+        if not self.parallel:
+            return []
         return [name for name in self.order if name not in self.results]
 
     def best(self, sure_only=False):
@@ -684,8 +690,22 @@ class Race:
 
     def run(self):
         """The answer: (name, song) or None. Blocks up to RACE_DEADLINE seconds."""
-        first_hit = None
         deadline = self.started + RACE_DEADLINE
+        if not self.parallel:
+            for name in self.order:
+                if time.time() >= deadline:
+                    break
+                if name not in self.results:
+                    self._run(name)
+                found = self.best()
+                if found is not None:
+                    _, song, sure = found
+                    if sure and tier_for(self.track, song) != OTHER_LENGTH:
+                        break
+            found = self.best()
+            self.delivered = found
+            return (found[0], found[1]) if found is not None else None
+        first_hit = None
         with self.lock:
             while True:
                 found = self.best()
@@ -718,6 +738,13 @@ class Race:
     def everything(self, deadline=RACE_DEADLINE):
         """Waits for every service (up to deadline seconds from the start): all the answers, best first, as
         [(name, song)]. Sure ones by tier (words, lines, text) and the order; then the unsure ones by their score."""
+        if not self.parallel:
+            for name in self.order:
+                if name in self.results:
+                    continue
+                if time.time() - self.started >= deadline:
+                    break
+                self._run(name)
         with self.lock:
             while self.pending() and time.time() - self.started < deadline:
                 self.lock.wait(0.2)
@@ -734,7 +761,7 @@ class Race:
     def upgrade(self):
         """After run(): a better sure answer from a service still running, waited for up to LATE_UPGRADE seconds
         from the race's start. (name, song) or None."""
-        if self.delivered is None:
+        if self.delivered is None or not self.parallel:
             return None
         d_name, d_song, _ = self.delivered
         d_tier = tier_for(self.track, d_song)
