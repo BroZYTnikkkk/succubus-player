@@ -1680,6 +1680,26 @@ def check_theme_editor():
     return bad
 
 
+def check_material_contrast():
+    """The lyrics progress and settings sliders put primary right next to surface_highest."""
+    from sculpt import theme_colors
+    bad = []
+    ramp = ("surface", "surface_low", "surface_mid", "surface_high", "surface_highest")
+    pairs = [(fg, bg, ratio) for fg, ratio in (("primary", 3), ("on_surface", 4.5), ("on_surface_var", 4.5))
+             for bg in ramp]
+    pairs += [("on_" + bg, bg, 4.5) for bg in ("primary", "primary_container", "secondary_container")]
+    samples = [(0x303030, 0x888888), (0x595959, 0xf8f8f8), (0x7663ad, 0x5d72d1),
+               (0xfffcfa, 0xf3bf99), (0x000000, 0xffffff), (0xffffff, 0x000000)]
+    with patch.object(theme_colors, "palette", return_value=None):
+        for bg, accent in samples:
+            pal = m3e.tonal_palette(dict(background=bg, accent=accent))
+            for fg, surface, required in pairs:
+                ratio = m3e.contrast_ratio(pal[fg], pal[surface])
+                if ratio < required:
+                    bad.append("%06x/%06x: %s on %s %.4f < %s" % (bg, accent, fg, surface, ratio, required))
+    return bad
+
+
 def check_material_theme():
     """Material 3's own settings in a theme that grows from it (P-262): the copy takes them as chosen, the theme's word holds
     over the settings, a change goes into the theme and not into the design, a theme without the word leaves it to them."""
@@ -2942,7 +2962,7 @@ def check_theme_sharing():
 def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
-                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
+                  check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady, check_material_contrast,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source, check_every_detail, check_dragged_parts, check_background_redraw, check_theme_sharing):
         try:

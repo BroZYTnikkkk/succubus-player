@@ -543,6 +543,8 @@ def tonal_palette(colors, area="tabs"):
         surface_mid = _blend(surface, tint_ref, 0.075)
         surface_high = _blend(surface, tint_ref, 0.125)
         surface_highest = _blend(surface, tint_ref, 0.18)
+        # A light tint can leave even white text short of 4.5:1 at the top of the ramp.
+        surface_highest = _ensure_contrast(surface_highest, -1, prefer_dark=True)
     else:
         if bg_lum < 0.72:
             surface = _with_lightness(surface, 0.94)
@@ -554,8 +556,8 @@ def tonal_palette(colors, area="tabs"):
         surface_high = _blend(surface, shade_ref, 0.105)
         surface_highest = _blend(surface, shade_ref, 0.145)
 
-    # Primary accent: >= 3.0:1 against surface_high (and surface), preserving real cover hue
-    primary = _ensure_contrast_both(accent, surface_high, surface, min_ratio=3.0, prefer_dark=not dark)
+    # Sliders and the lyrics progress bar use the far end of the ramp as their inactive track.
+    primary = _ensure_contrast_both(accent, surface_highest, surface, min_ratio=3.0, prefer_dark=not dark)
     on_primary_seed = on_accent if on_accent is not None else (
         _with_lightness(primary, 0.12) if _luminance(primary) > 0.35 else _pack(255, 255, 255, 255)
     )
