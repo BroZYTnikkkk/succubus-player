@@ -76,7 +76,7 @@ jobs:
             printf 'commit: %s\n' "$GITHUB_SHA"
             printf 'sha256 (LyricFY-dev.sbm): %s\n\n' "$SHA"
             printf '## Latest change\n%s\n\n' "$(git log -1 --format=%s)"
-            printf '### How to install\nDownload `LyricFY-dev.sbm`, send it to Saved Messages in Telegram, and tap the file — Succubus Player will install it directly.\n'
+            printf '### How to update\nIn Succubus Player enable Developer mode, set Update channel to **Dev**, then open **Settings -> Modules -> LyricFY** and tap Update.\n'
           } > notes.txt
           gh release delete lyricfy-dev --cleanup-tag --yes || true
           gh release create lyricfy-dev \
