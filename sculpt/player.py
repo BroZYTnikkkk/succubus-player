@@ -3411,15 +3411,16 @@ class Player:
                 measure(root, tab_width, max(self.panel_top + self.panel_h, lay.getMeasuredHeight()) if under and not self.cramped
                         else min(self.panel_top + strip, lay.getMeasuredHeight()))
         if self.queue_screen is not None:
-            self.queue_screen.make_room(self.cramped)
             root = self.queue_screen.root
             if self.queue_under():  # under the system's strip too, its list keeps the room (queue_room)
                 span_left, span = self.content_span()
                 full = lay.getMeasuredWidth() if self.landscape else tab_width
+                self.queue_screen.make_room(self.cramped, span if self.landscape else full - inset_left - inset_right)
                 self.fit_tab(root, span_left if self.landscape else inset_left, content_top,
                              max(0, full - span_left - span) if self.landscape else inset_right, 0)
                 measure(root, full, lay.getMeasuredHeight())
             else:
+                self.queue_screen.make_room(self.cramped, tab_width - inset_left - inset_right)
                 self.fit_tab(root, inset_left, content_top, inset_right, strip)
                 measure(root, tab_width, min(self.panel_top + strip, lay.getMeasuredHeight()))
 
