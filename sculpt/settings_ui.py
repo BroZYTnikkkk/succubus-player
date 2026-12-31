@@ -10,7 +10,7 @@ from java.lang import Boolean as JBoolean, Integer as JInteger
 from . import devmode, m3e
 from .i18n import tr
 from .common import CANVAS_CHANGED, CONFIG, PANEL_LIBRARY, PANEL_SETTINGS, PANEL_TABS, SETTINGS_SHEET, SHEET, advanced, fence_scroll_to, fenced_scroll, sculpt_method, soft_edges, VIS_COLORS, VIS_STYLES, _dp
-from .ext_ui import SECTION_MARK, ExtScreen, tint_switch
+from .ext_ui import SECTION_MARK, ExtScreen, m3e_switch_parts, tint_switch
 from .lyrics_fx import ALIGN_LABELS
 from .library_ui import Screen
 from .mornye_ui import MornyeView
@@ -248,78 +248,6 @@ def _segment_m3e_body(screen):
     flush()
     screen._m3e_groups = groups
     _paint_m3e_groups(screen)
-
-
-def _make_m3e_switch(screen, checked, description):
-    """Outline-free Material 3 Expressive pill switch (52x32dp track, 24/16dp thumb, native ViewPropertyAnimator).
-
-    Zero borders/outlines and zero Python per-frame callbacks; identical on exteraGram 13.2.2 and AyuGram 13.1.1."""
-    context = screen.owner.context
-    FrameLayout = jclass("android.widget.FrameLayout")
-    FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
-    GradientDrawable = jclass("android.graphics.drawable.GradientDrawable")
-    View = jclass("android.view.View")
-
-    track = FrameLayout(context)
-    track.setClickable(False)
-    track.setContentDescription(description)
-    track_bg = GradientDrawable()
-    track_bg.setShape(0)
-    track_bg.setStroke(0, 0)
-    track_bg.setCornerRadius(float(_dp(16)))
-    track.setBackground(track_bg)
-
-    thumb = View(context)
-    thumb.setClickable(False)
-    thumb_bg = GradientDrawable()
-    thumb_bg.setShape(1)  # OVAL
-    thumb_bg.setStroke(0, 0)
-    thumb.setBackground(thumb_bg)
-    thumb_size = _dp(24)
-    thumb_lp = FrameParams(thumb_size, thumb_size, 16)  # CENTER_VERTICAL
-    track.addView(thumb, thumb_lp)
-
-    state = {"on": bool(checked)}
-    tx_on = float(_dp(24))
-    tx_off = float(_dp(4))
-    sc_off = 16.0 / 24.0
-
-    def paint(pal=None):
-        if pal is None:
-            pal = m3e.tonal_palette(screen.owner.colors)
-        on = state["on"]
-        track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
-        thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
-        track.invalidate()
-        thumb.invalidate()
-
-    def place(animate=False):
-        on = state["on"]
-        tx = tx_on if on else tx_off
-        sc = 1.0 if on else sc_off
-        track.setSelected(on)
-        thumb.animate().cancel()
-        plugin = getattr(screen, "plugin", None) or getattr(screen.owner, "plugin", None)
-        cut = bool(getattr(getattr(plugin, "power", None), "cut_motion", False))
-        if animate and not cut:
-            springs_on = m3e.get(plugin, "m3e_springs") if plugin is not None else True
-            interp = (jclass("android.view.animation.OvershootInterpolator")(1.35) if springs_on
-                      else jclass("android.view.animation.DecelerateInterpolator")(1.5))
-            thumb.animate().translationX(tx).scaleX(sc).scaleY(sc).setDuration(200).setInterpolator(interp).start()
-        else:
-            thumb.setTranslationX(tx)
-            thumb.setScaleX(sc)
-            thumb.setScaleY(sc)
-
-    def set_checked(on, animate=True):
-        state["on"] = bool(on)
-        paint()
-        place(animate=animate)
-
-    paint()
-    place(animate=False)
-    track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
-    return track, state, paint, set_checked
 
 
 class SettingsRoot(Screen):
@@ -2653,7 +2581,7 @@ class M3eSettingsScreen(ExtScreen):
         tlp.setMarginEnd(_dp(12))
         row.addView(texts, tlp)
 
-        track, state, paint, set_checked = _make_m3e_switch(self, value, title)
+        track, state, paint, set_checked = m3e_switch_parts(self.owner, value, title)
         row.addView(track, Params(_dp(52), _dp(32)))
 
         def toggled():

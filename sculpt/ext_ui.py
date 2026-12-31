@@ -7,6 +7,7 @@ the dialog and switch helpers they share."""
 
 from android_utils import run_on_ui_thread
 from java import dynamic_proxy, jarray, jclass, jint
+from java.lang import Boolean as JBoolean, Integer as JInteger
 
 from . import m3e
 from .i18n import tr
@@ -795,17 +796,15 @@ def release_m3e_switch(view):
 class _M3eFlip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
     """Interactive M3E pill switch controller with live track-palette repainting and programmatic set_checked."""
 
-    def __init__(self, state, paint_fn, place_fn, action):
+    def __init__(self, state, paint_fn, set_checked, action):
         super().__init__()
         self.state = state
         self.paint = paint_fn
-        self._place = place_fn
+        self._set_checked = set_checked
         self.action = action
 
     def set_checked(self, on, animate=True):
-        self.state["on"] = bool(on)
-        self.paint()
-        self._place(animate=animate)
+        self._set_checked(on, animate)
 
     def onClick(self, _):
         on = not self.state["on"]
@@ -814,8 +813,8 @@ class _M3eFlip(dynamic_proxy(jclass("android.view.View$OnClickListener"))):
             self.action(on)
 
 
-def make_m3e_switch(owner, checked, changed, description):
-    """Outline-free Material 3 Expressive pill switch (52x32dp track, 24/16dp thumb) that live-recolors on track change."""
+def m3e_switch_parts(owner, checked, description):
+    """One 52x32dp switch for whole-row taps and independent switches."""
     context = owner.context
     FrameLayout = jclass("android.widget.FrameLayout")
     FrameParams = jclass("android.widget.FrameLayout$LayoutParams")
@@ -840,43 +839,46 @@ def make_m3e_switch(owner, checked, changed, description):
     track.addView(thumb, FrameParams(thumb_size, thumb_size, 16))  # CENTER_VERTICAL
 
     state = {"on": bool(checked)}
-    tx_on = float(_dp(24))
-    tx_off = float(_dp(4))
-    sc_off = 16.0 / 24.0
+    track.setClickable(False)
+    track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
 
-    def paint(pal=None):
+    def paint(pal=None, animate=True):
         if pal is None:
             pal = m3e.tonal_palette(getattr(owner, "colors", None))
         on = state["on"]
+        if animate:
+            method = sculpt_method("sculpt.M3eControls", "toggleSwitch")
+            if method is not None:
+                try:
+                    method.invoke(None, track, thumb, JBoolean(on), JBoolean(True),
+                                  JInteger(int(pal["surface_highest"])), JInteger(int(pal["primary"])),
+                                  JInteger(int(pal["on_surface_var"])), JInteger(int(pal["on_primary"])))
+                    return
+                except Exception as e:
+                    _log("M3E switch: %s" % e)
+        track.setSelected(on)
         track_bg.setColor(_m3e_signed(pal["primary"] if on else pal["surface_highest"]))
         thumb_bg.setColor(_m3e_signed(pal["on_primary"] if on else pal["on_surface_var"]))
-        track.invalidate()
-        thumb.invalidate()
+        right = on != (track.getLayoutDirection() == 1)
+        thumb.setTranslationX(float(_dp(24 if right else 4)))
+        thumb.setScaleX(1.0 if on else 16.0 / 24.0)
+        thumb.setScaleY(1.0 if on else 16.0 / 24.0)
 
-    def place(animate=False):
-        on = state["on"]
-        tx = tx_on if on else tx_off
-        sc = 1.0 if on else sc_off
-        track.setSelected(on)
-        thumb.animate().cancel()
-        plugin = getattr(owner, "plugin", None)
-        cut = bool(getattr(getattr(plugin, "power", None), "cut_motion", False))
-        if animate and not cut:
-            springs_on = m3e.get(plugin, "m3e_springs") if plugin is not None else True
-            interp = (jclass("android.view.animation.OvershootInterpolator")(1.35) if springs_on
-                      else jclass("android.view.animation.DecelerateInterpolator")(1.5))
-            thumb.animate().translationX(tx).scaleX(sc).scaleY(sc).setDuration(200).setInterpolator(interp).start()
-        else:
-            thumb.setTranslationX(tx)
-            thumb.setScaleX(sc)
-            thumb.setScaleY(sc)
+    def set_checked(on, animate=True):
+        state["on"] = bool(on)
+        if not animate:
+            m3e.stop_motion(track)
+        paint(animate=animate)
 
-    paint()
-    place(animate=False)
-    flip = _M3eFlip(state, paint, place, changed)
+    paint(animate=False)
+    return track, state, paint, set_checked
+
+
+def make_m3e_switch(owner, checked, changed, description):
+    track, state, paint, set_checked = m3e_switch_parts(owner, checked, description)
+    flip = _M3eFlip(state, paint, set_checked, changed)
     track.setOnClickListener(flip)
     _M3E_SWITCHES[track.hashCode()] = flip
-    track.setLayoutParams(jclass("android.widget.LinearLayout$LayoutParams")(_dp(52), _dp(32)))
     return track, flip
 
 

@@ -483,6 +483,7 @@ class Sheet:
         self.backdrop = None
         self.badge = None  # the icon: it pops in
         self.closing = False
+        self.close_end = None
         self.listeners = []
         self.timers = []
         self.bold = jclass("org.telegram.messenger.AndroidUtilities").bold()
@@ -604,13 +605,13 @@ class Sheet:
             if attach is not None:
                 try:
                     m3e.apply_java(self.plugin)
-                    attach.invoke(None, view, JInteger(22), JInteger(14), JInteger(22),
+                    attach.invoke(None, view, JInteger(24), JInteger(14), JInteger(24),
                                   JInteger(int(bg)), JInteger(int(bg)), JBoolean(False))
                     self._morph_views.append(view)
                 except Exception:
-                    pressable(view, bg, _dp(22), with_alpha(ink, 48), shine=False, outline=0)
+                    pressable(view, bg, _dp(24), with_alpha(ink, 48), shine=False, outline=0)
             else:
-                pressable(view, bg, _dp(22), with_alpha(ink, 48), shine=False, outline=0)
+                pressable(view, bg, _dp(24), with_alpha(ink, 48), shine=False, outline=0)
         elif look_now().button_mark:  # Succubus: spaced capitals on a plate of glass, the way on tinted
             from .library_ui import glass_button, mark_words
             ink = colors.text if filled else with_alpha(colors.text, 170)
@@ -639,12 +640,12 @@ class Sheet:
 
         self.click(view, pressed)
         if self.center:  # side by side: the way on on the right, the way back on the left
-            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(44 if self.m3e else 48), 1.0)
+            at = jclass("android.widget.LinearLayout$LayoutParams")(0, _dp(48), 1.0)
             at.leftMargin = at.rightMargin = _dp(4)
             self.buttons.addView(view, 0, at)
         else:
             top = 8 if self.buttons.getChildCount() else 0
-            btn_h = 44 if self.m3e else (50 if filled else 46)
+            btn_h = 48 if self.m3e else (50 if filled else 46)
             self.buttons.addView(view, self.params(-1, _dp(btn_h), top=top))
         if wait > 0:
             self.count_down(view, text, wait)
@@ -689,6 +690,8 @@ class Sheet:
         return page, scroll
 
     def show(self):
+        if self.m3e:
+            m3e.apply_java(self.plugin)
         self.backdrop = Backdrop(self.context, self.colors.background)  # before the sheet: not in it
         if self.center:
             self.show_card()
@@ -809,18 +812,33 @@ class Sheet:
         self.sheet, self.card, self.veil, self.root = dialog, page, veil, root
         dialog.show()
         veil.setAlpha(0.0)
-        veil.animate().alpha(1.0).setDuration(220).start()
         page.setAlpha(0.0)
         page.setScaleX(0.9)
         page.setScaleY(0.9)
-        page.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(340) \
-            .setInterpolator(jclass("android.view.animation.OvershootInterpolator")(1.1)).start()
+        if self.m3e:
+            m3e.move(veil)
+            m3e.move(page)
+        else:
+            veil.animate().alpha(1.0).setDuration(220).start()
+            page.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).setDuration(340) \
+                .setInterpolator(jclass("android.view.animation.OvershootInterpolator")(1.1)).start()
         if self.backdrop.view is not None:
             self.backdrop.follow(veil, self.backdrop.place)
 
     def enter(self):
         """The content comes a beat after the sheet: each piece rises a little and shows, one after another; the
         icon pops."""
+        if self.m3e:
+            # One transition for the whole column, including long lists. The native sheet owns its drag.
+            if not self.center:
+                self.column.setAlpha(0.0)
+                self.column.setTranslationY(float(_dp(14)))
+                m3e.move(self.column)
+            if self.badge is not None:
+                self.badge.setScaleX(0.55)
+                self.badge.setScaleY(0.55)
+                m3e.move(self.badge, fast=True)
+            return
         Decelerate = jclass("android.view.animation.DecelerateInterpolator")
         Overshoot = jclass("android.view.animation.OvershootInterpolator")
         start = 70 if self.center else 120
@@ -839,6 +857,10 @@ class Sheet:
 
     def closed(self):
         self.timers = None
+        if self.m3e:
+            for view in (self.column, self.badge, self.card, self.veil):
+                m3e.stop_motion(view)
+            self.close_end = None
         for view in self.listeners:
             view.setOnClickListener(None)  # the listeners hold this sheet: let both go
         self.listeners = []
@@ -874,16 +896,24 @@ class Sheet:
             jclass("org.telegram.messenger.AndroidUtilities").hideKeyboard(self.card)
         except Exception:
             pass
+
+        def gone():
+            if self.sheet is sheet:
+                try:
+                    sheet.dismiss()
+                except Exception as e:
+                    _log("card close: %s" % e)
+
+        if self.m3e:
+            from .library_ui import Run
+            self.close_end = Run(gone)
+            m3e.move(self.card, scale=0.94, alpha=0.0)
+            m3e.move(self.veil, alpha=0.0, done=self.close_end)
+            return
         Accelerate = jclass("android.view.animation.AccelerateInterpolator")
         self.card.animate().alpha(0.0).scaleX(0.94).scaleY(0.94).setStartDelay(0).setDuration(160) \
             .setInterpolator(Accelerate()).start()
         self.veil.animate().alpha(0.0).setStartDelay(0).setDuration(180).start()
-
-        def gone():
-            try:
-                sheet.dismiss()
-            except Exception as e:
-                _log("card close: %s" % e)
 
         run_on_ui_thread(gone, 180)
 

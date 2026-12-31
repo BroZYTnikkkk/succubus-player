@@ -1427,7 +1427,7 @@ public class QueueList extends RecyclerView {
             plate(bgCol, bgCol);
 
             int titleCol = playing ? segOnPrimaryContainer : segOnSurface;
-            int subCol = playing ? ((segOnPrimaryContainer & 0x00ffffff) | 0xcc000000) : segOnSurfaceVar;
+            int subCol = playing ? currentSecond : segOnSurfaceVar;
             title.setTextColor(titleCol);
             title.setTypeface(playing ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             artist.setTextColor(subCol);

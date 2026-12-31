@@ -7,6 +7,9 @@ public class View {
     public float x, y, tx, ty, alpha = 1f, seen = 1f;
     public int w, h;
     public boolean attached = true;
+    public boolean selected;
+    public boolean shown = true;
+    public android.graphics.RenderEffect effect;
     public String clip = "-";
     public float sx = 1f, sy = 1f;
     public ViewParent parent;
@@ -30,6 +33,11 @@ public class View {
     public boolean performHapticFeedback(int kind) { return true; }
     public void setScaleX(float v) { sx = v; }
     public void setScaleY(float v) { sy = v; }
+    public float getScaleX() { return sx; }
+    public boolean isShown() { return attached && shown; }
+    public boolean isSelected() { return selected; }
+    public void setSelected(boolean value) { selected = value; }
+    public void setRenderEffect(android.graphics.RenderEffect value) { effect = value; }
 
     public float getX() { return x + tx; }
     public float getY() { return y + ty; }

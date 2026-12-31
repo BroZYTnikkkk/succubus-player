@@ -4,7 +4,7 @@ Java Spring1D config sync, and segmented-list background helpers (ROADMAP P-148)
 
 import functools
 
-from java.lang import Boolean as JBoolean
+from java.lang import Boolean as JBoolean, Float as JFloat
 
 from .common import _dp, _log, sculpt_method
 from .i18n import tr
@@ -77,6 +77,7 @@ PALETTE_KEYS = (
     "on_primary",
     "primary_container",
     "on_primary_container",
+    "on_primary_container_var",
     "secondary_container",
     "on_secondary_container",
     "on_surface",
@@ -501,7 +502,7 @@ _palette_cache = {}  # the inputs -> the palette: the areas of the player may ha
 
 
 def tonal_palette(colors, area="tabs"):
-    """Derives the 16 M3 Expressive tonal surface and container ARGB ints strictly from real cover colors.
+    """Derives M3 Expressive tonal surface and container ARGB ints from the selected palette.
 
     Never reads PlayerColors.glow or invents hues; enforces WCAG contrast >= 4.5:1 for text on containers
     and >= 3.0:1 for primary accents in both dark and light themes."""
@@ -577,6 +578,9 @@ def tonal_palette(colors, area="tabs"):
     on_primary_container = _ensure_contrast(
         on_pc_seed, primary_container, min_ratio=4.5, prefer_dark=_luminance(primary_container) > 0.35
     )
+    # The playing row used 80% opacity. Check the composite, not the opaque title color.
+    on_primary_container_var = _ensure_contrast(_blend(on_primary_container, primary_container, 0.20),
+                                                primary_container, prefer_dark=_luminance(primary_container) > 0.35)
 
     # Secondary container: tonal buttons (Prev/Next, Lyrics pill, active dock indicator)
     if tonal is not None:
@@ -609,6 +613,7 @@ def tonal_palette(colors, area="tabs"):
         "on_primary": on_primary,
         "primary_container": primary_container,
         "on_primary_container": on_primary_container,
+        "on_primary_container_var": on_primary_container_var,
         "secondary_container": secondary_container,
         "on_secondary_container": on_secondary_container,
         "on_surface": on_surface,
@@ -664,6 +669,46 @@ def apply_java(plugin, force=False):
         _applied_java["state"] = None
         _log("m3e.apply_java: %s" % e)
         return False
+
+
+def stop_motion(view):
+    if view is not None:
+        cancel = sculpt_method("sculpt.M3eMotion", "cancel")
+        if cancel is not None:
+            try:
+                cancel.invoke(None, view)
+            except Exception as e:
+                _log("M3eMotion.cancel: %s" % e)
+
+
+def fade(view, alpha):
+    """Change opacity only. Folding or dragging the view still owns its position."""
+    method = sculpt_method("sculpt.M3eMotion", "fade")
+    if method is not None:
+        try:
+            method.invoke(None, view, JFloat(float(alpha)))
+            return
+        except Exception as e:
+            _log("M3eMotion.fade: %s" % e)
+    view.setAlpha(float(alpha))
+
+
+def move(view, y=0.0, scale=1.0, alpha=1.0, fast=False, done=None):
+    """Retarget a visible view. If the DEX is missing, leave it in the final state."""
+    method = sculpt_method("sculpt.M3eMotion", "move")
+    if method is not None:
+        try:
+            method.invoke(None, view, JFloat(float(y)), JFloat(float(scale)), JFloat(float(alpha)),
+                          JBoolean(bool(fast)), done)
+            return
+        except Exception as e:
+            _log("M3eMotion.move: %s" % e)
+    view.setTranslationY(float(y))
+    view.setScaleX(float(scale))
+    view.setScaleY(float(scale))
+    view.setAlpha(float(alpha))
+    if done is not None:
+        done.run()
 
 
 # -- Segmented grouped list helpers -------------------------------------------

@@ -396,6 +396,7 @@ public final class M3eShapes {
         private final Path shapePath = new Path();
         private final Spring1D playSpring = Spring1D.create(0f, Spring1D.DEFAULT_SPATIAL_Z, Spring1D.DEFAULT_SPATIAL_K);
         private final Spring1D shapeSpring = Spring1D.create(1f, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
+        private final Spring1D shapeOpacity = Spring1D.create(1f, Spring1D.DEFAULT_EFFECTS_Z, Spring1D.DEFAULT_EFFECTS_K);
         private final Spring1D popSpring = Spring1D.create(0.86f, Spring1D.FAST_SPATIAL_Z, Spring1D.FAST_SPATIAL_K);
 
         private int mode = INST_SHAPE;
@@ -434,9 +435,11 @@ public final class M3eShapes {
             if (snap) {
                 playSpring.snap(targetPlay);
                 shapeSpring.snap(targetShape);
+                shapeOpacity.snap(targetShape);
             } else {
                 playSpring.setTarget(targetPlay);
                 shapeSpring.setTarget(targetShape);
+                shapeOpacity.setTarget(targetShape);
             }
             if (changed) {
                 lastMs = 0;
@@ -470,6 +473,7 @@ public final class M3eShapes {
             return (playing && !Spring1D.motionCut())
                     || !playSpring.isSettled()
                     || !shapeSpring.isSettled()
+                    || !shapeOpacity.isSettled()
                     || !popSpring.isSettled();
         }
 
@@ -490,6 +494,9 @@ public final class M3eShapes {
                 animating = true;
             }
             if (shapeSpring.step(dt)) {
+                animating = true;
+            }
+            if (shapeOpacity.step(dt)) {
                 animating = true;
             }
             if (popSpring.step(dt)) {
@@ -531,7 +538,7 @@ public final class M3eShapes {
                 shapePath.close();
                 int baseAlpha = (containerColor >>> 24) & 0xff;
                 shapePaint.setColor(containerColor);
-                shapePaint.setAlpha(Math.round(baseAlpha * clamp01(shapeAmt)));
+                shapePaint.setAlpha(Math.round(baseAlpha * clamp01(shapeOpacity.value)));
                 canvas.drawPath(shapePath, shapePaint);
             }
 

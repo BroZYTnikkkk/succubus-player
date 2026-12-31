@@ -35,6 +35,8 @@ public final class Slide implements Choreographer.FrameCallback {
     private final float strongest;
     private final Runnable done;
     private final DecelerateInterpolator interpolator = new DecelerateInterpolator(1.6f);
+    private Spring1D travel, opacity;
+    private float startScale;
 
     private int waitFrames;
     private boolean started;
@@ -78,6 +80,30 @@ public final class Slide implements Choreographer.FrameCallback {
         Choreographer.getInstance().postFrameCallback(slide);
     }
 
+    /** M3E hands off the horizontal velocity in px/s. Only the normalized travel may overshoot. */
+    public static void spring(View view, float start, float end, float startAlpha, float endAlpha,
+                              float speed, float blurPx, int delayFrames, Runnable done) {
+        cancel(view);
+        Slide slide = new Slide(view, start, end, startAlpha, endAlpha, 0L, blurPx, delayFrames, done);
+        slide.travel = Spring1D.create(0f, Spring1D.DEFAULT_SPATIAL_Z, Spring1D.DEFAULT_SPATIAL_K);
+        slide.opacity = Spring1D.create(0f, Spring1D.DEFAULT_EFFECTS_Z, Spring1D.DEFAULT_EFFECTS_K);
+        slide.startScale = view.getScaleX();
+        slide.travel.setTarget(1f);
+        slide.opacity.setTarget(1f);
+        if (Math.abs(end - start) > 1f && Spring1D.springsOn()) {
+            float limit = (float) Math.sqrt(Spring1D.DEFAULT_SPATIAL_K);
+            slide.travel.velocity = Math.max(-limit, Math.min(limit, speed / (end - start)));
+        }
+        view.setTranslationX(start);
+        view.setAlpha(startAlpha);
+        active = slide;
+        if (M3eMotion.reduced()) {
+            slide.finish();
+        } else {
+            Choreographer.getInstance().postFrameCallback(slide);
+        }
+    }
+
     /** Stops the running slide (if any, and on view if non-null) without calling its done callback. */
     public static void cancel(final View view) {
         final Slide current = active;
@@ -102,7 +128,7 @@ public final class Slide implements Choreographer.FrameCallback {
         if (cancelled || active != this) {
             return;
         }
-        if (!view.isAttachedToWindow()) {
+        if (!view.isAttachedToWindow() || (travel != null && (!view.isShown() || M3eMotion.reduced()))) {
             finish();
             return;
         }
@@ -111,6 +137,7 @@ public final class Slide implements Choreographer.FrameCallback {
             Choreographer.getInstance().postFrameCallback(this);
             return;
         }
+        float seconds = 0f;
         if (!started) {
             started = true;
             lastNanos = frameTimeNanos;
@@ -124,13 +151,31 @@ public final class Slide implements Choreographer.FrameCallback {
                 dt = 0f;
             }
             elapsedMs += dt;
+            seconds = dt * 0.001f;
         }
-        final float raw = duration > 0L ? Math.min(1f, elapsedMs / duration) : 1f;
-        final float t = interpolator.getInterpolation(raw);
+        float t, fade;
+        boolean finished;
+        if (travel != null) {
+            travel.step(seconds);
+            opacity.step(seconds);
+            t = travel.value;
+            fade = Math.max(0f, Math.min(1f, opacity.value));
+            float scale = startScale + (1f - startScale) * t;
+            view.setScaleX(scale);
+            view.setScaleY(scale);
+            // Switch tracks as soon as the old row is transparent. Don't wait for an invisible spring.
+            finished = (1f - fade) * Math.abs(endAlpha - startAlpha) < 1f / 255f
+                    && (endAlpha == 0f || (Math.abs((end - start) * (1f - t)) < 0.5f
+                    && Math.abs(travel.velocity) < 0.05f));
+        } else {
+            float raw = duration > 0L ? Math.min(1f, elapsedMs / duration) : 1f;
+            fade = t = interpolator.getInterpolation(raw);
+            finished = raw >= 1f;
+        }
         view.setTranslationX(start + (end - start) * t);
-        view.setAlpha(startAlpha + (endAlpha - startAlpha) * t);
+        view.setAlpha(startAlpha + (endAlpha - startAlpha) * fade);
         if (blur) {
-            final float factor = (1f - t) * (1f - t);
+            final float factor = (1f - fade) * (1f - fade);
             final int step = Math.round(factor * BLUR_STEPS);
             if (step != lastStep) {
                 lastStep = step;
@@ -139,7 +184,7 @@ public final class Slide implements Choreographer.FrameCallback {
                         ? RenderEffect.createBlurEffect(radius, 0.01f, Shader.TileMode.DECAL) : null);
             }
         }
-        if (raw >= 1f) {
+        if (finished) {
             finish();
         } else {
             Choreographer.getInstance().postFrameCallback(this);
@@ -156,6 +201,10 @@ public final class Slide implements Choreographer.FrameCallback {
         }
         view.setTranslationX(end);
         view.setAlpha(endAlpha);
+        if (travel != null) {
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+        }
         if (blur) {
             view.setRenderEffect(null);
         }

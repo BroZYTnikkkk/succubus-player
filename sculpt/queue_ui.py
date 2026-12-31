@@ -19,6 +19,7 @@ from .i18n import tr
 from .common import add_own_view, fenced_pages, profile_order, MARGIN, MEDIA_CONTROLLER, QUEUE_LIST_TAG, _dp, _log, sculpt_class, sculpt_method, swallow_touches, tab_scrim
 from .music import local_path
 from .library_ui import LibraryView, field_radius, line_plate, shaped
+from .looks import ExpressiveLook
 from .spread import gently
 
 rounded = LibraryView.rounded
@@ -175,7 +176,7 @@ class QueueScreen:
         m3e_title_box.setOrientation(1)
         m3e_title_box.setPadding(_dp(20), _dp(2), _dp(20), _dp(8))
         m3e_title_box.setTag("succubus_field")
-        self.m3e_title = self.text(30, bold=True)
+        self.m3e_title = self.text(ExpressiveLook.big_sp, bold=True)
         self.m3e_title.setIncludeFontPadding(False)
         self.m3e_title.setText(tr("Очередь"))
         self.m3e_meta = self.text(13, bold=False)
@@ -429,7 +430,10 @@ class QueueScreen:
         self.visible = True
         self.root.setVisibility(0)
         self.root.setAlpha(0.0)
-        self.root.animate().alpha(1.0).setDuration(150).start()
+        if self._is_m3e():
+            m3e.fade(self.root, 1.0)
+        else:
+            self.root.animate().alpha(1.0).setDuration(150).start()
         if self.root.getWidth() == 0:  # later Player.fit_tab keeps them
             self.root.setPadding(0, self.plugin.layout_fields.int(self.player.layout, "contentTop"), 0, 0)
         if self.player.fold.on:
@@ -626,6 +630,8 @@ class QueueScreen:
         self.visible = False
         self.near = None
         self.root.animate().cancel()
+        if self._is_m3e():
+            m3e.stop_motion(self.root)
         reset = sculpt_method("sculpt.M3eControls", "resetTreePressMorph")
         if reset is not None:
             try:
@@ -1030,7 +1036,7 @@ class QueueScreen:
             self.search_row.setBackground(bg)
             self.call("setLook", JInteger(_dp(52)), JInteger(_dp(12)), JInteger(_dp(20)), JInteger(0),
                       JInteger(0), JInteger(int(pal["primary_container"])), JInteger(int(pal["primary_container"])),
-                      JInteger(int(pal["on_primary_container"])), JInteger(int(pal["on_primary_container"])),
+                      JInteger(int(pal["on_primary_container"])), JInteger(int(pal["on_primary_container_var"])),
                       JBoolean(True))
             return
         look = self.look

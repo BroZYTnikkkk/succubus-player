@@ -26,6 +26,21 @@ def _is_m3e_look(look):
     return getattr(look, "key", None) == "m3e"
 
 
+def _m3e_art(holder, look, compact):
+    """A recycled row can outlive a density change. Resize the actual tile, including its badges."""
+    image = holder.get("image")
+    if image is None or holder.get("compact", False) == compact:
+        return
+    side = 44 if compact else look.row_cover
+    radius = 10 if compact else look.row_radius
+    tile = holder.get("avatar", holder.get("frame", image))
+    params = tile.getLayoutParams()
+    params.width = params.height = _dp(side)
+    tile.setLayoutParams(params)
+    image.setRoundRadius(_dp(side / 2.0) if "avatar" in holder else int(shaped(_dp(radius))))
+    holder["compact"] = compact
+
+
 def _m3e_release_control(method_name, view, cls_name="sculpt.M3eControls"):
     if view is None:
         return
@@ -1699,6 +1714,7 @@ class SongsScreen(Filter, ListScreen):
             pal = m3e.tonal_palette(owner.colors)
             flat = (c["m3e_list_style"] == m3e.LIST_FLAT)
             compact = bool(c["m3e_compact_rows"])
+            _m3e_art(holder, self.look, compact)
             want_h = int(_dp(60 if compact else 72) * text_grow())
             lp = convert.getLayoutParams()
             if lp is not None and int(lp.height) != want_h:
@@ -1712,9 +1728,7 @@ class SongsScreen(Filter, ListScreen):
                 top_r, bot_r = 20, 20
                 bg_c = int(pal["primary_container"])
                 t_col = int(pal["on_primary_container"])
-                s_col = (t_col & 0x00FFFFFF) | 0xCC000000
-                if s_col >= 0x80000000:
-                    s_col -= 0x100000000
+                s_col = int(pal["on_primary_container_var"])
             elif flat:
                 top_r, bot_r = 12, 12
                 bg_c = 0
@@ -1942,6 +1956,7 @@ class GroupsScreen(Filter, ListScreen):
             pal = m3e.tonal_palette(owner.colors)
             flat = (c["m3e_list_style"] == m3e.LIST_FLAT)
             compact = bool(c["m3e_compact_rows"])
+            _m3e_art(holder, self.look, compact)
             want_h = int(_dp(60 if compact else 72) * text_grow())
             lp = convert.getLayoutParams()
             if lp is not None and int(lp.height) != want_h:
@@ -3457,6 +3472,7 @@ class LibraryView:
         Frame = jclass("android.widget.FrameLayout$LayoutParams")
         if kind == "artists":
             frame = jclass("android.widget.FrameLayout")(self.context)
+            holder["avatar"] = frame
             frame.setBackground(self.rounded(self.color("surfaceContainer"), _dp(side / 2.0)))
             holder["letter"] = self.text_view(20, True)
             holder["letter"].setGravity(17)

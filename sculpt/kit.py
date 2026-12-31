@@ -447,10 +447,10 @@ def segments(screen, items, selected, choose):
                 on = index == current
                 if not cg_ok:
                     row.getChildAt(index).setBackground(connected_part(index, on, pal))
-                words = _signed(act_fg if on else fg_c)
-                if has_icon:
-                    owner.tint(icon, words)
-                name.setTextColor(words)
+                    words = _signed(act_fg if on else fg_c)
+                    if has_icon:
+                        owner.tint(icon, words)
+                    name.setTextColor(words)
                 name.setTypeface(owner.bold if on else owner.regular)
                 name.setSelected(on)
             return
@@ -612,7 +612,7 @@ def split_button(screen, container, label, icon_name, on_main, menu_items):
             item_row.setOrientation(0)
             item_row.setGravity(16)
             item_row.setPadding(_dp(16), 0, _dp(16), 0)
-            item_row.setMinimumHeight(_dp(44))
+            item_row.setMinimumHeight(_dp(48))
             item_row.setBackground(Theme.createRadSelectorDrawable(ripple_c, _dp(16), _dp(16)))
             if item_icon:
                 ic_view = ImageView(context)
@@ -637,12 +637,13 @@ def split_button(screen, container, label, icon_name, on_main, menu_items):
 
             item_row.setOnClickListener(OnClickListener(picked))
             row_views.append(item_row)
-            r_lp = Params(-1, _dp(44))
+            r_lp = Params(-1, _dp(48))
             if idx:
                 r_lp.topMargin = _dp(2)
             menu_col.addView(item_row, r_lp)
 
         def on_dismiss():
+            m3e.stop_motion(menu_col)
             state["popup"] = None
             set_open(False)
             for rv in row_views:
@@ -656,20 +657,13 @@ def split_button(screen, container, label, icon_name, on_main, menu_items):
         state["popup"] = popup
         set_open(True)
         popup.showAsDropDown(wrap, 0, _dp(8))
-        plugin = getattr(owner, "plugin", None)
-        cut = bool(getattr(getattr(plugin, "power", None), "cut_motion", False))
-        springs_on = m3e.get(plugin, "m3e_springs") if plugin is not None else True
-        if not cut:
-            menu_col.setPivotX(0.0)
-            menu_col.setPivotY(0.0)
-            menu_col.setAlpha(0.0)
-            menu_col.setScaleX(0.88)
-            menu_col.setScaleY(0.88)
-            menu_col.setTranslationY(float(-_dp(6)))
-            interp = (jclass("android.view.animation.OvershootInterpolator")(1.25) if springs_on
-                      else jclass("android.view.animation.DecelerateInterpolator")(1.6))
-            menu_col.animate().alpha(1.0).scaleX(1.0).scaleY(1.0).translationY(0.0) \
-                .setDuration(200).setInterpolator(interp).start()
+        menu_col.setPivotX(0.0)
+        menu_col.setPivotY(0.0)
+        menu_col.setAlpha(0.0)
+        menu_col.setScaleX(0.88)
+        menu_col.setScaleY(0.88)
+        menu_col.setTranslationY(float(-_dp(6)))
+        m3e.move(menu_col, fast=True)
 
     screen.click(drop_btn, toggle_menu)
     if container is not None:
@@ -808,7 +802,7 @@ def apply_segmented_group(container, look, colors, compact=False, flat=False, pl
     surface_mid = int(pal["surface_mid"])
     primary_c = int(pal["primary_container"])
     on_primary_c = int(pal["on_primary_container"])
-    on_primary_sub = _signed((on_primary_c & 0x00FFFFFF) | 0xCC000000)
+    on_primary_sub = int(pal["on_primary_container_var"])
     attach_morph = sculpt_method("sculpt.M3eControls", "attachRowMorph")
     min_h = _dp(60 if compact else 72)
 

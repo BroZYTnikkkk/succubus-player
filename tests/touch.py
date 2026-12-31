@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover", "Slots", "Spring1D")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover", "Slots", "Spring1D", "M3eMotion", "Slide")
 
 
 class Rig:
@@ -784,6 +784,7 @@ def check_mini(world, bad):
     swipe(world, "card", (500, 2050), (500, 2010), 10, last=None)
     want(bad, "lifted by half", look("cards")[1], -60.0)
     world.over("card", UP, 500, 2010, 500)
+    want(bad, "spring at rest", world.rig.send("frames 120"), "0")
     want(bad, "and back", (said, look("cards")[1]), ([], -40.0))
     swipe(world, "card", (500, 2050), (500, 1900), 10)
     want(bad, "far enough opens", said, ["open"])
@@ -805,6 +806,10 @@ def check_mini(world, bad):
     world.rig.asked.clear()
     swipe(world, "card", (500, 2050), (150, 2060), 10)
     want(bad, "a song still slides", (said, world.rig.asked), ([], []))
+
+
+def check_m3e_motion(world, bad):
+    want(bad, "switches, fades and swipes", world.rig.send("motion"), "ok")
 
 
 def check_pace(world, bad):

@@ -373,7 +373,6 @@ class _M3eSnackbar:
     def show(self, text, action_label=None, action=None, duration_ms=None):
         if not self._ensure_views():
             return False
-        from java import jclass
         from . import m3e
         from .common import _dp
 
@@ -392,28 +391,15 @@ class _M3eSnackbar:
         self.reposition()
 
         box = self.box
-        box.animate().cancel()
-        box.setVisibility(0)
-        box.bringToFront()
-        cut = bool(getattr(getattr(self.plugin, "power", None), "cut_motion", False))
-        springs_on = bool(m3e.get(self.plugin, "m3e_springs"))
-        if cut:
-            box.setAlpha(1.0)
-            box.setTranslationY(0.0)
-            box.setScaleX(1.0)
-            box.setScaleY(1.0)
-        else:
+        if box.getVisibility() != 0:
             box.setAlpha(0.0)
             box.setTranslationY(float(_dp(16)))
             box.setScaleX(0.96)
             box.setScaleY(0.96)
-            interp = (
-                jclass("android.view.animation.OvershootInterpolator")(1.15)
-                if springs_on
-                else jclass("android.view.animation.DecelerateInterpolator")(1.6)
-            )
-            box.animate().alpha(1.0).translationY(0.0).scaleX(1.0).scaleY(1.0) \
-                .setDuration(200).setInterpolator(interp).start()
+            box.setVisibility(0)
+        box.bringToFront()
+        m3e.apply_java(self.plugin)
+        m3e.move(box)
 
         ms = int(duration_ms if duration_ms is not None else (SNACKBAR_ACTION_MS if self._action is not None else SNACKBAR_DURATION_MS))
         if self._handler is not None and self._hide_run is not None and ms > 0:
@@ -428,22 +414,19 @@ class _M3eSnackbar:
         box = self.box
         if box is None or self.disposed:
             return
-        box.animate().cancel()
-        cut = immediate or bool(getattr(getattr(self.plugin, "power", None), "cut_motion", False))
-        if cut:
+        from . import m3e
+        if immediate:
+            m3e.stop_motion(box)
             box.setAlpha(0.0)
             box.setTranslationY(0.0)
             box.setVisibility(4)
         else:
-            from java import jclass
             from .common import _dp
-            interp = jclass("android.view.animation.DecelerateInterpolator")(1.5)
-            anim = box.animate().alpha(0.0).translationY(float(_dp(10))).setDuration(160).setInterpolator(interp)
-            if self._gone_run is not None:
-                anim.withEndAction(self._gone_run)
-            anim.start()
+            m3e.move(box, y=_dp(10), alpha=0.0, done=self._gone_run)
 
     def dispose(self):
+        from . import m3e
+        m3e.stop_motion(self.box)
         self.disposed = True
         self.shown = False
         self._action = None
