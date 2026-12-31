@@ -234,6 +234,75 @@ final class LyricsMath {
         return (rowGlyphIdx - anchorIdx) * extraPx * (1f - clamp01(activeMix));
     }
 
+    /**
+     * Merges any non-whitespace glyph with advance <= 0.01f into the preceding glyph cluster
+     * (extending its charCount while keeping baseX and advance intact) so custom fonts that
+     * still fuse adjacent characters into a ligature are animated as one indivisible glyph.
+     */
+    static int mergeZeroAdvanceClusters(int[] charStarts, int[] charCounts, float[] advances,
+                                        boolean[] isWhitespace, int count) {
+        if (count <= 0) {
+            return 0;
+        }
+        int out = 0;
+        for (int i = 0; i < count; i++) {
+            if (out > 0 && !isWhitespace[i] && !isWhitespace[out - 1]
+                    && advances[i] <= 0.01f
+                    && charStarts[i] == charStarts[out - 1] + charCounts[out - 1]) {
+                charCounts[out - 1] += charCounts[i];
+                if (advances[i] > 0f) {
+                    advances[out - 1] += advances[i];
+                }
+            } else {
+                if (out != i) {
+                    charStarts[out] = charStarts[i];
+                    charCounts[out] = charCounts[i];
+                    advances[out] = advances[i];
+                    isWhitespace[out] = isWhitespace[i];
+                }
+                out++;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Subtle Apple Music-style active and long-syllable bloom intensity in [0..0.85].
+     * Returns 0 when configGlow <= 0.01f or the syllable/row is inactive.
+     */
+    static float computeGlowAlpha(float configGlow, float holdFactor,
+                                  float longFloatFactor, float rowAlpha) {
+        if (configGlow <= 0.01f || rowAlpha <= 0.004f) {
+            return 0f;
+        }
+        final float hold = clamp01(holdFactor);
+        final float lng = clamp01(longFloatFactor);
+        if (hold <= 0.005f && lng <= 0.005f) {
+            return 0f;
+        }
+        final float strength = Math.min(2.0f, configGlow);
+        final float base = 0.24f * hold + 0.26f * lng;
+        return Math.min(0.85f, base * strength * clamp01(rowAlpha));
+    }
+
+    /**
+     * Smooth top/bottom viewport edge fade multiplier in [0..1] based on vertical center.
+     * Returns 1f in the middle safe area and eases smoothly to 0f at the viewport edges.
+     */
+    static float edgeFadeAlpha(float centerY, float viewH, float topFadePx, float bottomFadePx) {
+        if (viewH <= 0f) {
+            return 1f;
+        }
+        float alpha = 1f;
+        if (topFadePx > 0.5f && centerY < topFadePx) {
+            alpha *= smoothstep(centerY / topFadePx);
+        }
+        if (bottomFadePx > 0.5f && centerY > viewH - bottomFadePx) {
+            alpha *= smoothstep((viewH - centerY) / bottomFadePx);
+        }
+        return clamp01(alpha);
+    }
+
     static long computeNextWakeMs(boolean playing, boolean synced, boolean animating,
                                   boolean springsMoving, boolean touching,
                                   boolean activeSweepOrPause, long nextEventDelayMs) {

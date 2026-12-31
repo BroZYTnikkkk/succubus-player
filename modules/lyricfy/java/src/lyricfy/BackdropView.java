@@ -1,82 +1,74 @@
-// LyricFy for Succubus Player. Lightweight full-screen cover backdrop with smooth crossfade, dim, vignette, and grain.
+// LyricFy for Succubus Player. Animated cover-derived ambient backdrop.
 package lyricfy;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.Shader;
+import android.os.Build;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 
 import java.util.ArrayList;
 import java.util.Random;
 
-/**
- * Full-screen viewer backdrop placed behind Pane:
- * - Smooth 400 ms cover crossfade (NEVER recycles bitmaps per PIT-20)
- * - 106% subtle CENTER_CROP edge zoom via pre-allocated Matrices
- * - Dim (P_DIM), 9-stop cosine vignette (P_VIGNETTE), and cached tileable grain (P_GRAIN)
- * - Zero per-frame redraws once settled; cancels animator on detach (PIT-09 / PIT-15)
- */
 public final class BackdropView extends View {
-
-    private static final int TAG = 0x4c794264; // "LyBd"
-    private static final long CROSSFADE_MS = 400L;
-    private static final float EDGE_ZOOM = 1.06f;
-
+    private static final int TAG = 0x4c794264;
+    private static final long CROSSFADE_MS = 700L;
+    private static final int DISC_SIZE = 128;
+    private static final int[] DEFAULT_PALETTE = {0xff101127, 0xff36305c, 0xff4b294f, 0xff174a50};
+    private static final double[] PERIODS = {14.0, 19.0, 23.0, 29.0};
     private static final ArrayList<BackdropView> LIVE = new ArrayList<>();
     private static Bitmap grainTile;
+    private static Bitmap radialMask;
 
-    private Bitmap prevCover;
-    private Bitmap currCover;
-    private float fadeProgress = 1f;
-    private ValueAnimator fadeAnimator;
-
-    private final Paint coverPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint overlayPaint = new Paint();
-    private final Paint grainPaint = new Paint();
-    private final Matrix prevMatrix = new Matrix();
-    private final Matrix currMatrix = new Matrix();
-    private int vignetteKey = -1;
+    private final int[] prevPalette = DEFAULT_PALETTE.clone();
+    private final int[] currPalette = DEFAULT_PALETTE.clone();
+    private final int[] targetPalette = DEFAULT_PALETTE.clone();
+    private final float[] hsv = new float[3];
+    private final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dimPaint = new Paint();
+    private final Paint meshGrainPaint = new Paint();
+    private final Matrix blobMatrix = new Matrix();
+    private long fadeStart;
+    private boolean fading;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!canAnimate()) return;
+            updatePalette(SystemClock.uptimeMillis());
+            invalidate();
+            postDelayed(this, fading ? 16L : 33L);
+        }
+    };
 
     private BackdropView(Context context) {
         super(context);
+        if (radialMask == null) radialMask = makeRadialMask();
+        prepareOverlay();
     }
 
     private static BackdropView find(ViewGroup host) {
-        if (host == null) {
-            return null;
-        }
-        final Object tagged = host.getTag(TAG);
-        if (tagged instanceof BackdropView) {
-            return (BackdropView) tagged;
-        }
-        if (tagged instanceof View) {
-            host.removeView((View) tagged);
-        }
-        if (tagged != null) {
-            host.setTag(TAG, null);
-        }
+        if (host == null) return null;
+        Object tagged = host.getTag(TAG);
+        if (tagged instanceof BackdropView) return (BackdropView) tagged;
+        if (tagged instanceof View) host.removeView((View) tagged);
+        if (tagged != null) host.setTag(TAG, null);
         return null;
     }
 
-    static boolean isAttached(ViewGroup host) {
-        return find(host) != null;
-    }
+    static boolean isAttached(ViewGroup host) { return find(host) != null; }
 
     public static void attach(ViewGroup host) {
-        if (host == null) {
-            return;
-        }
+        if (host == null) return;
         BackdropView view = find(host);
         if (view == null) {
             view = new BackdropView(host.getContext());
@@ -85,31 +77,25 @@ public final class BackdropView extends View {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         view.setVisibility(VISIBLE);
+        view.scheduleTick();
     }
 
-    public static void setCover(ViewGroup host, Bitmap bitmap) {
-        if (host == null) {
-            return;
-        }
+    public static void setCover(ViewGroup host, Bitmap bmp) {
+        if (host == null) return;
         attach(host);
-        final BackdropView view = find(host);
-        if (view != null) {
-            view.transitionTo(bitmap);
-        }
+        BackdropView view = find(host);
+        if (view != null) view.transitionTo(bmp);
     }
 
-    public static void configure(float[] values) {
-        LyricsConfig.configure(values);
-        for (BackdropView view : new ArrayList<>(LIVE)) {
-            view.vignetteKey = -1;
-            view.invalidate();
-        }
+    public static void configure(float[] fx) {
+        LyricsConfig.configure(fx);
+        invalidateAll();
     }
 
     public static void remove(ViewGroup host) {
-        final BackdropView view = find(host);
+        BackdropView view = find(host);
         if (view != null) {
-            view.releaseTransient();
+            view.removeCallbacks(view.tick);
             host.removeView(view);
             host.setTag(TAG, null);
         }
@@ -117,119 +103,191 @@ public final class BackdropView extends View {
 
     static void invalidateAll() {
         for (BackdropView view : new ArrayList<>(LIVE)) {
-            view.vignetteKey = -1;
+            view.prepareOverlay();
             view.invalidate();
         }
     }
 
-    private void transitionTo(Bitmap next) {
-        if (next == currCover) {
-            return;
-        }
-        cancelFade();
-        // PIT-20: never call Bitmap.recycle(); drop references cleanly for GC
-        prevCover = currCover;
-        currCover = next;
-        if (prevCover == null || !isAttachedToWindow()) {
-            prevCover = null;
-            fadeProgress = 1f;
-            invalidate();
-            return;
-        }
-        fadeProgress = 0f;
-        final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(CROSSFADE_MS);
-        anim.setInterpolator(new DecelerateInterpolator());
-        anim.addUpdateListener(a -> {
-            if (fadeAnimator == a) {
-                fadeProgress = (float) a.getAnimatedValue();
-                invalidate();
+    private void transitionTo(Bitmap bmp) {
+        long now = SystemClock.uptimeMillis();
+        updatePalette(now);
+        System.arraycopy(currPalette, 0, prevPalette, 0, 4);
+        extractPalette(bmp);
+        fadeStart = now;
+        fading = true;
+        invalidate();
+        scheduleTick();
+    }
+
+    private void extractPalette(Bitmap source) {
+        System.arraycopy(DEFAULT_PALETTE, 0, targetPalette, 0, 4);
+        if (source == null || source.isRecycled()) return;
+        try {
+            Bitmap sample = source;
+            // Software Canvas cannot draw hardware bitmaps; copy only when necessary.
+            if (Build.VERSION.SDK_INT >= 26 && source.getConfig() == Bitmap.Config.HARDWARE) {
+                sample = source.copy(Bitmap.Config.ARGB_8888, false);
+                if (sample == null) return;
             }
-        });
-        anim.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                if (fadeAnimator == animation) {
-                    fadeAnimator = null;
-                    prevCover = null;
-                    fadeProgress = 1f;
-                    invalidate();
+            int width = sample.getWidth(), height = sample.getHeight();
+            if (width <= 0 || height <= 0) return;
+            float bestBase = -1f;
+            float[] best = {-1f, -1f, -1f};
+            float[] hues = {-1000f, -1000f, -1000f};
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    int color = sample.getPixel((int) ((x + 0.5f) * width / 16),
+                            (int) ((y + 0.5f) * height / 16));
+                    if (Color.alpha(color) < 128) continue;
+                    Color.colorToHSV(color, hsv);
+                    float baseScore = hsv[1] * 0.35f + (1f - hsv[2]) * 0.4f;
+                    if (baseScore > bestBase && hsv[2] > 0.08f) {
+                        bestBase = baseScore;
+                        targetPalette[0] = tone(hsv[0], Math.max(0.3f, hsv[1]), 0.13f);
+                    }
+                    float score = hsv[1] * 0.7f + hsv[2] * 0.3f;
+                    int slot = -1;
+                    for (int i = 0; i < 3; i++) {
+                        if (best[i] < 0f) continue;
+                        float distance = Math.abs(hsv[0] - hues[i]);
+                        distance = Math.min(distance, 360f - distance);
+                        if (distance < 38f) { slot = i; break; }
+                    }
+                    if (slot < 0) {
+                        for (int i = 0; i < 3; i++) {
+                            if (slot < 0 || best[i] < best[slot]) slot = i;
+                        }
+                    }
+                    if (score > best[slot]) {
+                        best[slot] = score;
+                        hues[slot] = hsv[0];
+                        targetPalette[slot + 1] = tone(hsv[0],
+                                Math.min(0.85f, Math.max(0.42f, hsv[1] * 1.15f)),
+                                Math.min(0.38f, Math.max(0.25f, hsv[2] * 0.48f)));
+                    }
                 }
             }
-        });
-        fadeAnimator = anim;
-        anim.start();
-    }
-
-    private void cancelFade() {
-        final ValueAnimator anim = fadeAnimator;
-        fadeAnimator = null;
-        if (anim != null) {
-            anim.cancel();
+        } catch (RuntimeException ignored) {
+            System.arraycopy(DEFAULT_PALETTE, 0, targetPalette, 0, 4);
         }
     }
 
-    private void releaseTransient() {
-        cancelFade();
-        prevCover = null;
-        currCover = null;
-        fadeProgress = 1f;
+    private int tone(float hue, float saturation, float value) {
+        // Do not mutate hsv while scanning a sample.
+        float[] tone = {hue, saturation, value};
+        return Color.HSVToColor(tone);
     }
 
-    @Override
-    protected void onAttachedToWindow() {
+    private void updatePalette(long now) {
+        if (!fading) return;
+        float t = Math.min(1f, Math.max(0f, (now - fadeStart) / (float) CROSSFADE_MS));
+        t = t * t * (3f - 2f * t);
+        for (int i = 0; i < 4; i++) {
+            int a = prevPalette[i], b = targetPalette[i];
+            int r = Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t);
+            int g = Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t);
+            int blue = Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t);
+            currPalette[i] = Color.rgb(r, g, blue);
+        }
+        if (now - fadeStart >= CROSSFADE_MS) fading = false;
+    }
+
+    private boolean canAnimate() {
+        return isAttachedToWindow() && isShown() && getWindowVisibility() == VISIBLE && hasWindowFocus();
+    }
+
+    private void scheduleTick() {
+        removeCallbacks(tick);
+        if (canAnimate()) post(tick);
+    }
+
+    @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (!LIVE.contains(this)) {
-            LIVE.add(this);
-        }
+        if (!LIVE.contains(this)) LIVE.add(this);
+        scheduleTick();
     }
 
-    @Override
-    protected void onDetachedFromWindow() {
-        super.onDetachedFromWindow();
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(tick);
         LIVE.remove(this);
-        cancelFade();
-        prevCover = null;
+        super.onDetachedFromWindow();
     }
 
-    @Override
-    protected void onDraw(Canvas canvas) {
-        final int w = getWidth();
-        final int h = getHeight();
-        if (w <= 0 || h <= 0) {
-            return;
-        }
-
-        if (prevCover != null && !prevCover.isRecycled()) {
-            computeCenterCrop(prevMatrix, prevCover.getWidth(), prevCover.getHeight(), w, h);
-            final float prevAlpha = currCover == null
-                    ? 1f - LyricsConfig.clamp(fadeProgress, 0f, 1f)
-                    : 1f;
-            coverPaint.setAlpha(Math.round(255f * prevAlpha));
-            canvas.drawBitmap(prevCover, prevMatrix, coverPaint);
-            coverPaint.setAlpha(255);
-        }
-
-        if (currCover != null && !currCover.isRecycled()) {
-            computeCenterCrop(currMatrix, currCover.getWidth(), currCover.getHeight(), w, h);
-            coverPaint.setAlpha(Math.round(255f * LyricsConfig.clamp(fadeProgress, 0f, 1f)));
-            canvas.drawBitmap(currCover, currMatrix, coverPaint);
-            coverPaint.setAlpha(255);
-        }
-
-        vignetteKey = drawOverlay(canvas, w, h, overlayPaint, grainPaint, vignetteKey);
+    @Override protected void onVisibilityChanged(View changed, int visibility) {
+        super.onVisibilityChanged(changed, visibility);
+        if (visibility != VISIBLE) removeCallbacks(tick); else scheduleTick();
     }
 
-    private static void computeCenterCrop(Matrix out, int bw, int bh, int vw, int vh) {
-        if (bw <= 0 || bh <= 0) {
-            out.reset();
-            return;
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE) removeCallbacks(tick); else scheduleTick();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) removeCallbacks(tick); else scheduleTick();
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        prepareOverlay();
+    }
+
+    private void prepareOverlay() {
+        dimPaint.setColor(LyricsConfig.dim() << 24);
+        float strength = LyricsConfig.vignette();
+        int w = getWidth(), h = getHeight();
+        if (w > 0 && h > 0 && strength > 0.5f) {
+            float radius = (float) Math.hypot(w, h) * 0.5f;
+            int edge = Math.min(200, Math.round(strength * 1.7f));
+            vignettePaint.setShader(new RadialGradient(w * 0.5f, h * 0.5f, radius,
+                    new int[]{0, 0, edge << 24}, new float[]{0f, 0.38f, 1f}, Shader.TileMode.CLAMP));
+        } else {
+            vignettePaint.setShader(null);
         }
-        final float scale = Math.max(vw / (float) bw, vh / (float) bh) * EDGE_ZOOM;
-        final float dx = (vw - bw * scale) * 0.5f;
-        final float dy = (vh - bh * scale) * 0.5f;
-        out.setScale(scale, scale);
-        out.postTranslate(dx, dy);
+        if (grainTile == null) grainTile = makeGrain(256);
+        if (meshGrainPaint.getShader() == null) {
+            meshGrainPaint.setShader(new BitmapShader(grainTile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+        }
+        meshGrainPaint.setAlpha(Math.round(255f * Math.min(0.45f, LyricsConfig.grain() / 100f * 0.45f)));
+    }
+
+    private static Bitmap makeRadialMask() {
+        int[] pixels = new int[DISC_SIZE * DISC_SIZE];
+        for (int y = 0; y < DISC_SIZE; y++) {
+            for (int x = 0; x < DISC_SIZE; x++) {
+                float dx = (x + 0.5f - DISC_SIZE * 0.5f) / (DISC_SIZE * 0.5f);
+                float dy = (y + 0.5f - DISC_SIZE * 0.5f) / (DISC_SIZE * 0.5f);
+                float d = Math.min(1f, (float) Math.sqrt(dx * dx + dy * dy));
+                float falloff = 1f - d * d * (3f - 2f * d);
+                pixels[y * DISC_SIZE + x] = Math.round(220f * falloff) << 24;
+            }
+        }
+        Bitmap mask = Bitmap.createBitmap(DISC_SIZE, DISC_SIZE, Bitmap.Config.ALPHA_8);
+        mask.setPixels(pixels, 0, DISC_SIZE, 0, 0, DISC_SIZE, DISC_SIZE);
+        return mask;
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        int base = currPalette[0];
+        canvas.drawARGB(255, Color.red(base), Color.green(base), Color.blue(base));
+        double time = SystemClock.uptimeMillis() / 1000.0;
+        float extent = Math.max(w, h);
+        for (int i = 0; i < 4; i++) {
+            double phase = time * Math.PI * 2.0 / PERIODS[i] + i * 1.7;
+            float cx = w * (0.5f + 0.30f * (float) Math.sin(phase));
+            float cy = h * (0.5f + 0.32f * (float) Math.cos(phase * 0.73 + i));
+            float size = extent * (0.90f + 0.28f * (0.5f + 0.5f * (float) Math.sin(phase * 0.61)));
+            blobMatrix.setScale(size / DISC_SIZE, size / DISC_SIZE);
+            blobMatrix.postTranslate(cx - size * 0.5f, cy - size * 0.5f);
+            blobPaint.setColor(currPalette[i]);
+            canvas.drawBitmap(radialMask, blobMatrix, blobPaint);
+        }
+        if (LyricsConfig.dim() > 0) canvas.drawRect(0, 0, w, h, dimPaint);
+        if (vignettePaint.getShader() != null) canvas.drawRect(0, 0, w, h, vignettePaint);
+        if (LyricsConfig.grain() > 0.5f) canvas.drawRect(0, 0, w, h, meshGrainPaint);
     }
 
     private static void updateVignetteShader(Paint overlayPaint, int h, int base, float strength) {

@@ -111,8 +111,13 @@ public final class Pane extends View implements LyricsTouch.Host {
     private static final double RESTART_SEC = 3.0;
 
     private static final ArrayList<Pane> LIVE = new ArrayList<>();
+    private static volatile float glowMultiplier = 1f;
     private static Field hostColorField;
     private static boolean hostColorLooked;
+
+    static float glowMultiplier() {
+        return glowMultiplier;
+    }
 
     // Subsystems
     private final LyricsModel model = new LyricsModel();
@@ -263,12 +268,18 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     public static void configure(float[] values) {
         LyricsConfig.configure(values);
+        if (values == null) {
+            glowMultiplier = 1f;
+        } else if (values.length > P_GLOW && Float.isFinite(values[P_GLOW])) {
+            glowMultiplier = LyricsConfig.clamp(values[P_GLOW], 0f, 3f);
+        }
         BackdropView.invalidateAll();
         for (Pane pane : new ArrayList<>(LIVE)) {
             pane.fallbackVignetteKey = -1;
             pane.renderer.invalidateBlurCache();
             pane.renderer.prepareShaders(pane.color, LyricsConfig.unfilledAlpha());
             pane.renderer.prepareBlurEffects(LyricsConfig.blurDp() * pane.density);
+            pane.renderer.prepareGlow(glowMultiplier, pane.density);
             pane.rebuild(null, 0, false);
             pane.ensureLayout(pane.getWidth());
         }
@@ -429,6 +440,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             renderer.placed = false;
             renderer.invalidateBlurCache();
             renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
+            renderer.prepareGlow(glowMultiplier, density);
         }
         ensureLayout(getWidth());
         invalidate();
@@ -600,9 +612,15 @@ public final class Pane extends View implements LyricsTouch.Host {
         this.hostColorCheckedAt = 0L;
         renderer.prepareShaders(color, LyricsConfig.unfilledAlpha());
         renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
+        renderer.prepareGlow(glowMultiplier, density);
 
         if (!same) {
-            renderer.resetForNewSong(false);
+            final boolean shouldFadeIn = !endless && !swapSameSong
+                    && nextLyrics != null && nextLyrics.lines != null && !nextLyrics.lines.isEmpty();
+            renderer.resetForNewSong(false, shouldFadeIn);
+            if (!endless) {
+                touch.clearPress();
+            }
             touch.userUntil = 0L;
             clockBase = -1;
             textSong = songId(MediaController.getInstance());
@@ -705,7 +723,7 @@ public final class Pane extends View implements LyricsTouch.Host {
 
         final long nextWakeMs = renderer.render(
                 canvas, model, layout, touch, p, dur, playing, now,
-                w, areaHeight, density, color, pad());
+                w, areaHeight, density, color, pad(), smallPx > 0f);
 
         if (savedLayer >= 0) {
             canvas.restoreToCount(savedLayer);

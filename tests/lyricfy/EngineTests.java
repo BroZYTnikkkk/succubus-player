@@ -570,6 +570,115 @@ public final class EngineTests {
         checkClose(midMix, 6.0, 1e-6, "extra spacing closes proportionally to activeMix");
     }
 
+    private static void testMergeZeroAdvanceClusters() {
+        // Simulate "fi" ligature: 'f' (idx 0, adv 5) + 'i' (idx 1, adv 0) -> merged into one cluster.
+        int[] charStarts = {0, 1, 2, 3, 4};
+        int[] charCounts = {1, 1, 1, 1, 1};
+        float[] advances = {5.0f, 0.0f, 6.0f, 0.0f, 7.0f};
+        boolean[] isWhitespace = {false, false, false, true, false};
+        int merged = LyricsMath.mergeZeroAdvanceClusters(charStarts, charCounts, advances, isWhitespace, 5);
+        check(merged == 4, "mergeZeroAdvanceClusters merges zero-advance continuation into preceding glyph");
+        check(charStarts[0] == 0 && charCounts[0] == 2, "merged cluster keeps base start and extends charCount");
+        checkClose(advances[0], 5.0, 1e-6, "merged cluster keeps base advance (no zero added)");
+        check(charStarts[1] == 2 && charCounts[1] == 1 && Math.abs(advances[1] - 6.0f) < 1e-6f, "normal non-zero glyph stays separate");
+        check(charStarts[2] == 3 && charCounts[2] == 1 && isWhitespace[2], "whitespace stays separate (not merged)");
+        check(charStarts[3] == 4 && charCounts[3] == 1 && Math.abs(advances[3] - 7.0f) < 1e-6f, "glyph after whitespace preserved");
+
+        // Multi-glyph ligature: three chars collapse into one cluster.
+        int[] cs2 = {0, 1, 2, 3};
+        int[] cc2 = {1, 1, 1, 1};
+        float[] ad2 = {8.0f, 0.0f, 0.0f, 5.0f};
+        boolean[] ws2 = {false, false, false, false};
+        int m2 = LyricsMath.mergeZeroAdvanceClusters(cs2, cc2, ad2, ws2, 4);
+        check(m2 == 2, "multi-zero-advance ligature folds into one cluster");
+        check(cs2[0] == 0 && cc2[0] == 3, "multi-merge extends charCount to cover all ligature chars");
+        check(cs2[1] == 3 && cc2[1] == 1, "glyph after ligature remains intact");
+
+        // No-op case: all normal advances.
+        int[] cs3 = {0, 1, 2};
+        int[] cc3 = {1, 1, 1};
+        float[] ad3 = {4.0f, 5.0f, 6.0f};
+        boolean[] ws3 = {false, false, false};
+        int m3 = LyricsMath.mergeZeroAdvanceClusters(cs3, cc3, ad3, ws3, 3);
+        check(m3 == 3, "no merge when all advances are non-zero");
+
+        // Empty / single safety.
+        check(LyricsMath.mergeZeroAdvanceClusters(new int[0], new int[0], new float[0], new boolean[0], 0) == 0, "merge empty returns 0");
+        int[] cs1 = {0};
+        int[] cc1 = {1};
+        float[] ad1 = {5.0f};
+        boolean[] ws1 = {false};
+        check(LyricsMath.mergeZeroAdvanceClusters(cs1, cc1, ad1, ws1, 1) == 1, "merge single returns 1");
+    }
+
+    private static void testComputeGlowAlpha() {
+        checkClose(LyricsMath.computeGlowAlpha(0.0f, 1.0f, 1.0f, 1.0f), 0.0, 1e-6, "glow zero when configGlow <= 0");
+        checkClose(LyricsMath.computeGlowAlpha(-1.0f, 1.0f, 1.0f, 1.0f), 0.0, 1e-6, "glow zero when configGlow negative");
+        checkClose(LyricsMath.computeGlowAlpha(1.0f, 0.0f, 0.0f, 1.0f), 0.0, 1e-6, "glow zero when inactive (no hold/long float)");
+        checkClose(LyricsMath.computeGlowAlpha(1.0f, 1.0f, 1.0f, 0.0f), 0.0, 1e-6, "glow zero when row alpha is zero");
+
+        final float active = LyricsMath.computeGlowAlpha(1.0f, 1.0f, 0.0f, 1.0f);
+        check(active > 0f, "glow positive on active glyphs");
+        check(active <= 0.85f + 1e-6f, "glow bounded <= 0.85");
+
+        final float longSyll = LyricsMath.computeGlowAlpha(1.0f, 1.0f, 1.0f, 1.0f);
+        check(longSyll > active, "glow higher on long syllables (longFloatFactor > 0)");
+        check(longSyll <= 0.85f + 1e-6f, "glow bounded on long syllables");
+
+        final float strongerConfig = LyricsMath.computeGlowAlpha(2.0f, 0.5f, 0.0f, 1.0f);
+        final float weakerConfig = LyricsMath.computeGlowAlpha(0.5f, 0.5f, 0.0f, 1.0f);
+        check(strongerConfig >= weakerConfig, "glow increases with configGlow");
+
+        final float partialAlpha = LyricsMath.computeGlowAlpha(1.0f, 1.0f, 0.0f, 0.5f);
+        final float fullAlpha = LyricsMath.computeGlowAlpha(1.0f, 1.0f, 0.0f, 1.0f);
+        checkClose(partialAlpha, fullAlpha * 0.5f, 1e-5, "glow scales with rowAlpha");
+
+        // Bounded for extreme inputs.
+        final float extreme = LyricsMath.computeGlowAlpha(99.0f, 1.0f, 1.0f, 1.0f);
+        check(extreme <= 0.85f + 1e-6f && extreme >= 0f, "glow clamped for extreme config");
+    }
+
+    private static void testEdgeFadeAlpha() {
+        final float viewH = 1000f;
+        final float topFade = 100f;
+        final float bottomFade = 120f;
+
+        // Edges fade to 0.
+        checkClose(LyricsMath.edgeFadeAlpha(0f, viewH, topFade, bottomFade), 0.0, 1e-6, "edge fade is 0 at top edge");
+        checkClose(LyricsMath.edgeFadeAlpha(viewH, viewH, topFade, bottomFade), 0.0, 1e-6, "edge fade is 0 at bottom edge");
+
+        // Middle is fully opaque.
+        checkClose(LyricsMath.edgeFadeAlpha(500f, viewH, topFade, bottomFade), 1.0, 1e-6, "edge fade is 1 in middle");
+        checkClose(LyricsMath.edgeFadeAlpha(200f, viewH, topFade, bottomFade), 1.0, 1e-6, "edge fade is 1 just past top fade");
+        checkClose(LyricsMath.edgeFadeAlpha(800f, viewH, topFade, bottomFade), 1.0, 1e-6, "edge fade is 1 just before bottom fade");
+
+        // Monotonic toward middle from top.
+        float prev = -1f;
+        for (int i = 0; i <= 10; i++) {
+            float y = topFade * i / 10f;
+            float a = LyricsMath.edgeFadeAlpha(y, viewH, topFade, bottomFade);
+            check(a >= -1e-6f && a <= 1f + 1e-6f, "top fade bounded at y=" + y);
+            check(a + 1e-6f >= prev, "top fade monotonic toward middle at y=" + y);
+            prev = a;
+        }
+        checkClose(prev, 1.0, 1e-6, "top fade reaches 1 at fade boundary");
+
+        // Monotonic toward middle from bottom.
+        prev = -1f;
+        for (int i = 0; i <= 10; i++) {
+            float y = viewH - bottomFade * i / 10f;
+            float a = LyricsMath.edgeFadeAlpha(y, viewH, topFade, bottomFade);
+            check(a >= -1e-6f && a <= 1f + 1e-6f, "bottom fade bounded at y=" + y);
+            check(a + 1e-6f >= prev, "bottom fade monotonic toward middle at y=" + y);
+            prev = a;
+        }
+        checkClose(prev, 1.0, 1e-6, "bottom fade reaches 1 at fade boundary");
+
+        // No fade configured.
+        checkClose(LyricsMath.edgeFadeAlpha(0f, viewH, 0f, 0f), 1.0, 1e-6, "no fade when fade px are zero");
+        checkClose(LyricsMath.edgeFadeAlpha(0f, 0f, 100f, 100f), 1.0, 1e-6, "no fade when viewH <= 0");
+    }
+
     public static void main(String[] args) {
         testSpring();
         testLyricsConfig();
@@ -587,6 +696,9 @@ public final class EngineTests {
         testGlyphWaveRiseAndHold();
         testGlyphLiftScaleAndLongSyllable();
         testExtraLetterSpacingCompensation();
+        testMergeZeroAdvanceClusters();
+        testComputeGlowAlpha();
+        testEdgeFadeAlpha();
         System.out.println("EngineTests OK (" + passed + " assertions passed)");
     }
 }

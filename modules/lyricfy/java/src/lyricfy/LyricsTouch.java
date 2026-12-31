@@ -77,6 +77,7 @@ final class LyricsTouch {
     boolean fingerDown;
     boolean browsed;
     long userUntil;
+    private int pressedRowIdx = -1;
 
     private long lastTapAt;
     private float lastTapY;
@@ -173,6 +174,17 @@ final class LyricsTouch {
         return fingerDown || !flinger.isFinished() || SystemClock.elapsedRealtime() < userUntil;
     }
 
+    int getPressedRowIndex() {
+        return (fingerDown && !dragging && !horizontal && !scrubbing) ? pressedRowIdx : -1;
+    }
+
+    void clearPress() {
+        if (pressedRowIdx != -1) {
+            pressedRowIdx = -1;
+            host.requestRedraw();
+        }
+    }
+
     int getScrubRowIndex() {
         return scrubbing && timedIndices != null && notch >= 0 && notch < timedIndices.length
                 ? timedIndices[notch] : -1;
@@ -230,6 +242,7 @@ final class LyricsTouch {
         dragging = false;
         horizontal = false;
         fingerDown = false;
+        pressedRowIdx = -1;
         recycleTracker();
     }
 
@@ -271,14 +284,18 @@ final class LyricsTouch {
                 downAt = SystemClock.elapsedRealtime();
                 dragging = false;
                 horizontal = false;
+                pressedRowIdx = -1;
                 if (!flinger.isFinished()) {
                     flinger.forceFinished(true);
                     dragging = true;
                 }
                 final int generation = ++holdGeneration;
-                if (model.synced && LyricsConfig.scrubEnabled() && !dragging) {
+                if (model.synced && !dragging) {
                     final int hit = rowAt(y, false);
-                    if (hit >= 0 && isCurrentRow(hit)) {
+                    if (hit >= 0 && LyricsModel.isSeekable(model.rows.get(hit))) {
+                        pressedRowIdx = hit;
+                    }
+                    if (LyricsConfig.scrubEnabled() && hit >= 0 && isCurrentRow(hit)) {
                         host.postDelayedTask(() -> {
                             if (generation == holdGeneration && !dragging && !horizontal) {
                                 enterScrub(lastY);
@@ -308,6 +325,10 @@ final class LyricsTouch {
 
                 if (!dragging && !horizontal && Math.hypot(dx, dyTotal) > touchSlop) {
                     holdGeneration++;
+                    if (pressedRowIdx != -1) {
+                        pressedRowIdx = -1;
+                        host.requestRedraw();
+                    }
                     if (LyricsConfig.swipeEnabled() && Math.abs(dx) > Math.abs(dyTotal) * 1.5f) {
                         horizontal = true;
                         disallowParentIntercept();
@@ -354,7 +375,9 @@ final class LyricsTouch {
                 }
                 dragging = false;
                 horizontal = false;
+                pressedRowIdx = -1;
                 recycleTracker();
+                host.requestRedraw();
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
@@ -364,7 +387,9 @@ final class LyricsTouch {
                 }
                 dragging = false;
                 horizontal = false;
+                pressedRowIdx = -1;
                 recycleTracker();
+                host.requestRedraw();
                 return true;
             default:
                 return true;
@@ -470,6 +495,7 @@ final class LyricsTouch {
             }
         }
         scrubbing = true;
+        pressedRowIdx = -1;
         pausedByScrub = false;
         scrubPos = notch;
         scrubStartY = scrubY = y;

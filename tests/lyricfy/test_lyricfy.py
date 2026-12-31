@@ -323,6 +323,40 @@ class TestJavaHygiene(unittest.TestCase):
             clean = _strip_java_comments(f.read())
         self.assertNotRegex(clean, r"(?m)^\s*import\s+android\.", "LyricsMath.java must not import android.*")
 
+    def test_backdrop_view_hygiene(self):
+        path = os.path.join(JAVA_SRC_DIR, "BackdropView.java")
+        with open(path, "r", encoding="utf-8") as f:
+            clean = _strip_java_comments(f.read())
+        self.assertNotIn(".recycle(", clean, "BackdropView.java must not call .recycle()")
+        for name, body in _extract_java_methods_with_bodies(clean):
+            if name == "onDraw" or name.startswith("draw"):
+                self.assertNotIn("new LinearGradient", body,
+                                 "BackdropView.%s() must not allocate LinearGradient in draw path" % name)
+            self.assertNotIn("new TextPaint", body,
+                             "BackdropView.%s() must not allocate TextPaint" % name)
+        # SIGNATURES contract must match exactly (guarded here too for explicit hygiene)
+        py_sigs = _extract_succubus_signatures("Backdrop")
+        java_sigs = _extract_public_static_methods(path)
+        self.assertEqual(py_sigs, java_sigs, "Backdrop.SIGNATURES must match BackdropView.java exactly")
+
+    def test_liga_disabled_on_timed_text(self):
+        renderer_path = os.path.join(JAVA_SRC_DIR, "LyricsRenderer.java")
+        layout_path = os.path.join(JAVA_SRC_DIR, "LyricsLayout.java")
+        with open(renderer_path, "r", encoding="utf-8") as f:
+            renderer = _strip_java_comments(f.read())
+        with open(layout_path, "r", encoding="utf-8") as f:
+            layout = _strip_java_comments(f.read())
+        # Renderer must apply the no-ligature feature setting during timed glyph drawing.
+        self.assertRegex(renderer, r"setFontFeatureSettings\s*\(.*NO_LIGATURES",
+                         "LyricsRenderer.java must disable ligatures (setFontFeatureSettings NO_LIGATURES)")
+        self.assertIn("paint.setFontFeatureSettings(null)", renderer,
+                      "LyricsRenderer.java must restore font feature settings")
+        # Layout must define and use the liga-0 feature string for timed text shaping.
+        self.assertRegex(layout, r"NO_LIGATURES\s*=\s*\"'liga'\s*0",
+                         "LyricsLayout.java must define NO_LIGATURES with 'liga' 0")
+        self.assertRegex(layout, r"setFontFeatureSettings\s*\(\s*complexOrRtl\s*\?\s*null\s*:\s*NO_LIGATURES\s*\)",
+                         "LyricsLayout.java must apply NO_LIGATURES for non-complex timed text")
+
 
 # -- 4. Python unit tests for lyricfy_py
 

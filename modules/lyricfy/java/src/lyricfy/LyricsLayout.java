@@ -33,6 +33,7 @@ final class LyricsLayout {
     static final float DIVIDER_RULE_DP = 40f;
     static final float DIVIDER_PAD_DP = 18f;
     static final float BG_GAP_DP = 2f;
+    static final String NO_LIGATURES = "'liga' 0, 'clig' 0, 'dlig' 0";
 
     // Pre-allocated reusable paints: ZERO per-row TextPaint or Typeface.create() allocations
     final TextPaint mainPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -110,24 +111,30 @@ final class LyricsLayout {
         mainPaint.setColor(color);
         mainPaint.setShader(null);
         mainPaint.setAlpha(255);
+        mainPaint.setFontFeatureSettings(null);
 
         dividerPaint.set(mainPaint);
         dividerPaint.setTypeface(normalFace);
         dividerPaint.setTextSize(size * 0.5f);
+        dividerPaint.setFontFeatureSettings(null);
 
         plainPaint.set(mainPaint);
         plainPaint.setTextSize(size * PLAIN_RATIO);
+        plainPaint.setFontFeatureSettings(null);
 
         backingPaint.set(mainPaint);
         backingPaint.setTextSize(size * LyricsConfig.backingScale());
+        backingPaint.setFontFeatureSettings(null);
 
         subPaint.set(mainPaint);
         subPaint.setTypeface(normalFace);
         subPaint.setTextSize(size * 0.62f);
+        subPaint.setFontFeatureSettings(null);
 
         creditPaint.setTypeface(normalFace);
         creditPaint.setTextSize(13f * density);
         creditPaint.setColor(color);
+        creditPaint.setFontFeatureSettings(null);
 
         int first = 0;
         int second = 0;
@@ -480,100 +487,107 @@ final class LyricsLayout {
             }
         }
 
-        // Initial HarfBuzz advance pass for greedy line-wrap estimation
-        measureRunAdvances(chars, 0, len, 0, len, complexOrRtl, graphemes, 0, gCount, paint);
-        final float[] estAdv = new float[gCount];
-        for (int g = 0; g < gCount; g++) {
-            float sum = 0f;
-            for (int c = graphemes[g]; c < graphemes[g + 1]; c++) {
-                sum += scratchAdv[c];
+        // Disable optional Latin ligatures on non-complex timed text so per-glyph animation never splits fi/fl/ffi
+        final String prevFeatures = paint.getFontFeatureSettings();
+        paint.setFontFeatureSettings(complexOrRtl ? null : NO_LIGATURES);
+        try {
+            // Initial HarfBuzz advance pass for greedy line-wrap estimation
+            measureRunAdvances(chars, 0, len, 0, len, complexOrRtl, graphemes, 0, gCount, paint);
+            final float[] estAdv = new float[gCount];
+            for (int g = 0; g < gCount; g++) {
+                float sum = 0f;
+                for (int c = graphemes[g]; c < graphemes[g + 1]; c++) {
+                    sum += scratchAdv[c];
+                }
+                estAdv[g] = sum;
             }
-            estAdv[g] = sum;
-        }
 
-        // Greedy wrapping into VisualRow grapheme slices [sliceStart, sliceEnd),
-        // reserving inactive extra letterSpacing margin for non-complex LTR rows so activeMix==0 never clips
-        final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
-        final ArrayList<int[]> slices = new ArrayList<>();
-        int rowStartG = 0;
-        float lineW = 0f;
-        int g = 0;
-        while (g < gCount) {
-            final float adv = estAdv[g];
-            final float gapExtra = g > rowStartG ? extraPx : 0f;
-            final boolean isSpace = Character.isWhitespace(chars[graphemes[g]]);
-            if (g > rowStartG && !isSpace && lineW + gapExtra + adv > inner) {
-                int split = -1;
-                for (int k = g; k > rowStartG; k--) {
-                    if (canBreak[k]) {
-                        split = k;
-                        break;
+            // Greedy wrapping into VisualRow grapheme slices [sliceStart, sliceEnd),
+            // reserving inactive extra letterSpacing margin for non-complex LTR rows so activeMix==0 never clips
+            final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
+            final ArrayList<int[]> slices = new ArrayList<>();
+            int rowStartG = 0;
+            float lineW = 0f;
+            int g = 0;
+            while (g < gCount) {
+                final float adv = estAdv[g];
+                final float gapExtra = g > rowStartG ? extraPx : 0f;
+                final boolean isSpace = Character.isWhitespace(chars[graphemes[g]]);
+                if (g > rowStartG && !isSpace && lineW + gapExtra + adv > inner) {
+                    int split = -1;
+                    for (int k = g; k > rowStartG; k--) {
+                        if (canBreak[k]) {
+                            split = k;
+                            break;
+                        }
+                    }
+                    if (split <= rowStartG) {
+                        split = g;
+                    }
+                    slices.add(new int[]{rowStartG, split});
+                    rowStartG = split;
+                    // Trim leading untimed whitespace on wrapped continuation lines
+                    while (rowStartG < gCount && gWord[rowStartG] < 0
+                            && Character.isWhitespace(chars[graphemes[rowStartG]])) {
+                        rowStartG++;
+                    }
+                    g = rowStartG;
+                    lineW = 0f;
+                    continue;
+                }
+                lineW += adv + gapExtra;
+                g++;
+            }
+            if (rowStartG < gCount) {
+                slices.add(new int[]{rowStartG, gCount});
+            }
+
+            final Paint.FontMetrics fm = paint.getFontMetrics();
+            final float lineHeight = fm.descent - fm.ascent;
+            final LyricsModel.VisualRow[] out = new LyricsModel.VisualRow[slices.size()];
+
+            // Re-shape each VisualRow on its exact wrapped [r.charStart, r.charEnd) slice
+            for (int ri = 0; ri < slices.size(); ri++) {
+                final int gStart = slices.get(ri)[0];
+                final int gEnd = slices.get(ri)[1];
+                out[ri] = shapeVisualRow(chars, graphemes, gWord, gStart, gEnd,
+                        starts, ends, paint, inner, align, complexOrRtl, fm, lineHeight, ri);
+            }
+
+            // Compute wrapped multi-row word continuity (segOffset, totalWidth)
+            if (from != null && starts != null && ends != null && from.length > 0) {
+                final int wordCount = Math.min(from.length, Math.min(starts.length, ends.length));
+                final float[] totals = new float[wordCount];
+                for (LyricsModel.VisualRow vr : out) {
+                    for (LyricsModel.WordNode w : vr.words) {
+                        if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
+                            w.segOffset = totals[w.wordIdx];
+                            totals[w.wordIdx] += w.width;
+                        }
                     }
                 }
-                if (split <= rowStartG) {
-                    split = g;
-                }
-                slices.add(new int[]{rowStartG, split});
-                rowStartG = split;
-                // Trim leading untimed whitespace on wrapped continuation lines
-                while (rowStartG < gCount && gWord[rowStartG] < 0
-                        && Character.isWhitespace(chars[graphemes[rowStartG]])) {
-                    rowStartG++;
-                }
-                g = rowStartG;
-                lineW = 0f;
-                continue;
-            }
-            lineW += adv + gapExtra;
-            g++;
-        }
-        if (rowStartG < gCount) {
-            slices.add(new int[]{rowStartG, gCount});
-        }
-
-        final Paint.FontMetrics fm = paint.getFontMetrics();
-        final float lineHeight = fm.descent - fm.ascent;
-        final LyricsModel.VisualRow[] out = new LyricsModel.VisualRow[slices.size()];
-
-        // Re-shape each VisualRow on its exact wrapped [r.charStart, r.charEnd) slice
-        for (int ri = 0; ri < slices.size(); ri++) {
-            final int gStart = slices.get(ri)[0];
-            final int gEnd = slices.get(ri)[1];
-            out[ri] = shapeVisualRow(chars, graphemes, gWord, gStart, gEnd,
-                    starts, ends, paint, inner, align, complexOrRtl, fm, lineHeight, ri);
-        }
-
-        // Compute wrapped multi-row word continuity (segOffset, totalWidth)
-        if (from != null && starts != null && ends != null && from.length > 0) {
-            final int wordCount = Math.min(from.length, Math.min(starts.length, ends.length));
-            final float[] totals = new float[wordCount];
-            for (LyricsModel.VisualRow vr : out) {
-                for (LyricsModel.WordNode w : vr.words) {
-                    if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
-                        w.segOffset = totals[w.wordIdx];
-                        totals[w.wordIdx] += w.width;
+                for (LyricsModel.VisualRow vr : out) {
+                    for (LyricsModel.WordNode w : vr.words) {
+                        if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
+                            w.totalWidth = totals[w.wordIdx];
+                        } else {
+                            w.segOffset = 0f;
+                            w.totalWidth = w.width;
+                        }
                     }
                 }
-            }
-            for (LyricsModel.VisualRow vr : out) {
-                for (LyricsModel.WordNode w : vr.words) {
-                    if (w.wordIdx >= 0 && w.wordIdx < wordCount) {
-                        w.totalWidth = totals[w.wordIdx];
-                    } else {
+            } else {
+                for (LyricsModel.VisualRow vr : out) {
+                    for (LyricsModel.WordNode w : vr.words) {
                         w.segOffset = 0f;
                         w.totalWidth = w.width;
                     }
                 }
             }
-        } else {
-            for (LyricsModel.VisualRow vr : out) {
-                for (LyricsModel.WordNode w : vr.words) {
-                    w.segOffset = 0f;
-                    w.totalWidth = w.width;
-                }
-            }
+            return out;
+        } finally {
+            paint.setFontFeatureSettings(prevFeatures);
         }
-        return out;
     }
 
     private LyricsModel.VisualRow shapeVisualRow(char[] chars, int[] graphemes, int[] gWord,
@@ -599,6 +613,7 @@ final class LyricsLayout {
             final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
             float cumX = 0f;
             float visibleWidth = 0f;
+            int rowGlyphIdx = 0;
             int g = gStart;
             while (g < gEnd) {
                 final int wi = gWord[g];
@@ -618,31 +633,45 @@ final class LyricsLayout {
                     word.isLong = word.endSec - word.startSec >= 0.60;
                 }
                 word.left = cumX;
-                word.glyphs = new LyricsModel.GlyphNode[gNext - g];
-                for (int k = g; k < gNext; k++) {
-                    final int a = graphemes[k];
-                    final int b = graphemes[k + 1];
+                final int rawCount = gNext - g;
+                final int[] cStarts = new int[rawCount];
+                final int[] cCounts = new int[rawCount];
+                final float[] cAdvs = new float[rawCount];
+                final boolean[] cWs = new boolean[rawCount];
+                for (int k = 0; k < rawCount; k++) {
+                    final int a = graphemes[g + k];
+                    final int b = graphemes[g + k + 1];
                     float adv = 0f;
                     for (int c = a; c < b; c++) {
                         adv += scratchAdv[c - row.charStart];
                     }
+                    cStarts[k] = a;
+                    cCounts[k] = b - a;
+                    cAdvs[k] = adv;
+                    cWs[k] = Character.isWhitespace(chars[a]);
+                }
+                final int mergedCount = LyricsMath.mergeZeroAdvanceClusters(
+                        cStarts, cCounts, cAdvs, cWs, rawCount);
+                word.glyphs = new LyricsModel.GlyphNode[mergedCount];
+                for (int k = 0; k < mergedCount; k++) {
                     final LyricsModel.GlyphNode gn = new LyricsModel.GlyphNode();
-                    gn.charStart = a;
-                    gn.charCount = b - a;
-                    gn.rowGlyphIdx = k - gStart;
+                    gn.charStart = cStarts[k];
+                    gn.charCount = cCounts[k];
+                    gn.rowGlyphIdx = rowGlyphIdx++;
                     gn.baseX = cumX;
-                    gn.advance = adv;
-                    cumX += adv;
-                    if (!Character.isWhitespace(chars[a])) {
+                    gn.advance = cAdvs[k];
+                    cumX += cAdvs[k];
+                    if (!cWs[k]) {
                         visibleWidth = cumX;
                     }
-                    word.glyphs[k - g] = gn;
+                    word.glyphs[k] = gn;
                 }
                 word.width = cumX - word.left;
                 wordNodes.add(word);
                 g = gNext;
             }
             row.words = wordNodes.toArray(new LyricsModel.WordNode[0]);
+            row.glyphCount = rowGlyphIdx;
             row.width = visibleWidth > 0f ? visibleWidth : cumX;
             row.rowLeft = align == LyricsMath.ALIGN_RIGHT
                     ? inner - row.width
