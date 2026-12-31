@@ -20,8 +20,10 @@ module.json:
 Modules run with the plugin's own rights: installing one from a chat asks first."""
 
 import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -37,6 +39,7 @@ REPO = "BroZYTnikkkk/succubus-player"
 BRANCH = "main"
 RAW = "https://raw.githubusercontent.com/%s/%s/" % (REPO, BRANCH)
 INDEX_URL = RAW + "modules/index.json"
+RELEASES_URL = "https://api.github.com/repos/%s/releases?per_page=30" % REPO
 MAX_FILE = 32 * 1024 * 1024
 DEBUG_HINTS = ("diagnostics",)  # file names of debug add-ons in modules made before the manifest's "debug" list
 ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
@@ -56,6 +59,10 @@ def newer(a, b):
     return _version_tuple(a) > _version_tuple(b)
 
 
+def _is_dev_version(text):
+    return bool(re.search(r"[.+-]dev\.?\d+$", str(text or "").strip()))
+
+
 def in_language(manifest):
     """The manifest (or the catalog's entry) with its name and description in the player's language, when it has them."""
     from ..i18n import SOURCE, language
@@ -69,14 +76,33 @@ def in_language(manifest):
     return manifest
 
 
-def _fetch(url, limit=MAX_FILE):
+def _fetch(url, limit=MAX_FILE, accept=None):
     import urllib.request
-    request = urllib.request.Request(url, headers={"User-Agent": "SuccubusPlayer/%s" % VERSION.split(" ")[0]})
+    headers = {"User-Agent": "SuccubusPlayer/%s" % VERSION.split(" ")[0]}
+    if accept:
+        headers["Accept"] = accept
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("too large: %s" % url)
     return data
+
+
+def _read_sbm_archive(archive):
+    names = [n for n in archive.namelist() if not n.endswith("/")]
+    prefix = ""
+    if "module.json" not in names:
+        tops = {n.split("/", 1)[0] for n in names}
+        if len(tops) == 1 and (next(iter(tops)) + "/module.json") in names:
+            prefix = next(iter(tops)) + "/"  # zipped with its folder
+    manifest = json.loads(archive.read(prefix + "module.json").decode("utf-8"))
+    module_id = _check_manifest(manifest)
+    total = sum(archive.getinfo(n).file_size for n in names)
+    if total > 8 * MAX_FILE:
+        raise ValueError("too large")
+    files = {n[len(prefix):]: archive.read(n) for n in names if n.startswith(prefix)}
+    return module_id, manifest, files
 
 
 def _check_manifest(manifest):
@@ -398,40 +424,98 @@ class ModuleHost:
     def install_file(self, path):
         """A .sbm from a chat. Returns the manifest."""
         with zipfile.ZipFile(path) as archive:
-            names = [n for n in archive.namelist() if not n.endswith("/")]
-            prefix = ""
-            if "module.json" not in names:
-                tops = {n.split("/", 1)[0] for n in names}
-                if len(tops) == 1 and (next(iter(tops)) + "/module.json") in names:
-                    prefix = next(iter(tops)) + "/"  # zipped with its folder
-            manifest = json.loads(archive.read(prefix + "module.json").decode("utf-8"))
-            module_id = _check_manifest(manifest)
-            total = sum(archive.getinfo(n).file_size for n in names)
-            if total > 8 * MAX_FILE:
-                raise ValueError("too large")
-            files = {n[len(prefix):]: archive.read(n) for n in names if n.startswith(prefix)}
+            module_id, manifest, files = _read_sbm_archive(archive)
         self._put(module_id, files)
         self.after_install(module_id)
         return in_language(manifest)
 
+    def _dev_channel(self):
+        """True only when Developer mode is on AND the player's update channel is Dev (sculpt/updater.py)."""
+        try:
+            from .. import updater
+            return updater.channel(self.plugin) == updater.DEV
+        except Exception:
+            return False
+
+    def _merge_dev_releases(self, modules):
+        """Overlays rolling GitHub pre-releases tagged '<module_id>-dev' onto the catalog in the Dev channel."""
+        try:
+            releases = json.loads(_fetch(RELEASES_URL, 1024 * 1024, accept="application/vnd.github+json").decode("utf-8"))
+        except Exception as e:
+            self.log("dev releases: %s" % e)
+            return
+        by_id = {e["id"]: e for e in modules if isinstance(e, dict) and e.get("id")}
+        known = set(by_id) | {m["id"] for m in self.installed()}
+        for release in releases or ():
+            if not isinstance(release, dict) or release.get("draft"):
+                continue
+            tag = str(release.get("tag_name") or "")
+            if not tag.endswith("-dev") or len(tag) <= 4:
+                continue
+            module_id = tag[:-4]
+            if set(module_id) - ID_CHARS or module_id not in known:
+                continue
+            assets = [a for a in (release.get("assets") or ()) if str(a.get("name") or "").lower().endswith(".sbm")]
+            if not assets:
+                continue
+            asset = next((a for a in assets if str(a.get("name") or "").lower().endswith("-dev.sbm")), assets[0])
+            url = asset.get("browser_download_url")
+            if not url:
+                continue
+            body = str(release.get("body") or "")
+            m_ver = re.search(r"^version:\s*(\S+)", body, re.M)
+            version = m_ver.group(1) if m_ver else str(release.get("name") or tag)
+            digest = str(asset.get("digest") or "")
+            sha = digest[7:].strip().lower() if digest.startswith("sha256:") else ""
+            if not sha:
+                m_sha = re.search(r"sha256[^:\n]*:\s*([0-9a-fA-F]{64})", body)
+                sha = m_sha.group(1).lower() if m_sha else ""
+            entry = by_id.get(module_id)
+            if entry is None:
+                entry = {"id": module_id, "name": module_id, "description": "", "authors": []}
+                modules.append(entry)
+                by_id[module_id] = entry
+            entry["version"] = version
+            entry["dev"] = True
+            entry["dev_sbm_url"] = url
+            entry["dev_size"] = int(asset.get("size") or 0)
+            entry["dev_sha256"] = sha
+            entry["signed_by"] = None
+
     def read_catalog(self):
         catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
-        for entry in catalog.get("modules") or []:
+        modules = catalog.get("modules") or []
+        for entry in modules:
             in_language(entry)
             entry["signed_by"] = module_signer(entry)  # for the screens; install_from_catalog checks again by itself
             if entry["signed_by"] is None:
                 self.log("%s %s in the catalog is not signed by the authors" % (entry.get("id"), entry.get("version")))
+        if self._dev_channel():
+            self._merge_dev_releases(modules)
         self.catalog = catalog
         try:
             from .. import notices
             notices.modules_found(self.plugin, self.updates())  # the count over the Modules tab
         except Exception as e:
             self.log("update count: %s" % e)
-        return self.catalog.get("modules") or []
+        return modules
 
     def install_from_catalog(self, entry):
-        """entry: one item of index.json's modules. Nothing is downloaded without an author's signature on the entry;
-        then every file is checked against the sha256 the signature covers."""
+        """entry: one item of index.json's modules (or a <id>-dev GitHub pre-release in the Dev channel)."""
+        if entry.get("dev"):
+            if not self._dev_channel():
+                raise ValueError("dev channel is off")
+            data = _fetch(entry["dev_sbm_url"], 8 * MAX_FILE)
+            expected = str(entry.get("dev_sha256") or "").lower()
+            if expected and hashlib.sha256(data).hexdigest().lower() != expected:
+                raise ValueError("checksum mismatch: %s" % entry.get("id"))
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                module_id, manifest, files = _read_sbm_archive(archive)
+            if module_id != entry["id"]:
+                raise ValueError("manifest: id differs from the catalog")
+            self._put(module_id, files)
+            self.after_install(module_id)
+            return in_language(manifest)
         if module_signer(entry) is None:
             raise ValueError("signature: %s is not signed by the player's authors" % entry.get("id"))
         base = RAW + entry["path"].strip("/") + "/"
@@ -462,10 +546,27 @@ class ModuleHost:
         self.changed()
 
     def updates(self):
-        """Signed catalog entries newer than what is installed (read_catalog first)."""
+        """Catalog entries newer than what is installed (signed, or dev pre-releases when on the Dev channel)."""
         have = {m["id"]: m.get("version") for m in self.installed()}
-        return [e for e in (self.catalog or {}).get("modules") or []
-                if e["id"] in have and e.get("signed_by") and newer(e.get("version"), have[e["id"]])]
+        dev_on = self._dev_channel()
+        try:
+            from .. import updater
+            dev_newer = updater.newer
+        except Exception:
+            dev_newer = newer
+        found = []
+        for e in (self.catalog or {}).get("modules") or []:
+            module_id = e.get("id")
+            if module_id not in have:
+                continue
+            cur = have[module_id]
+            ver = e.get("version")
+            if e.get("dev"):
+                if dev_on and (not _is_dev_version(cur) or dev_newer(ver, cur)):
+                    found.append(e)
+            elif e.get("signed_by") and newer(ver, cur):
+                found.append(e)
+        return found
 
 
 def _quote(part):

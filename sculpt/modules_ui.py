@@ -85,7 +85,10 @@ class ModulesScreen(ExtScreen):
             if record is not None and record.error:
                 subtitle = tr("Не запустился: %s") % record.error.strip().splitlines()[-1]
             elif module_id in updates:
-                subtitle = tr("Есть обновление: %s") % updates[module_id].get("version")
+                ver_label = str(updates[module_id].get("version") or "")
+                if updates[module_id].get("dev"):
+                    ver_label += " (Dev)"
+                subtitle = tr("Есть обновление: %s") % ver_label
             switch = self.switch(self.host.enabled(module_id), lambda on, m=module_id: self.host.set_enabled(m, on),
                                  manifest.get("name") or module_id)
             title = "%s %s" % (manifest.get("name") or module_id, manifest.get("version") or "")
@@ -134,16 +137,20 @@ class ModulesScreen(ExtScreen):
         if any(m["id"] == entry["id"] for m in self.host.installed()):
             self.put(entry)
             return
-        if not entry.get("signed_by"):
+        if not entry.get("signed_by") and not entry.get("dev"):
             self.say(tr("Модуль не установлен: %s") % describe_error("signature"))
             return
         from .sheets import confirm
-        size = sum(int(item.get("size") or 0) for item in entry.get("files") or ())
+        if entry.get("dev"):
+            size = int(entry.get("dev_size") or 0)
+            note = tr("Dev-сборка с GitHub Actions, без подписи автора. Модуль получит те же права, что и плеер.")
+        else:
+            size = sum(int(item.get("size") or 0) for item in entry.get("files") or ())
+            note = tr("Скачается с GitHub плеера, подпись автора (%s) проверена. Модуль получит "
+                      "те же права, что и плеер.") % entry["signed_by"]
         confirm(self.owner.context, tr("Установить модуль?"),
                 "%s %s · %s\n%s\n\n%s" % (name, entry.get("version") or "", tr("%d КБ") % max(1, size // 1024),
-                                         ", ".join(entry.get("authors") or []),
-                                         tr("Скачается с GitHub плеера, подпись автора (%s) проверена. Модуль получит "
-                                            "те же права, что и плеер.") % entry["signed_by"]),
+                                         ", ".join(entry.get("authors") or []), note),
                 tr("Установить"), lambda: self.alive and self.put(entry), owner=self.owner,
                 icons=("msg_download", "menu_download_round"))
 
@@ -210,7 +217,10 @@ class ModuleScreen(ExtScreen):
             state = tr("Работает") if enabled and record is not None else tr("Выключен")
         update = self.update_entry()
         if update is not None:  # first, not at the bottom (BroNik 2026-12-11)
-            self.item_row(self.body, tr("Обновить до %s") % update.get("version"),
+            ver_label = str(update.get("version") or "")
+            if update.get("dev"):
+                ver_label += " (Dev)"
+            self.item_row(self.body, tr("Обновить до %s") % ver_label,
                           tr("Сейчас %s") % manifest.get("version"), lambda: self.install(update),
                           icons=("msg_download", "menu_download_round"))
         switch = self.switch(enabled, lambda on: self.host.set_enabled(module_id, on), name)
