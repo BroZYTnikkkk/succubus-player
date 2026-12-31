@@ -1201,6 +1201,13 @@ class LyricFy:
         except Exception as e:
             self.api.log("fonts: %s" % e)
             arr = None
+        if host is None:
+            # Always update Pane.defaultCustomFonts + all currently attached LIVE panes,
+            # even when the lyrics screen is closed while editing settings.
+            try:
+                self.pane.fonts(None, arr)
+            except Exception as e:
+                self.api.log("apply_fonts(global): %s" % e)
         hosts = []
         if host is not None:
             hosts.append(host)

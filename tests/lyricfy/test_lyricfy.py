@@ -975,9 +975,10 @@ class TestFontsValidation(unittest.TestCase):
         from unittest.mock import patch
         java = types.ModuleType("java")
         java.jarray = lambda *args: None
+        java.jbyte = int
         java.jclass = lambda *args: None
         with patch.dict(sys.modules, {"java": java}):
-            fonts_mod = importlib.import_module("lyricfy_py.fonts")
+            fonts_mod = importlib.reload(importlib.import_module("lyricfy_py.fonts"))
         self.assertIsNone(fonts_mod.validate_font_bytes(b"\x00\x01\x00\x00dummy"))
         self.assertIsNone(fonts_mod.validate_font_bytes(b"OTTOdummy"))
         self.assertIsNone(fonts_mod.validate_font_bytes(b"ttcfdummy"))
@@ -987,6 +988,26 @@ class TestFontsValidation(unittest.TestCase):
         self.assertIsNotNone(fonts_mod.validate_font_bytes(b"junkbytes"))
         too_big = b"\x00\x01\x00\x00" + (b"0" * (fonts_mod.MAX_BYTES + 1))
         self.assertIsNotNone(fonts_mod.validate_font_bytes(too_big))
+
+        # GitHub blob URL normalization & signed Java byte array conversion
+        self.assertEqual(
+            fonts_mod.normalize_font_url("https://github.com/user/repo/blob/main/font.ttf"),
+            "https://raw.githubusercontent.com/user/repo/main/font.ttf",
+        )
+        self.assertEqual(fonts_mod._bytes([-1, 0, 127, -128], 4), bytes([255, 0, 127, 128]))
+
+        # Dynamic tags.pick_file resolution inside packed .elyx plugin package
+        fake_tags = types.ModuleType("succubus_elyx.tags")
+        fake_tags.pick_file = lambda *a, **kw: True
+        fake_tags.listen = lambda *a, **kw: True
+        FakePlugin = type("FakePlugin", (), {"__module__": "succubus_elyx.plugin"})
+        fake_api = types.SimpleNamespace(plugin=FakePlugin())
+        with patch.dict(sys.modules, {"succubus_elyx.tags": fake_tags}):
+            self.assertIs(fonts_mod._resolve_pick_file(fake_api), fake_tags.pick_file)
+
+        # succubus.py must update Pane.defaultCustomFonts via fonts(None, arr) when host is None
+        with open(os.path.join(ROOT, "modules", "lyricfy", "succubus.py"), "r", encoding="utf-8") as f:
+            self.assertIn("self.pane.fonts(None, arr)", f.read())
 
 
 class TestHostDevChannel(unittest.TestCase):

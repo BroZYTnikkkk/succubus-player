@@ -4,11 +4,16 @@ Supports one default custom font or per-script fonts mapped to LyricsMath.SCRIPT
 All persistence goes through api.get/api.set so settings survive module updates.
 """
 
+import importlib
 import os
+import sys
 import threading
 import urllib.request
 
-from java import jarray, jclass
+try:
+    from java import jarray, jbyte, jclass
+except Exception:
+    jarray = jbyte = jclass = None
 
 # Must match lyricfy.LyricsMath.SCRIPT_* exactly.
 SLOT_DEFAULT = 0
@@ -138,9 +143,11 @@ def _verify_typeface(path):
     try:
         Typeface = jclass("android.graphics.Typeface")
         tf = Typeface.createFromFile(str(path))
-        return tf is not None
-    except Exception:
-        return False
+        if tf is None:
+            return False, "Typeface.createFromFile returned null"
+        return True, None
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
 
 
 def _cleanup_slot_files(api, slot):
@@ -155,6 +162,13 @@ def _cleanup_slot_files(api, slot):
         pass
 
 
+def _bytes(arr, length):
+    try:
+        return bytes(arr[:length])
+    except Exception:
+        return bytes(int(arr[i]) & 0xFF for i in range(length))
+
+
 def _store_bytes(api, slot, data, display_name):
     err = validate_font_bytes(data)
     if err:
@@ -164,17 +178,20 @@ def _store_bytes(api, slot, data, display_name):
         os.makedirs(root, exist_ok=True)
     except Exception:
         pass
+    ext = _safe_ext(display_name)
     dst = slot_file(api, slot, display_name)
-    tmp = dst + ".tmp"
+    tmp = os.path.join(root, ".verify_%s%s" % (_slot_key(slot), ext))
     try:
         with open(tmp, "wb") as f:
             f.write(data)
-        if not _verify_typeface(tmp):
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
-            return None, "Android не смог открыть этот шрифт."
+        if jclass is not None:
+            ok_tf, tf_err = _verify_typeface(tmp)
+            if not ok_tf:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                return None, "Android не смог открыть этот шрифт (%s)." % (tf_err or "invalid")
         os.replace(tmp, dst)
     except Exception as e:
         try:
@@ -243,18 +260,21 @@ def _load_typeface(api, path):
 
 
 def build_typeface_array(api):
-    if not is_custom_enabled(api):
+    if not is_custom_enabled(api) or jarray is None or jclass is None:
         return None
     Typeface = jclass("android.graphics.Typeface")
-    arr = jarray(Typeface)(6)
     default_tf = _load_typeface(api, get_path(api, SLOT_DEFAULT))
     multi = is_multi_enabled(api)
     values = [default_tf, None, None, None, None, None]
     if multi:
         for slot in (SLOT_LATIN, SLOT_CYRILLIC, SLOT_DIGITS, SLOT_CJK, SLOT_ARABIC):
             values[slot] = _load_typeface(api, get_path(api, slot))
+    if not any(tf is not None for tf in values):
+        return None
+    arr = jarray(Typeface)(6)
     for i, tf in enumerate(values):
-        arr[i] = tf
+        if tf is not None:
+            arr[i] = tf
     return arr
 
 
@@ -292,7 +312,7 @@ def _read_uri_bytes(context, uri):
     try:
         chunks = []
         total = 0
-        buf = bytearray(16 * 1024)
+        buf = jarray(jbyte)(16 * 1024)
         while True:
             n = stream.read(buf)
             if n is None or int(n) <= 0:
@@ -301,7 +321,7 @@ def _read_uri_bytes(context, uri):
             total += n
             if total > MAX_BYTES:
                 raise RuntimeError("Файл слишком большой (максимум 20 МБ).")
-            chunks.append(bytes(buf[:n]))
+            chunks.append(_bytes(buf, n))
         return b"".join(chunks)
     finally:
         try:
@@ -310,14 +330,43 @@ def _read_uri_bytes(context, uri):
             pass
 
 
+def _resolve_pick_file(api):
+    """Finds Succubus Player's tags.pick_file inside the loaded .elyx plugin package."""
+    plugin = getattr(api, "plugin", None)
+    pkg = ""
+    if plugin is not None:
+        mod_name = getattr(plugin.__class__, "__module__", "") or ""
+        if "." in mod_name:
+            pkg = mod_name.rsplit(".", 1)[0]
+    candidates = []
+    if pkg:
+        candidates.append(pkg + ".tags")
+    candidates.extend(("sculpt.tags", "succubus_player.tags"))
+    for name in candidates:
+        mod = sys.modules.get(name)
+        if mod is None:
+            try:
+                mod = importlib.import_module(name)
+            except Exception:
+                mod = None
+        fn = getattr(mod, "pick_file", None) if mod is not None else None
+        if callable(fn):
+            return fn
+    for name, mod in list(sys.modules.items()):
+        if not name.endswith(".tags") or mod is None:
+            continue
+        fn = getattr(mod, "pick_file", None)
+        if callable(fn) and callable(getattr(mod, "listen", None)):
+            return fn
+    return None
+
+
 def pick_from_system(api, slot, done):
-    try:
-        from sculpt.tags import pick_file
-    except Exception:
-        try:
-            from ..tags import pick_file
-        except Exception:
-            from tags import pick_file
+    pick_file = _resolve_pick_file(api)
+    if pick_file is None:
+        _log(api, "pick: tags.pick_file not found")
+        done(False, "Проводник недоступен — используйте папку или ссылку.")
+        return False
 
     def on_picked(result_code, intent):
         if int(result_code) != -1 or intent is None:
@@ -344,10 +393,8 @@ def pick_from_system(api, slot, done):
 
         threading.Thread(target=work, name="lyricfy-font-pick", daemon=True).start()
 
-    ok = pick_file(api.plugin, on_picked, mime="*/*", kinds=(
-        "font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-otf",
-        "application/font-sfnt", "application/octet-stream",
-    ))
+    # Pass mime="*/*" with empty kinds so Android DocumentsUI never greys out .ttf/.otf files.
+    ok = pick_file(api.plugin, on_picked, mime="*/*", kinds=())
     if not ok:
         done(False, "Не удалось открыть выбор файла.")
     return ok
@@ -359,7 +406,18 @@ def _scan_roots():
         "/sdcard/Download/LyricFyFonts",
         "/storage/emulated/0/Download",
         "/storage/emulated/0/Telegram/LyricFyFonts",
+        "/storage/emulated/0/Telegram/Telegram Documents",
     ]
+    if jclass is not None:
+        try:
+            ctx = jclass("org.telegram.messenger.ApplicationLoader").applicationContext
+            ext_dir = ctx.getExternalFilesDir(None) if ctx is not None else None
+            if ext_dir is not None:
+                base = str(ext_dir.getAbsolutePath())
+                roots.append(os.path.join(base, "Telegram", "Telegram Documents"))
+                roots.append(os.path.join(base, "LyricFyFonts"))
+        except Exception:
+            pass
     out = []
     seen = set()
     for root in roots:
@@ -381,7 +439,7 @@ def list_folder_fonts(api):
                 continue
             for name in os.listdir(root):
                 low = name.lower()
-                if not low.endswith(FONT_EXTS):
+                if not low.endswith(FONT_EXTS) or name.startswith("."):
                     continue
                 path = os.path.join(root, name)
                 if not os.path.isfile(path):
@@ -395,6 +453,40 @@ def list_folder_fonts(api):
             continue
     found.sort(key=lambda it: (it["name"].lower(), it["path"].lower()))
     return found[:40]
+
+
+def normalize_font_url(url):
+    url = str(url or "").strip()
+    # Convert GitHub web blob links to direct raw file URLs.
+    if url.startswith("https://github.com/") and "/blob/" in url:
+        rest = url[len("https://github.com/"):]
+        parts = rest.split("/blob/", 1)
+        if len(parts) == 2 and parts[0].count("/") == 1:
+            return "https://raw.githubusercontent.com/%s/%s" % (parts[0], parts[1])
+    return url
+
+
+def _download_bytes(url):
+    headers = {"User-Agent": "LyricFy/1.0"}
+    try:
+        import requests
+        with requests.get(url, headers=headers, timeout=20, stream=True) as resp:
+            resp.raise_for_status()
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=16384):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise RuntimeError("Файл слишком большой (максимум 20 МБ).")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except ImportError:
+        pass
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.read(MAX_BYTES + 1)
 
 
 def install_from_local_path(api, slot, src_path):
@@ -411,16 +503,14 @@ def install_from_local_path(api, slot, src_path):
 
 
 def install_from_url(api, slot, url, done):
-    url = str(url or "").strip()
+    url = normalize_font_url(url)
     if not (url.startswith("http://") or url.startswith("https://")):
         done(False, "Нужна ссылка http:// или https://")
         return
 
     def work():
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "LyricFy/1.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = resp.read(MAX_BYTES + 1)
+            data = _download_bytes(url)
             name = url.split("?", 1)[0].split("#", 1)[0].rstrip("/").split("/")[-1] or "font.ttf"
             _, err = _store_bytes(api, slot, data, name)
             if err:
