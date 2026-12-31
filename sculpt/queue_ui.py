@@ -90,6 +90,19 @@ PACKED = 64  # songs put into a Java array in one go: all of a long queue held P
 READ_ASIDE = 60  # songs: a longer queue is read on a thread when its tab opens before it was made ready
 
 
+def _header_metrics(width, dp=_dp):
+    """Keep all five targets full size until even a gapless row cannot fit."""
+    side, gap, edge = dp(48), dp(2), dp(8)
+    if width <= 0:
+        return side, gap, edge
+    if width < 5 * side:
+        return width // 5, 0, 0
+    spare = width - 5 * side
+    if spare < 4 * gap:
+        return side, spare // 4, 0
+    return side, gap, min(edge, (spare - 4 * gap) // 2)
+
+
 class QueueScreen:
     # whether it covers the player: the Java frame stops drawing the bars under it (frame.py)
     @property
@@ -190,6 +203,7 @@ class QueueScreen:
         self.m3e_spacer = jclass("android.view.View")(context)
         self._m3e_header_mode = None
         self._m3e_morph_attached = False
+        self._picker_morph = False
         column.addView(m3e_title_box, LinearLayout.LayoutParams(-1, -2))
 
         # Mornye Queue order pills: Shuffle, Repeat, Endless, AutoMix (hidden in other looks).
@@ -641,13 +655,29 @@ class QueueScreen:
         self.root.setVisibility(4)  # not 8: see LibraryView.hide()
         self.hide_keyboard()
 
-    def make_room(self, cramped):
+    def _fit_header(self, width):
+        metrics = _header_metrics(width)
+        if self._header_size == metrics:
+            return
+        self._header_size = metrics
+        side, gap, edge = metrics
+        self.head.setPadding(edge, _dp(2), edge, 0)
+        for index, view in enumerate((self.collapse, self.play_button, self.sort_button, self.more_button, self.close)):
+            lp = view.getLayoutParams()
+            lp.width = side
+            if index:
+                lp.setMarginStart(gap)
+            view.setLayoutParams(lp)
+
+    def make_room(self, cramped, width):
         """Searching with the phone lying down: the keyboard leaves room for the field and a song or two, no more."""
         shown = 8 if cramped else 0
         for view in (self.head, self.bar):
             if view.getVisibility() != shown:
                 view.setVisibility(shown)
         if self._is_m3e():
+            if not cramped and self._m3e_header_mode == "m3e":
+                self._fit_header(width)
             if self.m3e_title_box.getVisibility() != shown:
                 self.m3e_title_box.setVisibility(shown)
         want_order = bool(getattr(self.look, "queue_order_pills", False)) and not self._is_m3e() and not cramped
@@ -662,31 +692,40 @@ class QueueScreen:
         if self._m3e_header_mode == mode:
             return
         self._m3e_header_mode = mode
+        # Reset the reused field when leaving M3E, including its icon and type size.
+        for view, size in ((self.search_icon, 22 if is_m3e else 32), (self.search_clear, 48 if is_m3e else 36)):
+            lp = view.getLayoutParams()
+            lp.width = lp.height = _dp(size)
+            view.setLayoutParams(lp)
+        self.search.setTextSize(2, 15.0 if is_m3e else 16.0)
+        self.search.setPaddingRelative(_dp(12), 0, 0, 0)
+        self.search_row.setPaddingRelative(_dp(16 if is_m3e else MARGIN), 0, _dp(4 if is_m3e else MARGIN), 0)
         Params = jclass("android.widget.LinearLayout$LayoutParams")
         self.head.removeAllViews()
         self.bar.removeAllViews()
         if is_m3e:
             self.order_row.setVisibility(8)
-            # Top action row: bare collapse left, compact 40dp actions right.
-            self.head.setPadding(_dp(8), _dp(6), _dp(8), 0)
-            self.head.addView(self.collapse, Params(_dp(40), _dp(40)))
-            self.head.addView(self.m3e_spacer, Params(0, _dp(40), 1.0))
+            self._header_size = _header_metrics(0)
+            side, gap, edge = self._header_size
+            self.head.setPadding(edge, _dp(2), edge, 0)
+            self.head.addView(self.collapse, Params(side, side))
+            self.head.addView(self.m3e_spacer, Params(0, side, 1.0))
             for btn in (self.play_button, self.sort_button, self.more_button, self.close):
-                lp = Params(_dp(40), _dp(40))
-                lp.setMarginStart(_dp(2))
+                lp = Params(side, side)
+                lp.setMarginStart(gap)
                 self.head.addView(btn, lp)
             self.m3e_title_box.setVisibility(0)
             # Compact left-aligned secondary_container queue picker pill under the large title.
-            self.bar.setPadding(_dp(16), 0, _dp(16), _dp(10))
+            self.bar.setPadding(_dp(16), 0, _dp(16), _dp(6))
             bar_lp = self.bar.getLayoutParams()
             if bar_lp is not None:
                 bar_lp.height = -2  # WRAP_CONTENT
                 self.bar.setLayoutParams(bar_lp)
-            self.picker_text.setLayoutParams(Params(-2, -2))
+            self.picker_text.setLayoutParams(Params(-2, -2, 1.0))  # shrink the label before the arrow
             chev_lp = Params(_dp(20), _dp(20))
             chev_lp.setMarginStart(_dp(6))
             self.chevron.setLayoutParams(chev_lp)
-            self.bar.addView(self.picker, Params(-2, _dp(44)))
+            self.bar.addView(self.picker, Params(-2, _dp(48)))
             self.holder.setPadding(0, _dp(2), 0, _dp(10))
         elif mornye:
             self._release_m3e_morphs()
@@ -739,12 +778,22 @@ class QueueScreen:
             self.bar.addView(self.more_button, Params(_dp(48), _dp(48)))
             self.holder.setPadding(0, 0, 0, 0)
 
+    def _header_actions(self):
+        return self.collapse, self.play_button, self.sort_button, self.more_button, self.close, self.search_clear
+
+    def _picker_plate(self, plate):
+        """Center a 44dp plate inside the full 48dp touch target."""
+        extra = _dp(48) - _dp(44)
+        top = extra // 2
+        self.picker.setBackground(jclass("android.graphics.drawable.InsetDrawable")(plate, 0, top, 0, extra - top))
+
     def _release_m3e_morphs(self):
         if not self._m3e_morph_attached:
             return
         self._m3e_morph_attached = False
+        self._picker_morph = False
         rel = sculpt_method("sculpt.M3eControls", "releasePressMorph")
-        for view in (self.picker, self.play_button, self.sort_button, self.more_button, self.close):
+        for view in (self.picker,) + self._header_actions():
             if view is None:
                 continue
             if rel is not None:
@@ -792,9 +841,9 @@ class QueueScreen:
             attach_m = sculpt_method("sculpt.M3eControls", "attachPressMorph")
             set_m = sculpt_method("sculpt.M3eControls", "setPressMorphState")
             if not self._m3e_morph_attached and attach_m is not None:
-                for btn in (self.play_button, self.sort_button, self.more_button, self.close):
+                for btn in self._header_actions():
                     try:
-                        attach_m.invoke(None, btn, JInteger(20), JInteger(12), JInteger(20),
+                        attach_m.invoke(None, btn, JInteger(24), JInteger(12), JInteger(24),
                                         JInteger(0), JInteger(surf_high), JBoolean(False))
                     except Exception:
                         pass
@@ -802,11 +851,15 @@ class QueueScreen:
                     sec_c = int(pal["secondary_container"])
                     attach_m.invoke(None, self.picker, JInteger(22), JInteger(14), JInteger(22),
                                     JInteger(sec_c), JInteger(sec_c), JBoolean(False))
-                except Exception:
-                    pass
+                    plate = self.picker.getBackground()
+                    self.picker.setBackground(None)
+                    self._picker_plate(plate)
+                    self._picker_morph = True
+                except Exception as e:
+                    _log("queue picker morph: %s" % e)
                 self._m3e_morph_attached = True
             elif self._m3e_morph_attached and set_m is not None:
-                for btn in (self.play_button, self.sort_button, self.more_button, self.close):
+                for btn in self._header_actions():
                     try:
                         set_m.invoke(None, btn, JInteger(0), JInteger(surf_high), JBoolean(False))
                     except Exception:
@@ -946,24 +999,19 @@ class QueueScreen:
             pal = m3e.tonal_palette(colors)
             sec_c = int(pal["secondary_container"])
             set_m = sculpt_method("sculpt.M3eControls", "setPressMorphState")
-            if self._m3e_morph_attached and set_m is not None:
+            if self._picker_morph and set_m is not None:
                 try:
                     set_m.invoke(None, self.picker, JInteger(sec_c), JInteger(sec_c), JBoolean(False))
-                except Exception:
-                    frame = jclass("android.graphics.drawable.GradientDrawable")()
-                    frame.setShape(0)
-                    frame.setStroke(0, 0)
-                    frame.setCornerRadius(float(_dp(22)))
-                    frame.setColor(sec_c)
-                    self.picker.setBackground(frame)
-            else:
+                except Exception as e:
+                    _log("queue picker color: %s" % e)
+                    self._picker_morph = False
+            if not self._picker_morph or set_m is None:
                 frame = jclass("android.graphics.drawable.GradientDrawable")()
                 frame.setShape(0)
-                frame.setStroke(0, 0)
                 frame.setCornerRadius(float(_dp(22)))
                 frame.setColor(sec_c)
-                self.picker.setBackground(frame)
-            self.picker.setPadding(_dp(16), 0, _dp(12), 0)
+                self._picker_plate(frame)
+            self.picker.setPaddingRelative(_dp(16), 0, _dp(12), 0)
             fg = int(pal["on_secondary_container"])
             self.picker_text.setTextColor(fg)
             self.picker_text.setTextSize(2, 14.0)
@@ -972,7 +1020,7 @@ class QueueScreen:
                 jclass("android.graphics.PorterDuffColorFilter")(fg, jclass("android.graphics.PorterDuff$Mode").SRC_IN)
             )
             params = self.picker.getLayoutParams()
-            height = _dp(44)
+            height = _dp(48)
             if params is not None and (int(params.height) != height or int(params.width) != -2):
                 params.width = -2
                 params.height = height
@@ -1021,13 +1069,6 @@ class QueueScreen:
                 params.setMargins(_dp(16), _dp(8), _dp(16), _dp(10))
                 params.height = height
                 self.search_row.setLayoutParams(params)
-            self.search_row.setPadding(_dp(16), 0, _dp(16), 0)
-            ic_lp = self.search_icon.getLayoutParams()
-            if ic_lp is not None and (int(ic_lp.width) != _dp(22) or int(ic_lp.height) != _dp(22)):
-                ic_lp.width = _dp(22)
-                ic_lp.height = _dp(22)
-                self.search_icon.setLayoutParams(ic_lp)
-            self.search.setTextSize(2, 15.0)
             bg = jclass("android.graphics.drawable.GradientDrawable")()
             bg.setShape(0)
             bg.setStroke(0, 0)
