@@ -854,6 +854,55 @@ class TestWordsAndSettingsStrings(unittest.TestCase):
         self.assertEqual(missing, [], "Missing translations in words.py for settings.py strings: %r" % missing)
 
 
+class TestSettingsPage(unittest.TestCase):
+    def test_settings_page_executes_cleanly(self):
+        from unittest.mock import patch
+        java = types.ModuleType("java")
+        java.jarray = lambda *args: None
+        java.jclass = lambda *args: None
+        with patch.dict(sys.modules, {"java": java}):
+            fonts = importlib.import_module("lyricfy_py.fonts")
+            class Api:
+                def __init__(self, custom, multi):
+                    self.values = {"font_custom": custom, "font_multi": multi}
+                def get(self, key, default=None):
+                    return self.values.get(key, default)
+                def set(self, key, value):
+                    self.values[key] = value
+            class LyricFy:
+                cache = types.SimpleNamespace(info=lambda: (0, 0))
+                def setting(self, key):
+                    return key == "pane"
+                def fx(self):
+                    return settings.FX_DEFAULTS
+                def order(self):
+                    return []
+            class UI:
+                dev = False
+                def __init__(self):
+                    self.sections, self.choices, self.asks = [], {}, []
+                def section(self, title): self.sections.append(title)
+                def choice(self, title, labels, index, changed): self.choices[title] = changed
+                def ask_text(self, *args, **kwargs): self.asks.append((args, kwargs))
+                def toggle(self, *args): pass
+                def action(self, *args): pass
+                def note(self, *args): pass
+                def toast(self, *args): pass
+                def refresh(self): pass
+            for custom, multi in ((False, False), (True, False), (True, True)):
+                with self.subTest(custom=custom, multi=multi):
+                    ui = UI()
+                    settings.page(Api(custom, multi), LyricFy(), ui)
+                    self.assertIn("LyricFy: шрифты", ui.sections)
+                    if custom:
+                        slots = fonts.SLOT_ORDER if multi else fonts.SLOT_ORDER_SINGLE
+                        for slot in slots:
+                            self.assertIn(fonts.slot_label(slot), ui.choices)
+                        ui.choices[fonts.slot_label(slots[0])](3)
+                        self.assertEqual(ui.asks[-1][0][0], "Ссылка на шрифт")
+                        self.assertEqual(ui.asks[-1][1]["hint"], "https://.../font.ttf")
+
+
 class TestDiagRingBufferAndPyCompile(unittest.TestCase):
     def test_diag_ring_buffer_and_export(self):
         # Verify LyricFy.record / export_diag without requiring Android runtime
@@ -919,16 +968,16 @@ class TestDiagRingBufferAndPyCompile(unittest.TestCase):
             py_compile.compile(path, doraise=True)
 
 
-if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-    runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
-    sys.exit(0 if result.wasSuccessful() else 1)
 
 
 class TestFontsValidation(unittest.TestCase):
     def test_fonts_validation(self):
-        fonts_mod = importlib.import_module("lyricfy_py.fonts")
+        from unittest.mock import patch
+        java = types.ModuleType("java")
+        java.jarray = lambda *args: None
+        java.jclass = lambda *args: None
+        with patch.dict(sys.modules, {"java": java}):
+            fonts_mod = importlib.import_module("lyricfy_py.fonts")
         self.assertIsNone(fonts_mod.validate_font_bytes(b"\x00\x01\x00\x00dummy"))
         self.assertIsNone(fonts_mod.validate_font_bytes(b"OTTOdummy"))
         self.assertIsNone(fonts_mod.validate_font_bytes(b"ttcfdummy"))
@@ -1022,3 +1071,9 @@ class TestHostDevChannel(unittest.TestCase):
                 sys.modules.pop("sculpt", None)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)

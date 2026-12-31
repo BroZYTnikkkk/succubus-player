@@ -721,6 +721,12 @@ public final class EngineTests {
         check(range[0] == 2, "current song range starts after past rows");
         check(range[1] == 5, "current song range ends before divider/next song (exclusive)");
 
+        final boolean[] blanksPast = {true, false, false, false, false, false};
+        final boolean[] blanksDivider = {false, false, false, true, false, true};
+        final boolean[] blank = {false, true, true, false, false, false};
+        LyricsMath.findCurrentSongRange(blanksPast, blanksDivider, blank, 6, range);
+        check(range[0] == 4 && range[1] == 5, "blank rows between past and divider are skipped");
+
         final boolean[] past2 = {false, false, false};
         final boolean[] div2 =  {true,  false, false};
         final int[] r2 = {-1, -1};
@@ -753,6 +759,12 @@ public final class EngineTests {
                 divA, plain, noWords, songRange[0], songRange[1]);
         check(focus == 1, "slice-aware focus selects current song row, not past/next duplicate");
 
+        final boolean[] bg = {false, false, true, false, false};
+        final double[] overlapStart = {0, 10, 10.1, 99, 99};
+        final double[] overlapEnd = {1, 12, 12, 99, 99};
+        check(LyricsMath.selectFocusIndex(10.5, 0, 0, overlapStart, overlapEnd, overlapEnd,
+                divA, plain, noWords, bg, 1, 3) == 1, "active main vocal takes precedence over backing vocal");
+
         final int partner = LyricsMath.findDuetPartner(1, 10.5, 0.0, 0.5, start, vocalEnd, endArr,
                 divA, plain, noWords, songRange[0], songRange[1]);
         check(partner == -1, "slice-aware duet partner ignores duplicate timestamp outside slice");
@@ -761,6 +773,9 @@ public final class EngineTests {
     private static void testBlurAllAboveWhenFocusHigh() {
         final int stepAbove = LyricsMath.blurStepForRow(4, 5, 6, 1.0f, 10, true);
         check(stepAbove > 0, "blurAllAbove=true blurs idx==firstActive-1 (dist==1)");
+
+        check(LyricsMath.blurStepForRow(4, 5, 6, 1.0f, 8, true) >= 3,
+                "adjacent row above has visible blur at eight steps");
 
         final int stepBelow = LyricsMath.blurStepForRow(7, 5, 6, 1.0f, 10, true);
         check(stepBelow == 0, "blurAllAbove=true keeps idx==lastActive+1 at 0");

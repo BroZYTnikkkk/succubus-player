@@ -54,6 +54,19 @@ class Page:
     def action(self, title, hint, run):
         self._ui.action(tr(title), tr(hint), run)
 
+    def ask_text(self, title, value, done, hint="", text=None, steps=None):
+        if not self.can_ask_text():
+            return
+        kwargs = {"hint": tr(hint) if hint else ""}
+        if text is not None:
+            kwargs["text"] = tr(text)
+        if steps is not None:
+            kwargs["steps"] = steps
+        self._ui.ask_text(tr(title), value, done, **kwargs)
+
+    def can_ask_text(self):
+        return hasattr(self._ui, "ask_text")
+
     def toast(self, text):
         self._ui.toast(tr(text))
 
@@ -406,6 +419,9 @@ WORDS = {
         "Debug-лог скопійовано до буфера обміну",
         "Debug log copied to clipboard"),
     # fonts
+    "Файл .ttf / .otf для текста песни: из файла, папки или по ссылке.": ("Файл .ttf / .otf для тексту пісні: з файлу, папки або за посиланням.", "A .ttf / .otf file for lyrics: from a file, folder, or link."),
+    "Загрузить из ссылки": ("Завантажити за посиланням", "Download from link"),
+    "Удалить выбранные файлы шрифтов и вернуться к системным.": ("Видалити вибрані файли шрифтів і повернутися до системних.", "Remove selected fonts and return to system fonts."),
     "LyricFy: шрифты": ("LyricFy: шрифти", "LyricFy: fonts"),
     "Свой шрифт": ("Свій шрифт", "Custom font"),
     "Свой файл .ttf / .otf для текста песни: из файла, папки или по ссылке.": (
@@ -440,6 +456,7 @@ WORDS = {
         "Видалити вибрані файли шрифтів і повернутися до системного.",
         "Remove selected font files and go back to system font."),
     "Все шрифты сброшены": ("Усі шрифти скинуто", "All fonts reset"),
+    "Отмена": ("Скасувати", "Cancel"),
     "Основной шрифт": ("Основний шрифт", "Main font"),
     "Латиница": ("Латиниця", "Latin"),
     "Кириллица": ("Кирилиця", "Cyrillic"),

@@ -68,6 +68,11 @@ final class LyricsMath {
      * Excludes previous-song rows (past == true), leading dividers, and next-song rows after the next divider.
      */
     static void findCurrentSongRange(boolean[] past, boolean[] divider, int count, int[] outRange) {
+        findCurrentSongRange(past, divider, null, count, outRange);
+    }
+
+    static void findCurrentSongRange(boolean[] past, boolean[] divider, boolean[] blank,
+                                     int count, int[] outRange) {
         int lastPast = -1;
         for (int i = 0; i < count; i++) {
             if (past[i]) {
@@ -75,6 +80,15 @@ final class LyricsMath {
             }
         }
         int start = lastPast >= 0 ? lastPast + 1 : 0;
+        if (lastPast >= 0 && blank != null) {
+            int probe = start;
+            while (probe < count && blank[probe] && !divider[probe]) {
+                probe++;
+            }
+            if (probe < count && divider[probe]) {
+                start = probe;
+            }
+        }
         while (start < count && divider[start]) {
             start++;
         }
@@ -123,40 +137,72 @@ final class LyricsMath {
                                 boolean[] divider, boolean[] plain, boolean[] noWords,
                                 int count) {
         return selectFocusIndex(p, scrollOffsetSec, holdTail, start, vocalEnd, end,
-                divider, plain, noWords, 0, count);
+                divider, plain, noWords, null, 0, count);
     }
 
     static int selectFocusIndex(double p, double scrollOffsetSec, double holdTail,
                                 double[] start, double[] vocalEnd, double[] end,
                                 boolean[] divider, boolean[] plain, boolean[] noWords,
                                 int fromIdx, int toIdx) {
+        return selectFocusIndex(p, scrollOffsetSec, holdTail, start, vocalEnd, end,
+                divider, plain, noWords, null, fromIdx, toIdx);
+    }
+
+    static int selectFocusIndex(double p, double scrollOffsetSec, double holdTail,
+                                double[] start, double[] vocalEnd, double[] end,
+                                boolean[] divider, boolean[] plain, boolean[] noWords,
+                                boolean[] isBg, int fromIdx, int toIdx) {
         final int from = Math.max(0, fromIdx);
         final int to = Math.min(start.length, Math.max(from, toIdx));
         if (from >= to) return -1;
         double time = p + scrollOffsetSec;
-        int best = -1;
-        int lastStarted = -1;
+        int bestMain = -1;
+        int bestBg = -1;
+        int lastStartedMain = -1;
+        int lastStartedAny = -1;
         for (int i = from; i < to; i++) {
+            final boolean bg = isBg != null && isBg[i];
             if (!divider[i] && !plain[i] && time >= start[i]) {
-                lastStarted = i;
-            }
-            if (isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)
-                    && (best < 0 || start[i] >= start[best])) {
-                best = i;
-            }
-        }
-        if (best >= 0) {
-            for (int i = Math.max(from, best - 1); i <= Math.min(to - 1, best + 1); i++) {
-                if (i != best && Math.abs(start[i] - start[best]) <= 0.05
-                        && isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
-                    return Math.min(i, best);
+                lastStartedAny = i;
+                if (!bg) {
+                    lastStartedMain = i;
                 }
             }
-            return best;
+            if (isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
+                if (!bg) {
+                    if (bestMain < 0 || start[i] >= start[bestMain]) {
+                        bestMain = i;
+                    }
+                } else if (bestBg < 0 || start[i] >= start[bestBg]) {
+                    bestBg = i;
+                }
+            }
         }
+        if (bestMain >= 0) {
+            for (int i = Math.max(from, bestMain - 1); i <= Math.min(to - 1, bestMain + 1); i++) {
+                if (i != bestMain && (isBg == null || !isBg[i])
+                        && Math.abs(start[i] - start[bestMain]) <= 0.05
+                        && isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
+                    return Math.min(i, bestMain);
+                }
+            }
+            return bestMain;
+        }
+        if (bestBg >= 0) {
+            for (int i = Math.max(from, bestBg - 1); i <= Math.min(to - 1, bestBg + 1); i++) {
+                if (i != bestBg && Math.abs(start[i] - start[bestBg]) <= 0.05
+                        && isActive(divider[i], plain[i], noWords[i], start[i], vocalEnd[i], end[i], holdTail, time)) {
+                    return Math.min(i, bestBg);
+                }
+            }
+            return bestBg;
+        }
+        int lastStarted = lastStartedMain >= 0 ? lastStartedMain : lastStartedAny;
         if (lastStarted >= 0) {
             double refStart = start[lastStarted];
+            final boolean mainOnly = lastStartedMain >= 0;
             while (lastStarted > from && !divider[lastStarted - 1] && !plain[lastStarted - 1]
+                    && (!mainOnly || isBg == null || !isBg[lastStarted - 1])
                     && Math.abs(start[lastStarted - 1] - refStart) <= 0.05) {
                 lastStarted--;
             }
@@ -225,7 +271,7 @@ final class LyricsMath {
         if (idx < firstActive) {
             final int dist = firstActive - idx;
             if (blurAllAbove) {
-                final float ramp = Math.max(0.2f, clamp01(dist / 5.0f));
+                final float ramp = clamp01((dist + 1.0f) / 4.5f);
                 int step = Math.round(ramp * factor * maxSteps);
                 if (step < 1 && factor > 0.15f) {
                     step = 1;

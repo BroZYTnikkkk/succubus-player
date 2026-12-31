@@ -266,85 +266,51 @@ def _effects(api, lyricfy, ui):
             choices(ADV_PILL_CHOICES)
 
 
-    def _fonts(api, lyricfy, ui):
-        from . import fonts
+_folder_pick_slot = None
 
-        def apply():
-            lyricfy.configure_pane()
 
-        def set_custom(on):
-            fonts.set_custom_enabled(api, on)
-            apply()
-            ui.refresh()
+def _fonts(api, lyricfy, ui):
+    global _folder_pick_slot
+    from . import fonts
 
-        def set_multi(on):
-            fonts.set_multi_enabled(api, on)
-            apply()
-            ui.refresh()
+    def apply():
+        lyricfy.configure_pane()
 
-        def after_pick(ok, msg):
-            if ok:
-                ui.toast(tr("Шрифт применён: %s") % msg)
-            else:
-                ui.toast(tr("Не удалось загрузить шрифт: %s") % msg)
-            apply()
-            ui.refresh()
+    def set_custom(on):
+        global _folder_pick_slot
+        _folder_pick_slot = None
+        fonts.set_custom_enabled(api, on)
+        apply()
+        ui.refresh()
 
-        def pick_slot(slot):
-            labels = [
-                "Выбрать файл (.ttf / .otf)",
-                "Из папки Download/LyricFyFonts",
-                "Загрузить по ссылке",
-                "Сбросить",
-            ]
+    def set_multi(on):
+        global _folder_pick_slot
+        _folder_pick_slot = None
+        fonts.set_multi_enabled(api, on)
+        apply()
+        ui.refresh()
 
-            def chosen(i):
-                if i == 0:
-                    fonts.pick_from_system(api, slot, after_pick)
-                elif i == 1:
-                    found = fonts.list_folder_fonts(api)
-                    if not found:
-                        ui.toast("Положите .ttf/.otf в Download/LyricFyFonts")
-                        return
-                    names = [it["name"] for it in found]
+    def after_pick(ok, msg):
+        if ok:
+            ui.toast(tr("Шрифт применён: %s") % msg)
+        else:
+            ui.toast(tr("Не удалось загрузить шрифт: %s") % msg)
+        apply()
+        ui.refresh()
 
-                    def picked_file(j):
-                        ok, msg = fonts.install_from_local_path(api, slot, found[j]["path"])
-                        after_pick(ok, msg)
-
-                    ui.choice("Выберите шрифт", names, -1, picked_file)
-                elif i == 2:
-                    if not hasattr(ui, "ask_text"):
-                        ui.toast("В этой версии нельзя вставить ссылку здесь")
-                        return
-
-                    def typed(url):
-                        url = str(url or "").strip()
-                        if not url:
-                            return
-                        ui.toast("Загружаю шрифт...")
-                        fonts.install_from_url(api, slot, url, after_pick)
-
-                    ui.ask_text(tr("Ссылка на шрифт"), "", typed, "https://.../font.ttf",
-                                text=tr("Вставьте прямую ссылку на .ttf или .otf файл."))
-                elif i == 3:
-                    fonts.clear_slot(api, slot)
-                    apply()
-                    ui.toast("Шрифт сброшен")
-                    ui.refresh()
-
-            ui.choice("Источник шрифта", labels, -1, chosen)
-
-        def clear_all():
-            fonts.clear_all(api)
-            apply()
-            ui.toast("Все шрифты сброшены")
-            ui.refresh()
+    def clear_all():
+        global _folder_pick_slot
+        _folder_pick_slot = None
+        fonts.clear_all(api)
+        apply()
+        ui.toast("Все шрифты сброшены")
+        ui.refresh()
 
     ui.section("LyricFy: шрифты")
-    ui.toggle("Свой шрифт", "Свой файл .ttf / .otf для текста песни: из файла, папки или по ссылке.",
+    ui.toggle("Свой шрифт", "Файл .ttf / .otf для текста песни: из файла, папки или по ссылке.",
               fonts.is_custom_enabled(api), set_custom)
     if not fonts.is_custom_enabled(api):
+        _folder_pick_slot = None
         return
 
     ui.toggle("Несколько шрифтов по языкам", "Отдельный шрифт для кириллицы, латиницы, цифр и символов, иероглифов и арабской.",
@@ -354,9 +320,83 @@ def _effects(api, lyricfy, ui):
     for slot in slots:
         title = fonts.slot_label(slot)
         status = fonts.slot_status(api, slot)
-        ui.action(title, status, lambda slot=slot: pick_slot(slot))
-    ui.action("Сбросить все шрифты", "Удалить выбранные файлы шрифтов и вернуться к системному.", clear_all)
+        labels = [
+            status,
+            "Выбрать файл (.ttf / .otf)",
+            "Из папки Download/LyricFyFonts",
+            "Загрузить из ссылки",
+            "Сбросить",
+        ]
 
+        def chosen(i, slot=slot, title=title):
+            global _folder_pick_slot
+            if i == 0:
+                return
+            if i == 1:
+                _folder_pick_slot = None
+                fonts.pick_from_system(api, slot, after_pick)
+                return
+            if i == 2:
+                found = fonts.list_folder_fonts(api)
+                if not found:
+                    _folder_pick_slot = None
+                    ui.toast("Положите .ttf/.otf в Download/LyricFyFonts")
+                    return
+                _folder_pick_slot = slot
+                ui.refresh()
+                return
+            if i == 3:
+                _folder_pick_slot = None
+                if not ui.can_ask_text():
+                    ui.toast("В этой версии нельзя вставить ссылку здесь")
+                    return
+
+                def typed(url, slot=slot):
+                    url = str(url or "").strip()
+                    if not url:
+                        return
+                    ui.toast("Загружаю шрифт...")
+                    fonts.install_from_url(api, slot, url, after_pick)
+
+                ui.ask_text("Ссылка на шрифт", "", typed, hint="https://.../font.ttf",
+                            text="Вставьте прямую ссылку на .ttf или .otf файл.")
+                return
+            if i == 4:
+                _folder_pick_slot = None
+                fonts.clear_slot(api, slot)
+                apply()
+                ui.toast("Шрифт сброшен")
+                ui.refresh()
+
+        ui.choice(title, labels, 0, chosen)
+
+        if _folder_pick_slot == slot:
+            found = fonts.list_folder_fonts(api)
+            if not found:
+                _folder_pick_slot = None
+                ui.toast("Положите .ttf/.otf в Download/LyricFyFonts")
+            else:
+                for item in found:
+                    name = item["name"]
+                    path = item["path"]
+                    folder = path.rsplit("/", 1)[0].rsplit("\\", 1)[-1]
+
+                    def pick_file(path=path, slot=slot):
+                        global _folder_pick_slot
+                        _folder_pick_slot = None
+                        ok, msg = fonts.install_from_local_path(api, slot, path)
+                        after_pick(ok, msg)
+
+                    ui.action(name, folder, pick_file)
+
+                def close_list():
+                    global _folder_pick_slot
+                    _folder_pick_slot = None
+                    ui.refresh()
+
+                ui.action("Отмена", "", close_list)
+
+    ui.action("Сбросить все шрифты", "Удалить выбранные файлы шрифтов и вернуться к системным.", clear_all)
 
 def _search(api, lyricfy, ui):
     get = lyricfy.setting

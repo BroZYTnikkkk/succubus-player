@@ -188,6 +188,8 @@ final class LyricsModel {
     boolean[] scratchPast = new boolean[0];
     boolean[] scratchPlain = new boolean[0];
     boolean[] scratchNoWords = new boolean[0];
+    boolean[] scratchBlank = new boolean[0];
+    boolean[] scratchIsBg = new boolean[0];
     final int[] scratchRange = new int[2];
     final int[] scratchSongRange = new int[2];
 
@@ -211,6 +213,8 @@ final class LyricsModel {
         scratchPast = new boolean[count];
         scratchPlain = new boolean[count];
         scratchNoWords = new boolean[count];
+        scratchBlank = new boolean[count];
+        scratchIsBg = new boolean[count];
     }
 
     boolean synced;

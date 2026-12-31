@@ -465,18 +465,19 @@ final class LyricsLayout {
     }
 
     /**
-     * Groups contiguous graphemes resolving to the same Typeface into font runs and measures
-     * HarfBuzz advances into scratchAdv[0..runLen-1], restoring paint's base Typeface in finally.
+     * Groups contiguous graphemes resolving to the same Typeface (and script slot on non-complex LTR rows)
+     * into sub-runs and measures HarfBuzz advances into scratchAdv[0..runLen-1], restoring paint's base Typeface.
      */
     private void measureRunAdvancesByFont(char[] chars, int runStart, int runEnd,
                                           int ctxStart, int ctxEnd, boolean isRtl,
+                                          boolean splitByScript,
                                           int[] graphemes, byte[] gScript, int gFrom, int gTo,
                                           TextPaint paint, Typeface baseFace) {
         final int runLen = runEnd - runStart;
         if (runLen <= 0) {
             return;
         }
-        if (customFonts == null || gFrom >= gTo) {
+        if ((!splitByScript && customFonts == null) || gFrom >= gTo) {
             measureRunAdvances(chars, runStart, runEnd, ctxStart, ctxEnd, isRtl, graphemes, gFrom, gTo, paint);
             return;
         }
@@ -488,18 +489,32 @@ final class LyricsLayout {
         try {
             int g = gFrom;
             while (g < gTo) {
-                final Typeface runFace = resolveFont(gScript[g], baseFace);
+                final byte runScript = gScript[g];
+                final Typeface runFace = customFonts != null ? resolveFont(runScript, baseFace) : baseFace;
                 int gNext = g + 1;
-                while (gNext < gTo && resolveFont(gScript[gNext], baseFace) == runFace) {
+                while (gNext < gTo) {
+                    if (splitByScript && gScript[gNext] != runScript) {
+                        break;
+                    }
+                    final Typeface nextFace = customFonts != null ? resolveFont(gScript[gNext], baseFace) : baseFace;
+                    if (nextFace != runFace) {
+                        break;
+                    }
                     gNext++;
                 }
                 final int segStart = Math.max(runStart, graphemes[g]);
                 final int segEnd = Math.min(runEnd, graphemes[gNext]);
                 if (segEnd > segStart) {
-                    paint.setTypeface(runFace);
+                    if (paint.getTypeface() != runFace) {
+                        paint.setTypeface(runFace);
+                    }
                     final int segLen = segEnd - segStart;
-                    final int segCtxStart = (g == gFrom && gNext == gTo) ? ctxStart : segStart;
-                    final int segCtxEnd = (g == gFrom && gNext == gTo) ? ctxEnd : segEnd;
+                    final int segCtxStart = splitByScript
+                            ? segStart
+                            : ((g == gFrom && gNext == gTo) ? ctxStart : segStart);
+                    final int segCtxEnd = splitByScript
+                            ? segEnd
+                            : ((g == gFrom && gNext == gTo) ? ctxEnd : segEnd);
                     if (Build.VERSION.SDK_INT >= 29) {
                         paint.getTextRunAdvances(chars, segStart, segLen,
                                 segCtxStart, segCtxEnd - segCtxStart, isRtl,
@@ -522,7 +537,9 @@ final class LyricsLayout {
                 g = gNext;
             }
         } finally {
-            paint.setTypeface(savedFace);
+            if (paint.getTypeface() != savedFace) {
+                paint.setTypeface(savedFace);
+            }
         }
     }
 
@@ -591,7 +608,7 @@ final class LyricsLayout {
         paint.setFontFeatureSettings(complexOrRtl ? null : NO_LIGATURES);
         try {
             // Initial HarfBuzz advance pass for greedy line-wrap estimation
-            measureRunAdvancesByFont(chars, 0, len, 0, len, complexOrRtl,
+            measureRunAdvancesByFont(chars, 0, len, 0, len, complexOrRtl, !complexOrRtl,
                     graphemes, gScript, 0, gCount, paint, baseFace);
             final float[] estAdv = new float[gCount];
             for (int g = 0; g < gCount; g++) {
@@ -732,13 +749,13 @@ final class LyricsLayout {
         if (!complexOrRtl) {
             row.isRtl = false;
             measureRunAdvancesByFont(chars, row.charStart, row.charEnd,
-                    row.charStart, row.charEnd, false, graphemes, gScript, gStart, gEnd, paint, baseFace);
+                    row.charStart, row.charEnd, false, true, graphemes, gScript, gStart, gEnd, paint, baseFace);
 
             final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
             float cumX = 0f;
             float visibleWidth = 0f;
             int rowGlyphIdx = 0;
-            byte prevRowSlot = (byte) LyricsMath.SCRIPT_DEFAULT;
+            byte prevRowSlot = gStart > 0 ? gScript[gStart - 1] : (byte) LyricsMath.SCRIPT_DEFAULT;
             int g = gStart;
             while (g < gEnd) {
                 final int wi = gWord[g];
@@ -863,7 +880,7 @@ final class LyricsLayout {
             }
 
             measureRunAdvancesByFont(chars, runStart, runEnd,
-                    row.charStart, row.charEnd, runRtl, graphemes, gScript, rgStart, rgEnd, paint, baseFace);
+                    row.charStart, row.charEnd, runRtl, false, graphemes, gScript, rgStart, rgEnd, paint, baseFace);
 
             // Collect logical word segments inside this visual run
             final ArrayList<LyricsModel.WordNode> runWords = new ArrayList<>();
