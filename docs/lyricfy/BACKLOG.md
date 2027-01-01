@@ -24,6 +24,20 @@ Everything shipped in the `Reborn` rewrite (`0.1.0-dev.1..10` → signed pre-rel
 
 ---
 
+## Phase 0 · Urgent Priority — Full Legacy Python → Clean Java Parity (`P-268`, target `0.1.0-beta.2`)
+
+**Priority: `P1` (urgent, next iteration before new features).**
+Cross-check `modules/lyricfy/` (`0.1.0-beta.1`) against every specification in `docs/lyricfy-inventory/` and rewrite all missing user-visible functions from legacy Python LyricFy & its add-ons **from scratch in Java DEX** (zero legacy `.plugin` code copied, zero per-frame Python on UI thread; thin `lyricfy_py/` glue only for non-UI search/import/parsing).
+
+- [ ] **Gap matrix audit** (`docs/lyricfy-inventory/` → `Reborn 0.1.0-beta.1`): mark each feature of `LyricFy`, `AnimFeatures`, `VisualFeatures`, `OnlySweep`, `Gestures`, `MoreVoices`, `Predict`, `LyricSearch`, and `Importer` as *ported / partial / missing*.
+- [ ] **Visual & Backdrop parity (`VisualFeatures` → `BackdropView.java`, `LyricsRenderer.java`)**: cover crossfade & fade-to-black on track change, cover edge zoom (100–125%), backdrop quality profiles, pause-icon depth blur, hole-punched shadows / `scrub flat` transition.
+- [ ] **Animation & Sweep parity (`AnimFeatures`, `OnlySweep` → `LyricsRenderer.java`, `LyricsLayout.java`, `LyricsMath.java`)**: proactive spacing compensation & smooth chain disconnect, late-activation catch-up on mid-track open/seek, animation-only sync offset (`Off` / `Overlay` / `Replace`), multi-line wrapped sweep nuances, `Kinetic` / `Morph` / `Wheel` edge cases.
+- [ ] **Gestures parity (`Gestures` → `LyricsTouch.java`)**: single/double-tap matrix (active / inactive / empty area), expanded tap targets, edge priority swipe zones, scrub target pill & haptic rules.
+- [ ] **Non-UI parity (`MoreVoices`, `LyricSearch`, `Importer`, `Predict`)**: close any remaining small feature/setting gaps cleanly in `lyricfy_py/` and `Predict.java` (experimental audio `AutoSync` stays out of scope under `P-266`).
+- [ ] **Exit criteria**: parity checklist complete, `build_dex.py --module lyricfy` green, `tests/lyricfy/test_lyricfy.py` green with new parity assertions, publish **`0.1.0-beta.2`** to `lyricfy-beta`.
+
+---
+
 ## Phase 1 · Field Verification & Current Polishing (`P-14`, `B48`, `P-13`)
 
 Active checks carried over from `agent_state.md` and `ROADMAP.md` for **`0.1.0-beta.1`** on device:
