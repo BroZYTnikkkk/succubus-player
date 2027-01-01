@@ -1,6 +1,7 @@
 package lyricfy;
 
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.Typeface;
@@ -15,6 +16,7 @@ final class FontMorph {
     static final int WEIGHT_STEPS = 25;
     static final int MAX_CONTOURS = 6;
     static final int SAMPLES_PER_CONTOUR = 24;
+    private static final Paint MEASURE_PAINT = new Paint();
     private static final int CAPACITY = 384;
     private static final int STRIDE = SAMPLES_PER_CONTOUR * 2;
     private static final String NO_LIGATURES = "'liga' 0, 'clig' 0, 'dlig' 0";
@@ -149,7 +151,7 @@ final class FontMorph {
                 try {
                     if (vfUsed) {
                         float v = Math.max(axis[0], Math.min(axis[1], w));
-                        f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + v)
+                        f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + Math.round(v))
                                 .setFallback("sans-serif").build();
                         if (f == null) vfBuilt = false;
                     } else if (path == null && Build.VERSION.SDK_INT >= 28) {
@@ -164,14 +166,31 @@ final class FontMorph {
             }
             ramp[k] = f;
         }
-        if (vfBuilt || min <= 0 || max <= 0 || min == max) return false;
-        int distinct = 1;
-        for (int k = 1; k < WEIGHT_STEPS; k++) {
-            Typeface a = ramp[k - 1], b = ramp[k];
-            if (a != b && (Build.VERSION.SDK_INT < 28 || a == null || b == null || a.getWeight() != b.getWeight())) distinct++;
+        if (min <= 0 || max <= 0 || min == max) return false;
+        int distinctWidths = countDistinctWidths(ramp);
+        if (vfUsed && (!vfBuilt || distinctWidths < 6) && Build.VERSION.SDK_INT >= 28) {
+            for (int k = 0; k < WEIGHT_STEPS; k++) {
+                int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
+                ramp[k] = Typeface.create(Typeface.SANS_SERIF, w, false);
+            }
+            vfBuilt = false;
+            distinctWidths = countDistinctWidths(ramp);
         }
-        return distinct < 10 && ramp[0] != null && ramp[WEIGHT_STEPS - 1] != null
-                && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
+        return !vfBuilt && distinctWidths < 10 && ramp[0] != null
+                && ramp[WEIGHT_STEPS - 1] != null && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
+    }
+
+    private static int countDistinctWidths(Typeface[] ramp) {
+        MEASURE_PAINT.setTextSize(64f);
+        int distinct = 0;
+        float prev = 0f;
+        for (int k = 0; k < WEIGHT_STEPS; k++) {
+            MEASURE_PAINT.setTypeface(ramp[k]);
+            float width = MEASURE_PAINT.measureText("HMWmg0");
+            if (k == 0 || Math.abs(width - prev) > 0.05f) distinct++;
+            prev = width;
+        }
+        return distinct;
     }
     private static synchronized void findSystemVariableFont() {
         if (systemFontProbed) return;

@@ -812,6 +812,12 @@ final class LyricsRenderer {
             if (row.springAlpha.step(dt)) {
                 anySpringMoving = true;
             }
+            final float mixSec = targetActiveMix < 0.5f
+                    ? Math.max(0.08f, LyricsConfig.fadeOutSec())
+                    : (wordFadeOn && row.wordStart != null ? 0.22f
+                    : (row.end > row.start ? Math.max(0.08f, (float) ((row.end - row.start) * 0.35)) : 0.25f));
+            final float mixOmega = 4.6f / mixSec;
+            row.activeMixSpring.setParams(mixOmega * mixOmega, 2f * mixOmega);
             if (row.activeMixSpring.step(dt)) {
                 anySpringMoving = true;
             }
@@ -917,7 +923,9 @@ final class LyricsRenderer {
                         desiredBlurStep, hasWordSync, hasBgWordSync, bh, bgGapPx, unfilledAlpha, backingAlpha,
                         glowEnabled, configGlow, hardware, featherPx, p, innerWidth,
                         areaHeight, topFadePx, bottomFadePx, density, color);
-                if (rowAnimating || (hasWordSync && isActive && p <= row.vocalEnd)
+                if (rowAnimating || (isActive && !hasWordSync && row.end > row.start
+                        && p < row.start + (row.end - row.start) * 0.35)
+                        || (hasWordSync && isActive && p <= row.vocalEnd)
                         || (hasBgWordSync && inCurrentSong && p >= row.bgStartSec - 0.05 && p <= row.bgEndSec + holdTail)) {
                     anyWordSweeping = true;
                 }
@@ -1074,8 +1082,8 @@ final class LyricsRenderer {
                 }
             }
             drawVisualRowsLineSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl, false,
-                    row.align, row.activeMix, layout.mainPaint, baseAlpha,
-                    screenY, areaHeight, topFadePx, bottomFadePx, color);
+                    row.align, row.activeMix, LyricsMath.lineSyncProgress(p, row.start, row.end, row.activeMix),
+                    layout.mainPaint, baseAlpha, screenY, areaHeight, topFadePx, bottomFadePx, color);
         }
 
         // Inline backing vocal block (revealed smoothly by bgHeightSpring without hard edges)
@@ -1639,10 +1647,19 @@ final class LyricsRenderer {
                                           TextPaint paint, float alpha,
                                           float screenY, float areaHeight,
                                           float topFadePx, float bottomFadePx, int color) {
+        drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, isBacking, align, activeMix,
+                activeMix, paint, alpha, screenY, areaHeight, topFadePx, bottomFadePx, color);
+    }
+
+    private void drawVisualRowsLineSynced(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
+                                          boolean complexOrRtl, boolean isBacking, int align, float activeMix,
+                                          float weightProgress, TextPaint paint, float alpha,
+                                          float screenY, float areaHeight,
+                                          float topFadePx, float bottomFadePx, int color) {
         if (chars == null || vrows == null || vrows.length == 0 || alpha <= 0.004f) {
             return;
         }
-        final float weightProgress = activeMix <= 0.005f ? 0f : LyricsMath.clamp01(activeMix);
+        weightProgress = LyricsMath.clamp01(weightProgress);
         final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
         final float effExtra = extraPx * (1f - LyricsMath.clamp01(activeMix));
         final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);

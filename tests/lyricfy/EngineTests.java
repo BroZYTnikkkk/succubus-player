@@ -705,12 +705,24 @@ public final class EngineTests {
         // Multi-glyph: stagger spans full duration, last glyph still rising late.
         final float lastAt20 = LyricsMath.glyphWaveProgress(slowStart + 2.0, slowStart, slowEnd, 4, 5);
         check(lastAt20 > 0f && lastAt20 < 1.0f, "slow 3.0s last glyph still rising at 2.0s (proportional)");
-        final float firstDone = LyricsMath.glyphWaveProgress(slowStart + 1.35, slowStart, slowEnd, 0, 5);
-        checkClose(firstDone, 1.0, 1e-3, "slow 3.0s first glyph finishes proportionally (45% of duration)");
+        final float firstDone = LyricsMath.glyphWaveProgress(slowStart + 1.95, slowStart, slowEnd, 0, 5);
+        checkClose(firstDone, 1.0, 1e-3, "slow 3.0s first glyph finishes proportionally (65% of duration)");
         checkClose(LyricsMath.glyphWaveProgress(slowEnd, slowStart, slowEnd, 4, 5), 1.0, 1e-4,
                 "slow 3.0s last glyph finishes at word end");
         checkClose(LyricsMath.glyphWaveProgress(slowEnd + 5.0, slowStart, slowEnd, 4, 5), 1.0, 1e-6,
                 "slow 3.0s word holds after word end");
+    }
+
+    private static void testProportionalWeightEntrance() {
+        checkClose(LyricsMath.glyphWaveProgress(1.5, 1, 2, 0, 1), 0.5, 1e-6, "single glyph half duration");
+        checkClose(LyricsMath.glyphWaveProgress(1.18, 1, 2, 0, 1), 0.085536, 1e-6, "single glyph gentle start");
+        checkClose(LyricsMath.glyphWaveProgress(1.4, 1, 2, 0, 2), 0.5, 1e-6, "two glyph rise fraction");
+        checkClose(LyricsMath.glyphWaveProgress(1.6, 1, 2, 1, 2), 0.5, 1e-6, "two glyph stagger");
+        checkClose(LyricsMath.lineSyncProgress(1, 1, 3, 1f), 0, 1e-6, "line start");
+        checkClose(LyricsMath.lineSyncProgress(1.35, 1, 3, 0.8f), 0.4, 1e-6, "line proportional midpoint");
+        checkClose(LyricsMath.lineSyncProgress(2, 1, 3, 0.8f), 0.8, 1e-6, "line hold and exit mix");
+        checkClose(LyricsMath.lineSyncProgress(1, 1, 1, 0.4f), 0.4, 1e-6, "invalid line duration");
+        checkClose(LyricsMath.lineSyncProgress(1.35, 1, 3, 0f), 0, 1e-6, "inactive line");
     }
 
     private static void testEndlessCurrentSongRange() {
@@ -842,6 +854,7 @@ public final class EngineTests {
         testComputeGlowAlpha();
         testEdgeFadeAlpha();
         testUnclampedGlyphWave();
+        testProportionalWeightEntrance();
         testEndlessCurrentSongRange();
         testBlurAllAboveWhenFocusHigh();
         testClassifyScript();

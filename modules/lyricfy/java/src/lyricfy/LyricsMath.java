@@ -296,7 +296,7 @@ final class LyricsMath {
 
     /**
      * Smooth per-glyph staggered rise progress in [0..1] across a word's glyphs.
-     * Strictly proportional to actual word/syllable duration (unclamped), with cubic ease-out,
+     * Strictly proportional to actual word/syllable duration (unclamped), with smoothstep,
      * finishing at wordEnd and holding at 1f until the line exits.
      */
     static float glyphWaveProgress(double timeSec, double wordStart, double wordEnd,
@@ -308,7 +308,8 @@ final class LyricsMath {
         final int idx = glyphIdx < 0 ? 0 : (glyphIdx >= count ? count - 1 : glyphIdx);
         final double dur = wordEnd - wordStart;
         if (!(dur > 0.0)) return 1f;
-        final double riseDur = dur * 0.45;
+        final double riseFrac = count <= 1 ? 1.0 : (count == 2 ? 0.80 : 0.65);
+        final double riseDur = dur * riseFrac;
         final double staggerSpan = count <= 1 ? 0.0 : dur - riseDur;
         final double glyphStart = count <= 1
                 ? wordStart
@@ -317,8 +318,18 @@ final class LyricsMath {
             return 0f;
         }
         final float u = clamp01((float) ((timeSec - glyphStart) / riseDur));
-        final float inv = 1f - u;
-        return 1f - inv * inv * inv;
+        return smoothstep(u);
+    }
+
+    /** Smooth proportional weight entrance for line-synced lines. */
+    static float lineSyncProgress(double timeSec, double lineStart, double lineEnd, float activeMix) {
+        final float mix = clamp01(activeMix);
+        if (mix <= 0f) return 0f;
+        final double dur = lineEnd - lineStart;
+        if (!(dur > 0.0) || timeSec >= lineEnd) return mix;
+        if (timeSec <= lineStart) return 0f;
+        final float u = clamp01((float) ((timeSec - lineStart) / (dur * 0.35)));
+        return smoothstep(u) * mix;
     }
 
     /** Combines per-glyph rise (holding at 1f) with line activeMix (smoothly returning to 0f on exit). */
