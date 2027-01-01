@@ -104,8 +104,9 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     private static final int TAG = 0x4c794679; // "LyFy"
     private static final float FULL_SP = 22f;
-    private static final long SAMPLE_MS = 40L;
+    private static final long SAMPLE_MS = 32L;
     private static final long WATCH_MS = 200L;
+    private static final long UNFOCUSED_WATCH_MS = 350L;
     private static final long HOST_COLOR_MS = 250L;
     private static final long COME_IN_MS = 400L;
     private static final double RESTART_SEC = 3.0;
@@ -153,6 +154,8 @@ public final class Pane extends View implements LyricsTouch.Host {
     private double clockBase = -1;
     private long clockAt;
     private long sampledAt;
+    private boolean forceNextSample;
+    private long lastWakeMs = -1L;
     private boolean playing;
     private float speed = 1f;
     private MessageObject message;
@@ -170,7 +173,13 @@ public final class Pane extends View implements LyricsTouch.Host {
     private final Paint fallbackGrainPaint = new Paint();
     private int fallbackVignetteKey = -1;
 
-    private final Runnable paced = this::invalidate;
+    private final Runnable paced = new Runnable() {
+        @Override
+        public void run() {
+            forceNextSample = true;
+            invalidate();
+        }
+    };
     private final Runnable watch = new Runnable() {
         @Override
         public void run() {
@@ -178,6 +187,7 @@ public final class Pane extends View implements LyricsTouch.Host {
                 return;
             }
             clockBase = -1;
+            forceNextSample = true;
             invalidate();
         }
     };
@@ -306,6 +316,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             pane.renderer.prepareShaders(pane.color, LyricsConfig.unfilledAlpha());
             pane.renderer.prepareBlurEffects(LyricsConfig.blurDp() * pane.density);
             pane.renderer.prepareGlow(glowMultiplier, pane.density);
+            pane.renderer.prepareShadow(LyricsConfig.shadowDp(), pane.density);
             pane.rebuild(null, 0, false);
             pane.ensureLayout(pane.getWidth());
         }
@@ -326,7 +337,15 @@ public final class Pane extends View implements LyricsTouch.Host {
         if (pane == null) {
             return "no pane";
         }
-        return pane.model.describe(limit, pane.full);
+        final long now = SystemClock.elapsedRealtime();
+        final long curSong = songId(MediaController.getInstance());
+        final String state = String.format(java.util.Locale.ROOT,
+                "\nstate: playing=%s speed=%.2f p=%.3f heldP=%.3f songMatch=%s wakeMs=%d focus=%s fade=%.2f touch=[%s]",
+                pane.playing, pane.speed, pane.clockBase >= 0 ? pane.clockPosition() : -1.0,
+                Double.isNaN(pane.heldP) ? -1.0 : pane.heldP,
+                curSong == pane.textSong, pane.lastWakeMs, pane.hasWindowFocus(), pane.textFade,
+                pane.touch.describeState(now));
+        return pane.model.describe(limit, pane.full) + state;
     }
 
     public static void syllables(String text, int[] spans) {
@@ -574,6 +593,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             renderer.invalidateBlurCache();
             renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
             renderer.prepareGlow(glowMultiplier, density);
+            renderer.prepareShadow(LyricsConfig.shadowDp(), density);
         }
         ensureLayout(getWidth());
         invalidate();
@@ -615,7 +635,10 @@ public final class Pane extends View implements LyricsTouch.Host {
             if (renderer != null) renderer.releaseRenderNodes();
             removeCallbacks(watch);
             removeCallbacks(paced);
+            if (touch != null) touch.detach();
         } else if (!model.rows.isEmpty()) {
+            clockBase = -1;
+            forceNextSample = true;
             invalidate();
         }
     }
@@ -628,6 +651,8 @@ public final class Pane extends View implements LyricsTouch.Host {
                 removeCallbacks(watch);
             }
         } else if (getVisibility() == VISIBLE && !model.rows.isEmpty()) {
+            clockBase = -1;
+            forceNextSample = true;
             invalidate();
         }
     }
@@ -660,6 +685,11 @@ public final class Pane extends View implements LyricsTouch.Host {
         layout.clearCredits();
         renderer.resetForNewSong(false);
         message = null;
+        clockBase = -1;
+        forceNextSample = true;
+        textSong = Long.MIN_VALUE;
+        heldP = Double.NaN;
+        lastWakeMs = -1L;
         lift = 0f;
         textFade = 1f;
     }
@@ -751,17 +781,25 @@ public final class Pane extends View implements LyricsTouch.Host {
         renderer.prepareShaders(color, LyricsConfig.unfilledAlpha());
         renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
         renderer.prepareGlow(glowMultiplier, density);
+        renderer.prepareShadow(LyricsConfig.shadowDp(), density);
 
         if (!same) {
             final boolean shouldFadeIn = !endless && !swapSameSong
                     && nextLyrics != null && nextLyrics.lines != null && !nextLyrics.lines.isEmpty();
             renderer.resetForNewSong(false, shouldFadeIn);
             if (!endless) {
-                touch.clearPress();
+                touch.resetForNewSong();
+            } else {
+                touch.userUntil = 0L;
             }
-            touch.userUntil = 0L;
             clockBase = -1;
+            forceNextSample = true;
+            heldP = Double.NaN;
             textSong = songId(MediaController.getInstance());
+        } else if (textSong == Long.MIN_VALUE) {
+            textSong = songId(MediaController.getInstance());
+            heldP = Double.NaN;
+            forceNextSample = true;
         }
 
         final ArrayList<LyricsModel.Row> carry = endless ? new ArrayList<>(model.rows) : null;
@@ -857,11 +895,11 @@ public final class Pane extends View implements LyricsTouch.Host {
         }
 
         canvas.translate(0f, getPaddingTop() - lift);
-        touch.drawPill(canvas, color, density);
 
         final long nextWakeMs = renderer.render(
-                canvas, model, layout, touch, p, dur, playing, now,
+                canvas, model, layout, touch, p, dur, playing, speed, now,
                 w, areaHeight, density, color, pad(), smallPx > 0f);
+        lastWakeMs = nextWakeMs;
 
         if (savedLayer >= 0) {
             canvas.restoreToCount(savedLayer);
@@ -869,7 +907,7 @@ public final class Pane extends View implements LyricsTouch.Host {
             canvas.restore();
         }
 
-        // Strict idle sleep scheduling: stop postInvalidateOnAnimation() when settled
+        // Exact-timing wake scheduling: VSync during motion/near-boundary, exact ms to next lyric event
         removeCallbacks(paced);
         removeCallbacks(watch);
         if (nextWakeMs == 0L) {
@@ -880,8 +918,8 @@ public final class Pane extends View implements LyricsTouch.Host {
             }
         } else if (nextWakeMs > 0L) {
             postDelayed(paced, pace > 0 ? Math.max(pace, nextWakeMs) : nextWakeMs);
-        } else if (isAttachedToWindow() && getVisibility() == VISIBLE && hasWindowFocus()) {
-            postDelayed(watch, WATCH_MS);
+        } else if (isAttachedToWindow() && getVisibility() == VISIBLE) {
+            postDelayed(watch, hasWindowFocus() ? WATCH_MS : UNFOCUSED_WATCH_MS);
         }
     }
 
@@ -948,8 +986,17 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     private double position() {
         final double p = clockPosition();
-        if (textSong != Long.MIN_VALUE && !Double.isNaN(heldP) && songId(MediaController.getInstance()) != textSong) {
-            return heldP;
+        final long curSong = songId(MediaController.getInstance());
+        if (textSong != Long.MIN_VALUE && curSong != Long.MIN_VALUE && curSong != textSong) {
+            if ((leaving != null || touch.past) && !Double.isNaN(heldP)) {
+                return heldP;
+            }
+            // MediaController switched tracks slightly after show(): resync instead of freezing on heldP
+            textSong = curSong;
+            clockBase = -1;
+            forceNextSample = true;
+            heldP = p;
+            return p;
         }
         heldP = p;
         return p;
@@ -957,7 +1004,8 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     private double clockPosition() {
         final long now = SystemClock.elapsedRealtime();
-        if (clockBase < 0 || now - sampledAt >= SAMPLE_MS) {
+        if (clockBase < 0 || forceNextSample || now - sampledAt >= SAMPLE_MS) {
+            forceNextSample = false;
             sampledAt = now;
             final MediaController controller = MediaController.getInstance();
             final MessageObject playingMessage = controller != null ? controller.getPlayingMessageObject() : null;
@@ -970,14 +1018,14 @@ public final class Pane extends View implements LyricsTouch.Host {
                             : (long) (playingMessage.audioProgress * playingMessage.getDuration() * 1000.0);
                 }
                 final boolean nowPlaying = !controller.isMessagePaused();
-                speed = controller.getPlaybackSpeed(true);
-                final double predicted = clockBase < 0 ? -1 : clockBase + (playing ? (now - clockAt) * speed : 0);
-                final double drift = ms - predicted;
-                if (predicted >= 0 && nowPlaying && playing && Math.abs(drift) < 250) {
-                    clockBase = predicted + drift * 0.15;
-                } else {
+                final float newSpeed = controller.getPlaybackSpeed(true);
+                final double predicted = clockBase < 0 ? -1.0 : clockBase + (playing ? (now - clockAt) * speed : 0.0);
+                if (Math.abs(newSpeed - speed) > 1e-3f) {
                     clockBase = ms;
+                } else {
+                    clockBase = LyricsMath.computeAdaptiveClock(predicted, ms, playing, nowPlaying);
                 }
+                speed = newSpeed;
                 clockAt = now;
                 playing = nowPlaying;
             }
@@ -1008,7 +1056,8 @@ public final class Pane extends View implements LyricsTouch.Host {
         final long now = SystemClock.elapsedRealtime();
         clockBase = row.start * 1000.0 + 1.0;
         clockAt = now;
-        sampledAt = now + 260L;
+        sampledAt = now + 120L;
+        forceNextSample = false;
         touch.userUntil = 0L;
         invalidate();
     }

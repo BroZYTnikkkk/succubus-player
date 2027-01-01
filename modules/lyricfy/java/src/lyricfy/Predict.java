@@ -449,6 +449,67 @@ final class Predict {
         return new double[][]{onset, shown};
     }
 
+    static final double BACK_TAIL_GAP = 0.15;
+    static final double BACK_TAIL_SHARE_MIN = 0.20;
+
+    /**
+     * Dedicated timing curve for lines containing trailing parenthetical backing vocals
+     * (e.g. "Sing along (yeah yeah)" when bracket splitting is disabled):
+     * lays out main syllables first, inserts a 15% tail gap when trailing backing takes >= 20%
+     * of the syllables, and schedules the backing segment with its own proportional curve.
+     */
+    static double[][] curveForLine(String text, int[][] syl, double sing, double window, boolean joined) {
+        if (syl == null || syl.length == 0) {
+            return new double[][]{new double[0], new double[0]};
+        }
+        if (text == null || text.indexOf('(') < 0 && text.indexOf('（') < 0) {
+            return curve(syl.length, sing, joined);
+        }
+        final int open = Math.max(text.lastIndexOf('('), text.lastIndexOf('（'));
+        final int close = Math.max(text.lastIndexOf(')'), text.lastIndexOf('）'));
+        if (open <= 0 || close <= open + 1) {
+            return curve(syl.length, sing, joined);
+        }
+        // Check that text after closing parenthesis is whitespace/punctuation only (trailing backing)
+        for (int k = close + 1; k < text.length(); k++) {
+            if (Character.isLetterOrDigit(text.charAt(k))) {
+                return curve(syl.length, sing, joined);
+            }
+        }
+        int split = -1;
+        for (int i = 0; i < syl.length; i++) {
+            if (syl[i][0] >= open) {
+                split = i;
+                break;
+            }
+        }
+        final int nMain = split;
+        final int nBack = syl.length - split;
+        if (nMain <= 0 || nBack <= 0) {
+            return curve(syl.length, sing, joined);
+        }
+        final double budget = Math.max(sing, Math.min(window, sing));
+        final double share = nBack / (double) syl.length;
+        final double mainSing = budget * (nMain / (double) syl.length);
+        final double[][] mainC = curve(nMain, mainSing, joined);
+        final double mainEnd = nMain > 0 ? mainC[0][nMain - 1] + mainC[1][nMain - 1] : 0.0;
+        final double tailGap = share >= BACK_TAIL_SHARE_MIN
+                ? BACK_TAIL_GAP * Math.max(0.0, budget - mainEnd)
+                : 0.0;
+        final double backStart = Math.min(Math.max(0.0, budget - MIN_SOUND), mainEnd + tailGap);
+        final double backBudget = Math.max(0.05, budget - backStart);
+        final double[][] backC = curve(nBack, backBudget, false);
+        final double[] onset = new double[syl.length];
+        final double[] shown = new double[syl.length];
+        System.arraycopy(mainC[0], 0, onset, 0, nMain);
+        System.arraycopy(mainC[1], 0, shown, 0, nMain);
+        for (int k = 0; k < nBack; k++) {
+            onset[nMain + k] = backStart + backC[0][k];
+            shown[nMain + k] = backC[1][k];
+        }
+        return new double[][]{onset, shown};
+    }
+
     /** Normalized EN/RU rhyme suffix key for the last spoken word of a line, or "" when unavailable. */
     static String rhymeKey(String text) {
         if (text == null || text.isEmpty()) {

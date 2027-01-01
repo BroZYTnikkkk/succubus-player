@@ -142,7 +142,13 @@ def _read(message, document, account):
     loader = jclass("org.telegram.messenger.FileLoader").getInstance(account)
     path = loader.getPathToMessage(message.messageOwner)
     if path is None or not path.exists() or path.length() == 0:
-        _on_ui(lambda: loader.loadFile(document, message, 1, 0))
+        def _start_download():
+            try:
+                loader.loadFile(document, message, 1, 0)
+            except Exception:
+                loader.loadFile(document, message.messageOwner, 1, 0)
+
+        _on_ui(_start_download)
         deadline = time.time() + DOWNLOAD_TIMEOUT
         while time.time() < deadline:
             path = loader.getPathToMessage(message.messageOwner)

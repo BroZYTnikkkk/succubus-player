@@ -22,12 +22,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class BackdropView extends View {
     private static final int TAG = 0x4c794264;
     private static final long CROSSFADE_MS = 700L;
     private static final int[] DEFAULT_PALETTE = {0xff101127, 0xff36305c, 0xff4b294f, 0xff174a50};
+    private static final int[] EMPTY_PALETTE = {0xff07080d, 0xff0d0e16, 0xff10111a, 0xff090a10};
     private static final ArrayList<BackdropView> LIVE = new ArrayList<>();
+    private static final ExecutorService PALETTE_POOL = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "lyricfy-backdrop-palette");
+        t.setDaemon(true);
+        return t;
+    });
     private static Bitmap grainTile;
     private static RuntimeShader sharedShader;
     private static boolean shaderInitialized;
@@ -73,21 +81,37 @@ public final class BackdropView extends View {
     private float bass, mid, high, targetBass, targetMid, targetHigh, bassSlow, beatKick, animPhase;
     private long fadeStart;
     private boolean fading;
+    private Bitmap lastCoverRef;
+    private boolean hasCoverRef;
+    private int paletteGen;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!canAnimate()) return;
-            long now = SystemClock.uptimeMillis();
-            float dt = lastTick == 0 ? 0f : Math.min(0.1f, (now - lastTick) / 1000f);
-            lastTick = now;
-            boolean wasFading = fading;
-            updatePalette(now);
-            if (wasFading && runtimeShader == null) prepareBlobs();
-            pollAudio(now, dt);
-            animPhase += dt * (0.35f + bass * 2.4f + beatKick * 4.5f + mid * 0.7f);
             invalidate();
-            postDelayed(this, fading || bass + mid + high + beatKick > 0.01f ? 16L : 33L);
         }
     };
+
+    private void stepAnimation() {
+        if (!canAnimate()) return;
+        long now = SystemClock.uptimeMillis();
+        float dt = lastTick == 0 ? 0f : Math.min(0.1f, (now - lastTick) / 1000f);
+        lastTick = now;
+        boolean wasFading = fading;
+        updatePalette(now);
+        if (wasFading && runtimeShader == null) prepareBlobs();
+        pollAudio(now, dt);
+        animPhase += dt * (0.35f + bass * 2.4f + beatKick * 4.5f + mid * 0.7f);
+    }
+
+    private void scheduleNextFrame() {
+        removeCallbacks(tick);
+        if (!canAnimate()) return;
+        if (fading || bass + mid + high + beatKick > 0.01f) {
+            postInvalidateOnAnimation();
+        } else {
+            postDelayed(tick, 33L);
+        }
+    }
 
     private BackdropView(Context context) {
         super(context);
@@ -153,28 +177,48 @@ public final class BackdropView extends View {
     }
 
     private void transitionTo(Bitmap bmp) {
+        if (hasCoverRef && bmp == lastCoverRef) return;
+        hasCoverRef = true;
+        lastCoverRef = bmp;
+        final int gen = ++paletteGen;
+        if (bmp == null || bmp.isRecycled()) {
+            applyTargetPalette(EMPTY_PALETTE);
+            return;
+        }
+        PALETTE_POOL.execute(() -> {
+            final int[] extracted = extractPaletteStatic(bmp);
+            post(() -> {
+                if (gen != paletteGen || !isAttachedToWindow()) return;
+                applyTargetPalette(extracted);
+            });
+        });
+    }
+
+    private void applyTargetPalette(int[] next) {
         long now = SystemClock.uptimeMillis();
         updatePalette(now);
         System.arraycopy(currPalette, 0, prevPalette, 0, 4);
-        extractPalette(bmp);
+        System.arraycopy(next, 0, targetPalette, 0, 4);
         fadeStart = now;
         fading = true;
+        if (runtimeShader == null) prepareBlobs();
         invalidate();
         scheduleTick();
     }
 
-    private void extractPalette(Bitmap source) {
-        System.arraycopy(DEFAULT_PALETTE, 0, targetPalette, 0, 4);
-        if (source == null || source.isRecycled()) return;
+    private static int[] extractPaletteStatic(Bitmap source) {
+        final int[] out = DEFAULT_PALETTE.clone();
+        if (source == null || source.isRecycled()) return out;
         try {
             Bitmap sample = source;
-            // Software Canvas cannot draw hardware bitmaps; copy only when necessary.
+            // Software Canvas/getPixel cannot read HARDWARE bitmaps; copy on worker thread only.
             if (Build.VERSION.SDK_INT >= 26 && source.getConfig() == Bitmap.Config.HARDWARE) {
                 sample = source.copy(Bitmap.Config.ARGB_8888, false);
-                if (sample == null) return;
+                if (sample == null) return out;
             }
             int width = sample.getWidth(), height = sample.getHeight();
-            if (width <= 0 || height <= 0) return;
+            if (width <= 0 || height <= 0) return out;
+            final float[] localHsv = new float[3];
             float bestBase = -1f;
             float[] best = {-1f, -1f, -1f};
             float[] hues = {-1000f, -1000f, -1000f};
@@ -183,17 +227,17 @@ public final class BackdropView extends View {
                     int color = sample.getPixel((int) ((x + 0.5f) * width / 16),
                             (int) ((y + 0.5f) * height / 16));
                     if (Color.alpha(color) < 128) continue;
-                    Color.colorToHSV(color, hsv);
-                    float baseScore = hsv[1] * 0.35f + (1f - hsv[2]) * 0.4f;
-                    if (baseScore > bestBase && hsv[2] > 0.08f) {
+                    Color.colorToHSV(color, localHsv);
+                    float baseScore = localHsv[1] * 0.35f + (1f - localHsv[2]) * 0.4f;
+                    if (baseScore > bestBase && localHsv[2] > 0.08f) {
                         bestBase = baseScore;
-                        targetPalette[0] = tone(hsv[0], Math.max(0.3f, hsv[1]), 0.13f);
+                        out[0] = toneStatic(localHsv[0], Math.max(0.3f, localHsv[1]), 0.13f);
                     }
-                    float score = hsv[1] * 0.7f + hsv[2] * 0.3f;
+                    float score = localHsv[1] * 0.7f + localHsv[2] * 0.3f;
                     int slot = -1;
                     for (int i = 0; i < 3; i++) {
                         if (best[i] < 0f) continue;
-                        float distance = Math.abs(hsv[0] - hues[i]);
+                        float distance = Math.abs(localHsv[0] - hues[i]);
                         distance = Math.min(distance, 360f - distance);
                         if (distance < 38f) { slot = i; break; }
                     }
@@ -204,20 +248,20 @@ public final class BackdropView extends View {
                     }
                     if (score > best[slot]) {
                         best[slot] = score;
-                        hues[slot] = hsv[0];
-                        targetPalette[slot + 1] = tone(hsv[0],
-                                Math.min(0.85f, Math.max(0.42f, hsv[1] * 1.15f)),
-                                Math.min(0.38f, Math.max(0.25f, hsv[2] * 0.48f)));
+                        hues[slot] = localHsv[0];
+                        out[slot + 1] = toneStatic(localHsv[0],
+                                Math.min(0.85f, Math.max(0.42f, localHsv[1] * 1.15f)),
+                                Math.min(0.38f, Math.max(0.25f, localHsv[2] * 0.48f)));
                     }
                 }
             }
         } catch (RuntimeException ignored) {
-            System.arraycopy(DEFAULT_PALETTE, 0, targetPalette, 0, 4);
+            System.arraycopy(DEFAULT_PALETTE, 0, out, 0, 4);
         }
+        return out;
     }
 
-    private int tone(float hue, float saturation, float value) {
-        // Do not mutate hsv while scanning a sample.
+    private static int toneStatic(float hue, float saturation, float value) {
         float[] tone = {hue, saturation, value};
         return Color.HSVToColor(tone);
     }
@@ -393,6 +437,7 @@ public final class BackdropView extends View {
     @Override protected void onDraw(Canvas canvas) {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
+        stepAnimation();
         if (runtimeShader != null && !shaderFailed) {
             try {
                 runtimeShader.setFloatUniform("uSize", (float) w, (float) h);
@@ -404,7 +449,9 @@ public final class BackdropView extends View {
                 runtimeShader.setFloatUniform("uGrain", LyricsConfig.grain() / 100f);
                 setColorUniform("c0", currPalette[0]); setColorUniform("c1", currPalette[1]);
                 setColorUniform("c2", currPalette[2]); setColorUniform("c3", currPalette[3]);
-                canvas.drawRect(0, 0, w, h, shaderPaint); return;
+                canvas.drawRect(0, 0, w, h, shaderPaint);
+                scheduleNextFrame();
+                return;
             } catch (Throwable ignored) { shaderFailed = true; runtimeShader = null; }
         }
         int base = currPalette[0];
@@ -423,6 +470,7 @@ public final class BackdropView extends View {
         if (LyricsConfig.dim() > 0) canvas.drawRect(0, 0, w, h, dimPaint);
         if (vignettePaint.getShader() != null) canvas.drawRect(0, 0, w, h, vignettePaint);
         if (LyricsConfig.grain() > 0.5f) canvas.drawRect(0, 0, w, h, meshGrainPaint);
+        scheduleNextFrame();
     }
 
     private static void updateVignetteShader(Paint overlayPaint, int h, int base, float strength) {

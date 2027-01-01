@@ -33,10 +33,14 @@ P_PILL_PAD_DP, P_PILL_RADIUS_PCT = 62, 63
 WAITS = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0)
 OFFSETS = (-1.0, -0.5, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.5, 1.0)  # players before 0.74.5: no field to type in
 PAUSE_CURVES = ("Сглаженная", "Линейная", "Разгон", "Затухание")
+SWEEP_CURVES = ("Круговая", "Квадрат", "Куб", "Четвёртая степень", "Экспонента", "Синус", "Линейная")
+SWEEP_WORD_CURVES = ("Вокальная", "Линейная", "Сглаженная", "Затухание", "По кривой заливки")
+WHEEL_MODES = (("Мельница", 0), ("Барабан", 1), ("Плоско", 2))
 
 # (title, index, [(label, value)])
 # under "Анимация строки" while it is on (P_BRIGHTNESS 2 is the switch's "off")
 LINE_CHOICES = (
+    ("Как загорается", P_BRIGHTNESS, [("Плавно", 0), ("Заливка по словам (Sweep)", 1)]),
     ("Гаснет после слов, мс", P_FADE_OUT_MS, [(str(v), v) for v in (0, 150, 350, 600, 1000)]),
 )
 SCROLL_TIMING_CHOICES = (
@@ -44,6 +48,7 @@ SCROLL_TIMING_CHOICES = (
     ("Опережение прокрутки, с", P_SCROLL_OFFSET, [("%+.1f" % v if v else "0", v) for v in (-0.5, -0.2, 0.0, 0.2, 0.4, 0.7, 1.0)]),
 )
 VIEW_CHOICES = (
+    ("Текст без таймингов", P_WHEEL, list(WHEEL_MODES)),
     ("Размер текста", P_TEXT_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)]),
     ("Прозрачность остальных строк", P_INACTIVE_ALPHA, [("%d%%" % round(v * 100), v) for v in (0.2, 0.3, 0.38, 0.5, 0.65)]),
     ("Размер остальных строк", P_INACTIVE_SCALE, [("%d%%" % round(v * 100), v) for v in (0.8, 0.86, 0.92, 0.96, 1.0)]),
@@ -112,8 +117,31 @@ VIEWER_EFFECTS = (
      ("Сила зерна", [("Слабое", 20), ("Обычное", 35), ("Сильное", 55), ("Максимум", 80)])),
 )
 # advanced fine-tuning groups (behind advanced_fx switch)
+ADV_SWEEP_CHOICES = (
+    ("Кривая заливки", P_SWEEP_CURVE, [(label, i) for i, label in enumerate(SWEEP_CURVES)]),
+    ("Кривая пословной заливки", P_SWEEP_WORD_CURVE, [(label, i) for i, label in enumerate(SWEEP_WORD_CURVES)]),
+    ("Запас края заливки, %", P_SWEEP_EARLY, [(str(v), v) for v in (0, 5, 10, 20, 35)]),
+    ("Заливка гасит спетое после, % строки", P_SWEEP_OUT, [(str(v), v) for v in (0, 40, 60, 75, 90)]),
+)
+ADV_SWEEP_REVERSE_TOGGLE = (
+    ("Обратная заливка по словам", "Гасить спетые слова по их таймингам, а не равномерно.", P_SWEEP_REVERSE),
+)
 ADV_SWEEP_SOFT_CHOICE = (
     ("Ширина мягкого края, dp", P_SWEEP_SOFT_DP, [(str(v), v) for v in (16, 28, 40, 60, 80)]),
+)
+ADV_CHAR_RAMP_TOGGLE = (
+    ("Слова по буквам", "Слово загорается буква за буквой.", P_CHAR_RAMP),
+)
+ADV_CHAR_RAMP_CHOICE = (
+    ("Проявление буквы, % слова", P_CHAR_RAMP_PCT, [(str(v), v) for v in (25, 45, 60, 80, 100)]),
+)
+ADV_SCROLL_CHOICES = (
+    ("Скорость прокрутки, мс", P_SLIDE_MS, [(str(v), v) for v in (600, 1000, 1500, 2200, 3000)]),
+    ("Резкость замедления прокрутки", P_DECELERATE, [("%g" % v, v) for v in (1.2, 1.8, 2.6, 3.5, 4.5)]),
+)
+ADV_WHEEL_CHOICES = (
+    ("Радиус мельницы, %", P_WHEEL_RADIUS, [(str(v), v) for v in (80, 120, 150, 220, 350)]),
+    ("Дрейф колеса на строке, %", P_WHEEL_DRIFT, [(str(v), v) for v in (15, 35, 60, 85, 100)]),
 )
 ADV_UNFILLED_CHOICE = (
     ("Яркость неспетых слов", P_UNFILLED_ALPHA, PERCENT((0.25, 0.35, 0.45, 0.6, 0.75))),
@@ -250,17 +278,27 @@ def _effects(api, lyricfy, ui):
 
     ui.section("LyricFy: тонкая настройка")
     adv = bool(lyricfy.setting("advanced_fx"))
-    ui.toggle("Тонкая настройка эффектов", "Дополнительные параметры заливки, размытия, отступов, пауз и плашки.",
+    ui.toggle("Тонкая настройка эффектов", "Дополнительные параметры заливки, размытия, колеса, пауз и плашки.",
               adv, lambda on: (api.set("advanced_fx", bool(on)), ui.refresh()))
     if adv:
+        if int(values[P_BRIGHTNESS]) == 1:
+            choices(ADV_SWEEP_CHOICES)
+            toggles(ADV_SWEEP_REVERSE_TOGGLE)
         if int(values[P_BRIGHTNESS]) != 2 and values[P_WORD_FADE] >= 0.5:
+            toggles(ADV_CHAR_RAMP_TOGGLE, refresh=True)
+            if values[P_CHAR_RAMP] >= 0.5:
+                choices(ADV_CHAR_RAMP_CHOICE)
             if switch("Мягкие края заливки", "", P_SWEEP_SOFT, 0, 1):
                 choices(ADV_SWEEP_SOFT_CHOICE)
         if int(values[P_BRIGHTNESS]) != 2:
             choices(ADV_UNFILLED_CHOICE)
+        if int(values[P_SCROLL]) != 2:
+            choices(ADV_SCROLL_CHOICES)
         if values[P_BLUR] >= 0.5:
             choices(ADV_BLUR_CHOICE)
         choices(ADV_GAP_CHOICE)
+        if int(values[P_WHEEL]) != 2:
+            choices(ADV_WHEEL_CHOICES)
         choices(ADV_PAUSE_CHOICES)
         if values[P_SCRUB] >= 0.5:
             choices(ADV_PILL_CHOICES)

@@ -27,6 +27,22 @@ final class FontMorph {
     private static boolean systemFontProbed;
     private static String systemFontPath;
     private static float[] systemFontAxis;
+    private static final int RAMP_CACHE_MAX = 16;
+    private static final java.util.LinkedHashMap<String, CachedRamp> RAMP_CACHE =
+            new java.util.LinkedHashMap<String, CachedRamp>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, CachedRamp> eldest) {
+                    return size() > RAMP_CACHE_MAX;
+                }
+            };
+    private static final class CachedRamp {
+        final Typeface[] ramp;
+        final boolean discreteBridge;
+        CachedRamp(Typeface[] ramp, boolean discreteBridge) {
+            this.ramp = ramp;
+            this.discreteBridge = discreteBridge;
+        }
+    }
     private final Typeface[] active = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final Typeface[] inactive = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final String[] paths = new String[LyricsMath.SCRIPT_COUNT];
@@ -136,37 +152,53 @@ final class FontMorph {
         return f != null ? f : resolveActive(s, fallback);
     }
     private static boolean fillRamp(Typeface[] ramp, Typeface face, String path, float[] axis, int min, int max) {
-        if (path == null && min > 0 && max > 0 && Build.VERSION.SDK_INT >= 26) {
+        if (min <= 0 || max <= 0) {
+            Arrays.fill(ramp, face);
+            return false;
+        }
+        if (path == null && Build.VERSION.SDK_INT >= 26) {
             findSystemVariableFont();
             path = systemFontPath;
             axis = systemFontAxis;
+        }
+        final String key = (path != null ? path : ("face@" + System.identityHashCode(face)))
+                + "|" + min + "|" + max;
+        synchronized (RAMP_CACHE) {
+            final CachedRamp hit = RAMP_CACHE.get(key);
+            if (hit != null) {
+                System.arraycopy(hit.ramp, 0, ramp, 0, WEIGHT_STEPS);
+                return hit.discreteBridge;
+            }
         }
         boolean vfUsed = path != null && axis != null && Build.VERSION.SDK_INT >= 26;
         boolean vfBuilt = vfUsed;
         for (int k = 0; k < WEIGHT_STEPS; k++) {
             if (k > 0 && min == max) { ramp[k] = ramp[0]; continue; }
             Typeface f = face;
-            if (min > 0 && max > 0) {
-                int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
-                try {
-                    if (vfUsed) {
-                        float v = Math.max(axis[0], Math.min(axis[1], w));
-                        f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + Math.round(v))
-                                .setFallback("sans-serif").build();
-                        if (f == null) vfBuilt = false;
-                    } else if (path == null && Build.VERSION.SDK_INT >= 28) {
-                        f = Typeface.create(Typeface.SANS_SERIF, w, false);
-                    } else if (path == null) {
-                        f = Typeface.SANS_SERIF;
-                    }
-                } catch (RuntimeException ignored) {
-                    vfBuilt = false;
-                    f = path == systemFontPath ? Typeface.SANS_SERIF : face;
+            int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
+            try {
+                if (vfUsed) {
+                    float v = Math.max(axis[0], Math.min(axis[1], w));
+                    f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + Math.round(v))
+                            .setFallback("sans-serif").build();
+                    if (f == null) vfBuilt = false;
+                } else if (path == null && Build.VERSION.SDK_INT >= 28) {
+                    f = Typeface.create(Typeface.SANS_SERIF, w, false);
+                } else if (path == null) {
+                    f = Typeface.SANS_SERIF;
                 }
+            } catch (RuntimeException ignored) {
+                vfBuilt = false;
+                f = path == systemFontPath ? Typeface.SANS_SERIF : face;
             }
             ramp[k] = f;
         }
-        if (min <= 0 || max <= 0 || min == max) return false;
+        if (min == max) {
+            synchronized (RAMP_CACHE) {
+                RAMP_CACHE.put(key, new CachedRamp(ramp.clone(), false));
+            }
+            return false;
+        }
         int distinctWidths = countDistinctWidths(ramp);
         if (vfUsed && (!vfBuilt || distinctWidths < 6) && Build.VERSION.SDK_INT >= 28) {
             for (int k = 0; k < WEIGHT_STEPS; k++) {
@@ -176,8 +208,12 @@ final class FontMorph {
             vfBuilt = false;
             distinctWidths = countDistinctWidths(ramp);
         }
-        return !vfBuilt && distinctWidths < 10 && ramp[0] != null
+        final boolean bridge = !vfBuilt && distinctWidths < 10 && ramp[0] != null
                 && ramp[WEIGHT_STEPS - 1] != null && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
+        synchronized (RAMP_CACHE) {
+            RAMP_CACHE.put(key, new CachedRamp(ramp.clone(), bridge));
+        }
+        return bridge;
     }
 
     private static int countDistinctWidths(Typeface[] ramp) {

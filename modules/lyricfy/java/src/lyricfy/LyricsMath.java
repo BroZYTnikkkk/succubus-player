@@ -301,6 +301,11 @@ final class LyricsMath {
      */
     static float glyphWaveProgress(double timeSec, double wordStart, double wordEnd,
                                    int glyphIdx, int glyphCount) {
+        return glyphWaveProgress(timeSec, wordStart, wordEnd, glyphIdx, glyphCount, true, 0.65f);
+    }
+
+    static float glyphWaveProgress(double timeSec, double wordStart, double wordEnd,
+                                   int glyphIdx, int glyphCount, boolean charRamp, float charRampPct) {
         if (timeSec <= wordStart) {
             return 0f;
         }
@@ -308,12 +313,14 @@ final class LyricsMath {
         final int idx = glyphIdx < 0 ? 0 : (glyphIdx >= count ? count - 1 : glyphIdx);
         final double dur = wordEnd - wordStart;
         if (!(dur > 0.0)) return 1f;
-        final double riseFrac = count <= 1 ? 1.0 : (count == 2 ? 0.80 : 0.65);
-        final double riseDur = dur * riseFrac;
-        final double staggerSpan = count <= 1 ? 0.0 : dur - riseDur;
-        final double glyphStart = count <= 1
-                ? wordStart
-                : wordStart + (idx / (double) (count - 1)) * staggerSpan;
+        if (!charRamp || count <= 1) {
+            return smoothstep(clamp01((float) ((timeSec - wordStart) / dur)));
+        }
+        final double baseFrac = clamp01(charRampPct) < 0.05f ? 0.05 : clamp01(charRampPct);
+        final double riseFrac = count == 2 ? Math.max(baseFrac, 0.80) : baseFrac;
+        final double riseDur = Math.max(1e-4, dur * riseFrac);
+        final double staggerSpan = Math.max(0.0, dur - riseDur);
+        final double glyphStart = wordStart + (idx / (double) (count - 1)) * staggerSpan;
         if (timeSec <= glyphStart) {
             return 0f;
         }
@@ -520,8 +527,228 @@ final class LyricsMath {
                                   boolean springsMoving, boolean touching,
                                   boolean activeSweepOrPause, long nextEventDelayMs) {
         if (animating || springsMoving || touching || (playing && activeSweepOrPause)) return 0L;
-        if (playing && synced) return Math.max(16L, Math.min(200L, nextEventDelayMs));
+        if (playing && synced) {
+            if (nextEventDelayMs <= 16L) return 0L;
+            return Math.min(200L, nextEventDelayMs);
+        }
+        if (playing) return 33L;
         return -1L;
+    }
+
+    /**
+     * Exact-timing event sleep calculator matching legacy Python _next_tick_delay:
+     * wakes on the exact millisecond of firstEventSec (scaled by playback speed) and
+     * halves tight cluster gaps (< 0.10 s between first and second event) so short
+     * backing vocals and rapid lines are never overshot.
+     */
+    static long computeClusterEventDelayMs(double p, double firstEventSec, double secondEventSec,
+                                           float playbackSpeed) {
+        if (!Double.isFinite(firstEventSec) || firstEventSec == Double.POSITIVE_INFINITY) {
+            return 200L;
+        }
+        double remainingSec = firstEventSec - p;
+        if (remainingSec <= 0.0) {
+            return 0L;
+        }
+        if (Double.isFinite(secondEventSec) && secondEventSec > firstEventSec) {
+            final double gapAfter = secondEventSec - firstEventSec;
+            if (gapAfter > 0.0 && gapAfter < 0.10) {
+                remainingSec = Math.min(remainingSec, Math.max(0.008, gapAfter * 0.5));
+            }
+        }
+        final double effSpeed = Math.max(0.25, Double.isFinite(playbackSpeed) ? playbackSpeed : 1.0);
+        return Math.max(0L, Math.round((remainingSec / effSpeed) * 1000.0));
+    }
+
+    /**
+     * Reconciles raw MediaController progress against interpolated clockBase:
+     * preserves smooth monotonic progression inside a tiny 18 ms jitter deadband,
+     * and snaps immediately on any real shift >= 18 ms (eliminating slow drift convergence lag).
+     */
+    static double computeAdaptiveClock(double predictedMs, double rawMs,
+                                       boolean playing, boolean nowPlaying) {
+        if (predictedMs < 0.0 || !playing || !nowPlaying) {
+            return rawMs;
+        }
+        final double drift = rawMs - predictedMs;
+        if (Math.abs(drift) < 18.0) {
+            return predictedMs + drift * 0.35;
+        }
+        return rawMs;
+    }
+
+    /** Smootherstep C2 polynomial t^3 * (t * (6t - 15) + 10) matching OnlySweep. */
+    static float smootherstep(float t) {
+        final float c = clamp01(t);
+        return c * c * c * (c * (6f * c - 15f) + 10f);
+    }
+
+    /** AnimFeatures morph curve modes 0..6: 0 linear, 1 sine, 2 smoothstep, 3 quad, 4 cubic, 5 quart, 6 circ. */
+    static float applyMorphCurve(float u, int mode) {
+        final float t = clamp01(u);
+        switch (mode) {
+            case 0:
+                return t;
+            case 2:
+                return t * t * (3f - 2f * t);
+            case 3:
+                return t < 0.5f ? 2f * t * t : 1f - 0.5f * (-2f * t + 2f) * (-2f * t + 2f);
+            case 4: {
+                final float m = -2f * t + 2f;
+                return t < 0.5f ? 4f * t * t * t : 1f - 0.5f * m * m * m;
+            }
+            case 5: {
+                final float m = -2f * t + 2f;
+                return t < 0.5f ? 8f * t * t * t * t : 1f - 0.5f * m * m * m * m;
+            }
+            case 6: {
+                if (t < 0.5f) {
+                    final float x = 2f * t;
+                    return 0.5f * (1f - (float) Math.sqrt(Math.max(0f, 1f - x * x)));
+                }
+                final float x = -2f * t + 2f;
+                return 0.5f * ((float) Math.sqrt(Math.max(0f, 1f - x * x)) + 1f);
+            }
+            case 1:
+            default:
+                return 0.5f * (1f - (float) Math.cos(Math.PI * t));
+        }
+    }
+
+    /** OnlySweep reveal curves 0..6: 0 circ, 1 quad, 2 cubic, 3 quart, 4 expo, 5 sine, 6 linear. */
+    static float sweepCurveOut(float t, int mode) {
+        final float c = clamp01(t);
+        switch (mode) {
+            case 0: {
+                final float x = c - 1f;
+                return (float) Math.sqrt(Math.max(0f, 1f - x * x));
+            }
+            case 1: {
+                final float m = 1f - c;
+                return 1f - m * m;
+            }
+            case 2: {
+                final float m = 1f - c;
+                return 1f - m * m * m;
+            }
+            case 3: {
+                final float m = 1f - c;
+                return 1f - m * m * m * m;
+            }
+            case 4: {
+                final double norm = 1.0 - Math.pow(2.0, -10.0);
+                return clamp01((float) ((1.0 - Math.pow(2.0, -10.0 * c)) / norm));
+            }
+            case 5:
+                return (float) Math.sin(c * (Math.PI * 0.5));
+            case 6:
+            default:
+                return c;
+        }
+    }
+
+    /** OnlySweep trailing dim-out curves 0..6: 0 circ, 1 quad, 2 cubic, 3 quart, 4 expo, 5 sine, 6 linear. */
+    static float sweepCurveIn(float t, int mode) {
+        final float c = clamp01(t);
+        switch (mode) {
+            case 0:
+                return 1f - (float) Math.sqrt(Math.max(0f, 1f - c * c));
+            case 1:
+                return c * c;
+            case 2:
+                return c * c * c;
+            case 3:
+                return c * c * c * c;
+            case 4: {
+                final double base = Math.pow(2.0, -10.0);
+                final double norm = 1.0 - base;
+                return clamp01((float) ((Math.pow(2.0, 10.0 * (c - 1.0)) - base) / norm));
+            }
+            case 5:
+                return 1f - (float) Math.cos(c * (Math.PI * 0.5));
+            case 6:
+            default:
+                return c;
+        }
+    }
+
+    /** OnlySweep word-level easing 0..4: 0 vocal, 1 linear, 2 smootherstep, 3 easeOut, 4 inherit line curve. */
+    static float sweepWordEase(float t, int wordCurveMode, boolean pauseAfter, int lineCurveMode) {
+        final float c = clamp01(t);
+        switch (wordCurveMode) {
+            case 1:
+                return c;
+            case 2:
+                return smootherstep(c);
+            case 3:
+                return clamp01(c + (float) ((0.75 / Math.PI) * Math.sin(Math.PI * c)));
+            case 4:
+                return sweepCurveOut(c, lineCurveMode);
+            case 0:
+            default:
+                if (pauseAfter) {
+                    return clamp01(c + (float) ((0.75 / Math.PI) * Math.sin(Math.PI * c)));
+                }
+                return clamp01(c + (float) ((0.75 / (2.0 * Math.PI)) * Math.sin(2.0 * Math.PI * c)));
+        }
+    }
+
+    /**
+     * Computes Classic Sweep (P_BRIGHTNESS == 1) line reveal & trailing dim fractions in [0..1]
+     * respecting P_SWEEP_EARLY, P_SWEEP_OUT, and P_SWEEP_CURVE. Writes [reveal, dim] to outRevealDim.
+     */
+    static void computeLineSweepFracs(double p, double lineStart, double lineEnd,
+                                      float earlyPct, float outStartPct, int curveMode,
+                                      float[] outRevealDim) {
+        final double dur = Math.max(0.10, lineEnd - lineStart);
+        final double elapsed = p - lineStart;
+        if (elapsed <= 0.0) {
+            outRevealDim[0] = 0f;
+            outRevealDim[1] = 0f;
+            return;
+        }
+        final double revealDur = Math.max(0.06, dur * (1.0 - clamp01(earlyPct / 100f)));
+        final float reveal = sweepCurveOut((float) (elapsed / revealDur), curveMode);
+        float dim = 0f;
+        final float outShare = clamp01(outStartPct / 100f);
+        if (outShare > 0.001f && outShare < 0.999f) {
+            final double dimDelay = dur * outShare;
+            final double dimDur = Math.max(0.06, dur * (1.0 - outShare));
+            if (elapsed > dimDelay) {
+                dim = Math.min(reveal, sweepCurveIn((float) ((elapsed - dimDelay) / dimDur), curveMode));
+            }
+        }
+        outRevealDim[0] = reveal;
+        outRevealDim[1] = dim;
+    }
+
+    /**
+     * AnimFeatures 3D "Wheel" (Мельница / Бочка / Плоско) projection for untimed lyrics.
+     * wheelMode: 0 = Mill (uniform 3D scale), 1 = Barrel (3D scale + vertical cosine squash), 2 = Flat.
+     * Writes [scaleX, scaleY, translateY, alphaMult] into out4.
+     */
+    static void computeWheelTransform(float rowCenterY, float viewCenterY, float viewHeight,
+                                      int wheelMode, float radiusPct, float[] out4) {
+        if (wheelMode == 2 || viewHeight <= 1f) {
+            out4[0] = 1f;
+            out4[1] = 1f;
+            out4[2] = 0f;
+            out4[3] = 1f;
+            return;
+        }
+        final float r = Math.max(0.05f, viewHeight * Math.max(50f, Math.min(800f, radiusPct)) / 100f);
+        final float d = rowCenterY - viewCenterY;
+        final float theta = Math.max(-1.45f, Math.min(1.45f, d / r));
+        final float cosT = (float) Math.cos(theta);
+        final float sinT = (float) Math.sin(theta);
+        final float s = 2.0f / (3.0f - cosT);
+        final float ty = r * sinT * s - d;
+        final float sy = wheelMode == 1 ? Math.max(0.35f, s * cosT) : s;
+        final float alpha = 1.0f - 0.65f * Math.min(1.0f, Math.abs(theta) / 1.2f);
+        out4[0] = s;
+        out4[1] = sy;
+        out4[2] = ty;
+        out4[3] = clamp01(alpha);
     }
     static int clampWeight(int w) {
         return w <= 0 ? 0 : Math.max(100, Math.min(900, w));

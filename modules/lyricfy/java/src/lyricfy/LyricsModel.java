@@ -981,7 +981,7 @@ final class LyricsModel {
                 final int[][] s = syl[i];
                 double[][] timing = anchorOf[i] != null ? transfer(anchorOf[i], s, sing[i], window[i]) : null;
                 if (timing == null) {
-                    timing = Predict.curve(s.length, sing[i], joined[i]);
+                    timing = Predict.curveForLine(row.text, s, sing[i], window[i], joined[i]);
                 }
                 emit(row, s, timing[0], timing[1], sounds);
                 row.predicted = true;

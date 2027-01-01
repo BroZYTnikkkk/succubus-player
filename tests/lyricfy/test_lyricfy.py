@@ -511,6 +511,12 @@ class TestVoices(unittest.TestCase):
         self.assertFalse(out.lines[2].bg)
         # Original untouched
         self.assertEqual(song.lines[0].text, "Sing it loud (yeah, yeah)")
+        # Multi-group CJK backing joins with newline, Latin joins with ", "
+        cjk_line = model.Line(6.0, "歌う (ああ) (おお)", end=9.0)
+        lat_line = model.Line(10.0, "Sing (oh) (yeah)", end=13.0)
+        multi = voices.apply(model.Song([cjk_line, lat_line], True), brackets=True, same_time=False, autosync=False)
+        self.assertEqual(multi.lines[1].text, "(ああ\nおお)")
+        self.assertEqual(multi.lines[3].text, "(oh, yeah)")
 
     def test_same_time(self):
         l1 = model.Line(2.0, "Main line", end=4.0)
@@ -836,10 +842,13 @@ class TestWordsAndSettingsStrings(unittest.TestCase):
                             ui_strings.add(arg.value)
 
         # Also check module-level constant tuples containing UI strings
-        for const_name in ("PAUSE_CURVES", "LINE_CHOICES", "SCROLL_TIMING_CHOICES", "VIEW_CHOICES",
+        for const_name in ("PAUSE_CURVES", "SWEEP_CURVES", "SWEEP_WORD_CURVES", "WHEEL_MODES",
+                           "LINE_CHOICES", "SCROLL_TIMING_CHOICES", "VIEW_CHOICES",
                            "VIEW_TOGGLES", "ALL_CAPS_BG_TOGGLE", "ON_OFF_EFFECTS", "VOICE_TOGGLES",
                            "VOICE_CHOICES", "GESTURE_TOGGLES", "SCRUB_TOGGLES", "SCRUB_CHOICES",
-                           "SHADOW_EFFECT", "VIEWER_EFFECTS", "ADV_SWEEP_SOFT_CHOICE", "ADV_UNFILLED_CHOICE",
+                           "SHADOW_EFFECT", "VIEWER_EFFECTS", "ADV_SWEEP_CHOICES", "ADV_SWEEP_REVERSE_TOGGLE",
+                           "ADV_SWEEP_SOFT_CHOICE", "ADV_CHAR_RAMP_TOGGLE", "ADV_CHAR_RAMP_CHOICE",
+                           "ADV_SCROLL_CHOICES", "ADV_WHEEL_CHOICES", "ADV_UNFILLED_CHOICE",
                            "ADV_BLUR_CHOICE", "ADV_GAP_CHOICE", "ADV_PAUSE_CHOICES", "ADV_PILL_CHOICES"):
             val = getattr(settings, const_name)
             stack = [val]
@@ -871,10 +880,13 @@ class TestSettingsPage(unittest.TestCase):
                     self.values[key] = value
             class LyricFy:
                 cache = types.SimpleNamespace(info=lambda: (0, 0))
+                def __init__(self, adv=False, fx_vals=None):
+                    self._adv = adv
+                    self._fx = list(fx_vals) if fx_vals is not None else list(settings.FX_DEFAULTS)
                 def setting(self, key):
-                    return key == "pane"
+                    return key == "pane" or (key == "advanced_fx" and self._adv)
                 def fx(self):
-                    return settings.FX_DEFAULTS
+                    return self._fx
                 def order(self):
                     return []
                 def configure_pane(self): pass
@@ -914,6 +926,18 @@ class TestSettingsPage(unittest.TestCase):
                         ui.choices[fonts.slot_label(slots[0])](3)
                         self.assertEqual(ui.asks[-1][0][0], "Ссылка на шрифт")
                         self.assertEqual(ui.asks[-1][1]["hint"], "https://.../font.ttf")
+            # Exercise advanced_fx + Classic Sweep (P_BRIGHTNESS == 1) + 3D Wheel
+            fx_sweep = list(settings.FX_DEFAULTS)
+            fx_sweep[settings.P_BRIGHTNESS] = 1
+            fx_sweep[settings.P_WHEEL] = 0
+            ui_adv = UI()
+            settings.page(Api(False, False), LyricFy(adv=True, fx_vals=fx_sweep), ui_adv)
+            self.assertIn("Как загорается", ui_adv.choices)
+            self.assertIn("Текст без таймингов", ui_adv.choices)
+            self.assertIn("Кривая заливки", ui_adv.choices)
+            self.assertIn("Кривая пословной заливки", ui_adv.choices)
+            self.assertIn("Скорость прокрутки, мс", ui_adv.choices)
+            self.assertIn("Радиус мельницы, %", ui_adv.choices)
 
 
 class TestDiagRingBufferAndPyCompile(unittest.TestCase):

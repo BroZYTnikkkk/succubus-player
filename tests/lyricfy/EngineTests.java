@@ -468,14 +468,101 @@ public final class EngineTests {
 
     private static void testIdleSleepScheduler() {
         check(LyricsMath.computeNextWakeMs(false, true, false, false, false, false, 100L) == -1L, "paused settled returns -1");
-        check(LyricsMath.computeNextWakeMs(true, false, false, false, false, false, 100L) == -1L, "unsynced settled returns -1");
+        check(LyricsMath.computeNextWakeMs(true, false, false, false, false, false, 100L) == 33L, "unsynced playing returns 33ms smooth wheel tick");
+        check(LyricsMath.computeNextWakeMs(false, false, false, false, false, false, 100L) == -1L, "unsynced paused returns -1");
         check(LyricsMath.computeNextWakeMs(true, true, true, false, false, false, 100L) == 0L, "animating returns 0");
         check(LyricsMath.computeNextWakeMs(true, true, false, true, false, false, 100L) == 0L, "moving springs returns 0");
         check(LyricsMath.computeNextWakeMs(true, true, false, false, true, false, 100L) == 0L, "touching returns 0");
         check(LyricsMath.computeNextWakeMs(true, true, false, false, false, true, 100L) == 0L, "active sweep while playing returns 0");
-        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 5L) == 16L, "next wake clamps to min");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 5L) == 0L, "near event <=16ms wakes on next VSync (0)");
+        check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 16L) == 0L, "boundary 16ms wakes on next VSync (0)");
         check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 100L) == 100L, "next wake keeps mid value");
         check(LyricsMath.computeNextWakeMs(true, true, false, false, false, false, 500L) == 200L, "next wake clamps to max");
+
+        // Exact-timing cluster look-ahead & speed scaling
+        check(LyricsMath.computeClusterEventDelayMs(1.0, 1.08, 2.0, 1.0f) == 80L, "normal gap wakes on exact event ms");
+        check(LyricsMath.computeClusterEventDelayMs(1.0, 1.08, 2.0, 2.0f) == 40L, "2x speed halves wall-clock wait");
+        check(LyricsMath.computeClusterEventDelayMs(1.0, 1.08, 1.12, 1.0f) == 20L, "tight cluster (<100ms) caps wake at gap/2");
+        check(LyricsMath.computeClusterEventDelayMs(1.0, 1.08, 1.09, 1.0f) == 8L, "ultra-tight cluster respects 8ms floor");
+        check(LyricsMath.computeClusterEventDelayMs(1.0, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 1.0f) == 200L, "no future event defaults to 200ms");
+
+        // Adaptive clock reconciliation: deadband <18ms vs instant snap >=18ms
+        checkClose(LyricsMath.computeAdaptiveClock(1000.0, 1010.0, true, true), 1003.5, 1e-6, "small jitter smoothed gently");
+        checkClose(LyricsMath.computeAdaptiveClock(1000.0, 1045.0, true, true), 1045.0, 1e-6, "real shift >=18ms snaps immediately");
+        checkClose(LyricsMath.computeAdaptiveClock(1000.0, 950.0, true, true), 950.0, 1e-6, "backward shift snaps immediately");
+        checkClose(LyricsMath.computeAdaptiveClock(-1.0, 500.0, true, true), 500.0, 1e-6, "uninitialized clock snaps to raw");
+    }
+
+    private static void testP268ParityMathAndPredict() {
+        // Morph curves 0..6 endpoints & monotonicity
+        for (int m = 0; m <= 6; m++) {
+            checkClose(LyricsMath.applyMorphCurve(0f, m), 0.0, 1e-5, "morph curve 0 at 0 mode=" + m);
+            checkClose(LyricsMath.applyMorphCurve(1f, m), 1.0, 1e-5, "morph curve 1 at 1 mode=" + m);
+            checkClose(LyricsMath.applyMorphCurve(0.5f, m), 0.5, 1e-4, "morph curve symmetric at 0.5 mode=" + m);
+        }
+        // OnlySweep reveal/dim curves 0..6 & word easing 0..4
+        for (int m = 0; m <= 6; m++) {
+            checkClose(LyricsMath.sweepCurveOut(0f, m), 0.0, 1e-4, "sweepOut 0 mode=" + m);
+            checkClose(LyricsMath.sweepCurveOut(1f, m), 1.0, 1e-4, "sweepOut 1 mode=" + m);
+            checkClose(LyricsMath.sweepCurveIn(0f, m), 0.0, 1e-4, "sweepIn 0 mode=" + m);
+            checkClose(LyricsMath.sweepCurveIn(1f, m), 1.0, 1e-4, "sweepIn 1 mode=" + m);
+        }
+        for (int wm = 0; wm <= 4; wm++) {
+            checkClose(LyricsMath.sweepWordEase(0f, wm, false, 0), 0.0, 1e-4, "sweepWord 0 mode=" + wm);
+            checkClose(LyricsMath.sweepWordEase(1f, wm, true, 0), 1.0, 1e-4, "sweepWord 1 mode=" + wm);
+        }
+        final float[] rd = new float[2];
+        LyricsMath.computeLineSweepFracs(1.5, 1.0, 3.0, 10f, 60f, 6, rd);
+        check(rd[0] > 0.25f && rd[0] < 0.35f, "classic sweep reveal progresses with earlyPct");
+        checkClose(rd[1], 0.0, 1e-5, "classic sweep dim stays 0 before outStartPct");
+        LyricsMath.computeLineSweepFracs(2.6, 1.0, 3.0, 10f, 60f, 6, rd);
+        check(rd[0] >= 0.85f && rd[1] > 0.4f && rd[1] <= rd[0], "classic sweep trailing dim follows reveal");
+
+        // charRamp toggle & custom pct
+        final float noRampFirst = LyricsMath.glyphWaveProgress(1.25, 1.0, 2.0, 0, 5, false, 0.6f);
+        final float noRampLast = LyricsMath.glyphWaveProgress(1.25, 1.0, 2.0, 4, 5, false, 0.6f);
+        checkClose(noRampFirst, noRampLast, 1e-6, "charRamp=false lights all glyphs of word together");
+
+        // 3D Wheel (Mill / Barrel / Flat)
+        final float[] wFlat = new float[4];
+        LyricsMath.computeWheelTransform(600f, 400f, 800f, 2, 150f, wFlat);
+        checkClose(wFlat[0], 1.0, 1e-5, "wheel flat sx=1");
+        checkClose(wFlat[1], 1.0, 1e-5, "wheel flat sy=1");
+        checkClose(wFlat[2], 0.0, 1e-5, "wheel flat ty=0");
+        checkClose(wFlat[3], 1.0, 1e-5, "wheel flat alpha=1");
+
+        final float[] wCenter = new float[4];
+        LyricsMath.computeWheelTransform(400f, 400f, 800f, 0, 150f, wCenter);
+        checkClose(wCenter[0], 1.0, 1e-5, "wheel center scale=1");
+        checkClose(wCenter[3], 1.0, 1e-5, "wheel center alpha=1");
+
+        final float[] wMill = new float[4];
+        final float[] wBarrel = new float[4];
+        LyricsMath.computeWheelTransform(760f, 400f, 800f, 0, 150f, wMill);
+        LyricsMath.computeWheelTransform(760f, 400f, 800f, 1, 150f, wBarrel);
+        check(wMill[0] < 1.0f && wMill[0] > 0.5f, "wheel mill shrinks off-center");
+        checkClose(wMill[0], wMill[1], 1e-5, "wheel mill uniform scale");
+        check(wBarrel[1] < wBarrel[0], "wheel barrel squashes vertically");
+        check(wMill[3] < 1.0f && wMill[3] >= 0.35f, "wheel dims off-center");
+
+        // Predict trailing bracket backing curve
+        final String brText = "Sing it loud (yeah yeah)";
+        final int[][] brSyl = Predict.syllables(brText);
+        final double[][] brCurve = Predict.curveForLine(brText, brSyl, 3.0, 3.5, false);
+        check(brCurve[0].length == brSyl.length, "curveForLine preserves syllable count");
+        for (int i = 1; i < brCurve[0].length; i++) {
+            check(brCurve[0][i] >= brCurve[0][i - 1] - 1e-9, "curveForLine monotonic onsets idx=" + i);
+        }
+        // Main phrase finishes before backing starts with gap
+        int splitIdx = -1;
+        for (int i = 0; i < brSyl.length; i++) {
+            if (brSyl[i][0] >= brText.indexOf('(')) {
+                splitIdx = i;
+                break;
+            }
+        }
+        check(splitIdx > 0 && brCurve[0][splitIdx] > brCurve[0][splitIdx - 1] + brCurve[1][splitIdx - 1] + 0.05,
+                "curveForLine inserts tail gap before trailing parenthetical backing");
     }
 
     private static void testGlyphWaveRiseAndHold() {
@@ -847,6 +934,7 @@ public final class EngineTests {
         testBlurDistanceAndSmoothFactor();
         testPivotXAndSweepEdge();
         testIdleSleepScheduler();
+        testP268ParityMathAndPredict();
         testGlyphWaveRiseAndHold();
         testGlyphLiftScaleAndLongSyllable();
         testExtraLetterSpacingCompensation();

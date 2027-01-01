@@ -114,16 +114,27 @@ public final class LyricsConfig {
     // -- Typed getters
 
     public static int brightnessMode() { return (int) state[P_BRIGHTNESS]; }
+    public static int anchorMode() { return (int) state[P_ANCHOR]; }
+    public static float holdPct() { return clamp(state[P_HOLD], 0f, 90f); }
+    public static int curveMode() { return Math.round(clamp(state[P_CURVE], 0f, 6f)); }
     public static float fadeOutSec() { return clamp(state[P_FADE_OUT_MS], 0f, 3000f) / 1000f; }
     public static boolean wordFade() { return state[P_WORD_FADE] != 0f; }
     public static boolean charRamp() { return state[P_CHAR_RAMP] != 0f; }
     public static float charRampPct() { return clamp(state[P_CHAR_RAMP_PCT], 10f, 100f) / 100f; }
     public static int scrollMode() { return (int) state[P_SCROLL]; }
+    public static float slideMs() { return clamp(state[P_SLIDE_MS], 300f, 4000f); }
+    public static float decelerate() { return clamp(state[P_DECELERATE], 0.5f, 5f); }
     public static float offsetSec() { return state[P_OFFSET]; }
     public static int wheelMode() { return (int) state[P_WHEEL]; }
+    public static float wheelRadiusPct() { return clamp(state[P_WHEEL_RADIUS], 50f, 800f); }
     public static float wheelDrift() { return clamp(state[P_WHEEL_DRIFT], 5f, 100f) / 100f; }
+    public static float sweepOutPct() { return clamp(state[P_SWEEP_OUT], 0f, 95f); }
+    public static float sweepEarlyPct() { return clamp(state[P_SWEEP_EARLY], 0f, 95f); }
+    public static boolean sweepReverse() { return state[P_SWEEP_REVERSE] != 0f; }
     public static boolean sweepSoft() { return state[P_SWEEP_SOFT] != 0f; }
     public static float sweepSoftDp() { return clamp(state[P_SWEEP_SOFT_DP], 8f, 100f); }
+    public static int sweepCurve() { return Math.round(clamp(state[P_SWEEP_CURVE], 0f, 6f)); }
+    public static int sweepWordCurve() { return Math.round(clamp(state[P_SWEEP_WORD_CURVE], 0f, 4f)); }
     public static float inactiveScale() { return clamp(state[P_INACTIVE_SCALE], 0.5f, 1f); }
     public static float inactiveAlpha() { return clamp(state[P_INACTIVE_ALPHA], 0.05f, 1f); }
     public static boolean blurEnabled() { return state[P_BLUR] != 0f; }

@@ -16,6 +16,14 @@ from .model import Line
 _BRACKET = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|（([^（）]*)）")  # the last: Chinese and Japanese texts
 _NO_BRACKETS = str.maketrans("()[]（）", " " * 6)
 _NO_SPACE_BEFORE = set(",.!?;:、。，．？！；：")
+_LAT_CYR_CHAR = re.compile(r"[A-Za-z\u0400-\u04FF]")
+
+
+def _group_sep(prev_piece, next_piece):
+    """LFy MoreVoices separator: ', ' between Latin/Cyrillic groups, newline for CJK/other scripts."""
+    a = prev_piece[-1:] if prev_piece else ""
+    b = next_piece[:1] if next_piece else ""
+    return ", " if (_LAT_CYR_CHAR.match(a) and _LAT_CYR_CHAR.match(b)) else "\n"
 
 
 def apply(song, brackets=True, same_time=False, autosync=False, duration=0.0):
@@ -118,8 +126,9 @@ def _brackets(lines):
             line.words = _map_words(line.words, mapping)
             out.append(line)
             continue
-        # the backing line: "(first, second)", each group's words moved into it
+        # the backing line: "(first, second)" or newline-separated for CJK, each group's words moved into it
         pieces = []
+        seps = []
         back_words = []
         cursor = 1  # after "("
         for gi, (rs, re_) in enumerate(groups):
@@ -129,7 +138,9 @@ def _brackets(lines):
             if not body:
                 continue
             if pieces:
-                cursor += 2  # ", "
+                sep = _group_sep(pieces[-1], body)
+                seps.append(sep)
+                cursor += len(sep)
             offset = rs + 1 + lead
             for start, end, a, b in line.words:
                 if rs <= a < re_:
@@ -143,7 +154,10 @@ def _brackets(lines):
             line.words = _map_words(line.words, mapping)
             out.append(line)
             continue
-        back_text = "(" + ", ".join(pieces) + ")"
+        joined_pieces = pieces[0]
+        for sep, piece in zip(seps, pieces[1:]):
+            joined_pieces += sep + piece
+        back_text = "(" + joined_pieces + ")"
         if back_words:
             if back_words[0][2] == 1:
                 back_words[0][2] = 0  # the first word takes the "(" when it starts at the first group

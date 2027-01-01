@@ -53,6 +53,8 @@ final class LyricsTouch {
     private static final float TAP_MOVE_DP = 20f;
     private static final float TAP_LEEWAY_DP = 48f;
     private static final float SWIPE_DP = 80f;
+    private static final float EDGE_SWIPE_DP = 28f;
+    private static final float MIN_PILL_DP = 24f;
     private static final long SWIPE_MAX_MS = 600L;
     private static final float SCRUB_DEAD_DP = 12f;
     private static final float SCRUB_MAX_LPS = 28f;
@@ -73,6 +75,7 @@ final class LyricsTouch {
 
     boolean dragging;
     boolean horizontal;
+    boolean edgeSwipe;
     boolean past;
     boolean fingerDown;
     boolean browsed;
@@ -225,6 +228,18 @@ final class LyricsTouch {
         }
     }
 
+    void resetForNewSong() {
+        detach();
+        browsed = false;
+        userUntil = 0L;
+        lastTapAt = 0L;
+    }
+
+    String describeState(long now) {
+        return "down=" + fingerDown + ",drag=" + dragging + ",fling=" + !flinger.isFinished()
+                + ",scrub=" + scrubbing + ",free=" + (now < userUntil) + ",browsed=" + browsed + ",past=" + past;
+    }
+
     void detach() {
         host.removeTask(singleTapTask);
         host.removeTask(scrubTickTask);
@@ -241,6 +256,7 @@ final class LyricsTouch {
         }
         dragging = false;
         horizontal = false;
+        edgeSwipe = false;
         fingerDown = false;
         pressedRowIdx = -1;
         recycleTracker();
@@ -254,10 +270,50 @@ final class LyricsTouch {
     }
 
     boolean onTouchEvent(MotionEvent event) {
-        if (model.rows.isEmpty()) {
-            return false;
-        }
+        final float touch = host.getTouchDensity();
         final int action = event.getActionMasked();
+        if (model.rows.isEmpty()) {
+            if (!LyricsConfig.swipeEnabled()) {
+                return false;
+            }
+            final int vw = host.getViewWidth();
+            final float edgePx = EDGE_SWIPE_DP * touch;
+            if (action == MotionEvent.ACTION_DOWN) {
+                final float x = event.getX();
+                if (vw > 0 && (x <= edgePx || x >= vw - edgePx)) {
+                    downX = x;
+                    downY = lastY = event.getY();
+                    downAt = SystemClock.elapsedRealtime();
+                    edgeSwipe = true;
+                    horizontal = true;
+                    disallowParentIntercept();
+                    return true;
+                }
+                edgeSwipe = false;
+                return false;
+            }
+            if (!edgeSwipe) {
+                return false;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                final long held = SystemClock.elapsedRealtime() - downAt;
+                final float dx = event.getX() - downX;
+                final float dy = event.getY() - downY;
+                edgeSwipe = false;
+                horizontal = false;
+                if (held <= SWIPE_MAX_MS
+                        && Math.abs(dx) >= Math.min(SWIPE_DP * touch, vw * 0.30f)
+                        && Math.abs(dx) > Math.abs(dy)) {
+                    host.onSwipeTrack(dx < 0f);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                edgeSwipe = false;
+                horizontal = false;
+            }
+            return true;
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             fingerDown = true;
             if (past) {
@@ -275,7 +331,6 @@ final class LyricsTouch {
         tracker.addMovement(event);
 
         final float y = event.getY() - host.getTopPadding();
-        final float touch = host.getTouchDensity();
 
         switch (action) {
             case MotionEvent.ACTION_DOWN: {
@@ -284,13 +339,17 @@ final class LyricsTouch {
                 downAt = SystemClock.elapsedRealtime();
                 dragging = false;
                 horizontal = false;
+                final int vw = host.getViewWidth();
+                final float edgePx = EDGE_SWIPE_DP * touch;
+                edgeSwipe = LyricsConfig.swipeEnabled() && vw > 0
+                        && (downX <= edgePx || downX >= vw - edgePx);
                 pressedRowIdx = -1;
                 if (!flinger.isFinished()) {
                     flinger.forceFinished(true);
                     dragging = true;
                 }
                 final int generation = ++holdGeneration;
-                if (model.synced && !dragging) {
+                if (model.synced && !dragging && !edgeSwipe) {
                     final int hit = rowAt(y, false);
                     if (hit >= 0 && LyricsModel.isSeekable(model.rows.get(hit))) {
                         pressedRowIdx = hit;
@@ -329,13 +388,19 @@ final class LyricsTouch {
                         pressedRowIdx = -1;
                         host.requestRedraw();
                     }
-                    if (LyricsConfig.swipeEnabled() && Math.abs(dx) > Math.abs(dyTotal) * 1.5f) {
+                    final float horizRatio = edgeSwipe ? 1.0f : 1.5f;
+                    if (LyricsConfig.swipeEnabled() && Math.abs(dx) > Math.abs(dyTotal) * horizRatio) {
                         horizontal = true;
                         disallowParentIntercept();
                         return true;
                     }
                     if (dyTotal > 0f && renderer.scrollPx <= 0.5f) {
-                        return false;  // Pull down at top lets parent sheet dismiss
+                        fingerDown = false;
+                        edgeSwipe = false;
+                        pressedRowIdx = -1;
+                        recycleTracker();
+                        host.requestRedraw();
+                        return false;  // Pull down at top lets parent sheet dismiss cleanly without sticking fingerDown
                     }
                     dragging = true;
                     disallowParentIntercept();
@@ -352,13 +417,16 @@ final class LyricsTouch {
                 final long held = SystemClock.elapsedRealtime() - downAt;
                 final float dx = event.getX() - downX;
                 final float dy = y - downY;
+                final boolean wasEdge = edgeSwipe;
 
                 if (scrubbing) {
                     exitScrub();
                 } else if (horizontal) {
+                    final float minDist = Math.min(SWIPE_DP * touch, host.getViewWidth() * (wasEdge ? 0.30f : 0.35f));
+                    final float ratio = wasEdge ? 1.0f : 1.5f;
                     if (held <= SWIPE_MAX_MS
-                            && Math.abs(dx) >= Math.min(SWIPE_DP * touch, host.getViewWidth() * 0.35f)
-                            && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                            && Math.abs(dx) >= minDist
+                            && Math.abs(dx) > Math.abs(dy) * ratio) {
                         host.onSwipeTrack(dx < 0f);
                     }
                 } else if (dragging) {
@@ -375,6 +443,7 @@ final class LyricsTouch {
                 }
                 dragging = false;
                 horizontal = false;
+                edgeSwipe = false;
                 pressedRowIdx = -1;
                 recycleTracker();
                 host.requestRedraw();
@@ -387,6 +456,7 @@ final class LyricsTouch {
                 }
                 dragging = false;
                 horizontal = false;
+                edgeSwipe = false;
                 pressedRowIdx = -1;
                 recycleTracker();
                 host.requestRedraw();
@@ -478,7 +548,8 @@ final class LyricsTouch {
     private void enterScrub(float y) {
         final ArrayList<Integer> list = new ArrayList<>();
         for (int i = 0; i < model.rows.size(); i++) {
-            if (LyricsModel.isSeekable(model.rows.get(i))) {
+            final LyricsModel.Row r = model.rows.get(i);
+            if (LyricsModel.isSeekable(r) && !r.isBg && !r.isPause) {
                 list.add(i);
             }
         }
@@ -584,6 +655,10 @@ final class LyricsTouch {
         final float t = pivotY + (top - pivotY) * row.scale - vPad;
         final float b = pivotY + (top + contentHeight - pivotY) * row.scale + vPad;
         pillRect.set(Math.max(0f, l), Math.max(0f, t), Math.min(host.getViewWidth(), r), b);
+        final float minSide = MIN_PILL_DP * density;
+        if (pillRect.width() < minSide || pillRect.height() < minSide) {
+            return;
+        }
         final float radius = Math.min(pillRect.height() * 0.5f,
                 (firstLineBottom * row.scale + 2f * vPad) * 0.5f) * radPct;
 
