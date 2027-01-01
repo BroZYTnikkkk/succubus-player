@@ -12,7 +12,7 @@ import java.util.Arrays;
 
 /** Precomputed weight ramps and sampled glyph outlines. Confined to the UI thread. */
 final class FontMorph {
-    static final int WEIGHT_STEPS = 13;
+    static final int WEIGHT_STEPS = 25;
     static final int MAX_CONTOURS = 6;
     static final int SAMPLES_PER_CONTOUR = 24;
     private static final int CAPACITY = 384;
@@ -20,6 +20,11 @@ final class FontMorph {
     private static final String NO_LIGATURES = "'liga' 0, 'clig' 0, 'dlig' 0";
     private final Typeface[][] mainRamps = new Typeface[LyricsMath.SCRIPT_COUNT][WEIGHT_STEPS];
     private final Typeface[][] bgRamps = new Typeface[LyricsMath.SCRIPT_COUNT][WEIGHT_STEPS];
+    private final boolean[] mainDiscreteBridge = new boolean[LyricsMath.SCRIPT_COUNT];
+    private final boolean[] bgDiscreteBridge = new boolean[LyricsMath.SCRIPT_COUNT];
+    private static boolean systemFontProbed;
+    private static String systemFontPath;
+    private static float[] systemFontAxis;
     private final Typeface[] active = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final Typeface[] inactive = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final String[] paths = new String[LyricsMath.SCRIPT_COUNT];
@@ -71,8 +76,8 @@ final class FontMorph {
                     ? pathItem(activePaths, 0) : pathItem(activePaths, i);
             Typeface face = resolveActive(i, base);
             float[] axis = paths[i] == null ? null : weightAxis(paths[i]);
-            fillRamp(mainRamps[i], face, paths[i], axis, mn, mx);
-            fillRamp(bgRamps[i], face, paths[i], axis, bn, bx);
+            mainDiscreteBridge[i] = fillRamp(mainRamps[i], face, paths[i], axis, mn, mx);
+            bgDiscreteBridge[i] = fillRamp(bgRamps[i], face, paths[i], axis, bn, bx);
         }
         clearCache();
     }
@@ -97,6 +102,22 @@ final class FontMorph {
         Typeface a = resolveActive(s, baseFace), b = resolveInactiveFace(s, baseFace);
         return vector && b != null && b != a;
     }
+    boolean isVectorOrWeightBridgeActive(boolean backing) {
+        if (vector) return true;
+        for (boolean bridge : backing ? bgDiscreteBridge : mainDiscreteBridge) if (bridge) return true;
+        return false;
+    }
+    boolean hasVectorMorph(int s, boolean backing, Typeface baseFace) {
+        return vector ? hasVectorMorph(s, baseFace) : (backing ? bgDiscreteBridge : mainDiscreteBridge)[slot(s)];
+    }
+    Typeface resolveMorphInactiveFace(int s, boolean backing, Typeface baseFace) {
+        return !vector && hasVectorMorph(s, backing, baseFace)
+                ? (backing ? bgRamps : mainRamps)[slot(s)][0] : resolveInactiveFace(s, baseFace);
+    }
+    Typeface resolveMorphActiveFace(int s, boolean backing, Typeface baseFace) {
+        return !vector && hasVectorMorph(s, backing, baseFace)
+                ? (backing ? bgRamps : mainRamps)[slot(s)][WEIGHT_STEPS - 1] : resolveActive(s, baseFace);
+    }
     boolean hasCustomWeight(boolean backing) {
         int a = backing ? bgMin : mainMin, b = backing ? bgMax : mainMax;
         return a > 0 && b > 0;
@@ -112,26 +133,77 @@ final class FontMorph {
         Typeface f = (backing ? bgRamps : mainRamps)[slot(s)][LyricsMath.weightStepIndex(holdFactor, WEIGHT_STEPS)];
         return f != null ? f : resolveActive(s, fallback);
     }
-    private static void fillRamp(Typeface[] ramp, Typeface face, String path, float[] axis, int min, int max) {
+    private static boolean fillRamp(Typeface[] ramp, Typeface face, String path, float[] axis, int min, int max) {
+        if (path == null && min > 0 && max > 0 && Build.VERSION.SDK_INT >= 26) {
+            findSystemVariableFont();
+            path = systemFontPath;
+            axis = systemFontAxis;
+        }
+        boolean vfUsed = path != null && axis != null && Build.VERSION.SDK_INT >= 26;
+        boolean vfBuilt = vfUsed;
         for (int k = 0; k < WEIGHT_STEPS; k++) {
-            if (k > 0 && min == max) {
-                ramp[k] = ramp[0];
-                continue;
-            }
+            if (k > 0 && min == max) { ramp[k] = ramp[0]; continue; }
             Typeface f = face;
             if (min > 0 && max > 0) {
                 int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
                 try {
-                    if (path != null && axis != null && Build.VERSION.SDK_INT >= 26) {
+                    if (vfUsed) {
                         float v = Math.max(axis[0], Math.min(axis[1], w));
-                        f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + v).build();
+                        f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + v)
+                                .setFallback("sans-serif").build();
+                        if (f == null) vfBuilt = false;
                     } else if (path == null && Build.VERSION.SDK_INT >= 28) {
-                        f = Typeface.create(face, w, face != null && face.isItalic());
+                        f = Typeface.create(Typeface.SANS_SERIF, w, false);
+                    } else if (path == null) {
+                        f = Typeface.SANS_SERIF;
                     }
-                } catch (RuntimeException ignored) { f = face; }
+                } catch (RuntimeException ignored) {
+                    vfBuilt = false;
+                    f = path == systemFontPath ? Typeface.SANS_SERIF : face;
+                }
             }
             ramp[k] = f;
         }
+        if (vfBuilt || min <= 0 || max <= 0 || min == max) return false;
+        int distinct = 1;
+        for (int k = 1; k < WEIGHT_STEPS; k++) {
+            Typeface a = ramp[k - 1], b = ramp[k];
+            if (a != b && (Build.VERSION.SDK_INT < 28 || a == null || b == null || a.getWeight() != b.getWeight())) distinct++;
+        }
+        return distinct < 10 && ramp[0] != null && ramp[WEIGHT_STEPS - 1] != null
+                && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
+    }
+    private static synchronized void findSystemVariableFont() {
+        if (systemFontProbed) return;
+        systemFontProbed = true;
+        String[] known = {"Roboto-Regular.ttf", "RobotoFlex-Regular.ttf", "MiSansVF.ttf",
+                "SamsungOne-Regular.ttf", "OnePlusSans3-VF.ttf", "NotoSans-VF.ttf"};
+        for (String name : known) if (acceptSystemFont("/system/fonts/" + name)) return;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                String candidate = null;
+                for (android.graphics.fonts.Font font : android.graphics.fonts.SystemFonts.getAvailableFonts()) {
+                    File file = font.getFile();
+                    if (file == null) continue;
+                    String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (!name.endsWith(".ttf") || name.contains("italic") || name.contains("condensed")
+                            || name.contains("mono") || (name.contains("serif") && !name.contains("sans"))) continue;
+                    boolean preferred = name.contains("roboto") || name.contains("sans") || name.contains("flex")
+                            || name.contains("misans") || name.contains("samsungone");
+                    if (preferred && acceptSystemFont(file.getPath())) return;
+                    if (!preferred && candidate == null) {
+                        float[] a = weightAxis(file.getPath());
+                        if (a != null && a[1] - a[0] >= 200f) candidate = file.getPath();
+                    }
+                }
+                if (candidate != null) acceptSystemFont(candidate);
+            } catch (RuntimeException | LinkageError ignored) { }
+        }
+    }
+    private static boolean acceptSystemFont(String path) {
+        float[] axis = weightAxis(path);
+        if (axis == null || axis[1] - axis[0] < 200f) return false;
+        systemFontPath = path; systemFontAxis = axis; return true;
     }
     private static float[] weightAxis(String path) {
         try (RandomAccessFile f = new RandomAccessFile(path, "r")) {
@@ -173,8 +245,11 @@ final class FontMorph {
     }
     /** Call during layout; never from onDraw. Restores the supplied paint. */
     MorphGlyph prepareGlyph(char[] chars, int start, int count, int scriptSlot, TextPaint paint, Typeface baseFace) {
-        if (!hasVectorMorph(scriptSlot, baseFace) || count <= 0) return null;
-        Typeface a = resolveActive(scriptSlot, baseFace), b = resolveInactiveFace(scriptSlot, baseFace);
+        return prepareGlyph(chars, start, count, scriptSlot, false, paint, baseFace);
+    }
+    MorphGlyph prepareGlyph(char[] chars, int start, int count, int scriptSlot, boolean backing, TextPaint paint, Typeface baseFace) {
+        if (!hasVectorMorph(scriptSlot, backing, baseFace) || count <= 0) return null;
+        Typeface a = resolveMorphActiveFace(scriptSlot, backing, baseFace), b = resolveMorphInactiveFace(scriptSlot, backing, baseFace);
         int size = Math.round(paint.getTextSize() * 4f);
         MorphGlyph found = find(chars, start, count, size, a, b);
         if (found != null) return found;
@@ -240,9 +315,13 @@ final class FontMorph {
     }
     boolean drawMorphedGlyph(Canvas canvas, char[] chars, int start, int count, int scriptSlot,
                              float gx, float baselineY, float morphT, TextPaint paint, Typeface baseFace) {
-        if (!hasVectorMorph(scriptSlot, baseFace)) return false;
+        return drawMorphedGlyph(canvas, chars, start, count, scriptSlot, false, gx, baselineY, morphT, paint, baseFace);
+    }
+    boolean drawMorphedGlyph(Canvas canvas, char[] chars, int start, int count, int scriptSlot, boolean backing,
+                             float gx, float baselineY, float morphT, TextPaint paint, Typeface baseFace) {
+        if (!hasVectorMorph(scriptSlot, backing, baseFace)) return false;
         MorphGlyph g = find(chars, start, count, Math.round(paint.getTextSize() * 4f),
-                resolveActive(scriptSlot, baseFace), resolveInactiveFace(scriptSlot, baseFace));
+                resolveMorphActiveFace(scriptSlot, backing, baseFace), resolveMorphInactiveFace(scriptSlot, backing, baseFace));
         if (g == null || g.contourCount == 0) return false;
         LyricsMath.lerpContour(g.ptsA, g.ptsB, lerpBuf, g.contourCount * STRIDE, morphT);
         drawPath.rewind();

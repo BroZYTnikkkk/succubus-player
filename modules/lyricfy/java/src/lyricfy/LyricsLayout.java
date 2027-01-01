@@ -61,8 +61,8 @@ final class LyricsLayout {
 
     private Typeface resolveLayoutFont(int slot, boolean isBacking, Typeface baseFace) {
         if (fontMorph != null) {
-            if (fontMorph.hasVectorMorph(slot, baseFace)) {
-                return fontMorph.resolveActiveFace(slot, baseFace);
+            if (fontMorph.hasVectorMorph(slot, isBacking, baseFace)) {
+                return fontMorph.resolveMorphActiveFace(slot, isBacking, baseFace);
             }
             if (fontMorph.hasCustomWeight(isBacking)) {
                 return fontMorph.resolveActiveWeightFace(slot, isBacking, baseFace);
@@ -495,7 +495,7 @@ final class LyricsLayout {
             return;
         }
         final boolean hasPerScriptFaces = customFonts != null
-                || (fontMorph != null && (fontMorph.hasCustomWeight(isBacking) || fontMorph.isVectorEnabled()));
+                || (fontMorph != null && (fontMorph.hasCustomWeight(isBacking) || fontMorph.isVectorOrWeightBridgeActive(isBacking)));
         if ((!splitByScript && !hasPerScriptFaces) || gFrom >= gTo) {
             measureRunAdvances(chars, runStart, runEnd, ctxStart, ctxEnd, isRtl, graphemes, gFrom, gTo, paint);
             return;
@@ -638,14 +638,14 @@ final class LyricsLayout {
                 }
                 estAdv[g] = sum;
             }
-            if (!complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled()) {
+            if (!complexOrRtl && fontMorph != null && fontMorph.isVectorOrWeightBridgeActive(isBacking)) {
                 for (int g = 0; g < gCount; g++) {
                     final int a = graphemes[g];
                     final int b = graphemes[g + 1];
                     if (b > a && !Character.isWhitespace(chars[a])
-                            && fontMorph.hasVectorMorph(gScript[g], baseFace)) {
+                            && fontMorph.hasVectorMorph(gScript[g], isBacking, baseFace)) {
                         final FontMorph.MorphGlyph mg = fontMorph.prepareGlyph(
-                                chars, a, b - a, gScript[g], paint, baseFace);
+                                chars, a, b - a, gScript[g], isBacking, paint, baseFace);
                         if (mg != null && mg.cellAdv > 0f) {
                             estAdv[g] = mg.cellAdv;
                         }
@@ -690,7 +690,7 @@ final class LyricsLayout {
 
             final Paint.FontMetrics baseFm = paint.getFontMetrics();
             final boolean checkSlotMetrics = customFonts != null
-                    || (fontMorph != null && (fontMorph.hasCustomWeight(isBacking) || fontMorph.isVectorEnabled()));
+                    || (fontMorph != null && (fontMorph.hasCustomWeight(isBacking) || fontMorph.isVectorOrWeightBridgeActive(isBacking)));
             final LyricsModel.VisualRow[] out = new LyricsModel.VisualRow[slices.size()];
             float cursorY = 0f;
 
@@ -718,8 +718,8 @@ final class LyricsLayout {
                                 if (tmpFm.ascent < rowAscent) rowAscent = tmpFm.ascent;
                                 if (tmpFm.descent > rowDescent) rowDescent = tmpFm.descent;
                             }
-                            if (fontMorph != null && fontMorph.hasVectorMorph(slot, baseFace)) {
-                                final Typeface inTf = fontMorph.resolveInactiveFace(slot, baseFace);
+                            if (fontMorph != null && fontMorph.hasVectorMorph(slot, isBacking, baseFace)) {
+                                final Typeface inTf = fontMorph.resolveMorphInactiveFace(slot, isBacking, baseFace);
                                 if (inTf != null && inTf != tf && inTf != saved) {
                                     paint.setTypeface(inTf);
                                     paint.getFontMetrics(tmpFm);
@@ -796,7 +796,7 @@ final class LyricsLayout {
             measureRunAdvancesByFont(chars, row.charStart, row.charEnd,
                     row.charStart, row.charEnd, false, true, isBacking,
                     graphemes, gScript, gStart, gEnd, paint, baseFace);
-            final boolean vecEnabled = fontMorph != null && fontMorph.isVectorEnabled();
+            final boolean vecEnabled = fontMorph != null && fontMorph.isVectorOrWeightBridgeActive(isBacking);
 
             final ArrayList<LyricsModel.WordNode> wordNodes = new ArrayList<>();
             float cumX = 0f;
@@ -862,9 +862,9 @@ final class LyricsLayout {
                         }
                     }
                     float cellAdv = cAdvs[k];
-                    if (vecEnabled && !cWs[k] && fontMorph.hasVectorMorph(gn.scriptSlot, baseFace)) {
+                    if (vecEnabled && !cWs[k] && fontMorph.hasVectorMorph(gn.scriptSlot, isBacking, baseFace)) {
                         final FontMorph.MorphGlyph mg = fontMorph.prepareGlyph(
-                                chars, gn.charStart, gn.charCount, gn.scriptSlot, paint, baseFace);
+                                chars, gn.charStart, gn.charCount, gn.scriptSlot, isBacking, paint, baseFace);
                         if (mg != null && mg.cellAdv > 0f) {
                             cellAdv = mg.cellAdv;
                             gn.inactiveShiftX = (cellAdv - mg.advA) * 0.5f;

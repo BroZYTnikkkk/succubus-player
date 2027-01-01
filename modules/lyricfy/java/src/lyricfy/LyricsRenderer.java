@@ -149,10 +149,10 @@ final class LyricsRenderer {
     /** Draws one non-complex LTR glyph with two-font vector morphing in solid-color mode (zero alloc). */
     private Typeface drawVectorGlyphSolid(Canvas canvas, char[] chars, LyricsModel.GlyphNode g,
                                           float gx, float baselineY, float hold,
-                                          int drawColor, TextPaint paint, Typeface baseFace,
+                                          int drawColor, boolean isBacking, TextPaint paint, Typeface baseFace,
                                           Typeface currentFace) {
         if (hold <= 0.002f) {
-            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            final Typeface inFace = fontMorph.resolveMorphInactiveFace(g.scriptSlot, isBacking, baseFace);
             if (inFace != currentFace) {
                 paint.setTypeface(inFace);
                 currentFace = inFace;
@@ -165,7 +165,7 @@ final class LyricsRenderer {
             return currentFace;
         }
         if (hold >= 0.998f) {
-            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            final Typeface actFace = fontMorph.resolveMorphActiveFace(g.scriptSlot, isBacking, baseFace);
             if (actFace != currentFace) {
                 paint.setTypeface(actFace);
                 currentFace = actFace;
@@ -180,7 +180,7 @@ final class LyricsRenderer {
         paint.setShader(null);
         paint.setAlpha(255);
         paint.setColor(drawColor);
-        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot,
+        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot, isBacking,
                 gx, baselineY, hold, paint, baseFace)) {
             return currentFace;
         }
@@ -188,7 +188,7 @@ final class LyricsRenderer {
         final int rgb = drawColor & 0x00FFFFFF;
         final int aIn = Math.round(baseA * (1f - hold));
         if (aIn > 0) {
-            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            final Typeface inFace = fontMorph.resolveMorphInactiveFace(g.scriptSlot, isBacking, baseFace);
             if (inFace != currentFace) {
                 paint.setTypeface(inFace);
                 currentFace = inFace;
@@ -199,7 +199,7 @@ final class LyricsRenderer {
         }
         final int aAct = Math.round(baseA * hold);
         if (aAct > 0) {
-            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            final Typeface actFace = fontMorph.resolveMorphActiveFace(g.scriptSlot, isBacking, baseFace);
             if (actFace != currentFace) {
                 paint.setTypeface(actFace);
                 currentFace = actFace;
@@ -215,10 +215,10 @@ final class LyricsRenderer {
     /** Draws one non-complex LTR glyph with two-font vector morphing while sweepLtr is active (zero alloc). */
     private Typeface drawVectorGlyphSweep(Canvas canvas, char[] chars, LyricsModel.GlyphNode g,
                                           float gx, float baselineY, float hold,
-                                          int alphaByte, TextPaint paint, Typeface baseFace,
+                                          int alphaByte, boolean isBacking, TextPaint paint, Typeface baseFace,
                                           Typeface currentFace) {
         if (hold <= 0.002f) {
-            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            final Typeface inFace = fontMorph.resolveMorphInactiveFace(g.scriptSlot, isBacking, baseFace);
             if (inFace != currentFace) {
                 paint.setTypeface(inFace);
                 currentFace = inFace;
@@ -235,7 +235,7 @@ final class LyricsRenderer {
             return currentFace;
         }
         if (hold >= 0.998f) {
-            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            final Typeface actFace = fontMorph.resolveMorphActiveFace(g.scriptSlot, isBacking, baseFace);
             if (actFace != currentFace) {
                 paint.setTypeface(actFace);
                 currentFace = actFace;
@@ -256,7 +256,7 @@ final class LyricsRenderer {
         if (alphaByte < 255) {
             paint.setAlpha(alphaByte);
         }
-        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot,
+        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot, isBacking,
                 gx, baselineY, hold, paint, baseFace)) {
             paint.setShader(null);
             paint.setAlpha(255);
@@ -264,7 +264,7 @@ final class LyricsRenderer {
         }
         final int aIn = Math.round(alphaByte * (1f - hold));
         if (aIn > 0) {
-            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            final Typeface inFace = fontMorph.resolveMorphInactiveFace(g.scriptSlot, isBacking, baseFace);
             if (inFace != currentFace) {
                 paint.setTypeface(inFace);
                 currentFace = inFace;
@@ -275,7 +275,7 @@ final class LyricsRenderer {
         }
         final int aAct = Math.round(alphaByte * hold);
         if (aAct > 0) {
-            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            final Typeface actFace = fontMorph.resolveMorphActiveFace(g.scriptSlot, isBacking, baseFace);
             if (actFace != currentFace) {
                 paint.setTypeface(actFace);
                 currentFace = actFace;
@@ -1370,7 +1370,7 @@ final class LyricsRenderer {
         final float softOff = 1.1f * density;
         final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
         final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
-        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorOrWeightBridgeActive(isBacking);
         final Typeface baseFace = paint.getTypeface();
         Typeface currentFace = baseFace;
         boolean drewAny = false;
@@ -1572,7 +1572,7 @@ final class LyricsRenderer {
                         if (gAlpha <= 0.004f) {
                             continue;
                         }
-                        final boolean isVecMorph = anyVectorMorph && fontMorph.hasVectorMorph(g.scriptSlot, baseFace);
+                        final boolean isVecMorph = anyVectorMorph && fontMorph.hasVectorMorph(g.scriptSlot, isBacking, baseFace);
                         final float lift = LyricsMath.glyphLiftPx(hold, longF, baseLiftPx, longExtraLiftPx);
                         final float gScale = LyricsMath.glyphScale(hold, longF, BASE_SCALE_BOOST, LONG_EXTRA_SCALE_BOOST);
                         final boolean transformed = lift > 0.05f || Math.abs(gScale - 1f) > 0.0005f;
@@ -1585,12 +1585,12 @@ final class LyricsRenderer {
                             if (softWidePass) {
                                 final int glowCol = withAlpha(color, gAlpha * 0.28f);
                                 currentFace = drawVectorGlyphSolid(canvas, chars, g, gx - softOff, vr.baselineY,
-                                        hold, glowCol, paint, baseFace, currentFace);
+                                        hold, glowCol, isBacking, paint, baseFace, currentFace);
                                 currentFace = drawVectorGlyphSolid(canvas, chars, g, gx + softOff, vr.baselineY,
-                                        hold, glowCol, paint, baseFace, currentFace);
+                                        hold, glowCol, isBacking, paint, baseFace, currentFace);
                             } else {
                                 currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
-                                        hold, withAlpha(color, gAlpha), paint, baseFace, currentFace);
+                                        hold, withAlpha(color, gAlpha), isBacking, paint, baseFace, currentFace);
                             }
                         } else {
                             if (hasCustomFonts) {
@@ -1648,7 +1648,7 @@ final class LyricsRenderer {
         final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
         final boolean hasWeightMorph = fontMorph != null && fontMorph.hasWeightMorph(isBacking);
         final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
-        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorOrWeightBridgeActive(isBacking);
         final boolean usePerGlyphSpacing = !complexOrRtl
                 && (effExtra > 0.01f || anyVectorMorph || (hasWeightMorph && weightProgress < 0.995f));
         final Typeface baseFace = paint.getTypeface();
@@ -1692,9 +1692,9 @@ final class LyricsRenderer {
                                         + LyricsMath.glyphExtraSpacingOffset(
                                                 g.rowGlyphIdx, vr.glyphCount, align, extraPx, activeMix);
                                 if (anyVectorMorph && !Character.isWhitespace(chars[g.charStart])
-                                        && fontMorph.hasVectorMorph(g.scriptSlot, baseFace)) {
+                                        && fontMorph.hasVectorMorph(g.scriptSlot, isBacking, baseFace)) {
                                     currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
-                                            weightProgress, vrDrawColor, paint, baseFace, currentFace);
+                                            weightProgress, vrDrawColor, isBacking, paint, baseFace, currentFace);
                                 } else {
                                     if (hasCustomFonts) {
                                         final Typeface tf = resolveMorphWeightFace(
@@ -1828,7 +1828,7 @@ final class LyricsRenderer {
         final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
         final boolean hasWeightMorph = fontMorph != null && fontMorph.hasWeightMorph(isBacking);
         final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
-        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorOrWeightBridgeActive(isBacking);
         final Typeface baseFace = paint.getTypeface();
         Typeface currentFace = baseFace;
         boolean anyAnimating = false;
@@ -2070,7 +2070,7 @@ final class LyricsRenderer {
                         }
 
                         final boolean isVecMorph = anyVectorMorph && !isSpace
-                                && fontMorph.hasVectorMorph(g.scriptSlot, baseFace);
+                                && fontMorph.hasVectorMorph(g.scriptSlot, isBacking, baseFace);
                         final Typeface tf = isVecMorph
                                 ? baseFace
                                 : (hasCustomFonts
@@ -2127,11 +2127,11 @@ final class LyricsRenderer {
                                 sweepMatrix.postTranslate(pivot + (edgeStart - pivot) / shaderScale, 0f);
                                 sweepLtr.setLocalMatrix(sweepMatrix);
                                 currentFace = drawVectorGlyphSweep(canvas, chars, g, gx, vr.baselineY,
-                                        hold, alphaByte, paint, baseFace, currentFace);
+                                        hold, alphaByte, isBacking, paint, baseFace, currentFace);
                             } else {
                                 currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
                                         hold, glyphMode == 2 ? unlitColor : emphasizeLongColor(litColor, longF),
-                                        paint, baseFace, currentFace);
+                                        isBacking, paint, baseFace, currentFace);
                             }
                         } else {
                             if (tf != currentFace) {
