@@ -1075,6 +1075,30 @@ class TestFontsValidation(unittest.TestCase):
         self.assertIn(".ttc", fonts_mod.FONT_EXTS)
         self.assertEqual(fonts_mod._safe_ext("NotoSansCJK-VF.ttc"), ".ttc")
 
+        # 64 MB limit supports full CJK static fonts (e.g. 27-30 MB Resource Han Rounded)
+        self.assertGreaterEqual(fonts_mod.MAX_BYTES, 64 * 1024 * 1024)
+        self.assertIsNone(fonts_mod._validate_font_header(b"\x00\x01\x00\x00", 30 * 1024 * 1024))
+        self.assertIn("64 МБ", fonts_mod._validate_font_header(b"\x00\x01\x00\x00", fonts_mod.MAX_BYTES + 1))
+
+        # file_supports_variable_weight reads SFNT/TTC headers + fvar without loading whole file
+        import struct
+        header = struct.pack(">4sHHHH", b"\x00\x01\x00\x00", 1, 0, 0, 0)
+        axis = struct.pack(">4siiiHH", b"wght", 100 << 16, 400 << 16, 900 << 16, 0, 256)
+        fvar = struct.pack(">HHHHHHHH", 1, 0, 16, 2, 1, 20, 0, 0) + axis
+        vf_ttf = header + struct.pack(">4sIII", b"fvar", 0, 28, len(fvar)) + fvar
+        vf_ttc = b"ttcf" + struct.pack(">III", 0x10000, 1, 16) + header + struct.pack(">4sIII", b"fvar", 0, 44, len(fvar)) + fvar
+        with tempfile.TemporaryDirectory(prefix="lfy_fvar_") as tmp:
+            p_var = os.path.join(tmp, "var.ttf")
+            p_ttc = os.path.join(tmp, "var.ttc")
+            p_stat = os.path.join(tmp, "static.ttf")
+            for p, content in ((p_var, vf_ttf), (p_ttc, vf_ttc), (p_stat, header)):
+                with open(p, "wb") as fh:
+                    fh.write(content)
+            fonts_mod._fvar_cache.clear()
+            self.assertTrue(fonts_mod.file_supports_variable_weight(p_var))
+            self.assertTrue(fonts_mod.file_supports_variable_weight(p_ttc))
+            self.assertFalse(fonts_mod.file_supports_variable_weight(p_stat))
+
     def test_cjk_font_morph_and_multi_inactive_slots(self):
         from unittest.mock import patch
 

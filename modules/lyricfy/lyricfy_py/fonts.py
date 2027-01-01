@@ -107,7 +107,7 @@ WEIGHT_KEYS = ("font_main_min_w", "font_main_max_w", "font_bg_min_w", "font_bg_m
 _fvar_cache = {}  # (path, mtime, size) -> (min, def, max) or None
 
 
-MAX_BYTES = 20 * 1024 * 1024
+MAX_BYTES = 64 * 1024 * 1024
 VALID_HEADERS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1", b"ttcf")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
 
@@ -192,15 +192,20 @@ def slot_file(api, slot, name="font.ttf"):
     return os.path.join(fonts_dir(api), "%s%s" % (_slot_key(slot), _safe_ext(name)))
 
 
+def _validate_font_header(head, size):
+    if size <= 0:
+        return "Файл пустой."
+    if size > MAX_BYTES:
+        return "Файл слишком большой (максимум 64 МБ)."
+    if bytes(head[:4]) not in VALID_HEADERS:
+        return "Это не файл шрифта TTF/OTF/TTC."
+    return None
+
+
 def validate_font_bytes(data):
     if not data:
         return "Файл пустой."
-    if len(data) > MAX_BYTES:
-        return "Файл слишком большой (максимум 20 МБ)."
-    head = bytes(data[:4])
-    if head not in VALID_HEADERS:
-        return "Это не файл шрифта TTF/OTF/TTC."
-    return None
+    return _validate_font_header(data[:4], len(data))
 
 
 def _verify_typeface(path):
@@ -233,6 +238,28 @@ def _bytes(arr, length):
         return bytes(int(arr[i]) & 0xFF for i in range(length))
 
 
+def _remove_quiet(path):
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _commit_temp_font(api, slot, tmp, dst, display_name):
+    if jclass is not None:
+        ok_tf, tf_err = _verify_typeface(tmp)
+        if not ok_tf:
+            _remove_quiet(tmp)
+            return None, "Android не смог открыть этот шрифт (%s)." % (tf_err or "invalid")
+    os.replace(tmp, dst)
+    _cleanup_slot_files_except(api, slot, dst)
+    api.set(path_key(slot), dst)
+    api.set(name_key(slot), str(display_name or os.path.basename(dst)))
+    _cache.pop(_cache_key_for(dst), None)
+    return dst, None
+
+
 def _store_bytes(api, slot, data, display_name):
     err = validate_font_bytes(data)
     if err:
@@ -248,27 +275,10 @@ def _store_bytes(api, slot, data, display_name):
     try:
         with open(tmp, "wb") as f:
             f.write(data)
-        if jclass is not None:
-            ok_tf, tf_err = _verify_typeface(tmp)
-            if not ok_tf:
-                try:
-                    os.remove(tmp)
-                except Exception:
-                    pass
-                return None, "Android не смог открыть этот шрифт (%s)." % (tf_err or "invalid")
-        os.replace(tmp, dst)
+        return _commit_temp_font(api, slot, tmp, dst, display_name)
     except Exception as e:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except Exception:
-            pass
+        _remove_quiet(tmp)
         return None, "Не удалось сохранить шрифт: %s" % e
-    _cleanup_slot_files_except(api, slot, dst)
-    api.set(path_key(slot), dst)
-    api.set(name_key(slot), str(display_name or os.path.basename(dst)))
-    _cache.pop(_cache_key_for(dst), None)
-    return dst, None
 
 
 def _cleanup_slot_files_except(api, slot, keep_path):
@@ -403,6 +413,36 @@ def _parse_sfnt_tables_at(data, base):
     return tables
 
 
+def _parse_fvar_table(fvar_data):
+    """Parse (min, default, max) for 'wght' axis from raw 'fvar' table bytes."""
+    length = len(fvar_data)
+    if length < 16:
+        return None
+    # fvar header: major(u16), minor(u16), axesArrayOffset(u16), reserved(u16),
+    # axisCount(u16), axisSize(u16), instanceCount(u16), instanceSize(u16)
+    axes_off = _read_u16(fvar_data, 4)
+    axis_count = _read_u16(fvar_data, 8)
+    axis_size = _read_u16(fvar_data, 10)
+    if axes_off < 16 or axis_count <= 0 or axis_size < 20 or axes_off + axis_count * axis_size > length:
+        return None
+    for i in range(axis_count):
+        aoff = axes_off + i * axis_size
+        if aoff + 20 > length:
+            break
+        axis_tag = fvar_data[aoff:aoff + 4]
+        min_v = _read_i32(fvar_data, aoff + 4)
+        def_v = _read_i32(fvar_data, aoff + 8)
+        max_v = _read_i32(fvar_data, aoff + 12)
+        if axis_tag == b"wght":
+            min_f = _fixed_16_16(min_v & 0xFFFFFFFF)
+            def_f = _fixed_16_16(def_v & 0xFFFFFFFF)
+            max_f = _fixed_16_16(max_v & 0xFFFFFFFF)
+            if min_f <= def_f <= max_f and max_f > min_f:
+                return (min_f, def_f, max_f)
+            return None
+    return None
+
+
 def parse_variable_weight_axis(data):
     """Return (min, default, max) for 'wght' axis from SFNT 'fvar', or None."""
     try:
@@ -415,34 +455,61 @@ def parse_variable_weight_axis(data):
         off, length = rec
         if length < 16 or off + length > len(data):
             return None
-        # fvar header: major(u16), minor(u16), axesArrayOffset(u16), reserved(u16),
-        # axisCount(u16), axisSize(u16), instanceCount(u16), instanceSize(u16)
-        major = _read_u16(data, off)
-        minor = _read_u16(data, off + 2)
-        axes_off = _read_u16(data, off + 4)
-        axis_count = _read_u16(data, off + 8)
-        axis_size = _read_u16(data, off + 10)
-        # instanceCount/instanceSize follow (offset+12/+14) - not needed
-        if axes_off < 16 or axis_count <= 0 or axis_size < 20 or axes_off + axis_count * axis_size > length:
-            return None
-        for i in range(axis_count):
-            aoff = off + axes_off + i * axis_size
-            if aoff + 20 > len(data):
-                break
-            axis_tag = data[aoff:aoff + 4]
-            min_v = _read_i32(data, aoff + 4)
-            def_v = _read_i32(data, aoff + 8)
-            max_v = _read_i32(data, aoff + 12)
-            if axis_tag == b"wght":
-                min_f = _fixed_16_16(min_v & 0xFFFFFFFF)
-                def_f = _fixed_16_16(def_v & 0xFFFFFFFF)
-                max_f = _fixed_16_16(max_v & 0xFFFFFFFF)
-                if min_f <= def_f <= max_f and max_f > min_f:
-                    return (min_f, def_f, max_f)
-                return None
-        return None
+        return _parse_fvar_table(data[off:off + length])
     except Exception:
         return None
+
+
+def _read_variable_weight_axis_from_file(path):
+    """Read only SFNT/TTC header, table directory and 'fvar' table bytes."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        file_size = f.tell()
+        if file_size < 12:
+            return None
+        f.seek(0)
+        head = f.read(12)
+        if len(head) < 12:
+            return None
+        base = 0
+        if head[:4] == b"ttcf":
+            if file_size < 16:
+                return None
+            num_fonts = _read_u32(head, 8)
+            if num_fonts < 1:
+                return None
+            off_raw = f.read(4)
+            if len(off_raw) < 4:
+                return None
+            base = _read_u32(off_raw, 0)
+            if base + 12 > file_size:
+                return None
+            f.seek(base)
+            head = f.read(12)
+            if len(head) < 12:
+                return None
+        num_tables = _read_u16(head, 4)
+        dir_size = num_tables * 16
+        if num_tables <= 0 or base + 12 + dir_size > file_size:
+            return None
+        dir_data = f.read(dir_size)
+        if len(dir_data) < dir_size:
+            return None
+        fvar_off = None
+        fvar_len = 0
+        for i in range(num_tables):
+            off = i * 16
+            if dir_data[off:off + 4] == b"fvar":
+                fvar_off = _read_u32(dir_data, off + 8)
+                fvar_len = _read_u32(dir_data, off + 12)
+                break
+        if fvar_off is None or fvar_len < 16 or fvar_len > 4 * 1024 * 1024 or fvar_off + fvar_len > file_size:
+            return None
+        f.seek(fvar_off)
+        fvar_data = f.read(fvar_len)
+        if len(fvar_data) < fvar_len:
+            return None
+        return _parse_fvar_table(fvar_data)
 
 
 def file_supports_variable_weight(path):
@@ -456,9 +523,7 @@ def file_supports_variable_weight(path):
     # miss
     value = None
     try:
-        with open(path, "rb") as f:
-            data = f.read()
-        value = parse_variable_weight_axis(data)
+        value = _read_variable_weight_axis_from_file(path)
     except Exception:
         value = None
     _fvar_cache[key] = (True, value)
@@ -607,10 +672,16 @@ def _display_name_from_uri(context, uri):
         cursor = resolver.query(uri, None, None, None, None)
         if cursor is not None:
             try:
-                idx = cursor.getColumnIndex("display_name")
-                if idx < 0:
+                idx = -1
+                try:
                     OpenableColumns = jclass("android.provider.OpenableColumns")
                     idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                except Exception:
+                    idx = -1
+                if idx < 0:
+                    idx = cursor.getColumnIndex("_display_name")
+                if idx < 0:
+                    idx = cursor.getColumnIndex("display_name")
                 if idx >= 0 and cursor.moveToFirst():
                     name = str(cursor.getString(idx) or "")
             finally:
@@ -624,6 +695,73 @@ def _display_name_from_uri(context, uri):
             name = ""
     name = name.replace("\\", "/").split("/")[-1].strip()
     return name or "font.ttf"
+
+
+def _copy_uri_to_file(context, uri, dst_path):
+    resolver = context.getContentResolver()
+    stream = resolver.openInputStream(uri)
+    if stream is None:
+        raise RuntimeError("Не удалось открыть файл.")
+    out = None
+    total = 0
+    try:
+        FileOutputStream = jclass("java.io.FileOutputStream")
+        out = FileOutputStream(str(dst_path))
+        buf = jarray(jbyte)(64 * 1024)
+        while True:
+            n = stream.read(buf)
+            if n is None or int(n) <= 0:
+                break
+            n = int(n)
+            total += n
+            if total > MAX_BYTES:
+                raise RuntimeError("Файл слишком большой (максимум 64 МБ).")
+            out.write(buf, 0, n)
+    finally:
+        if out is not None:
+            try:
+                out.flush()
+            except Exception:
+                pass
+            try:
+                out.close()
+            except Exception:
+                pass
+        try:
+            stream.close()
+        except Exception:
+            pass
+    return total
+
+
+def _install_from_uri(api, slot, context, uri, display_name):
+    if jclass is None or jarray is None or jbyte is None:
+        data = _read_uri_bytes(context, uri)
+        return _store_bytes(api, slot, data, display_name)
+    root = fonts_dir(api)
+    try:
+        os.makedirs(root, exist_ok=True)
+    except Exception:
+        pass
+    ext = _safe_ext(display_name)
+    dst = slot_file(api, slot, display_name)
+    tmp = os.path.join(root, ".verify_%s%s" % (_slot_key(slot), ext))
+    try:
+        _copy_uri_to_file(context, uri, tmp)
+        size = os.path.getsize(tmp)
+        with open(tmp, "rb") as f:
+            head = f.read(4)
+        err = _validate_font_header(head, size)
+        if err:
+            _remove_quiet(tmp)
+            return None, err
+        return _commit_temp_font(api, slot, tmp, dst, display_name)
+    except RuntimeError as e:
+        _remove_quiet(tmp)
+        return None, str(e)
+    except Exception as e:
+        _remove_quiet(tmp)
+        return None, "Не удалось сохранить шрифт: %s" % e
 
 
 def _read_uri_bytes(context, uri):
@@ -642,7 +780,7 @@ def _read_uri_bytes(context, uri):
             n = int(n)
             total += n
             if total > MAX_BYTES:
-                raise RuntimeError("Файл слишком большой (максимум 20 МБ).")
+                raise RuntimeError("Файл слишком большой (максимум 64 МБ).")
             chunks.append(_bytes(buf, n))
         return b"".join(chunks)
     finally:
@@ -703,8 +841,7 @@ def pick_from_system(api, slot, done):
             try:
                 context = jclass("org.telegram.messenger.ApplicationLoader").applicationContext
                 name = _display_name_from_uri(context, uri)
-                data = _read_uri_bytes(context, uri)
-                _, err = _store_bytes(api, slot, data, name)
+                _, err = _install_from_uri(api, slot, context, uri, name)
                 if err:
                     _ui_thread(lambda: done(False, err))
                     return
@@ -801,7 +938,7 @@ def _download_bytes(url):
                     continue
                 total += len(chunk)
                 if total > MAX_BYTES:
-                    raise RuntimeError("Файл слишком большой (максимум 20 МБ).")
+                    raise RuntimeError("Файл слишком большой (максимум 64 МБ).")
                 chunks.append(chunk)
             return b"".join(chunks)
     except ImportError:
@@ -813,6 +950,11 @@ def _download_bytes(url):
 
 def install_from_local_path(api, slot, src_path):
     try:
+        size = os.path.getsize(src_path)
+        if size <= 0:
+            return False, "Файл пустой."
+        if size > MAX_BYTES:
+            return False, "Файл слишком большой (максимум 64 МБ)."
         with open(src_path, "rb") as f:
             data = f.read(MAX_BYTES + 1)
         name = os.path.basename(str(src_path) or "font.ttf")
