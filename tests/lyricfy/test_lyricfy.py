@@ -913,6 +913,10 @@ class TestSettingsPage(unittest.TestCase):
                         api.set("font_vector_morph", True)
                         settings.page(api, LyricFy(), ui)
                         self.assertIn("Неактивный шрифт (морф)", ui.choices)
+                        if multi:
+                            for in_slot in fonts.INACTIVE_SLOT_ORDER:
+                                self.assertIn(fonts.slot_label(in_slot), ui.choices)
+                            self.assertIn("Неактивный: Иероглифы (CJK)", ui.choices)
                         with tempfile.NamedTemporaryFile(suffix=".ttf") as font:
                             font.write(b"\x00\x01\x00\x00" + bytes(8)); font.flush()
                             api.set(fonts.path_key(fonts.SLOT_DEFAULT), font.name)
@@ -1066,6 +1070,94 @@ class TestFontsValidation(unittest.TestCase):
         # succubus.py must update Pane.defaultCustomFonts via fonts(None, arr) when host is None
         with open(os.path.join(ROOT, "modules", "lyricfy", "succubus.py"), "r", encoding="utf-8") as f:
             self.assertIn("self.pane.fonts(None, arr)", f.read())
+
+        # .ttc support & per-script inactive font slots
+        self.assertIn(".ttc", fonts_mod.FONT_EXTS)
+        self.assertEqual(fonts_mod._safe_ext("NotoSansCJK-VF.ttc"), ".ttc")
+
+    def test_cjk_font_morph_and_multi_inactive_slots(self):
+        from unittest.mock import patch
+
+        class FakeTypeface:
+            @staticmethod
+            def createFromFile(path):
+                return ("TF", str(path))
+
+        java = types.ModuleType("java")
+        java.jarray = lambda typ: (lambda n_or_list: list(n_or_list) if isinstance(n_or_list, list) else [None] * n_or_list)
+        java.jbyte = int
+        java.jint = int
+        java.jclass = lambda name: FakeTypeface if name == "android.graphics.Typeface" else (str if name == "java.lang.String" else None)
+
+        with patch.dict(sys.modules, {"java": java}):
+            fonts_mod = importlib.reload(importlib.import_module("lyricfy_py.fonts"))
+            fonts_mod._cache.clear()
+            with tempfile.TemporaryDirectory(prefix="lfy_cjk_fonts_") as tmp:
+                def_f = os.path.join(tmp, "default.ttf")
+                cjk_f = os.path.join(tmp, "cjk.ttf")
+                in_def_f = os.path.join(tmp, "inactive.ttf")
+                in_cjk_f = os.path.join(tmp, "inactive_cjk.ttf")
+                for p in (def_f, cjk_f, in_def_f, in_cjk_f):
+                    with open(p, "wb") as fh:
+                        fh.write(b"\x00\x01\x00\x00" + bytes(16))
+
+                store = {
+                    "font_custom": True,
+                    "font_multi": True,
+                    "font_vector_morph": True,
+                    fonts_mod.path_key(fonts_mod.SLOT_DEFAULT): def_f,
+                    fonts_mod.path_key(fonts_mod.SLOT_CJK): cjk_f,
+                    fonts_mod.path_key(fonts_mod.SLOT_INACTIVE): in_def_f,
+                    fonts_mod.path_key(fonts_mod.SLOT_INACTIVE_CJK): in_cjk_f,
+                    "font_main_min_w": 300,
+                    "font_main_max_w": 800,
+                }
+                api = types.SimpleNamespace(
+                    get=lambda k, d=None: store.get(k, d),
+                    set=lambda k, v: store.__setitem__(k, v),
+                    log=lambda *a: None,
+                )
+
+                # Multi-font enabled: both active and inactive CJK slots populate slot 4.
+                inactive_arr, active_paths, weights = fonts_mod.build_font_morph_args(api)
+                self.assertEqual(inactive_arr[fonts_mod.SLOT_DEFAULT], ("TF", in_def_f))
+                self.assertEqual(inactive_arr[fonts_mod.SLOT_CJK], ("TF", in_cjk_f))
+                self.assertEqual(active_paths[fonts_mod.SLOT_CJK], cjk_f)
+                self.assertEqual(weights, [300, 800, 0, 0, 1])
+
+                # Single-font mode: must NOT leak SLOT_CJK path or SLOT_INACTIVE_CJK.
+                store["font_multi"] = False
+                inactive_single, active_single, _ = fonts_mod.build_font_morph_args(api)
+                self.assertEqual(inactive_single[fonts_mod.SLOT_DEFAULT], ("TF", in_def_f))
+                self.assertIsNone(inactive_single[fonts_mod.SLOT_CJK])
+                self.assertEqual(active_single[fonts_mod.SLOT_DEFAULT], def_f)
+                self.assertIsNone(active_single[fonts_mod.SLOT_CJK])
+
+                # Unset per-script inactive slot reports "Как активный".
+                store.pop(fonts_mod.path_key(fonts_mod.SLOT_INACTIVE_CJK), None)
+                self.assertEqual(fonts_mod.slot_status(api, fonts_mod.SLOT_INACTIVE_CJK), "Как активный")
+                self.assertIn("Как активный", words.WORDS)
+
+                # clear_all wipes per-script inactive slots too.
+                store[fonts_mod.path_key(fonts_mod.SLOT_INACTIVE_LATIN)] = in_cjk_f
+                fonts_mod.clear_all(api)
+                self.assertEqual(store.get(fonts_mod.path_key(fonts_mod.SLOT_INACTIVE_LATIN)), "")
+                self.assertEqual(store.get(fonts_mod.path_key(fonts_mod.SLOT_INACTIVE_CJK)), "")
+
+        # Java regressions: FontMorph must preserve custom CJK fonts, stamp cache keys, set builder weight,
+        # skip outline morph on CJK, and ClassicLineSweep must not hardcode SCRIPT_DEFAULT.
+        with open(os.path.join(JAVA_SRC_DIR, "FontMorph.java"), "r", encoding="utf-8") as f:
+            fm_src = _strip_java_comments(f.read())
+        self.assertIn(".setWeight(w)", fm_src, "FontMorph must call Typeface.Builder.setWeight(w) for fallback weight")
+        self.assertIn("fileStamp(", fm_src, "FontMorph RAMP_CACHE key must include file stamp so replaced slot files refresh")
+        self.assertIn("LyricsMath.allowOutlineMorph(", fm_src, "FontMorph must guard PathMeasure morphing via allowOutlineMorph")
+        self.assertIn("LyricsMath.parseWeightAxis(", fm_src, "FontMorph must use TTC-aware LyricsMath.parseWeightAxis")
+        self.assertRegex(fm_src, r"if\s*\(\s*!isCustom\s*\)", "FontMorph must never overwrite custom fonts with SANS_SERIF")
+
+        with open(os.path.join(JAVA_SRC_DIR, "LyricsRenderer.java"), "r", encoding="utf-8") as f:
+            ren_src = _strip_java_comments(f.read())
+        self.assertIn("drawClassicSweepRowRuns(", ren_src, "ClassicLineSweep must render per-script font runs")
+        self.assertNotIn("resolveMorphWeightFace(LyricsMath.SCRIPT_DEFAULT, isBacking, activeMix", ren_src)
 
 
 class TestHostDevChannel(unittest.TestCase):

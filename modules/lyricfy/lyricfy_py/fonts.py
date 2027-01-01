@@ -45,8 +45,50 @@ SLOT_ORDER = (SLOT_CYRILLIC, SLOT_LATIN, SLOT_DIGITS, SLOT_CJK, SLOT_ARABIC, SLO
 SLOT_ORDER_SINGLE = (SLOT_DEFAULT,)
 
 SLOT_INACTIVE = 10
+SLOT_INACTIVE_LATIN = 11
+SLOT_INACTIVE_CYRILLIC = 12
+SLOT_INACTIVE_DIGITS = 13
+SLOT_INACTIVE_CJK = 14
+SLOT_INACTIVE_ARABIC = 15
+
+INACTIVE_SLOT_FOR = {
+    SLOT_DEFAULT: SLOT_INACTIVE,
+    SLOT_LATIN: SLOT_INACTIVE_LATIN,
+    SLOT_CYRILLIC: SLOT_INACTIVE_CYRILLIC,
+    SLOT_DIGITS: SLOT_INACTIVE_DIGITS,
+    SLOT_CJK: SLOT_INACTIVE_CJK,
+    SLOT_ARABIC: SLOT_INACTIVE_ARABIC,
+}
+INACTIVE_SLOTS = (
+    SLOT_INACTIVE,
+    SLOT_INACTIVE_LATIN,
+    SLOT_INACTIVE_CYRILLIC,
+    SLOT_INACTIVE_DIGITS,
+    SLOT_INACTIVE_CJK,
+    SLOT_INACTIVE_ARABIC,
+)
+INACTIVE_SLOT_ORDER = (
+    SLOT_INACTIVE_CYRILLIC,
+    SLOT_INACTIVE_LATIN,
+    SLOT_INACTIVE_DIGITS,
+    SLOT_INACTIVE_CJK,
+    SLOT_INACTIVE_ARABIC,
+    SLOT_INACTIVE,
+)
+
 SLOT_NAMES[SLOT_INACTIVE] = "inactive"
+SLOT_NAMES[SLOT_INACTIVE_LATIN] = "inactive_latin"
+SLOT_NAMES[SLOT_INACTIVE_CYRILLIC] = "inactive_cyrillic"
+SLOT_NAMES[SLOT_INACTIVE_DIGITS] = "inactive_digits"
+SLOT_NAMES[SLOT_INACTIVE_CJK] = "inactive_cjk"
+SLOT_NAMES[SLOT_INACTIVE_ARABIC] = "inactive_arabic"
+
 SLOT_LABELS[SLOT_INACTIVE] = "Неактивный шрифт (морф)"
+SLOT_LABELS[SLOT_INACTIVE_LATIN] = "Неактивный: Латиница"
+SLOT_LABELS[SLOT_INACTIVE_CYRILLIC] = "Неактивный: Кириллица"
+SLOT_LABELS[SLOT_INACTIVE_DIGITS] = "Неактивный: Цифры и символы"
+SLOT_LABELS[SLOT_INACTIVE_CJK] = "Неактивный: Иероглифы (CJK)"
+SLOT_LABELS[SLOT_INACTIVE_ARABIC] = "Неактивный: Арабский (RTL)"
 
 # Weight: 0 = auto/default. (label, value)
 WEIGHT_OPTIONS = (
@@ -67,7 +109,7 @@ _fvar_cache = {}  # (path, mtime, size) -> (min, def, max) or None
 
 MAX_BYTES = 20 * 1024 * 1024
 VALID_HEADERS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1", b"ttcf")
-FONT_EXTS = (".ttf", ".otf")
+FONT_EXTS = (".ttf", ".otf", ".ttc")
 
 _cache = {}  # (path, mtime, size) -> Typeface or None
 
@@ -254,7 +296,8 @@ def clear_slot(api, slot):
 def clear_all(api):
     for slot in SLOTS:
         clear_slot(api, slot)
-    clear_slot(api, SLOT_INACTIVE)
+    for slot in INACTIVE_SLOTS:
+        clear_slot(api, slot)
     set_vector_morph_enabled(api, False)
     for key in WEIGHT_KEYS:
         api.set(key, 0)
@@ -518,19 +561,28 @@ def build_font_morph_args(api):
     active_paths_arr = None
     weights_arr = None
     try:
+        multi = is_multi_enabled(api)
         if jclass is not None and jarray is not None:
             Typeface = jclass("android.graphics.Typeface")
             if is_vector_morph_enabled(api):
-                inactive_path = get_path(api, SLOT_INACTIVE)
-                inactive_tf = _load_typeface(api, inactive_path)
-                if inactive_tf is not None:
+                inactive_values = [None] * 6
+                inactive_values[SLOT_DEFAULT] = _load_typeface(api, get_path(api, SLOT_INACTIVE))
+                if multi:
+                    for script_slot in (SLOT_LATIN, SLOT_CYRILLIC, SLOT_DIGITS, SLOT_CJK, SLOT_ARABIC):
+                        inactive_values[script_slot] = _load_typeface(
+                            api, get_path(api, INACTIVE_SLOT_FOR[script_slot])
+                        )
+                if any(tf is not None for tf in inactive_values):
                     inactive_arr = jarray(Typeface)(6)
-                    inactive_arr[0] = inactive_tf
+                    for i, tf in enumerate(inactive_values):
+                        if tf is not None:
+                            inactive_arr[i] = tf
             if is_custom_enabled(api):
                 String = jclass("java.lang.String")
                 paths = jarray(String)(6)
                 has_path = False
-                for slot in SLOTS:
+                active_slots = SLOTS if multi else (SLOT_DEFAULT,)
+                for slot in active_slots:
                     p = get_path(api, slot)
                     if p and os.path.isfile(p):
                         paths[slot] = String(str(p))
@@ -805,4 +857,6 @@ def slot_status(api, slot):
         return name
     if path and os.path.isfile(path):
         return os.path.basename(path)
+    if int(slot) in INACTIVE_SLOTS and int(slot) != SLOT_INACTIVE:
+        return "Как активный"
     return "Системный"

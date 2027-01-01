@@ -9,10 +9,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.text.Html;
 import android.text.Layout;
+import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.style.TypefaceSpan;
 import android.text.style.URLSpan;
 import android.util.Log;
 
@@ -92,6 +94,41 @@ final class LyricsLayout {
         return customFonts != null
                 && customFonts.length > LyricsMath.SCRIPT_DEFAULT
                 && customFonts[LyricsMath.SCRIPT_DEFAULT] != null;
+    }
+
+    private CharSequence applyScriptFontSpans(String text, Typeface basePaintFace, Typeface fallbackFace) {
+        if (customFonts == null || text == null || text.isEmpty() || Build.VERSION.SDK_INT < 28) {
+            return text;
+        }
+        SpannableString span = null;
+        final int len = text.length();
+        int runStart = 0;
+        Typeface runFace = null;
+        byte prevSlot = (byte) LyricsMath.SCRIPT_DEFAULT;
+        for (int i = 0; i < len;) {
+            final int cp = text.codePointAt(i);
+            final int step = Character.charCount(cp);
+            final boolean ws = Character.isWhitespace(cp) || Character.isSpaceChar(cp);
+            final byte slot = ws ? prevSlot : (byte) LyricsMath.classifyScript(cp);
+            if (!ws) prevSlot = slot;
+            final Typeface tf = resolveFont(slot, fallbackFace);
+            if (i == 0) {
+                runFace = tf;
+            } else if (tf != runFace) {
+                if (runFace != null && runFace != basePaintFace) {
+                    if (span == null) span = new SpannableString(text);
+                    span.setSpan(new TypefaceSpan(runFace), runStart, i, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                runStart = i;
+                runFace = tf;
+            }
+            i += step;
+        }
+        if (runFace != null && runFace != basePaintFace) {
+            if (span == null) span = new SpannableString(text);
+            span.setSpan(new TypefaceSpan(runFace), runStart, len, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return span != null ? span : text;
     }
 
     int laidWidth = -1;
@@ -258,7 +295,8 @@ final class LyricsLayout {
             } else if (row.isBg && compact) {
                 final String shown = row.backingDisplay != null ? row.backingDisplay
                         : row.backing != null ? row.backing : row.text != null ? row.text : "";
-                row.plainLayout = StaticLayout.Builder.obtain(shown, 0, shown.length(), backingPaint, inner)
+                final CharSequence styled = applyScriptFontSpans(shown, backingPaint.getTypeface(), baseFace);
+                row.plainLayout = StaticLayout.Builder.obtain(styled, 0, styled.length(), backingPaint, inner)
                         .setAlignment(alignment).setIncludePad(false).setMaxLines(1)
                         .setEllipsize(TextUtils.TruncateAt.END).build();
                 row.mainHeight = row.plainLayout.getHeight();
@@ -293,7 +331,8 @@ final class LyricsLayout {
                 final String shown = row.displayText != null ? row.displayText : (row.text != null ? row.text : "");
                 row.chars = shown.toCharArray();
                 final TextPaint textPaint = compact && model.synced ? mainPaint : plainPaint;
-                final StaticLayout.Builder builder = StaticLayout.Builder.obtain(shown, 0, shown.length(), textPaint, inner)
+                final CharSequence styled = applyScriptFontSpans(shown, textPaint.getTypeface(), baseFace);
+                final StaticLayout.Builder builder = StaticLayout.Builder.obtain(styled, 0, styled.length(), textPaint, inner)
                         .setAlignment(alignment).setIncludePad(false);
                 if (compact) builder.setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END);
                 row.plainLayout = builder.build();
@@ -317,7 +356,8 @@ final class LyricsLayout {
             }
 
             if (!compact && row.sub != null && !row.sub.isEmpty()) {
-                row.subLayout = StaticLayout.Builder.obtain(row.sub, 0, row.sub.length(), subPaint, inner)
+                final CharSequence styledSub = applyScriptFontSpans(row.sub, subPaint.getTypeface(), subPaint.getTypeface());
+                row.subLayout = StaticLayout.Builder.obtain(styledSub, 0, styledSub.length(), subPaint, inner)
                         .setAlignment(alignment)
                         .setIncludePad(false)
                         .build();

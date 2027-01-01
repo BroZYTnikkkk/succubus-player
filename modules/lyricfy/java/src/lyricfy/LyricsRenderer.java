@@ -2014,9 +2014,9 @@ final class LyricsRenderer {
                     paint, rowAlpha, screenY, areaHeight, topFadePx, bottomFadePx, color);
             return;
         }
+        final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
+        final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
         final Typeface baseFace = paint.getTypeface();
-        final Typeface activeFace = resolveMorphWeightFace(LyricsMath.SCRIPT_DEFAULT, isBacking, activeMix, baseFace);
-        paint.setTypeface(activeFace);
         paint.setFontFeatureSettings(complexOrRtl ? null : LyricsLayout.NO_LIGATURES);
         try {
             float cum = 0f;
@@ -2048,12 +2048,14 @@ final class LyricsRenderer {
                     paint.setShader(null);
                     paint.setAlpha(255);
                     paint.setColor(unlitColor);
-                    canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+                    drawClassicSweepRowRuns(canvas, chars, vr, complexOrRtl, isBacking, activeMix,
+                            hasCustomFonts, baseFace, rtl, paint);
                 } else if (localReveal >= 0.999f && localDim <= 0.001f) {
                     paint.setShader(null);
                     paint.setAlpha(255);
                     paint.setColor(litColor);
-                    canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+                    drawClassicSweepRowRuns(canvas, chars, vr, complexOrRtl, isBacking, activeMix,
+                            hasCustomFonts, baseFace, rtl, paint);
                 } else if (localDim > 0.001f && localReveal >= 0.999f && sweepRtl != null && sweepLtr != null) {
                     // Trailing dim-out edge moving forward across revealed line
                     final LinearGradient dimGrad = rtl ? sweepLtr : sweepRtl;
@@ -2064,7 +2066,8 @@ final class LyricsRenderer {
                     paint.setAlpha(255);
                     paint.setShader(dimGrad);
                     if (alphaByte < 255) paint.setAlpha(alphaByte);
-                    canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+                    drawClassicSweepRowRuns(canvas, chars, vr, complexOrRtl, isBacking, activeMix,
+                            hasCustomFonts, baseFace, rtl, paint);
                     paint.setShader(null);
                     paint.setAlpha(255);
                 } else {
@@ -2077,14 +2080,16 @@ final class LyricsRenderer {
                         paint.setAlpha(255);
                         paint.setShader(grad);
                         if (alphaByte < 255) paint.setAlpha(alphaByte);
-                        canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+                        drawClassicSweepRowRuns(canvas, chars, vr, complexOrRtl, isBacking, activeMix,
+                                hasCustomFonts, baseFace, rtl, paint);
                         paint.setShader(null);
                         paint.setAlpha(255);
                     } else {
                         paint.setShader(null);
                         paint.setAlpha(255);
                         paint.setColor(litColor);
-                        canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+                        drawClassicSweepRowRuns(canvas, chars, vr, complexOrRtl, isBacking, activeMix,
+                                hasCustomFonts, baseFace, rtl, paint);
                     }
                 }
             }
@@ -2094,6 +2099,72 @@ final class LyricsRenderer {
             paint.setShader(null);
             paint.setAlpha(255);
             paint.setColor(color);
+        }
+    }
+
+    private void drawClassicSweepRowRuns(Canvas canvas, char[] chars, LyricsModel.VisualRow vr,
+                                         boolean complexOrRtl, boolean isBacking, float activeMix,
+                                         boolean hasCustomFonts, Typeface baseFace, boolean rtl, TextPaint paint) {
+        final int rStart = vr.charStart;
+        final int rLen = vr.charEnd - rStart;
+        if (rLen <= 0) return;
+        if (!hasCustomFonts || vr.words == null) {
+            if (paint.getTypeface() != baseFace) paint.setTypeface(baseFace);
+            canvas.drawTextRun(chars, rStart, rLen, rStart, rLen, vr.rowLeft, vr.baselineY, rtl, paint);
+            return;
+        }
+        Typeface currentFace = paint.getTypeface();
+        if (complexOrRtl) {
+            for (int wi = 0; wi < vr.words.length; wi++) {
+                final LyricsModel.WordNode w = vr.words[wi];
+                final int wLen = w.charEnd - w.charStart;
+                if (wLen <= 0) continue;
+                final Typeface tf = resolveMorphWeightFace(w.scriptSlot, isBacking, activeMix, baseFace);
+                if (tf != currentFace) {
+                    paint.setTypeface(tf);
+                    currentFace = tf;
+                }
+                canvas.drawTextRun(chars, w.charStart, wLen, rStart, rLen, vr.rowLeft + w.left, vr.baselineY, w.rtl, paint);
+            }
+            return;
+        }
+        int batchStart = 0;
+        int batchEnd = 0;
+        float batchX = 0f;
+        Typeface batchFace = null;
+        byte batchScript = -1;
+        for (int wi = 0; wi < vr.words.length; wi++) {
+            final LyricsModel.WordNode w = vr.words[wi];
+            if (w.glyphs == null) continue;
+            for (int gi = 0; gi < w.glyphs.length; gi++) {
+                final LyricsModel.GlyphNode g = w.glyphs[gi];
+                if (g.charCount <= 0) continue;
+                final Typeface tf = resolveMorphWeightFace(g.scriptSlot, isBacking, activeMix, baseFace);
+                if (batchEnd > batchStart && batchEnd == g.charStart && batchFace == tf && batchScript == g.scriptSlot) {
+                    batchEnd = g.charStart + g.charCount;
+                } else {
+                    if (batchEnd > batchStart) {
+                        if (batchFace != currentFace) {
+                            paint.setTypeface(batchFace);
+                            currentFace = batchFace;
+                        }
+                        final int batchLen = batchEnd - batchStart;
+                        canvas.drawTextRun(chars, batchStart, batchLen, batchStart, batchLen, batchX, vr.baselineY, false, paint);
+                    }
+                    batchStart = g.charStart;
+                    batchEnd = g.charStart + g.charCount;
+                    batchX = vr.rowLeft + g.baseX;
+                    batchFace = tf;
+                    batchScript = g.scriptSlot;
+                }
+            }
+        }
+        if (batchEnd > batchStart) {
+            if (batchFace != currentFace) {
+                paint.setTypeface(batchFace);
+            }
+            final int batchLen = batchEnd - batchStart;
+            canvas.drawTextRun(chars, batchStart, batchLen, batchStart, batchLen, batchX, vr.baselineY, false, paint);
         }
     }
 

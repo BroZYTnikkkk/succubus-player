@@ -498,6 +498,12 @@ WORDS = {
         "Smooth geometric morph from the inactive font to the active one on tap (experimental)."),
     "Шрифт неактивной фазы": ("Шрифт неактивної фази", "Inactive phase font"),
     "Неактивный шрифт (морф)": ("Неактивний шрифт (морф)", "Inactive font (morph)"),
+    "Неактивный: Латиница": ("Неактивний: Латиниця", "Inactive: Latin"),
+    "Неактивный: Кириллица": ("Неактивний: Кирилиця", "Inactive: Cyrillic"),
+    "Неактивный: Цифры и символы": ("Неактивний: Цифри та символи", "Inactive: Digits and symbols"),
+    "Неактивный: Иероглифы (CJK)": ("Неактивний: Ієрогліфи (CJK)", "Inactive: CJK characters"),
+    "Неактивный: Арабский (RTL)": ("Неактивний: Арабська (RTL)", "Inactive: Arabic (RTL)"),
+    "Как активный": ("Як активний", "Same as active"),
 }
 UK = {key: pair[0] for key, pair in WORDS.items()}
 EN = {key: pair[1] for key, pair in WORDS.items()}

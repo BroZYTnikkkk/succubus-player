@@ -937,8 +937,102 @@ public final class EngineTests {
         check(Arrays.equals(out, q), "contour interpolation clamped");
     }
 
+    private static byte[] buildSyntheticVf(boolean asTtc, int minW, int defW, int maxW, boolean includeFvar) {
+        final java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream dos = new java.io.DataOutputStream(baos)) {
+            final int base = asTtc ? 16 : 0;
+            if (asTtc) {
+                dos.writeInt(0x74746366); // 'ttcf'
+                dos.writeInt(0x00010000);
+                dos.writeInt(1);          // numFonts
+                dos.writeInt(base);       // offset of font 0
+            }
+            dos.writeInt(0x00010000);
+            dos.writeShort(includeFvar ? 1 : 0);
+            dos.writeShort(0);
+            dos.writeShort(0);
+            dos.writeShort(0);
+            if (includeFvar) {
+                final int fvarOff = base + 28;
+                final int fvarLen = 36;
+                dos.writeInt(0x66766172); // 'fvar'
+                dos.writeInt(0);
+                dos.writeInt(fvarOff);
+                dos.writeInt(fvarLen);
+                // fvar header (16 bytes)
+                dos.writeShort(1);
+                dos.writeShort(0);
+                dos.writeShort(16);
+                dos.writeShort(2);
+                dos.writeShort(1);
+                dos.writeShort(20);
+                dos.writeShort(0);
+                dos.writeShort(0);
+                // wght axis record (20 bytes)
+                dos.writeInt(0x77676874); // 'wght'
+                dos.writeInt(minW << 16);
+                dos.writeInt(defW << 16);
+                dos.writeInt(maxW << 16);
+                dos.writeShort(0);
+                dos.writeShort(256);
+            }
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+        return baos.toByteArray();
+    }
+
+    private static float[] parseAxisBytes(byte[] bytes) {
+        java.io.File tmp = null;
+        try {
+            tmp = java.io.File.createTempFile("lfy_fvar_", ".bin");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                fos.write(bytes);
+            }
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tmp, "r")) {
+                return LyricsMath.parseWeightAxis(raf);
+            }
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            if (tmp != null) tmp.delete();
+        }
+    }
+
+    private static void testCjkMorphGuardAndWeightAxis() {
+        check(LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_DEFAULT), "outline morph allowed for DEFAULT");
+        check(LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_LATIN), "outline morph allowed for LATIN");
+        check(LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_CYRILLIC), "outline morph allowed for CYRILLIC");
+        check(LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_DIGITS_SYMBOLS), "outline morph allowed for DIGITS");
+        check(!LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_CJK), "outline morph disabled for CJK/Hangul");
+        check(!LyricsMath.allowOutlineMorph(LyricsMath.SCRIPT_ARABIC), "outline morph disabled for ARABIC");
+
+        final String firestarterHangul = "\uAE34\uC5B4\uB460\uB05D\uBD88\uBC1D\uD600\uAECA\uB290\uAEF4\uBD10\uBD89\uC21C\uAC04";
+        for (int i = 0; i < firestarterHangul.length(); i++) {
+            final int slot = LyricsMath.classifyScript(firestarterHangul.charAt(i));
+            check(slot == LyricsMath.SCRIPT_CJK && !LyricsMath.allowOutlineMorph(slot),
+                    "Firestarter Hangul char routes to CJK without outline morph");
+        }
+
+        final float[] ttfAxis = parseAxisBytes(buildSyntheticVf(false, 100, 400, 900, true));
+        check(ttfAxis != null && Math.abs(ttfAxis[0] - 100f) < 1e-3f && Math.abs(ttfAxis[1] - 900f) < 1e-3f,
+                "parseWeightAxis reads TTF fvar [100, 900]");
+
+        final float[] ttcAxis = parseAxisBytes(buildSyntheticVf(true, 200, 400, 800, true));
+        check(ttcAxis != null && Math.abs(ttcAxis[0] - 200f) < 1e-3f && Math.abs(ttcAxis[1] - 800f) < 1e-3f,
+                "parseWeightAxis reads TTC ('ttcf') fvar [200, 800]");
+
+        check(parseAxisBytes(buildSyntheticVf(false, 400, 400, 400, true)) == null,
+                "parseWeightAxis rejects degenerate lo == hi axis");
+        check(parseAxisBytes(buildSyntheticVf(false, 100, 400, 900, false)) == null,
+                "parseWeightAxis returns null for static TTF without fvar");
+        check(parseAxisBytes(buildSyntheticVf(true, 100, 400, 900, false)) == null,
+                "parseWeightAxis returns null for static TTC without fvar");
+    }
+
     public static void main(String[] args) {
         testWeightAndContours();
+        testCjkMorphGuardAndWeightAxis();
         testSpring();
         testLyricsConfig();
         testPredictSyllables();

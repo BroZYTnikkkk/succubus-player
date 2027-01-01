@@ -819,4 +819,55 @@ final class LyricsMath {
         for (int i = 0; i < floatCount; i++) out[i] = a[i] + (b[i] - a[i]) * f;
     }
 
+    /** CJK/Hangul and Arabic glyphs have multi-component or overlapping strokes that break under PathMeasure morphing. */
+    static boolean allowOutlineMorph(int scriptSlot) {
+        return scriptSlot != SCRIPT_CJK && scriptSlot != SCRIPT_ARABIC;
+    }
+
+    /** Reads the OpenType 'fvar' 'wght' axis [min, max] from a TTF, OTF, or TTC ('ttcf') stream, or null if static. */
+    static float[] parseWeightAxis(java.io.RandomAccessFile f) {
+        try {
+            final long length = f.length();
+            if (length < 12) return null;
+            f.seek(0);
+            final int magic = f.readInt();
+            long base = 0L;
+            if (magic == 0x74746366) { // 'ttcf' TrueType/OpenType Collection
+                if (length < 16) return null;
+                f.seek(8);
+                final long numFonts = Integer.toUnsignedLong(f.readInt());
+                if (numFonts < 1L) return null;
+                base = Integer.toUnsignedLong(f.readInt());
+                if (base + 12L > length) return null;
+            }
+            f.seek(base + 4L);
+            final int tables = f.readUnsignedShort();
+            if (base + 12L + tables * 16L > length) return null;
+            for (int i = 0; i < tables; i++) {
+                f.seek(base + 12L + i * 16L);
+                final int tag = f.readInt();
+                f.readInt();
+                final long off = Integer.toUnsignedLong(f.readInt());
+                final long size = Integer.toUnsignedLong(f.readInt());
+                if (tag != 0x66766172 || size < 16 || off > length - size) continue; // 'fvar'
+                f.seek(off + 4L);
+                final int axisOffset = f.readUnsignedShort();
+                f.skipBytes(2);
+                final int count = f.readUnsignedShort();
+                final int axisSize = f.readUnsignedShort();
+                if (axisSize < 20 || axisOffset + (long) count * axisSize > size) return null;
+                for (int j = 0; j < count; j++) {
+                    f.seek(off + axisOffset + (long) j * axisSize);
+                    if (f.readInt() == 0x77676874) { // 'wght'
+                        final float lo = f.readInt() / 65536f;
+                        f.readInt();
+                        final float hi = f.readInt() / 65536f;
+                        return lo < hi ? new float[]{lo, hi} : null;
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
 }

@@ -330,13 +330,9 @@ def _fonts(api, lyricfy, ui):
     def _after_weight_change(key, val):
         fonts.set_weight(api, key, val)
         ok_w, warn_w = fonts.check_weight_support(api)
-        if not ok_w:
+        apply()
+        if warn_w:
             ui.toast(tr(warn_w))
-        elif ok_w and warn_w:
-            apply()
-            ui.toast(tr(warn_w))
-        else:
-            apply()
         ui.refresh()
 
     def set_custom(on):
@@ -505,7 +501,9 @@ def _fonts(api, lyricfy, ui):
     ui.toggle("Векторный морфинг шрифта", "Плавная геометрическая морфинг-форма из неактивного шрифта в активный по клику (экспериментально).",
               fonts.is_vector_morph_enabled(api), set_vector_morph)
     if fonts.is_vector_morph_enabled(api):
-        _slot_menu(fonts.SLOT_INACTIVE, "Неактивный шрифт (морф)", fonts.slot_status(api, fonts.SLOT_INACTIVE))
+        inactive_slots = list(fonts.INACTIVE_SLOT_ORDER if fonts.is_multi_enabled(api) else (fonts.SLOT_INACTIVE,))
+        for slot in inactive_slots:
+            _slot_menu(slot, fonts.slot_label(slot), fonts.slot_status(api, slot))
 
     ui.action("Сбросить все шрифты", "Удалить выбранные файлы шрифтов и вернуться к системным.", clear_all)
 

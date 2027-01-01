@@ -46,6 +46,7 @@ final class FontMorph {
     private final Typeface[] active = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final Typeface[] inactive = new Typeface[LyricsMath.SCRIPT_COUNT];
     private final String[] paths = new String[LyricsMath.SCRIPT_COUNT];
+    private final String[] pathStamps = new String[LyricsMath.SCRIPT_COUNT];
     private final MorphGlyph[] cache = new MorphGlyph[CAPACITY];
     private final Path tmpPathA = new Path(), tmpPathB = new Path(), drawPath = new Path();
     private final PathMeasure tmpPm = new PathMeasure();
@@ -81,26 +82,40 @@ final class FontMorph {
                 || bgMin != bn || bgMax != bx || vector != vectorMorphEnabled;
         for (int i = 0; i < active.length; i++) {
             Typeface a = item(activeCustom, i), in = item(inactiveCustom, i);
-            String path = pathItem(activePaths, i);
-            if (a == null && item(activeCustom, 0) != null) path = pathItem(activePaths, 0);
-            if (active[i] != a || inactive[i] != in || !equal(paths[i], path)) changed = true;
+            String path = a != null ? pathItem(activePaths, i)
+                    : (item(activeCustom, 0) != null ? pathItem(activePaths, 0) : null);
+            String stamp = fileStamp(path);
+            if (active[i] != a || inactive[i] != in || !equal(paths[i], path) || !equal(pathStamps[i], stamp)) {
+                changed = true;
+            }
         }
         if (!changed) return;
         base = baseFace; mainMin = mn; mainMax = mx; bgMin = bn; bgMax = bx;
         vector = vectorMorphEnabled; configured = true;
         for (int i = 0; i < active.length; i++) {
             active[i] = item(activeCustom, i); inactive[i] = item(inactiveCustom, i);
-            paths[i] = active[i] == null && item(activeCustom, 0) != null
-                    ? pathItem(activePaths, 0) : pathItem(activePaths, i);
+            paths[i] = active[i] != null ? pathItem(activePaths, i)
+                    : (item(activeCustom, 0) != null ? pathItem(activePaths, 0) : null);
+            pathStamps[i] = fileStamp(paths[i]);
             Typeface face = resolveActive(i, base);
+            boolean customSlot = active[i] != null || active[0] != null;
             float[] axis = paths[i] == null ? null : weightAxis(paths[i]);
-            mainDiscreteBridge[i] = fillRamp(mainRamps[i], face, paths[i], axis, mn, mx);
-            bgDiscreteBridge[i] = fillRamp(bgRamps[i], face, paths[i], axis, bn, bx);
+            mainDiscreteBridge[i] = fillRamp(mainRamps[i], face, customSlot, paths[i], axis, i, mn, mx);
+            bgDiscreteBridge[i] = fillRamp(bgRamps[i], face, customSlot, paths[i], axis, i, bn, bx);
         }
         clearCache();
     }
 
     private static boolean equal(String a, String b) { return a == b || (a != null && a.equals(b)); }
+    private static String fileStamp(String path) {
+        if (path == null || path.isEmpty()) return "";
+        try {
+            File f = new File(path);
+            return f.lastModified() + ":" + f.length();
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
     private static Typeface item(Typeface[] a, int i) { return a != null && i < a.length ? a[i] : null; }
     private static String pathItem(String[] a, int i) { return a != null && i < a.length ? a[i] : null; }
     private static int slot(int s) { return s >= 0 && s < LyricsMath.SCRIPT_COUNT ? s : 0; }
@@ -111,7 +126,12 @@ final class FontMorph {
         return resolveActive(s, fallback);
     }
     Typeface resolveInactiveFace(int s, Typeface fallback) {
-        Typeface f = inactive[slot(s)]; return f != null ? f : inactive[0] != null ? inactive[0] : fallback;
+        final int idx = slot(s);
+        final Typeface f = inactive[idx];
+        if (f != null) return f;
+        // Keep a script-specific active font intact if no script-specific inactive font was configured.
+        if (idx != LyricsMath.SCRIPT_DEFAULT && active[idx] != null) return active[idx];
+        return inactive[0] != null ? inactive[0] : fallback;
     }
     boolean isVectorEnabled() {
         return vector;
@@ -126,15 +146,26 @@ final class FontMorph {
         return false;
     }
     boolean hasVectorMorph(int s, boolean backing, Typeface baseFace) {
-        return vector ? hasVectorMorph(s, baseFace) : (backing ? bgDiscreteBridge : mainDiscreteBridge)[slot(s)];
+        return (vector && hasVectorMorph(s, baseFace))
+                || (backing ? bgDiscreteBridge : mainDiscreteBridge)[slot(s)];
     }
     Typeface resolveMorphInactiveFace(int s, boolean backing, Typeface baseFace) {
-        return !vector && hasVectorMorph(s, backing, baseFace)
-                ? (backing ? bgRamps : mainRamps)[slot(s)][0] : resolveInactiveFace(s, baseFace);
+        if (vector && hasVectorMorph(s, baseFace)) {
+            return resolveInactiveFace(s, baseFace);
+        }
+        if ((backing ? bgDiscreteBridge : mainDiscreteBridge)[slot(s)]) {
+            return (backing ? bgRamps : mainRamps)[slot(s)][0];
+        }
+        return resolveInactiveFace(s, baseFace);
     }
     Typeface resolveMorphActiveFace(int s, boolean backing, Typeface baseFace) {
-        return !vector && hasVectorMorph(s, backing, baseFace)
-                ? (backing ? bgRamps : mainRamps)[slot(s)][WEIGHT_STEPS - 1] : resolveActive(s, baseFace);
+        if (vector && hasVectorMorph(s, baseFace)) {
+            return hasCustomWeight(backing) ? resolveActiveWeightFace(s, backing, baseFace) : resolveActive(s, baseFace);
+        }
+        if ((backing ? bgDiscreteBridge : mainDiscreteBridge)[slot(s)]) {
+            return (backing ? bgRamps : mainRamps)[slot(s)][WEIGHT_STEPS - 1];
+        }
+        return resolveActive(s, baseFace);
     }
     boolean hasCustomWeight(boolean backing) {
         int a = backing ? bgMin : mainMin, b = backing ? bgMax : mainMax;
@@ -151,18 +182,24 @@ final class FontMorph {
         Typeface f = (backing ? bgRamps : mainRamps)[slot(s)][LyricsMath.weightStepIndex(holdFactor, WEIGHT_STEPS)];
         return f != null ? f : resolveActive(s, fallback);
     }
-    private static boolean fillRamp(Typeface[] ramp, Typeface face, String path, float[] axis, int min, int max) {
+    private static boolean fillRamp(Typeface[] ramp, Typeface face, boolean customSlot, String customPath,
+                                    float[] axis, int scriptSlot, int min, int max) {
         if (min <= 0 || max <= 0) {
             Arrays.fill(ramp, face);
             return false;
         }
-        if (path == null && Build.VERSION.SDK_INT >= 26) {
+        final boolean isCustom = customSlot || customPath != null;
+        String path = customPath;
+        if (!isCustom && scriptSlot != LyricsMath.SCRIPT_CJK && Build.VERSION.SDK_INT >= 26) {
             findSystemVariableFont();
             path = systemFontPath;
             axis = systemFontAxis;
         }
-        final String key = (path != null ? path : ("face@" + System.identityHashCode(face)))
-                + "|" + min + "|" + max;
+        final String stamp = path != null ? fileStamp(path) : "";
+        final String key = (path != null
+                ? (path + "@" + stamp + (isCustom ? "|custom@" + System.identityHashCode(face) : "|sys"))
+                : ("face@" + System.identityHashCode(face)))
+                + "|" + min + "|" + max + "|" + scriptSlot;
         synchronized (RAMP_CACHE) {
             final CachedRamp hit = RAMP_CACHE.get(key);
             if (hit != null) {
@@ -179,17 +216,21 @@ final class FontMorph {
             try {
                 if (vfUsed) {
                     float v = Math.max(axis[0], Math.min(axis[1], w));
-                    f = new Typeface.Builder(new File(path)).setFontVariationSettings("'wght' " + Math.round(v))
-                            .setFallback("sans-serif").build();
-                    if (f == null) vfBuilt = false;
-                } else if (path == null && Build.VERSION.SDK_INT >= 28) {
-                    f = Typeface.create(Typeface.SANS_SERIF, w, false);
-                } else if (path == null) {
-                    f = Typeface.SANS_SERIF;
+                    f = new Typeface.Builder(new File(path))
+                            .setFontVariationSettings("'wght' " + Math.round(v))
+                            .setWeight(w)
+                            .setFallback("sans-serif")
+                            .build();
+                    if (f == null) {
+                        vfBuilt = false;
+                        f = fallbackWeightFace(isCustom, face, w);
+                    }
+                } else {
+                    f = fallbackWeightFace(isCustom, face, w);
                 }
             } catch (RuntimeException ignored) {
                 vfBuilt = false;
-                f = path == systemFontPath ? Typeface.SANS_SERIF : face;
+                f = fallbackWeightFace(isCustom, face, w);
             }
             ramp[k] = f;
         }
@@ -199,21 +240,40 @@ final class FontMorph {
             }
             return false;
         }
-        int distinctWidths = countDistinctWidths(ramp);
-        if (vfUsed && (!vfBuilt || distinctWidths < 6) && Build.VERSION.SDK_INT >= 28) {
-            for (int k = 0; k < WEIGHT_STEPS; k++) {
-                int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
-                ramp[k] = Typeface.create(Typeface.SANS_SERIF, w, false);
+        boolean bridge = false;
+        if (!isCustom) {
+            if (scriptSlot != LyricsMath.SCRIPT_CJK) {
+                int distinctWidths = countDistinctWidths(ramp);
+                if (vfUsed && (!vfBuilt || distinctWidths < 6) && Build.VERSION.SDK_INT >= 28) {
+                    for (int k = 0; k < WEIGHT_STEPS; k++) {
+                        int w = LyricsMath.interpolatedWeight(min, max, k / (float) (WEIGHT_STEPS - 1));
+                        ramp[k] = Typeface.create(Typeface.SANS_SERIF, w, false);
+                    }
+                    vfBuilt = false;
+                    distinctWidths = countDistinctWidths(ramp);
+                }
+                bridge = !vfBuilt && distinctWidths < 10 && ramp[0] != null
+                        && ramp[WEIGHT_STEPS - 1] != null && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
             }
-            vfBuilt = false;
-            distinctWidths = countDistinctWidths(ramp);
+        } else if (!vfBuilt) {
+            // Keep static custom fonts (never replace with SANS_SERIF); crossfade if Regular/Bold differ.
+            bridge = ramp[0] != null && ramp[WEIGHT_STEPS - 1] != null
+                    && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
         }
-        final boolean bridge = !vfBuilt && distinctWidths < 10 && ramp[0] != null
-                && ramp[WEIGHT_STEPS - 1] != null && !ramp[0].equals(ramp[WEIGHT_STEPS - 1]);
         synchronized (RAMP_CACHE) {
             RAMP_CACHE.put(key, new CachedRamp(ramp.clone(), bridge));
         }
         return bridge;
+    }
+
+    private static Typeface fallbackWeightFace(boolean isCustom, Typeface face, int w) {
+        if (isCustom) {
+            if (face != null && Build.VERSION.SDK_INT >= 28) {
+                return Typeface.create(face, w, false);
+            }
+            return face;
+        }
+        return Build.VERSION.SDK_INT >= 28 ? Typeface.create(Typeface.SANS_SERIF, w, false) : Typeface.SANS_SERIF;
     }
 
     private static int countDistinctWidths(Typeface[] ramp) {
@@ -262,25 +322,7 @@ final class FontMorph {
     }
     private static float[] weightAxis(String path) {
         try (RandomAccessFile f = new RandomAccessFile(path, "r")) {
-            long length = f.length();
-            if (length < 12) return null;
-            f.seek(4); int tables = f.readUnsignedShort();
-            if (12L + tables * 16L > length) return null;
-            for (int i = 0; i < tables; i++) {
-                f.seek(12L + i * 16L); int tag = f.readInt(); f.readInt();
-                long off = Integer.toUnsignedLong(f.readInt()), size = Integer.toUnsignedLong(f.readInt());
-                if (tag != 0x66766172 || size < 16 || off > length - size) continue;
-                f.seek(off + 4); int axisOffset = f.readUnsignedShort(); f.skipBytes(2);
-                int count = f.readUnsignedShort(), axisSize = f.readUnsignedShort();
-                if (axisSize < 20 || axisOffset + (long) count * axisSize > size) return null;
-                for (int j = 0; j < count; j++) {
-                    f.seek(off + axisOffset + (long) j * axisSize);
-                    if (f.readInt() == 0x77676874) {
-                        float lo = f.readInt() / 65536f; f.readInt(); float hi = f.readInt() / 65536f;
-                        return lo <= hi ? new float[]{lo, hi} : null;
-                    }
-                }
-            }
+            return LyricsMath.parseWeightAxis(f);
         } catch (Exception ignored) { }
         return null;
     }
@@ -309,18 +351,25 @@ final class FontMorph {
         MorphGlyph found = find(chars, start, count, size, a, b);
         if (found != null) return found;
         Typeface old = paint.getTypeface(); String features = paint.getFontFeatureSettings();
-        float aa, ab; int na, nb;
-        float[] pa = new float[MAX_CONTOURS * STRIDE], pb = new float[MAX_CONTOURS * STRIDE];
+        final boolean sampleOutlines = LyricsMath.allowOutlineMorph(scriptSlot);
+        float aa, ab; int na = 0, nb = 0;
+        float[] pa = sampleOutlines ? new float[MAX_CONTOURS * STRIDE] : null;
+        float[] pb = sampleOutlines ? new float[MAX_CONTOURS * STRIDE] : null;
         try {
             // Keep shaping for complex scripts; callers should supply complete clusters.
             if (scriptSlot != LyricsMath.SCRIPT_ARABIC) paint.setFontFeatureSettings(NO_LIGATURES);
             paint.setTypeface(b); aa = paint.measureText(chars, start, count);
-            tmpPathA.rewind(); paint.getTextPath(chars, start, count, 0f, 0f, tmpPathA);
+            if (sampleOutlines) {
+                tmpPathA.rewind(); paint.getTextPath(chars, start, count, 0f, 0f, tmpPathA);
+                na = sample(tmpPathA, pa);
+            }
             paint.setTypeface(a); ab = paint.measureText(chars, start, count);
-            tmpPathB.rewind(); paint.getTextPath(chars, start, count, 0f, 0f, tmpPathB);
-            na = sample(tmpPathA, pa); nb = sample(tmpPathB, pb);
+            if (sampleOutlines) {
+                tmpPathB.rewind(); paint.getTextPath(chars, start, count, 0f, 0f, tmpPathB);
+                nb = sample(tmpPathB, pb);
+            }
         } finally { paint.setTypeface(old); paint.setFontFeatureSettings(features); }
-        int n = na > 0 && nb > 0 ? Math.max(na, nb) : 0;
+        int n = sampleOutlines && na > 0 && nb > 0 ? Math.max(na, nb) : 0;
         if (n > 0) {
             sort(pa, na); sort(pb, nb);
             collapseExtras(pa, na, n); collapseExtras(pb, nb, n);
@@ -328,7 +377,8 @@ final class FontMorph {
             for (int i = 0; i < n * STRIDE; i += 2) { pa[i] += sa; pb[i] += sb; }
         }
         char[] copy = Arrays.copyOfRange(chars, start, start + count);
-        MorphGlyph g = new MorphGlyph(n, Arrays.copyOf(pa, n * STRIDE), Arrays.copyOf(pb, n * STRIDE),
+        MorphGlyph g = new MorphGlyph(n, n > 0 ? Arrays.copyOf(pa, n * STRIDE) : null,
+                n > 0 ? Arrays.copyOf(pb, n * STRIDE) : null,
                 aa, ab, copy, hash(chars, start, count), size, a, b);
         int victim = 0;
         for (int i = 0; i < CAPACITY; i++) {
@@ -374,7 +424,7 @@ final class FontMorph {
     }
     boolean drawMorphedGlyph(Canvas canvas, char[] chars, int start, int count, int scriptSlot, boolean backing,
                              float gx, float baselineY, float morphT, TextPaint paint, Typeface baseFace) {
-        if (!hasVectorMorph(scriptSlot, backing, baseFace)) return false;
+        if (!LyricsMath.allowOutlineMorph(scriptSlot) || !hasVectorMorph(scriptSlot, backing, baseFace)) return false;
         MorphGlyph g = find(chars, start, count, Math.round(paint.getTextSize() * 4f),
                 resolveMorphActiveFace(scriptSlot, backing, baseFace), resolveMorphInactiveFace(scriptSlot, backing, baseFace));
         if (g == null || g.contourCount == 0) return false;
