@@ -802,7 +802,26 @@ public final class EngineTests {
         check(LyricsMath.classifyScript(' ') == LyricsMath.SCRIPT_DEFAULT, "classify whitespace -> DEFAULT");
     }
 
+    private static void testWeightAndContours() {
+        check(LyricsMath.clampWeight(-1) == 0 && LyricsMath.clampWeight(1) == 100
+                && LyricsMath.clampWeight(1000) == 900, "weight bounds");
+        check(LyricsMath.weightStepIndex(-1f, 13) == 0 && LyricsMath.weightStepIndex(.5f, 13) == 6
+                && LyricsMath.weightStepIndex(2f, 13) == 12, "weight steps");
+        check(LyricsMath.interpolatedWeight(200, 800, .5f) == 500, "weight interpolation");
+        float[] p = {2, 2, 2, 0, 0, 0, 0, 2};
+        checkClose(LyricsMath.signedContourArea(p, 0, 4), -4, 1e-6, "negative winding");
+        LyricsMath.normalizeContourOrder(p, 0, 4, new float[8]);
+        checkClose(LyricsMath.signedContourArea(p, 0, 4), 4, 1e-6, "positive winding");
+        check(p[0] == 0 && p[1] == 0 && p[2] == 2 && p[3] == 0, "top-left start and direction");
+        float[] q = {2, 4, 6, 8}, out = new float[4];
+        LyricsMath.lerpContour(new float[]{0, 0, 0, 0}, q, out, 4, .5f);
+        check(Arrays.equals(out, new float[]{1, 2, 3, 4}), "contour interpolation");
+        LyricsMath.lerpContour(new float[]{0, 0, 0, 0}, q, out, 4, 2f);
+        check(Arrays.equals(out, q), "contour interpolation clamped");
+    }
+
     public static void main(String[] args) {
+        testWeightAndContours();
         testSpring();
         testLyricsConfig();
         testPredictSyllables();

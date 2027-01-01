@@ -113,6 +113,9 @@ public final class Pane extends View implements LyricsTouch.Host {
     private static final ArrayList<Pane> LIVE = new ArrayList<>();
     private static volatile float glowMultiplier = 1f;
     private static Typeface[] defaultCustomFonts;
+    private static Typeface[] defaultInactiveFonts;
+    private static String[] defaultActiveFontPaths;
+    private static int[] defaultFontWeights;
     private static Field hostColorField;
     private static boolean hostColorLooked;
 
@@ -122,6 +125,7 @@ public final class Pane extends View implements LyricsTouch.Host {
 
     // Subsystems
     private final LyricsModel model = new LyricsModel();
+    private final FontMorph fontMorph = new FontMorph();
     private final LyricsLayout layout = new LyricsLayout();
     private final LyricsRenderer renderer = new LyricsRenderer();
     private final LyricsTouch touch;
@@ -138,6 +142,9 @@ public final class Pane extends View implements LyricsTouch.Host {
     // Text styling state
     private Typeface face;
     private Typeface[] customFonts;
+    private Typeface[] inactiveFonts;
+    private String[] activeFontPaths;
+    private int[] fontWeights;
     private float textPx;
     private int color = 0xFFFFFFFF;
     private long hostColorCheckedAt;
@@ -179,11 +186,23 @@ public final class Pane extends View implements LyricsTouch.Host {
         super(context);
         density = touchDensity = context.getResources().getDisplayMetrics().density;
         touch = new LyricsTouch(this, model, layout, renderer);
+        layout.setFontMorph(fontMorph);
+        renderer.setFontMorph(fontMorph);
         if (defaultCustomFonts != null) {
             customFonts = defaultCustomFonts.clone();
             layout.setCustomFonts(customFonts);
             renderer.setCustomFonts(customFonts);
         }
+        if (defaultInactiveFonts != null) {
+            inactiveFonts = defaultInactiveFonts.clone();
+        }
+        if (defaultActiveFontPaths != null) {
+            activeFontPaths = defaultActiveFontPaths.clone();
+        }
+        if (defaultFontWeights != null) {
+            fontWeights = defaultFontWeights.clone();
+        }
+        syncFontMorph();
     }
 
     // -- Static external contract (exact match with succubus.py Pane.SIGNATURES)
@@ -444,6 +463,22 @@ public final class Pane extends View implements LyricsTouch.Host {
         }
     }
 
+    public static void fontMorph(ViewGroup host, Typeface[] inactiveFaces, String[] activePaths, int[] weights) {
+        if (host == null) {
+            defaultInactiveFonts = copyFonts(inactiveFaces);
+            defaultActiveFontPaths = copyPaths(activePaths);
+            defaultFontWeights = copyWeights(weights);
+            for (Pane pane : new ArrayList<>(LIVE)) {
+                pane.setFontMorph(defaultInactiveFonts, defaultActiveFontPaths, defaultFontWeights);
+            }
+            return;
+        }
+        final Pane pane = find(host);
+        if (pane != null) {
+            pane.setFontMorph(inactiveFaces, activePaths, weights);
+        }
+    }
+
     private static Typeface[] copyFonts(Typeface[] faces) {
         if (faces == null || faces.length == 0) {
             return null;
@@ -460,13 +495,63 @@ public final class Pane extends View implements LyricsTouch.Host {
         return any ? copy : null;
     }
 
+    private static String[] copyPaths(String[] paths) {
+        if (paths == null || paths.length == 0) {
+            return null;
+        }
+        final String[] copy = new String[LyricsMath.SCRIPT_COUNT];
+        boolean any = false;
+        final int n = Math.min(paths.length, LyricsMath.SCRIPT_COUNT);
+        for (int i = 0; i < n; i++) {
+            final String p = paths[i];
+            if (p != null && !p.isEmpty()) {
+                copy[i] = p;
+                any = true;
+            }
+        }
+        return any ? copy : null;
+    }
+
+    private static int[] copyWeights(int[] weights) {
+        if (weights == null || weights.length == 0) {
+            return null;
+        }
+        final int[] copy = new int[5];
+        final int n = Math.min(weights.length, 5);
+        System.arraycopy(weights, 0, copy, 0, n);
+        return copy;
+    }
+
+    private void syncFontMorph() {
+        final int mainMinW = fontWeights != null && fontWeights.length > 0 ? fontWeights[0] : 0;
+        final int mainMaxW = fontWeights != null && fontWeights.length > 1 ? fontWeights[1] : 0;
+        final int bgMinW = fontWeights != null && fontWeights.length > 2 ? fontWeights[2] : 0;
+        final int bgMaxW = fontWeights != null && fontWeights.length > 3 ? fontWeights[3] : 0;
+        final boolean vectorMorphOn = fontWeights != null && fontWeights.length > 4 && fontWeights[4] != 0;
+        fontMorph.configure(face, customFonts, inactiveFonts, activeFontPaths,
+                mainMinW, mainMaxW, bgMinW, bgMaxW, vectorMorphOn);
+    }
+
     private void setCustomFonts(Typeface[] faces) {
         customFonts = copyFonts(faces);
         layout.setCustomFonts(customFonts);
         renderer.setCustomFonts(customFonts);
+        syncFontMorph();
         renderer.releaseRenderNodes();
         model.markUnrecorded();
         layout.laidWidth = -1;
+        ensureLayout(getWidth());
+        invalidate();
+    }
+
+    private void setFontMorph(Typeface[] inactiveFaces, String[] activePaths, int[] weights) {
+        inactiveFonts = copyFonts(inactiveFaces);
+        activeFontPaths = copyPaths(activePaths);
+        fontWeights = copyWeights(weights);
+        syncFontMorph();
+        renderer.releaseRenderNodes();
+        model.markUnrecorded();
+        layout.invalidateLayout();
         ensureLayout(getWidth());
         invalidate();
     }
@@ -561,6 +646,10 @@ public final class Pane extends View implements LyricsTouch.Host {
         if (releaseNodes) {
             renderer.releaseRenderNodes();
             model.discardAll();
+            fontMorph.clearCache();
+            if (fontMorph.isVectorEnabled()) {
+                layout.invalidateLayout();
+            }
         }
     }
 
@@ -658,6 +747,7 @@ public final class Pane extends View implements LyricsTouch.Host {
         this.textPx = textPx;
         this.color = color;
         this.hostColorCheckedAt = 0L;
+        syncFontMorph();
         renderer.prepareShaders(color, LyricsConfig.unfilledAlpha());
         renderer.prepareBlurEffects(LyricsConfig.blurDp() * density);
         renderer.prepareGlow(glowMultiplier, density);

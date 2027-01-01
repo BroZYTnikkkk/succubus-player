@@ -54,6 +54,7 @@ final class LyricsRenderer {
     private LinearGradient sweepLtr;
     private LinearGradient sweepRtl;
     private Typeface[] customFonts;
+    private FontMorph fontMorph;
     private int shaderColor;
     private float shaderUnfilledAlpha = -1f;
     private boolean shadersReady;
@@ -130,8 +131,162 @@ final class LyricsRenderer {
         this.customFonts = faces;
     }
 
+    void setFontMorph(FontMorph morph) {
+        this.fontMorph = morph;
+    }
+
     private Typeface resolveFont(int slot, Typeface fallback) {
         return LyricsLayout.resolveFont(customFonts, slot, fallback);
+    }
+
+    private Typeface resolveMorphWeightFace(int slot, boolean isBacking, float holdFactor, Typeface baseFace) {
+        if (fontMorph != null && fontMorph.hasCustomWeight(isBacking)) {
+            return fontMorph.resolveWeightFace(slot, isBacking, holdFactor, baseFace);
+        }
+        return customFonts != null ? resolveFont(slot, baseFace) : baseFace;
+    }
+
+    /** Draws one non-complex LTR glyph with two-font vector morphing in solid-color mode (zero alloc). */
+    private Typeface drawVectorGlyphSolid(Canvas canvas, char[] chars, LyricsModel.GlyphNode g,
+                                          float gx, float baselineY, float hold,
+                                          int drawColor, TextPaint paint, Typeface baseFace,
+                                          Typeface currentFace) {
+        if (hold <= 0.002f) {
+            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            if (inFace != currentFace) {
+                paint.setTypeface(inFace);
+                currentFace = inFace;
+            }
+            paint.setShader(null);
+            paint.setAlpha(255);
+            paint.setColor(drawColor);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.inactiveShiftX, baselineY, false, paint);
+            return currentFace;
+        }
+        if (hold >= 0.998f) {
+            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            if (actFace != currentFace) {
+                paint.setTypeface(actFace);
+                currentFace = actFace;
+            }
+            paint.setShader(null);
+            paint.setAlpha(255);
+            paint.setColor(drawColor);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.activeShiftX, baselineY, false, paint);
+            return currentFace;
+        }
+        paint.setShader(null);
+        paint.setAlpha(255);
+        paint.setColor(drawColor);
+        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot,
+                gx, baselineY, hold, paint, baseFace)) {
+            return currentFace;
+        }
+        final int baseA = (drawColor >>> 24) & 0xFF;
+        final int rgb = drawColor & 0x00FFFFFF;
+        final int aIn = Math.round(baseA * (1f - hold));
+        if (aIn > 0) {
+            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            if (inFace != currentFace) {
+                paint.setTypeface(inFace);
+                currentFace = inFace;
+            }
+            paint.setColor((aIn << 24) | rgb);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.inactiveShiftX, baselineY, false, paint);
+        }
+        final int aAct = Math.round(baseA * hold);
+        if (aAct > 0) {
+            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            if (actFace != currentFace) {
+                paint.setTypeface(actFace);
+                currentFace = actFace;
+            }
+            paint.setColor((aAct << 24) | rgb);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.activeShiftX, baselineY, false, paint);
+        }
+        paint.setColor(drawColor);
+        return currentFace;
+    }
+
+    /** Draws one non-complex LTR glyph with two-font vector morphing while sweepLtr is active (zero alloc). */
+    private Typeface drawVectorGlyphSweep(Canvas canvas, char[] chars, LyricsModel.GlyphNode g,
+                                          float gx, float baselineY, float hold,
+                                          int alphaByte, TextPaint paint, Typeface baseFace,
+                                          Typeface currentFace) {
+        if (hold <= 0.002f) {
+            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            if (inFace != currentFace) {
+                paint.setTypeface(inFace);
+                currentFace = inFace;
+            }
+            paint.setAlpha(255);
+            paint.setShader(sweepLtr);
+            if (alphaByte < 255) {
+                paint.setAlpha(alphaByte);
+            }
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.inactiveShiftX, baselineY, false, paint);
+            paint.setShader(null);
+            paint.setAlpha(255);
+            return currentFace;
+        }
+        if (hold >= 0.998f) {
+            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            if (actFace != currentFace) {
+                paint.setTypeface(actFace);
+                currentFace = actFace;
+            }
+            paint.setAlpha(255);
+            paint.setShader(sweepLtr);
+            if (alphaByte < 255) {
+                paint.setAlpha(alphaByte);
+            }
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.activeShiftX, baselineY, false, paint);
+            paint.setShader(null);
+            paint.setAlpha(255);
+            return currentFace;
+        }
+        paint.setAlpha(255);
+        paint.setShader(sweepLtr);
+        if (alphaByte < 255) {
+            paint.setAlpha(alphaByte);
+        }
+        if (fontMorph.drawMorphedGlyph(canvas, chars, g.charStart, g.charCount, g.scriptSlot,
+                gx, baselineY, hold, paint, baseFace)) {
+            paint.setShader(null);
+            paint.setAlpha(255);
+            return currentFace;
+        }
+        final int aIn = Math.round(alphaByte * (1f - hold));
+        if (aIn > 0) {
+            final Typeface inFace = fontMorph.resolveInactiveFace(g.scriptSlot, baseFace);
+            if (inFace != currentFace) {
+                paint.setTypeface(inFace);
+                currentFace = inFace;
+            }
+            paint.setAlpha(aIn);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.inactiveShiftX, baselineY, false, paint);
+        }
+        final int aAct = Math.round(alphaByte * hold);
+        if (aAct > 0) {
+            final Typeface actFace = fontMorph.resolveActiveFace(g.scriptSlot, baseFace);
+            if (actFace != currentFace) {
+                paint.setTypeface(actFace);
+                currentFace = actFace;
+            }
+            paint.setAlpha(aAct);
+            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                    gx + g.activeShiftX, baselineY, false, paint);
+        }
+        paint.setShader(null);
+        paint.setAlpha(255);
+        return currentFace;
     }
 
     void prepareShaders(int color, float unfilledAlpha) {
@@ -898,12 +1053,12 @@ final class LyricsRenderer {
         // Main VisualRows: active bloom behind crisp direct drawTextRun
         if (hasWordSync) {
             if (glowEnabled && row.activeMix > 0.005f) {
-                drawWordSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+                drawWordSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl, false,
                         row.align, row.activeMix, row.vocalEnd, layout.mainPaint,
                         baseAlpha, configGlow, hardware, featherPx, p, innerWidth,
                         screenY, areaHeight, topFadePx, bottomFadePx, density, color);
             }
-            anyAnimating |= drawVisualRowsWordSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+            anyAnimating |= drawVisualRowsWordSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl, false,
                     row.align, row.activeMix, row.vocalEnd, layout.mainPaint,
                     baseAlpha, unfilledAlpha, featherPx, p,
                     screenY, areaHeight, topFadePx, bottomFadePx, density, color);
@@ -912,13 +1067,13 @@ final class LyricsRenderer {
                 final float lineGlowHold = row.activeMix * 0.85f
                         * LyricsMath.clamp01(1f - Math.max(0f, row.blurLevel) * 2f);
                 if (lineGlowHold > 0.01f) {
-                    drawLineSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+                    drawLineSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl, false,
                             row.align, row.activeMix, layout.mainPaint,
                             baseAlpha, configGlow, lineGlowHold, hardware, innerWidth,
                             screenY, areaHeight, topFadePx, bottomFadePx, density, color);
                 }
             }
-            drawVisualRowsLineSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+            drawVisualRowsLineSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl, false,
                     row.align, row.activeMix, layout.mainPaint, baseAlpha,
                     screenY, areaHeight, topFadePx, bottomFadePx, color);
         }
@@ -935,17 +1090,17 @@ final class LyricsRenderer {
                 canvas.scale(bgScale, bgScale, row.pivotX, 0f);
                 if (hasBgWordSync) {
                     if (glowEnabled && bgHeightFactor > 0.05f) {
-                        drawWordSyncedGlow(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                        drawWordSyncedGlow(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                                 row.align, bgHeightFactor, row.bgEndSec, layout.backingPaint,
                                 bgAlpha, configGlow, hardware, featherPx * 0.85f, p, innerWidth,
                                 bgScreenY, areaHeight, topFadePx, bottomFadePx, density, color);
                     }
-                    anyAnimating |= drawVisualRowsWordSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                    anyAnimating |= drawVisualRowsWordSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                             row.align, bgHeightFactor, row.bgEndSec, layout.backingPaint,
                             bgAlpha, unfilledAlpha, featherPx * 0.85f, p,
                             bgScreenY, areaHeight, topFadePx, bottomFadePx, density, color);
                 } else {
-                    drawVisualRowsLineSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                    drawVisualRowsLineSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                             row.align, bgHeightFactor, layout.backingPaint, bgAlpha,
                             bgScreenY, areaHeight, topFadePx, bottomFadePx, color);
                 }
@@ -1037,7 +1192,7 @@ final class LyricsRenderer {
             final RecordingCanvas rc = node.beginRecording(nodeW, nodeH);
             try {
                 rc.translate(padH, padV);
-                drawVisualRowsLineSynced(rc, row.chars, row.visualRows, row.isComplexOrRtl,
+                drawVisualRowsLineSynced(rc, row.chars, row.visualRows, row.isComplexOrRtl, false,
                         row.align, 0f, layout.mainPaint, 1f, 0f, 0f, 0f, 0f, color);
                 if (row.bgVisualRows != null && row.bgVisualRows.length > 0 && bgHeightFactor > 0.01f) {
                     final float bgTop = row.mainHeight + bgGapPx;
@@ -1046,7 +1201,7 @@ final class LyricsRenderer {
                     rc.save();
                     rc.translate(0f, bgTop);
                     rc.scale(bgScale, bgScale, row.pivotX, 0f);
-                    drawVisualRowsLineSynced(rc, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                    drawVisualRowsLineSynced(rc, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                             row.align, 0f, layout.backingPaint, bgAlpha, 0f, 0f, 0f, 0f, color);
                     rc.restore();
                 }
@@ -1073,7 +1228,7 @@ final class LyricsRenderer {
     // -- Stage 3: True Active Glow / Bloom (API 31+ RenderNode + API 24..30 / software fallback)
 
     private void drawLineSyncedGlow(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
-                                    boolean complexOrRtl, int align, float activeMix,
+                                    boolean complexOrRtl, boolean isBacking, int align, float activeMix,
                                     TextPaint paint, float rowAlpha, float configGlow,
                                     float holdFactor, boolean hardware, int innerWidth,
                                     float screenY, float areaHeight, float topFadePx, float bottomFadePx,
@@ -1101,7 +1256,7 @@ final class LyricsRenderer {
             final RecordingCanvas rc = node.beginRecording(contentW + 2 * padPx, contentH + 2 * padPx);
             try {
                 rc.translate(padPx, padPx);
-                drawVisualRowsLineSynced(rc, chars, vrows, complexOrRtl, align, activeMix,
+                drawVisualRowsLineSynced(rc, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                         paint, baseGlow, screenY, areaHeight, topFadePx, bottomFadePx, color);
             } finally {
                 node.endRecording();
@@ -1120,17 +1275,17 @@ final class LyricsRenderer {
         glowPaint.setMaskFilter(useBlurMask ? glowMaskFilter : null);
         try {
             if (useBlurMask) {
-                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, align, activeMix,
+                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                         glowPaint, baseGlow, screenY, areaHeight, topFadePx, bottomFadePx, color);
             } else {
                 final float off = 1.1f * density;
                 final float passAlpha = baseGlow * 0.28f;
                 canvas.save();
                 canvas.translate(-off, 0f);
-                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, align, activeMix,
+                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                         glowPaint, passAlpha, screenY, areaHeight, topFadePx, bottomFadePx, color);
                 canvas.translate(2f * off, 0f);
-                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, align, activeMix,
+                drawVisualRowsLineSynced(canvas, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                         glowPaint, passAlpha, screenY, areaHeight, topFadePx, bottomFadePx, color);
                 canvas.restore();
             }
@@ -1143,7 +1298,7 @@ final class LyricsRenderer {
     }
 
     private void drawWordSyncedGlow(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
-                                    boolean complexOrRtl, int align, float activeMix,
+                                    boolean complexOrRtl, boolean isBacking, int align, float activeMix,
                                     double vocalEndSec, TextPaint paint,
                                     float rowAlpha, float configGlow, boolean hardware,
                                     float featherPx, double p, int innerWidth,
@@ -1169,7 +1324,7 @@ final class LyricsRenderer {
             boolean drewAny = false;
             try {
                 rc.translate(padPx, padPx);
-                drewAny = drawWordSyncedGlowPass(rc, chars, vrows, complexOrRtl, align, activeMix,
+                drewAny = drawWordSyncedGlowPass(rc, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                         vocalEndSec, paint, rowAlpha, configGlow, featherPx, p,
                         screenY, areaHeight, topFadePx, bottomFadePx, density, color, false);
             } finally {
@@ -1190,7 +1345,7 @@ final class LyricsRenderer {
         final boolean useBlurMask = Build.VERSION.SDK_INT >= 28 && glowMaskFilter != null;
         glowPaint.setMaskFilter(useBlurMask ? glowMaskFilter : null);
         try {
-            drawWordSyncedGlowPass(canvas, chars, vrows, complexOrRtl, align, activeMix,
+            drawWordSyncedGlowPass(canvas, chars, vrows, complexOrRtl, isBacking, align, activeMix,
                     vocalEndSec, glowPaint, rowAlpha, configGlow, featherPx, p,
                     screenY, areaHeight, topFadePx, bottomFadePx, density, color, !useBlurMask);
         } finally {
@@ -1202,7 +1357,7 @@ final class LyricsRenderer {
     }
 
     private boolean drawWordSyncedGlowPass(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
-                                           boolean complexOrRtl, int align, float activeMix,
+                                           boolean complexOrRtl, boolean isBacking, int align, float activeMix,
                                            double vocalEndSec, TextPaint paint,
                                            float rowAlpha, float configGlow, float featherPx, double p,
                                            float screenY, float areaHeight, float topFadePx, float bottomFadePx,
@@ -1213,7 +1368,9 @@ final class LyricsRenderer {
         final float baseLiftPx = LyricsConfig.clamp(BASE_LIFT_DP * density * sizeScale, 1.4f * density, 3.4f * density);
         final float longExtraLiftPx = LyricsConfig.clamp(LONG_EXTRA_LIFT_DP * density * sizeScale, 0.6f * density, 1.4f * density);
         final float softOff = 1.1f * density;
-        final boolean hasCustomFonts = customFonts != null;
+        final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
+        final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
         final Typeface baseFace = paint.getTypeface();
         Typeface currentFace = baseFace;
         boolean drewAny = false;
@@ -1290,7 +1447,7 @@ final class LyricsRenderer {
                             continue;
                         }
                         if (hasCustomFonts) {
-                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
+                            final Typeface tf = resolveMorphWeightFace(w.scriptSlot, isBacking, hold, baseFace);
                             if (tf != currentFace) {
                                 paint.setTypeface(tf);
                                 currentFace = tf;
@@ -1415,13 +1572,7 @@ final class LyricsRenderer {
                         if (gAlpha <= 0.004f) {
                             continue;
                         }
-                        if (hasCustomFonts) {
-                            final Typeface tf = resolveFont(g.scriptSlot, baseFace);
-                            if (tf != currentFace) {
-                                paint.setTypeface(tf);
-                                currentFace = tf;
-                            }
-                        }
+                        final boolean isVecMorph = anyVectorMorph && fontMorph.hasVectorMorph(g.scriptSlot, baseFace);
                         final float lift = LyricsMath.glyphLiftPx(hold, longF, baseLiftPx, longExtraLiftPx);
                         final float gScale = LyricsMath.glyphScale(hold, longF, BASE_SCALE_BOOST, LONG_EXTRA_SCALE_BOOST);
                         final boolean transformed = lift > 0.05f || Math.abs(gScale - 1f) > 0.0005f;
@@ -1430,16 +1581,36 @@ final class LyricsRenderer {
                             canvas.translate(0f, -lift);
                             canvas.scale(gScale, gScale, gx + g.advance * 0.5f, vr.baselineY);
                         }
-                        if (softWidePass) {
-                            paint.setColor(withAlpha(color, gAlpha * 0.28f));
-                            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                    gx - softOff, vr.baselineY, false, paint);
-                            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                    gx + softOff, vr.baselineY, false, paint);
+                        if (isVecMorph) {
+                            if (softWidePass) {
+                                final int glowCol = withAlpha(color, gAlpha * 0.28f);
+                                currentFace = drawVectorGlyphSolid(canvas, chars, g, gx - softOff, vr.baselineY,
+                                        hold, glowCol, paint, baseFace, currentFace);
+                                currentFace = drawVectorGlyphSolid(canvas, chars, g, gx + softOff, vr.baselineY,
+                                        hold, glowCol, paint, baseFace, currentFace);
+                            } else {
+                                currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
+                                        hold, withAlpha(color, gAlpha), paint, baseFace, currentFace);
+                            }
                         } else {
-                            paint.setColor(withAlpha(color, gAlpha));
-                            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                    gx, vr.baselineY, false, paint);
+                            if (hasCustomFonts) {
+                                final Typeface tf = resolveMorphWeightFace(g.scriptSlot, isBacking, hold, baseFace);
+                                if (tf != currentFace) {
+                                    paint.setTypeface(tf);
+                                    currentFace = tf;
+                                }
+                            }
+                            if (softWidePass) {
+                                paint.setColor(withAlpha(color, gAlpha * 0.28f));
+                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                        gx - softOff, vr.baselineY, false, paint);
+                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                        gx + softOff, vr.baselineY, false, paint);
+                            } else {
+                                paint.setColor(withAlpha(color, gAlpha));
+                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                        gx, vr.baselineY, false, paint);
+                            }
                         }
                         if (transformed) {
                             canvas.restore();
@@ -1453,9 +1624,7 @@ final class LyricsRenderer {
                 }
             }
         } finally {
-            if (currentFace != baseFace) {
-                paint.setTypeface(baseFace);
-            }
+            paint.setTypeface(baseFace);
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -1466,17 +1635,22 @@ final class LyricsRenderer {
 
     /** Line-synced direct drawTextRun across all VisualRows (zero allocations, Bidi-safe, ligature-safe). */
     private void drawVisualRowsLineSynced(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
-                                          boolean complexOrRtl, int align, float activeMix,
+                                          boolean complexOrRtl, boolean isBacking, int align, float activeMix,
                                           TextPaint paint, float alpha,
                                           float screenY, float areaHeight,
                                           float topFadePx, float bottomFadePx, int color) {
         if (chars == null || vrows == null || vrows.length == 0 || alpha <= 0.004f) {
             return;
         }
+        final float weightProgress = activeMix <= 0.005f ? 0f : LyricsMath.clamp01(activeMix);
         final float extraPx = complexOrRtl ? 0f : LyricsMath.INACTIVE_SPACING_RATIO * paint.getTextSize();
         final float effExtra = extraPx * (1f - LyricsMath.clamp01(activeMix));
-        final boolean usePerGlyphSpacing = !complexOrRtl && effExtra > 0.01f;
-        final boolean hasCustomFonts = customFonts != null;
+        final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
+        final boolean hasWeightMorph = fontMorph != null && fontMorph.hasWeightMorph(isBacking);
+        final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
+        final boolean usePerGlyphSpacing = !complexOrRtl
+                && (effExtra > 0.01f || anyVectorMorph || (hasWeightMorph && weightProgress < 0.995f));
         final Typeface baseFace = paint.getTypeface();
         Typeface currentFace = baseFace;
         paint.setFontFeatureSettings(complexOrRtl ? null : LyricsLayout.NO_LIGATURES);
@@ -1498,7 +1672,8 @@ final class LyricsRenderer {
                 if (vrAlpha <= 0.004f) {
                     continue;
                 }
-                paint.setColor(withAlpha(color, vrAlpha));
+                final int vrDrawColor = withAlpha(color, vrAlpha);
+                paint.setColor(vrDrawColor);
                 if (!complexOrRtl) {
                     if (usePerGlyphSpacing && vr.words != null) {
                         for (int wi = 0; wi < vr.words.length; wi++) {
@@ -1511,20 +1686,27 @@ final class LyricsRenderer {
                                 if (g.charCount <= 0) {
                                     continue;
                                 }
-                                if (hasCustomFonts) {
-                                    final Typeface tf = resolveFont(g.scriptSlot, baseFace);
-                                    if (tf != currentFace) {
-                                        paint.setTypeface(tf);
-                                        currentFace = tf;
-                                    }
-                                }
                                 g.liftPx = 0f;
                                 g.scale = 1f;
                                 final float gx = vr.rowLeft + g.baseX
                                         + LyricsMath.glyphExtraSpacingOffset(
                                                 g.rowGlyphIdx, vr.glyphCount, align, extraPx, activeMix);
-                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                        gx, vr.baselineY, false, paint);
+                                if (anyVectorMorph && !Character.isWhitespace(chars[g.charStart])
+                                        && fontMorph.hasVectorMorph(g.scriptSlot, baseFace)) {
+                                    currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
+                                            weightProgress, vrDrawColor, paint, baseFace, currentFace);
+                                } else {
+                                    if (hasCustomFonts) {
+                                        final Typeface tf = resolveMorphWeightFace(
+                                                g.scriptSlot, isBacking, weightProgress, baseFace);
+                                        if (tf != currentFace) {
+                                            paint.setTypeface(tf);
+                                            currentFace = tf;
+                                        }
+                                    }
+                                    canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                            gx, vr.baselineY, false, paint);
+                                }
                             }
                         }
                     } else if (vr.words != null) {
@@ -1543,7 +1725,9 @@ final class LyricsRenderer {
                                 if (g.charCount <= 0) {
                                     continue;
                                 }
-                                final Typeface tf = hasCustomFonts ? resolveFont(g.scriptSlot, baseFace) : baseFace;
+                                final Typeface tf = hasCustomFonts
+                                        ? resolveMorphWeightFace(g.scriptSlot, isBacking, weightProgress, baseFace)
+                                        : baseFace;
                                 if (batchEnd > batchStart && batchEnd == g.charStart
                                         && batchFace == tf && batchScript == g.scriptSlot) {
                                     batchEnd = g.charStart + g.charCount;
@@ -1575,6 +1759,14 @@ final class LyricsRenderer {
                                     batchStart, batchLen, batchX, vr.baselineY, false, paint);
                         }
                     } else {
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveMorphWeightFace(
+                                    LyricsMath.SCRIPT_DEFAULT, isBacking, weightProgress, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                        }
                         canvas.drawTextRun(chars, rStart, rLen, rStart, rLen,
                                 vr.rowLeft, vr.baselineY, false, paint);
                     }
@@ -1586,7 +1778,8 @@ final class LyricsRenderer {
                             continue;
                         }
                         if (hasCustomFonts) {
-                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
+                            final Typeface tf = resolveMorphWeightFace(
+                                    w.scriptSlot, isBacking, weightProgress, baseFace);
                             if (tf != currentFace) {
                                 paint.setTypeface(tf);
                                 currentFace = tf;
@@ -1598,9 +1791,7 @@ final class LyricsRenderer {
                 }
             }
         } finally {
-            if (currentFace != baseFace) {
-                paint.setTypeface(baseFace);
-            }
+            paint.setTypeface(baseFace);
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -1618,7 +1809,7 @@ final class LyricsRenderer {
      * Returns true if any visible glyph/word is currently mid-rise or mid-float.
      */
     private boolean drawVisualRowsWordSynced(Canvas canvas, char[] chars, LyricsModel.VisualRow[] vrows,
-                                             boolean complexOrRtl, int align, float activeMix,
+                                             boolean complexOrRtl, boolean isBacking, int align, float activeMix,
                                              double vocalEndSec, TextPaint paint,
                                              float rowAlpha, float unfilledAlpha, float featherPx,
                                              double p, float screenY, float areaHeight,
@@ -1634,7 +1825,10 @@ final class LyricsRenderer {
         final float longExtraLiftPx = LyricsConfig.clamp(LONG_EXTRA_LIFT_DP * density * sizeScale, 0.6f * density, 1.4f * density);
         final float effExtra = extraPx * (1f - LyricsMath.clamp01(activeMix));
         final boolean noTrackOffset = Math.abs(effExtra) < 1e-4f;
-        final boolean hasCustomFonts = customFonts != null;
+        final boolean hasCustomWeight = fontMorph != null && fontMorph.hasCustomWeight(isBacking);
+        final boolean hasWeightMorph = fontMorph != null && fontMorph.hasWeightMorph(isBacking);
+        final boolean hasCustomFonts = customFonts != null || hasCustomWeight;
+        final boolean anyVectorMorph = !complexOrRtl && fontMorph != null && fontMorph.isVectorEnabled();
         final Typeface baseFace = paint.getTypeface();
         Typeface currentFace = baseFace;
         boolean anyAnimating = false;
@@ -1672,13 +1866,6 @@ final class LyricsRenderer {
                         if (wLen <= 0) {
                             continue;
                         }
-                        if (hasCustomFonts) {
-                            final Typeface tf = resolveFont(w.scriptSlot, baseFace);
-                            if (tf != currentFace) {
-                                paint.setTypeface(tf);
-                                currentFace = tf;
-                            }
-                        }
                         final float wx = vr.rowLeft + w.left;
                         final float wRise;
                         final float wLongF;
@@ -1698,6 +1885,13 @@ final class LyricsRenderer {
                         }
 
                         final float hold = LyricsMath.glyphHoldFactor(wRise, activeMix);
+                        if (hasCustomFonts) {
+                            final Typeface tf = resolveMorphWeightFace(w.scriptSlot, isBacking, hold, baseFace);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                        }
                         final float lift = LyricsMath.glyphLiftPx(hold, wLongF, baseLiftPx, longExtraLiftPx);
                         final float wScale = LyricsMath.glyphScale(hold, wLongF, BASE_SCALE_BOOST, LONG_EXTRA_SCALE_BOOST);
                         final boolean transformed = !Character.isWhitespace(chars[w.charStart])
@@ -1837,7 +2031,6 @@ final class LyricsRenderer {
                         if (g.charCount <= 0) {
                             continue;
                         }
-                        final Typeface tf = hasCustomFonts ? resolveFont(g.scriptSlot, baseFace) : baseFace;
                         final float gx = vr.rowLeft + g.baseX
                                 + LyricsMath.glyphExtraSpacingOffset(
                                         g.rowGlyphIdx, vr.glyphCount, align, extraPx, activeMix);
@@ -1876,7 +2069,16 @@ final class LyricsRenderer {
                             glyphMode = 3;
                         }
 
-                        if (!transformed && noTrackOffset && glyphMode != 3 && longF <= 0.01f) {
+                        final boolean isVecMorph = anyVectorMorph && !isSpace
+                                && fontMorph.hasVectorMorph(g.scriptSlot, baseFace);
+                        final Typeface tf = isVecMorph
+                                ? baseFace
+                                : (hasCustomFonts
+                                        ? resolveMorphWeightFace(g.scriptSlot, isBacking, hold, baseFace)
+                                        : baseFace);
+
+                        if (!isVecMorph && !transformed && noTrackOffset && glyphMode != 3 && longF <= 0.01f
+                                && (!hasWeightMorph || hold >= 0.998f)) {
                             if (batchState == glyphMode && batchEnd == g.charStart
                                     && batchFace == tf && batchScript == g.scriptSlot) {
                                 batchEnd = g.charStart + g.charCount;
@@ -1911,38 +2113,53 @@ final class LyricsRenderer {
                             batchState = 0;
                         }
 
-                        if (tf != currentFace) {
-                            paint.setTypeface(tf);
-                            currentFace = tf;
-                        }
-
                         if (transformed) {
                             canvas.save();
                             canvas.translate(0f, -lift);
                             canvas.scale(gScale, gScale, gx + g.advance * 0.5f, vr.baselineY);
                         }
 
-                        if (glyphMode == 3 && sweepLtr != null) {
-                            final float pivot = gx + g.advance * 0.5f;
-                            final float shaderScale = transformed ? gScale : 1f;
-                            sweepMatrix.setScale(featherPx / shaderScale, 1f);
-                            sweepMatrix.postTranslate(pivot + (edgeStart - pivot) / shaderScale, 0f);
-                            sweepLtr.setLocalMatrix(sweepMatrix);
-                            paint.setAlpha(255);
-                            paint.setShader(sweepLtr);
-                            if (alphaByte < 255) {
-                                paint.setAlpha(alphaByte);
+                        if (isVecMorph) {
+                            if (glyphMode == 3 && sweepLtr != null) {
+                                final float pivot = gx + g.advance * 0.5f;
+                                final float shaderScale = transformed ? gScale : 1f;
+                                sweepMatrix.setScale(featherPx / shaderScale, 1f);
+                                sweepMatrix.postTranslate(pivot + (edgeStart - pivot) / shaderScale, 0f);
+                                sweepLtr.setLocalMatrix(sweepMatrix);
+                                currentFace = drawVectorGlyphSweep(canvas, chars, g, gx, vr.baselineY,
+                                        hold, alphaByte, paint, baseFace, currentFace);
+                            } else {
+                                currentFace = drawVectorGlyphSolid(canvas, chars, g, gx, vr.baselineY,
+                                        hold, glyphMode == 2 ? unlitColor : emphasizeLongColor(litColor, longF),
+                                        paint, baseFace, currentFace);
                             }
-                            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                    gx, vr.baselineY, false, paint);
-                            paint.setShader(null);
-                            paint.setAlpha(255);
                         } else {
-                            paint.setShader(null);
-                            paint.setAlpha(255);
-                            paint.setColor(glyphMode == 2 ? unlitColor : emphasizeLongColor(litColor, longF));
-                            canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
-                                    gx, vr.baselineY, false, paint);
+                            if (tf != currentFace) {
+                                paint.setTypeface(tf);
+                                currentFace = tf;
+                            }
+                            if (glyphMode == 3 && sweepLtr != null) {
+                                final float pivot = gx + g.advance * 0.5f;
+                                final float shaderScale = transformed ? gScale : 1f;
+                                sweepMatrix.setScale(featherPx / shaderScale, 1f);
+                                sweepMatrix.postTranslate(pivot + (edgeStart - pivot) / shaderScale, 0f);
+                                sweepLtr.setLocalMatrix(sweepMatrix);
+                                paint.setAlpha(255);
+                                paint.setShader(sweepLtr);
+                                if (alphaByte < 255) {
+                                    paint.setAlpha(alphaByte);
+                                }
+                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                        gx, vr.baselineY, false, paint);
+                                paint.setShader(null);
+                                paint.setAlpha(255);
+                            } else {
+                                paint.setShader(null);
+                                paint.setAlpha(255);
+                                paint.setColor(glyphMode == 2 ? unlitColor : emphasizeLongColor(litColor, longF));
+                                canvas.drawTextRun(chars, g.charStart, g.charCount, g.charStart, g.charCount,
+                                        gx, vr.baselineY, false, paint);
+                            }
                         }
 
                         if (transformed) {
@@ -1967,9 +2184,7 @@ final class LyricsRenderer {
                 }
             }
         } finally {
-            if (currentFace != baseFace) {
-                paint.setTypeface(baseFace);
-            }
+            paint.setTypeface(baseFace);
             paint.setFontFeatureSettings(null);
             paint.setShader(null);
             paint.setAlpha(255);
@@ -2006,34 +2221,34 @@ final class LyricsRenderer {
         if (row.bgVisualRows != null && row.bgVisualRows.length > 0) {
             if (wordSync && row.bgStart != null) {
                 if (glowEnabled && row.activeMix > 0.005f) {
-                    drawWordSyncedGlow(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                    drawWordSyncedGlow(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                             row.align, row.activeMix, row.bgEndSec, layout.backingPaint,
                             visAlpha, configGlow, hardware, featherPx * 0.85f, p, innerWidth,
                             screenY, areaHeight, topFadePx, bottomFadePx, density, color);
                 }
-                anyAnimating |= drawVisualRowsWordSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                anyAnimating |= drawVisualRowsWordSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                         row.align, row.activeMix, row.bgEndSec, layout.backingPaint,
                         visAlpha, unfilledAlpha, featherPx * 0.85f, p,
                         screenY, areaHeight, topFadePx, bottomFadePx, density, color);
             } else {
-                drawVisualRowsLineSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl,
+                drawVisualRowsLineSynced(canvas, row.bgChars, row.bgVisualRows, row.bgComplexOrRtl, true,
                         row.align, row.activeMix, layout.backingPaint, visAlpha,
                         screenY, areaHeight, topFadePx, bottomFadePx, color);
             }
         } else if (row.visualRows != null && row.visualRows.length > 0) {
             if (wordSync && row.wordStart != null) {
                 if (glowEnabled && row.activeMix > 0.005f) {
-                    drawWordSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+                    drawWordSyncedGlow(canvas, row.chars, row.visualRows, row.isComplexOrRtl, true,
                             row.align, row.activeMix, row.vocalEnd, layout.backingPaint,
                             visAlpha, configGlow, hardware, featherPx * 0.85f, p, innerWidth,
                             screenY, areaHeight, topFadePx, bottomFadePx, density, color);
                 }
-                anyAnimating |= drawVisualRowsWordSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+                anyAnimating |= drawVisualRowsWordSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl, true,
                         row.align, row.activeMix, row.vocalEnd, layout.backingPaint,
                         visAlpha, unfilledAlpha, featherPx * 0.85f, p,
                         screenY, areaHeight, topFadePx, bottomFadePx, density, color);
             } else {
-                drawVisualRowsLineSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl,
+                drawVisualRowsLineSynced(canvas, row.chars, row.visualRows, row.isComplexOrRtl, true,
                         row.align, row.activeMix, layout.backingPaint, visAlpha,
                         screenY, areaHeight, topFadePx, bottomFadePx, color);
             }

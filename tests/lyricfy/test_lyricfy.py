@@ -200,7 +200,7 @@ class TestContracts(unittest.TestCase):
             exp = tuple(expected)
             got = java_sigs[name]
             # Accept Typeface[] in either JVM/descriptor form from source parsing.
-            norm = lambda t: (t.replace("[Landroid.graphics.Typeface;", "android.graphics.Typeface[]")
+            norm = lambda t: (t.replace("[Landroid.graphics.Typeface;", "android.graphics.Typeface[]").replace("[Ljava.lang.String;", "java.lang.String[]")
                              if isinstance(t, str) else t)
             self.assertEqual(tuple(norm(x) for x in got), tuple(norm(x) for x in exp),
                              "Signature mismatch for Pane.%s" % name)
@@ -877,22 +877,35 @@ class TestSettingsPage(unittest.TestCase):
                     return settings.FX_DEFAULTS
                 def order(self):
                     return []
+                def configure_pane(self): pass
             class UI:
                 dev = False
                 def __init__(self):
-                    self.sections, self.choices, self.asks = [], {}, []
+                    self.sections, self.choices, self.asks, self.toasts = [], {}, [], []
                 def section(self, title): self.sections.append(title)
                 def choice(self, title, labels, index, changed): self.choices[title] = changed
                 def ask_text(self, *args, **kwargs): self.asks.append((args, kwargs))
                 def toggle(self, *args): pass
                 def action(self, *args): pass
                 def note(self, *args): pass
-                def toast(self, *args): pass
+                def toast(self, *args): self.toasts.append(args[0])
                 def refresh(self): pass
             for custom, multi in ((False, False), (True, False), (True, True)):
                 with self.subTest(custom=custom, multi=multi):
                     ui = UI()
-                    settings.page(Api(custom, multi), LyricFy(), ui)
+                    api = Api(custom, multi)
+                    settings.page(api, LyricFy(), ui)
+                    ui.choices["Мин. толщина текста"](1)
+                    self.assertGreater(api.get("font_main_min_w"), 0)
+                    if custom:
+                        api.set("font_vector_morph", True)
+                        settings.page(api, LyricFy(), ui)
+                        self.assertIn("Неактивный шрифт (морф)", ui.choices)
+                        with tempfile.NamedTemporaryFile(suffix=".ttf") as font:
+                            font.write(b"\x00\x01\x00\x00" + bytes(8)); font.flush()
+                            api.set(fonts.path_key(fonts.SLOT_DEFAULT), font.name)
+                            ui.choices["Макс. толщина текста"](2)
+                            self.assertTrue(ui.toasts)
                     self.assertIn("LyricFy: шрифты", ui.sections)
                     if custom:
                         slots = fonts.SLOT_ORDER if multi else fonts.SLOT_ORDER_SINGLE
@@ -971,6 +984,27 @@ class TestDiagRingBufferAndPyCompile(unittest.TestCase):
 
 
 class TestFontsValidation(unittest.TestCase):
+    def test_variable_font_fvar_parser(self):
+        import struct
+        from lyricfy_py import fonts
+        header = struct.pack(">4sHHHH", b"\x00\x01\x00\x00", 1, 0, 0, 0)
+        axis = struct.pack(">4siiiHH", b"wght", 100 << 16, 400 << 16, 900 << 16, 0, 256)
+        fvar = struct.pack(">HHHHHHHH", 1, 0, 16, 2, 1, 20, 0, 0) + axis
+        font = header + struct.pack(">4sIII", b"fvar", 0, 28, len(fvar)) + fvar
+        self.assertEqual(fonts.parse_variable_weight_axis(font), (100.0, 400.0, 900.0))
+        self.assertEqual(fonts.parse_variable_weight_axis(b"OTTO" + font[4:]), (100.0, 400.0, 900.0))
+        ttc = b"ttcf" + struct.pack(">III", 0x10000, 1, 16) + font[:12] + struct.pack(">4sIII", b"fvar", 0, 44, len(fvar)) + fvar
+        self.assertEqual(fonts.parse_variable_weight_axis(ttc), (100.0, 400.0, 900.0))
+        self.assertIsNone(fonts.parse_variable_weight_axis(header))
+        for n in range(len(font)):
+            self.assertIsNone(fonts.parse_variable_weight_axis(font[:n]))
+        with tempfile.NamedTemporaryFile(suffix=".ttf") as f:
+            f.write(header); f.flush()
+            api = types.SimpleNamespace(get=lambda key, default=None: {"font_custom": True, fonts.path_key(fonts.SLOT_DEFAULT): f.name}.get(key, default))
+            ok, msg = fonts.check_weight_support(api)
+            self.assertFalse(ok)
+            self.assertTrue(msg)
+
     def test_fonts_validation(self):
         from unittest.mock import patch
         java = types.ModuleType("java")

@@ -276,10 +276,44 @@ def _fonts(api, lyricfy, ui):
     def apply():
         lyricfy.configure_pane()
 
+    def _weight_options():
+        return [tr(label) for label, _ in fonts.WEIGHT_OPTIONS]
+
+    def _weight_index(val):
+        try:
+            v = int(val)
+        except Exception:
+            v = 0
+        for i, (_, value) in enumerate(fonts.WEIGHT_OPTIONS):
+            if value == v:
+                return i
+        return 0
+
+    def _after_weight_change(key, val):
+        fonts.set_weight(api, key, val)
+        ok_w, warn_w = fonts.check_weight_support(api)
+        if not ok_w:
+            ui.toast(tr(warn_w))
+        elif ok_w and warn_w:
+            apply()
+            ui.toast(tr(warn_w))
+        else:
+            apply()
+        ui.refresh()
+
     def set_custom(on):
         global _folder_pick_slot
         _folder_pick_slot = None
         fonts.set_custom_enabled(api, on)
+        # If user turns on custom fonts while non-zero weights are configured, warn if static.
+        if on:
+            has_weights = any(fonts.get_weight(api, k) > 0 for k in fonts.WEIGHT_KEYS)
+            if has_weights:
+                ok_w, warn_w = fonts.check_weight_support(api)
+                if not ok_w:
+                    ui.toast(tr(warn_w))
+                elif warn_w:
+                    ui.toast(tr(warn_w))
         apply()
         ui.refresh()
 
@@ -293,6 +327,14 @@ def _fonts(api, lyricfy, ui):
     def after_pick(ok, msg):
         if ok:
             ui.toast(tr("Шрифт применён: %s") % msg)
+            # Warn if installed font is static but weights are configured.
+            has_weights = any(fonts.get_weight(api, k) > 0 for k in fonts.WEIGHT_KEYS)
+            if has_weights:
+                ok_w, warn_w = fonts.check_weight_support(api)
+                if not ok_w:
+                    ui.toast(tr(warn_w))
+                elif warn_w:
+                    ui.toast(tr(warn_w))
         else:
             ui.toast(tr("Не удалось загрузить шрифт: %s") % msg)
         apply()
@@ -306,25 +348,38 @@ def _fonts(api, lyricfy, ui):
         ui.toast("Все шрифты сброшены")
         ui.refresh()
 
+    def set_vector_morph(on):
+        fonts.set_vector_morph_enabled(api, bool(on))
+        apply()
+        ui.refresh()
+
     ui.section("LyricFy: шрифты")
     ui.toggle("Свой шрифт", "Файл .ttf / .otf для текста песни: из файла, папки или по ссылке.",
               fonts.is_custom_enabled(api), set_custom)
-    if not fonts.is_custom_enabled(api):
-        _folder_pick_slot = None
-        return
 
-    ui.toggle("Несколько шрифтов по языкам", "Отдельный шрифт для кириллицы, латиницы, цифр и символов, иероглифов и арабской.",
-              fonts.is_multi_enabled(api), set_multi)
+    # Weight controls are always visible (work with system font too).
+    ui.note("Толщина применяется к системным шрифтам на Android 9+ и к вариативным (Variable) шрифтам.")
+    w_opts = _weight_options()
 
-    slots = list(fonts.SLOT_ORDER_SINGLE if not fonts.is_multi_enabled(api) else fonts.SLOT_ORDER)
-    for slot in slots:
-        title = fonts.slot_label(slot)
-        status = fonts.slot_status(api, slot)
+    def _pick_weight(key):
+        def on_pick(i):
+            if i < 0 or i >= len(fonts.WEIGHT_OPTIONS):
+                return
+            _after_weight_change(key, fonts.WEIGHT_OPTIONS[i][1])
+        return on_pick
+
+    ui.choice("Мин. толщина текста", w_opts, _weight_index(fonts.get_weight(api, "font_main_min_w")), _pick_weight("font_main_min_w"))
+    ui.choice("Макс. толщина текста", w_opts, _weight_index(fonts.get_weight(api, "font_main_max_w")), _pick_weight("font_main_max_w"))
+    ui.choice("Фон-текст: мин. толщина", w_opts, _weight_index(fonts.get_weight(api, "font_bg_min_w")), _pick_weight("font_bg_min_w"))
+    ui.choice("Фон-текст: макс. толщина", w_opts, _weight_index(fonts.get_weight(api, "font_bg_max_w")), _pick_weight("font_bg_max_w"))
+
+    def _slot_menu(slot, title, status, allow_folder=True):
+        global _folder_pick_slot
         labels = [
             status,
             "Выбрать файл (.ttf / .otf)",
             "Из папки Download/LyricFyFonts",
-            "Загрузить из ссылки",
+            "Загрузить по ссылке",
             "Сбросить",
         ]
 
@@ -396,7 +451,26 @@ def _fonts(api, lyricfy, ui):
 
                 ui.action("Отмена", "", close_list)
 
+    if not fonts.is_custom_enabled(api):
+        _folder_pick_slot = None
+        return
+
+    ui.toggle("Несколько шрифтов по языкам", "Отдельный шрифт для кириллицы, латиницы, цифр и символов, иероглифов и арабской.",
+              fonts.is_multi_enabled(api), set_multi)
+
+    slots = list(fonts.SLOT_ORDER_SINGLE if not fonts.is_multi_enabled(api) else fonts.SLOT_ORDER)
+    for slot in slots:
+        title = fonts.slot_label(slot)
+        status = fonts.slot_status(api, slot)
+        _slot_menu(slot, title, status)
+
+    ui.toggle("Векторный морфинг шрифта", "Плавная геометрическая морфинг-форма из неактивного шрифта в активный по клику (экспериментально).",
+              fonts.is_vector_morph_enabled(api), set_vector_morph)
+    if fonts.is_vector_morph_enabled(api):
+        _slot_menu(fonts.SLOT_INACTIVE, "Неактивный шрифт (морф)", fonts.slot_status(api, fonts.SLOT_INACTIVE))
+
     ui.action("Сбросить все шрифты", "Удалить выбранные файлы шрифтов и вернуться к системным.", clear_all)
+
 
 def _search(api, lyricfy, ui):
     get = lyricfy.setting

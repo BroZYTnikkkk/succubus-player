@@ -298,6 +298,7 @@ class Pane:
         "goOn": ("android.view.ViewGroup", "java.lang.Object"),
         "busy": ("android.view.ViewGroup",),
         "fonts": ("android.view.ViewGroup", "[Landroid.graphics.Typeface;"),
+        "fontMorph": ("android.view.ViewGroup", "[Landroid.graphics.Typeface;", "[Ljava.lang.String;", "int[]"),
     }
 
     def __init__(self, api):
@@ -1201,6 +1202,13 @@ class LyricFy:
         except Exception as e:
             self.api.log("fonts: %s" % e)
             arr = None
+        morph_args = (None, None, None)
+        try:
+            from .lyricfy_py import fonts as _fonts_mod
+            morph_args = _fonts_mod.build_font_morph_args(self.api)
+        except Exception as e:
+            self.api.log("fontMorph args: %s" % e)
+        inactive_arr, active_paths_arr, weights_arr = morph_args
         if host is None:
             # Always update Pane.defaultCustomFonts + all currently attached LIVE panes,
             # even when the lyrics screen is closed while editing settings.
@@ -1208,6 +1216,10 @@ class LyricFy:
                 self.pane.fonts(None, arr)
             except Exception as e:
                 self.api.log("apply_fonts(global): %s" % e)
+            try:
+                self.pane.fontMorph(None, inactive_arr, active_paths_arr, weights_arr)
+            except Exception as e:
+                self.api.log("apply_fonts.fontMorph(global): %s" % e)
         hosts = []
         if host is not None:
             hosts.append(host)
@@ -1236,6 +1248,10 @@ class LyricFy:
                 self.pane.fonts(h, arr)
             except Exception as e:
                 self.api.log("apply_fonts: %s" % e)
+            try:
+                self.pane.fontMorph(h, inactive_arr, active_paths_arr, weights_arr)
+            except Exception as e:
+                self.api.log("apply_fonts.fontMorph: %s" % e)
 
 
 class PaneLink:

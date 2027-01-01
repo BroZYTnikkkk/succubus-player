@@ -6,14 +6,15 @@ All persistence goes through api.get/api.set so settings survive module updates.
 
 import importlib
 import os
+import struct
 import sys
 import threading
 import urllib.request
 
 try:
-    from java import jarray, jbyte, jclass
+    from java import jarray, jbyte, jclass, jint
 except Exception:
-    jarray = jbyte = jclass = None
+    jarray = jbyte = jclass = jint = None
 
 # Must match lyricfy.LyricsMath.SCRIPT_* exactly.
 SLOT_DEFAULT = 0
@@ -42,6 +43,27 @@ SLOT_LABELS = {
 }
 SLOT_ORDER = (SLOT_CYRILLIC, SLOT_LATIN, SLOT_DIGITS, SLOT_CJK, SLOT_ARABIC, SLOT_DEFAULT)
 SLOT_ORDER_SINGLE = (SLOT_DEFAULT,)
+
+SLOT_INACTIVE = 10
+SLOT_NAMES[SLOT_INACTIVE] = "inactive"
+SLOT_LABELS[SLOT_INACTIVE] = "Неактивный шрифт (морф)"
+
+# Weight: 0 = auto/default. (label, value)
+WEIGHT_OPTIONS = (
+    ("По умолчанию", 0),
+    ("Тонкий (200)", 200),
+    ("Лёгкий (300)", 300),
+    ("Обычный (400)", 400),
+    ("Средний (500)", 500),
+    ("Полужирный (600)", 600),
+    ("Жирный (700)", 700),
+    ("Очень жирный (800)", 800),
+    ("Чёрный (900)", 900),
+)
+WEIGHT_KEYS = ("font_main_min_w", "font_main_max_w", "font_bg_min_w", "font_bg_max_w")
+
+_fvar_cache = {}  # (path, mtime, size) -> (min, def, max) or None
+
 
 MAX_BYTES = 20 * 1024 * 1024
 VALID_HEADERS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1", b"ttcf")
@@ -232,6 +254,10 @@ def clear_slot(api, slot):
 def clear_all(api):
     for slot in SLOTS:
         clear_slot(api, slot)
+    clear_slot(api, SLOT_INACTIVE)
+    set_vector_morph_enabled(api, False)
+    for key in WEIGHT_KEYS:
+        api.set(key, 0)
 
 
 def _cache_key_for(path):
@@ -277,6 +303,250 @@ def build_typeface_array(api):
             arr[i] = tf
     return arr
 
+
+
+def _fixed_16_16(raw):
+    # signed 16.16 fixed-point
+    if raw >= 0x80000000:
+        raw -= 0x100000000
+    return raw / 65536.0
+
+
+def _read_u32(data, off):
+    return struct.unpack_from(">I", data, off)[0]
+
+
+def _read_u16(data, off):
+    return struct.unpack_from(">H", data, off)[0]
+
+
+def _read_i32(data, off):
+    return struct.unpack_from(">i", data, off)[0]
+
+
+def _parse_sfnt_tables(data):
+    # Returns dict tag(bytes)->(offset,length). Handles TTF/OTF and TTC (font 0).
+    if len(data) < 12:
+        return {}
+    tag = data[:4]
+    if tag == b"ttcf":
+        # TTC header: ttcf, version(u32), numFonts(u32), offsets...
+        if len(data) < 16:
+            return {}
+        num_fonts = _read_u32(data, 8)
+        if num_fonts < 1:
+            return {}
+        off0 = _read_u32(data, 12)
+        if off0 + 12 > len(data):
+            return {}
+        return _parse_sfnt_tables_at(data, off0)
+    return _parse_sfnt_tables_at(data, 0)
+
+
+def _parse_sfnt_tables_at(data, base):
+    if base + 12 > len(data):
+        return {}
+    num_tables = _read_u16(data, base + 4)
+    tables = {}
+    rec_off = base + 12
+    for i in range(num_tables):
+        off = rec_off + i * 16
+        if off + 16 > len(data):
+            break
+        ttag = data[off:off + 4]
+        toff = _read_u32(data, off + 8)
+        tlen = _read_u32(data, off + 12)
+        tables[ttag] = (toff, tlen)
+    return tables
+
+
+def parse_variable_weight_axis(data):
+    """Return (min, default, max) for 'wght' axis from SFNT 'fvar', or None."""
+    try:
+        if not data:
+            return None
+        tables = _parse_sfnt_tables(data)
+        rec = tables.get(b"fvar")
+        if not rec:
+            return None
+        off, length = rec
+        if length < 16 or off + length > len(data):
+            return None
+        # fvar header: major(u16), minor(u16), axesArrayOffset(u16), reserved(u16),
+        # axisCount(u16), axisSize(u16), instanceCount(u16), instanceSize(u16)
+        major = _read_u16(data, off)
+        minor = _read_u16(data, off + 2)
+        axes_off = _read_u16(data, off + 4)
+        axis_count = _read_u16(data, off + 8)
+        axis_size = _read_u16(data, off + 10)
+        # instanceCount/instanceSize follow (offset+12/+14) - not needed
+        if axes_off < 16 or axis_count <= 0 or axis_size < 20 or axes_off + axis_count * axis_size > length:
+            return None
+        for i in range(axis_count):
+            aoff = off + axes_off + i * axis_size
+            if aoff + 20 > len(data):
+                break
+            axis_tag = data[aoff:aoff + 4]
+            min_v = _read_i32(data, aoff + 4)
+            def_v = _read_i32(data, aoff + 8)
+            max_v = _read_i32(data, aoff + 12)
+            if axis_tag == b"wght":
+                min_f = _fixed_16_16(min_v & 0xFFFFFFFF)
+                def_f = _fixed_16_16(def_v & 0xFFFFFFFF)
+                max_f = _fixed_16_16(max_v & 0xFFFFFFFF)
+                if min_f <= def_f <= max_f and max_f > min_f:
+                    return (min_f, def_f, max_f)
+                return None
+        return None
+    except Exception:
+        return None
+
+
+def file_supports_variable_weight(path):
+    if not path or not os.path.isfile(path):
+        return False
+    key = _cache_key_for(path)
+    cached = _fvar_cache.get(key)
+    if cached is not None:
+        # cached stores tuple (known, value) to distinguish "not variable" from miss
+        return bool(cached[0] and cached[1] is not None)
+    # miss
+    value = None
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        value = parse_variable_weight_axis(data)
+    except Exception:
+        value = None
+    _fvar_cache[key] = (True, value)
+    # keep cache bounded
+    if len(_fvar_cache) > 64:
+        try:
+            for k in list(_fvar_cache.keys())[:16]:
+                _fvar_cache.pop(k, None)
+        except Exception:
+            pass
+    return value is not None
+
+
+def _configured_custom_slots(api):
+    slots = [SLOT_DEFAULT] if not is_multi_enabled(api) else list(SLOT_ORDER)
+    out = []
+    for slot in slots:
+        path = get_path(api, slot)
+        if path and os.path.isfile(path):
+            out.append((slot, path))
+    return out
+
+
+def _android_api_level():
+    try:
+        Build = jclass("android.os.Build$VERSION")
+        return int(Build.SDK_INT)
+    except Exception:
+        return 0
+
+
+def check_weight_support(api):
+    """Return (ok, warning_or_error). ok=False means weight change should not be applied silently."""
+    if not is_custom_enabled(api):
+        sdk = _android_api_level()
+        if sdk == 0:
+            # desktop / non-Android context: allow
+            return (True, None)
+        if sdk >= 28:
+            return (True, None)
+        return (False, "Системный шрифт на Android ниже 9 не поддерживает настраиваемую толщину.")
+    configured = _configured_custom_slots(api)
+    if not configured:
+        # custom enabled but no files yet -> system font in effect
+        return (True, None)
+    variable = []
+    static = []
+    for slot, path in configured:
+        if file_supports_variable_weight(path):
+            variable.append(slot)
+        else:
+            static.append(slot)
+    if static and not variable:
+        return (False, "Выбранный шрифт статический и не поддерживает изменение толщины (нужен системный или Variable-шрифт).")
+    if static and variable:
+        return (True, "Часть выбранных шрифтов статична - толщина применится только к вариативным и системным.")
+    return (True, None)
+
+
+def is_vector_morph_enabled(api):
+    return bool(api.get("font_vector_morph", False))
+
+
+def set_vector_morph_enabled(api, on):
+    api.set("font_vector_morph", bool(on))
+
+
+def get_weight(api, key):
+    try:
+        return int(api.get(key, 0) or 0)
+    except Exception:
+        return 0
+
+
+def set_weight(api, key, val):
+    try:
+        v = int(val)
+    except Exception:
+        v = 0
+    if v < 0:
+        v = 0
+    api.set(key, v)
+
+
+def _weight_pair(min_v, max_v, def_min, def_max):
+    min_v = int(min_v or 0)
+    max_v = int(max_v or 0)
+    if min_v > 0 and max_v <= 0:
+        max_v = def_max
+    if max_v > 0 and min_v <= 0:
+        min_v = def_min
+    if min_v > 0 and max_v > 0 and min_v > max_v:
+        min_v, max_v = max_v, min_v
+    return (min_v, max_v)
+
+
+def build_font_morph_args(api):
+    """Return (inactive_arr, active_paths_arr, weights_arr) for Pane.fontMorph."""
+    inactive_arr = None
+    active_paths_arr = None
+    weights_arr = None
+    try:
+        if jclass is not None and jarray is not None:
+            Typeface = jclass("android.graphics.Typeface")
+            if is_vector_morph_enabled(api):
+                inactive_path = get_path(api, SLOT_INACTIVE)
+                inactive_tf = _load_typeface(api, inactive_path)
+                if inactive_tf is not None:
+                    inactive_arr = jarray(Typeface)(6)
+                    inactive_arr[0] = inactive_tf
+            if is_custom_enabled(api):
+                String = jclass("java.lang.String")
+                paths = jarray(String)(6)
+                has_path = False
+                for slot in SLOTS:
+                    p = get_path(api, slot)
+                    if p and os.path.isfile(p):
+                        paths[slot] = String(str(p))
+                        has_path = True
+                if has_path:
+                    active_paths_arr = paths
+        main_min, main_max = _weight_pair(get_weight(api, "font_main_min_w"), get_weight(api, "font_main_max_w"), 400, 700)
+        bg_min, bg_max = _weight_pair(get_weight(api, "font_bg_min_w"), get_weight(api, "font_bg_max_w"), 300, 600)
+        morph_flag = 1 if is_vector_morph_enabled(api) else 0
+        if jarray is not None and jint is not None:
+            weights_arr = jarray(jint)([int(main_min), int(main_max), int(bg_min), int(bg_max), int(morph_flag)])
+        else:
+            weights_arr = [int(main_min), int(main_max), int(bg_min), int(bg_max), int(morph_flag)]
+    except Exception as e:
+        _log(api, "build_font_morph_args: %s" % e)
+    return (inactive_arr, active_paths_arr, weights_arr)
 
 def _display_name_from_uri(context, uri):
     name = ""

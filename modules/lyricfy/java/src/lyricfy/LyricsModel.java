@@ -41,6 +41,8 @@ final class LyricsModel {
         byte scriptSlot;
         float baseX;
         float advance;
+        float inactiveShiftX;
+        float activeShiftX;
         float liftPx;
         float scale = 1f;
     }

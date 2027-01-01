@@ -512,4 +512,47 @@ final class LyricsMath {
         if (playing && synced) return Math.max(16L, Math.min(200L, nextEventDelayMs));
         return -1L;
     }
+    static int clampWeight(int w) {
+        return w <= 0 ? 0 : Math.max(100, Math.min(900, w));
+    }
+
+    static int weightStepIndex(float progress, int steps) {
+        return Math.round(clamp01(progress) * Math.max(0, steps - 1));
+    }
+
+    static int interpolatedWeight(int minWeight, int maxWeight, float progress) {
+        int a = clampWeight(minWeight), b = clampWeight(maxWeight);
+        return Math.round(a + (b - a) * clamp01(progress));
+    }
+
+    static float signedContourArea(float[] pts, int offset, int pointCount) {
+        float sum = 0f;
+        for (int i = 0; i < pointCount; i++) {
+            int a = offset + i * 2, b = offset + ((i + 1) % pointCount) * 2;
+            sum += pts[a] * pts[b + 1] - pts[b] * pts[a + 1];
+        }
+        return sum * 0.5f;
+    }
+
+    static void normalizeContourOrder(float[] pts, int offset, int pointCount, float[] scratch) {
+        if (pointCount <= 0) return;
+        boolean reverse = signedContourArea(pts, offset, pointCount) < 0f;
+        int first = 0;
+        for (int i = 1; i < pointCount; i++) {
+            int a = offset + i * 2, b = offset + first * 2;
+            if (pts[a + 1] < pts[b + 1] || (pts[a + 1] == pts[b + 1] && pts[a] < pts[b])) first = i;
+        }
+        for (int i = 0; i < pointCount; i++) {
+            int index = (first + (reverse ? pointCount - i : i)) % pointCount;
+            scratch[i * 2] = pts[offset + index * 2];
+            scratch[i * 2 + 1] = pts[offset + index * 2 + 1];
+        }
+        System.arraycopy(scratch, 0, pts, offset, pointCount * 2);
+    }
+
+    static void lerpContour(float[] a, float[] b, float[] out, int floatCount, float t) {
+        float f = clamp01(t);
+        for (int i = 0; i < floatCount; i++) out[i] = a[i] + (b[i] - a[i]) * f;
+    }
+
 }
