@@ -1,75 +1,105 @@
-# LyricFy Module Backlog & Porting Roadmap
+# LyricFY Module Backlog & Roadmap
 
-Consolidated cleanroom backlog adapted from legacy `LyricFyProject` open tasks, design plans, and `docs/lyricfy-inventory/`, cross-checked against `modules/lyricfy/` (v1.9.0 after Phase 1 stabilization and Phase 2 feature parity).
+Consolidated roadmap for `modules/lyricfy/` (**LyricFY — «Lyric For You · Reborn»**), updated for **`0.1.0-beta.1`** and enriched with open tasks, plans, and ideas migrated from the legacy LyricFy project (`agent_state.md`, `docs/plans/`, `docs/handoffs/IDEAS.md`, `docs/audits/2026-11-08/`).
 
-> **Principle:** Port functionality cleanly into `modules/lyricfy/` (Java DEX for all per-frame work; Python off the UI thread). Do **not** copy legacy `.plugin` code or revive multi-addon plugins.
-
----
-
-## Phase 1 · Stabilization (Mandatory Before New Features)
-
-Tracked in detail in [`AUDIT.md`](./AUDIT.md) (implemented and unit-verified in `v1.8.9`, awaiting on-device confirmation):
-- [x] **Fix memory leaks** (`LEAK-01`..`LEAK-06`): Full-screen viewer cleanup on dismiss, `ChoiceBar` Java identity comparison (no orphaned duplicate bars), module-level cached `dynamic_proxy` classes (`PIT-02`), bounded/gated `Predict.GIVEN`, `Pane.onDetachedFromWindow()`/`clear()` cleanup, shared bounded search `ThreadPoolExecutor` + teardown cleanup of `search._session` & `saved._listed`.
-- [x] **Fix lag / jank sources** (`PERF-01`..`PERF-05`): Move AyuGram `send_extras` off UI thread and remove double TTML parse; skip empty `drawLit` + GPU blur on line-synced songs; cache `sweepPoints` per `Row` and quantize `RenderEffect` blur cache; avoid per-frame reflection/shader/array allocations; gate `tokens.give()` when Predict & Syllables are off; reuse `TextPaint` instances.
-- [x] **Fix ported & Java bugs** (`BUG-01`..`BUG-09`): Disable E5 (`SOUND_GAP_SHARE = 0.0`), fix `drawWords()` ramp overwrite, respect `P_WORD_FADE` in sweep, scale glow alpha with `row.v`, fix `PIT-10` shadow bleed on backing vocals, exclude dividers/plain/past rows from tap/scrub, add `getParent()` null checks, snap `row.scale` in static mode, reuse `_state["link"]`, add viewer save-button fade, fix `_from_lyricfy_model` whitespace word-drop and `Cache`/`saved` concurrency. (`P_WHEEL_DRIFT` kept documented as reserved slot for Phase 2.)
+> **Principle:** Adapt behavior cleanly into one unified module (`modules/lyricfy/`, Java DEX for all per-frame work; Python off the UI thread). Do **not** copy legacy `.plugin` code or revive multi-addon plugins. High-level tracking across Succubus Player lives in [`ROADMAP.md`](../../ROADMAP.md).
 
 ---
 
-## Phase 2 · Core, Visual & Search Parity (Cleanroom)
+## Completed Baseline · Reborn `0.1.0-beta.1`
 
-Features present in legacy LyricFy / add-ons (`docs/lyricfy-inventory/`) not yet ported or only half-wired in `modules/lyricfy/`:
+Everything shipped in the `Reborn` rewrite (`0.1.0-dev.1..10` → signed pre-release **`lyricfy-beta` / `0.1.0-beta.1`**, tag `lyricfy-v0.1.0-beta.1`, keeping public `modules/index.json` on `1.9.8`):
 
-### Core & Display (`Pane.java` + `settings.py` + `voices.py`)
-- [x] **Text case options** (`v1.9.0`): `P_CAP_FIRST` (first letter of each line uppercase) and `P_ALL_CAPS` (with `P_ALL_CAPS_NO_BG` to keep backing vocals in normal case), implemented 1:1 char-preserving in `Pane.java` so word offsets never shift.
-- [x] **Automatic music-gap pause rows** (`v1.9.0`): `P_AUTO_PAUSE` inserts synthetic pause rows (`row.synthetic`, `row.blank`) for intro and inter-line silences `>= 5.0 s`, skipped transparently by endless-text continuity and `carryWords()`.
-- [x] **Pause glyph animation parity** (`v1.9.0`): full-duration pause timeline (no 8-second cutoff on long interludes), configurable `P_PAUSE_LIT_MS`/`P_PAUSE_DIM_MS`/`P_PAUSE_LIT_CURVE`/`P_PAUSE_DIM_CURVE`, animating in all brightness modes including None (`P_BRIGHTNESS == 2`).
-- [x] **Configurable scroll timings** (`v1.9.0`): exposed `P_FREE_SCROLL_SEC` (0..15 s return delay after touch, default 3 s) and `P_SCROLL_OFFSET` (-0.5..+1.0 s early scroll lead without shifting highlight/word timing).
-- [x] **Expose already-implemented hidden `Pane.java` tuning knobs** (`v1.9.0`, gated behind `advanced_fx` toggle so defaults stay clean):
-  - Sweep: `P_SWEEP_WORD_CURVE`, `P_SWEEP_EARLY`, `P_SWEEP_REVERSE`, `P_SWEEP_SOFT_DP`.
-  - Fade/Morph: `P_CHAR_RAMP_PCT`, `P_UNFILLED_ALPHA`, `P_DECELERATE`, `P_BLUR_DP`, `P_GAP_DP`.
-  - Wheel (untimed): `P_WHEEL_RADIUS` + wired `P_WHEEL_DRIFT` (per-line reading drift share, zero per-frame allocations).
-  - Gestures/Scrub: `P_PILL_PAD_DP`, `P_PILL_RADIUS_PCT`.
-- [x] **MoreVoices 3rd voice / ensemble center alignment** (`v1.9.0`): preserved `voice >= 2` and `group` across `model.py` (`parse_ttml` + `<ttm:name>` ensemble matching), `search.py` (`_from_lyricfy_model`), `succubus.py` (`extras_for` 6-field payload + zero-overhead `rich_mode` meta pass), and `Pane.java` (`layoutRowsTimed` centering `row.group || row.voice >= 2`).
-
-### Search & Cache (`search.py`, `cache.py`, `succubus.py`)
-- [x] **4-tier quality priority** (`v1.8.9`): upgrade `search.judge()` from `word > line > plain` to **`syllable > word > line > plain`** (detect sub-word/syllable spans vs whole-word spans).
-- [x] **Offline cache upgrade & next-track preload** (`v1.9.0`):
-  - `cache_upgrade` (default `True`, 24 h cooldown persisted to bounded `upgrade_tried.json` max 500 keys): when a cached track is only line-synced or plain (`tier < 2`) and not user-chosen/pinned, opportunistically queries higher-tier providers off the UI thread and silently upgrades cache + refreshes screen.
-  - Next-track RAM prewarm (`LyricFy.prewarm_next`): complements host `sculpt/lyrics_next.py` (which owns network look-ahead) with zero-network disk->RAM cache warming so track switches hit `song_ram()` in 0 ms.
-- [ ] **VPS search ceiling analysis** (non-blocking): ~35% of listened tracks have no word-level source on any provider — motivates Phase 3–4 (Predict improvements & Plan B).
+- [x] **Modular Java engine (replacing legacy 3,825-line `Pane.java`)**: `Spring.java`, `LyricsConfig.java`, `LyricsModel.java`, `LyricsLayout.java`, `LyricsMath.java`, `LyricsRenderer.java`, `LyricsTouch.java`, `BackdropView.java`, `FontMorph.java`, and thin `Pane.java` facade (100% compatible with `Pane.SIGNATURES` and `fit()`).
+- [x] **Dynamic typography & font morphing**: per-wave dynamic weight (`min → max`) for main text and backing vocals (system variable font scan + 25-step ramp + `PathMeasure` bridge verified via real `measureText`), custom `fvar`/`wght` OpenType parser with static-font toast warning, two-font `PathMeasure` vector morphing, multi-script custom fonts, and ligature fix (`-liga` + cluster merge).
+- [x] **Fluid wave, scroll & backdrop**: unclamped `smoothstep` proportional wave/weight curves, dynamic line-synced and `fadeOut` pacing (no fixed ~140 ms `activeMixSpring` cap), glow & fluid mesh backdrop (`AGSL` + `RhythmTap`), immersive viewer mode, stronger above-center blur, and endless-lyrics stability fixes.
+- [x] **Non-visual & search parity**: 4-tier quality judge (`syllable > word > line > plain`), sequential/parallel 7-service search (`search.py`), offline cache upgrade & RAM next-track prewarm, optional `/tokenize` pre-pass with graceful fallback (`tokens.py`), MoreVoices ensemble/3rd-voice alignment, text case options (`P_CAP_FIRST`, `P_ALL_CAPS`, `P_ALL_CAPS_NO_BG`), auto pause rows (`P_AUTO_PAUSE`), full-duration pause glyph, configurable scroll timings, and exposed advanced tuning knobs.
+- [x] **Predict v2 foundations (in `Predict.java`)**: `effectiveWindow`, `joinPlan`, optional rhyme-pair tempo stabilization (`rhymeSync`), and `SOUND_GAP_SHARE = 0.0` (E5 off).
+- [x] **Diagnostics & release channels**: in-memory ring buffer (400 events) + debug export; automated `lyricfy-dev` GitHub CI; signed `<id>-beta` pre-release channel in `sculpt/modules/host.py` & `modules_ui.py` (`pack_sbm.py --catalog-json --sign`); **36/36** LyricFY tests + **8/8** host beta/dev channel tests passing.
+- [x] **Migrated & retired legacy items** (closed or superseded by `Reborn`):
+  - Scrub-by-hold gesture (ported natively into `LyricsTouch.java`).
+  - GitHub Releases distribution with `semver` channels & rollback (`<id>-beta` / `<id>-dev`).
+  - Legacy Python core stabilization (`LineState`, `KF-13` self-deadlock, `KF-11` VPS disk full, legacy `Wave 6.3` / `Track A` / `Track B`).
+  - Phase 1 audit leaks/jank/bugs (`LEAK-01..06`, `PERF-01..05`, `BUG-01..09`) — superseded by clean Java rewrite (verify on device below).
 
 ---
 
-## Phase 3 · Predict v2 & Syllable Tokenization Improvements
+## Phase 1 · Field Verification & Current Polishing (`P-14`, `B48`, `P-13`)
 
-Adapted from `prediction_v2.md`, `syllable_g2p_plan.md`, and legacy `Predict` / `PredictLite`:
-- [ ] **Port remaining Predict timing improvements into `Predict.java`** (cleanroom Java, keeping E4/E5 off until validated):
-  - Explicit `end`-based window capping & bracket tail handling (legacy E1–E2).
-  - Multi-hop JOIN borrowing between tightly packed adjacent lines + tail boost.
-  - Back-vocal bracket curves (dedicated curve for parenthesized backing phrases).
-  - Rhyme-pair tempo synchronization (secondary to structural pauses; only paired rhymes within a block).
-- [ ] **Offline Predict benchmark harness** (PC-only script in `tools/` or test dir):
-  - Run `Predict.java` (compiled on JVM or parity script) against a word-synced ground-truth corpus measuring MAE, median error, and perceptual "early/late < 50 ms" metrics before accepting any timing formula change.
-- [ ] **Language-aware syllable tokenization** (adapted from `syllable_g2p_plan.md`):
-  - Track-level language prior + per-line refinement (so Latin != always EN, Cyrillic != always RU).
-  - Optional background `/tokenize` prewarm from VPS for non-EN/RU languages where local `syllables.py` falls back to vowel heuristics.
+Active checks carried over from `agent_state.md` and `ROADMAP.md` for **`0.1.0-beta.1`** on device:
+
+- [ ] **On-device verification of `0.1.0-beta.1` (Reborn)** (`P-14`):
+  - Smoothness of dynamic font weight transitions (system variable font & `PathMeasure` fallback) and proportional `smoothstep` wave across short/long words and line-synced tracks.
+  - Pause glyph timeline (lit/hold/tail) in all brightness modes including `None` (`P_BRIGHTNESS == 2`) — migrated from legacy AF 0.19.12 verification.
+  - Immersive mode, free-scroll return delay, swipe-to-switch, bracket backing-vocal splitting, late cache upgrade refresh, and Saved Messages `.lrc` import.
+  - Verify whether legacy `fade-out` flicker / per-char acceleration (`AF`) and `KF-04` steady-state crashes (`JniAbort`/tombstone) are gone under the rewritten Java engine.
+- [ ] **Scroll micro-stutter arbitration (`KF-10`)**: if hitches return during fast scroll, capture a live `gfxinfo` / `atrace` stall window (15–85 ms `IntendedVsync → HandleInputStart`) before touching render math. Do **not** make blind render optimizations.
+- [ ] **Numeric settings UX** (`B48`): add sliders and visible units next to numeric parameters in `settings.py` (instead of raw numeric labels).
+- [ ] **Translation & romanization in AyuGram 13.1** (`P-13`): preserve `x-translation` / `x-roman` in `model.py` and pass via `send_extras` → `Pane.extras` (`row.sub`), showing only the UI language.
+- [ ] **Legacy gesture / contract hygiene**: audit remaining touch edge cases in `LyricsTouch.java` (mirroring the open `Gestures` cleanup note) and keep `docs/lyricfy/PITFALLS.md` / `AUDIT.md` aligned with the modular `Reborn` classes.
+- [ ] **Search ceiling analysis** (non-blocking): ~34.9% of listened tracks (211/693 in legacy VPS stats) have no word-level source on any provider — motivates Phases 2–4 below.
+- [ ] **Optional VPS search-server maintenance** (server-side, out of module scope): graceful shutdown tuning for `lyricfy-search` (avoiding `TimeoutStopSec → SIGKILL` on restart) and keeping disk alerts clean.
 
 ---
 
-## Phase 4 · Research — Plan B (Audio-Based DP Word Alignment)
+## Phase 2 · Predict v2 & Rhythm Timing (`P-264`)
 
-Adapted from `plan_b_gt_corpus.md` and `KF-06`:
-- **Motivation:** ~65% of tracks only have line-synced lyrics (no word timings on any provider); pure text prediction hits a structural-pause ceiling ("early >= 100 ms" on ~45% of words).
-- **Prerequisites (strictly before writing DP code):**
-  1. Assemble a local offline ground-truth corpus of ~35–40 real audio tracks that have verified word-level TTML/richsync timestamps (word-level lyrics serve as ground truth; line starts serve as input).
+Remaining items migrated from `docs/plans/prediction_v2.md`, `CLAUDE_HANDOFF_RHYTHM_V24.md`, and `agent_state.md`:
+
+- [ ] **Offline Predict benchmark harness**: evaluate `Predict.java` directly on JVM against the word-synced ground-truth corpus (Unison/TTML), measuring MAE, median error, and perceptual `early/late < 50 ms` rates before changing any formula.
+- [ ] **Dedicated backing-vocal bracket curve**: separate timing curve for parenthesized backing phrases `( ... )` / `（ ... ）`.
+- [ ] **Beat-grid / rhythm cadence between vocal phrases** (`CLAUDE_HANDOFF_RHYTHM_V24.md`): estimate tempo lattice from line timestamps to improve inter-phrase vocal pauses secondary to structural gaps.
+- [ ] **Re-evaluate `E4`/`E5` after structural pauses**: vowel-lead targeting (`VOWEL_LEAD_FRAC`) and micro-gaps (`SOUND_GAP_SHARE`) remain disabled until the `late < 50 ms` trade-off improves on the offline benchmark.
+- [ ] **Dormant repeat-layout transfer** (ported concept from legacy `PredictLite 1.6.8`): consider only if partially word-synced sources appear in the wild (0/306 in current cache corpus).
+
+---
+
+## Phase 3 · Language-Aware Tokenization, G2P & Rhyme Keys (`P-265`)
+
+Migrated from `docs/plans/syllable_g2p_plan.md` and `docs/handoffs/IDEAS.md`:
+
+- [ ] **Track-level language prior + per-line refinement**: stop assuming `Latin == EN` and `Cyrillic == RU`; pick the right hyphenation/tokenization rules per track and line.
+- [ ] **Expanded offline `pyphen` pack**: decide target language set and verify dictionary licenses; use syllable count vs romanization sound count strictly as a **soft signal** (never a hard gate, since orthography and phonetics legitimately diverge).
+- [ ] **Server-side G2P & `/tokenize` prewarm**: optional background `/tokenize` prewarm for non-EN/RU languages where local heuristics are weakest (candidate engines: `espeak-ng` / `epitran` on VPS, never heavy ML G2P on 1 vCPU).
+- [ ] **Server-side phonetic rhyme keys (`vps_rhyme_provider`)**: expose canonical phonetic rhyme keys from the same CMUdict/G2P pass alongside `/tokenize` (eliminating divergence between local EN rhyme heuristics and server sound counts). Define key format (last syllable vs whole word) and RU normalization.
+
+---
+
+## Phase 4 · Research — Plan B (Audio-Based DP Word Alignment) (`P-266`)
+
+Migrated from `docs/plans/plan_b_gt_corpus.md` and `KF-06`:
+
+- **Motivation:** ~65.1% of tracks lack word-level timestamps on all providers; text-only prediction hits a structural-pause ceiling (`early >= 100 ms` on ~45% of words).
+- **Mandatory prerequisites (before writing DP code):**
+  1. Assemble a local offline ground-truth corpus of ~35–40 real audio tracks with verified word-level TTML/richsync timestamps (word timings = GT, line starts = input).
   2. Never validate audio DP on synthetic envelopes (`KF-06`) — loud modern mastering breaks naive RMS percentile segmentation.
-  3. Enforce mandatory sanity gate (`PIT-22`): reject alignments with collapsed/clumped starts or sub-0.3 s bursts and fall back cleanly to line/text-predicted timings.
+  3. Confirm acceptance thresholds and personal offline corpus policy with the owner.
+  4. Enforce strict sanity gate (`PIT-22`): reject collapsed/clumped starts or sub-0.3 s bursts and fall back cleanly to line/predicted timings.
 
 ---
 
-## Phase 5 · Lightweight Dev Diagnostics (Opt-In)
+## Phase 5 · Native Formats & Player Feature Plans (`P-26`, `P-40`, `P-44`, `P-267`)
 
-Adapted from lessons of `KF-03`, `KF-10`, `KF-13`:
-- [ ] **In-memory ring buffer** (no per-event disk writes, no UI-thread locks) recording key lifecycle events (track load, source won, extras match, pane attach/detach, viewer open/close) with millisecond timestamps.
-- [ ] **One-tap export / summary** in Developer settings + `Pane.describe()` frame/row diagnostics.
-- [ ] **Never poll/block the UI thread** or assume `threading.main_thread()` is Android main (`PIT-31`).
+- [ ] **Native lossless word-level formats** (`P-267`, migrated from `IDEAS.md`): store and parse `TTML`, `QRC`, `KRC`, `richsync` natively (preserving agents, multi-voice metadata, phonetic tracks) without lossy conversion into enhanced `.lrc`.
+- [ ] **Lyricsfile 1.0 YAML parser** (sub-item of `P-267`, LRCLIB): parse/serialize `lyricsfile` (`lines[].words[]` with `text`/`start_ms`/`end_ms`) to stay ready as LRCLIB populates word-synced entries.
+- [ ] **Shareable lyrics card** (`P-26`): image card export for selected lines.
+- [ ] **Line animation presets** (`P-40`): selectable styles (at least Mornye + LyricFY, extensible).
+- [ ] **Lyrics editor** (`P-44`): edit synced lyrics including LyricFY sources.
+
+---
+
+## Ideas Backlog (Not Scheduled — Owner Decision Required)
+
+Migrated from legacy `docs/handoffs/IDEAS.md` (mirrored as `ID-22`..`ID-30` in [`ROADMAP.md`](../../ROADMAP.md)). Do **not** start without explicit owner confirmation:
+
+| Legacy tag | Idea | Notes / Open questions |
+|---|---|---|
+| `[high / med]` | **Shazam-like song recognition** (`ID-22`) | Audio fingerprinting for unidentified tracks → auto LRC search. On-device vs server? |
+| `[high / high]` | **Real-time AI lyrics translation/adaptation** (`ID-23`) | Generate translation aligned to original timestamps when none exists. Cost per song? On-device vs server? |
+| `[med / low]` | **In-song lyrics search** (`ID-24`) | Search words/phrases inside a long song to jump straight to a verse/chorus. |
+| `[med / med]` | **Custom multi-vocal coloring** (`ID-25`) | Let users pick colors per detected vocal/duet track (extending `MoreVoices`). |
+| `[med / med]` | **Audio visualization overlay** (`ID-26`) | Reactive spectrum/waves over lyrics backdrop (builds on `RhythmTap` in `BackdropView`). |
+| `[high / high]` | **Social layer** (`ID-27`) | Short synced lyrics clips (video/GIF), shared playlists with LRC, live listen-along sync. |
+| `[med / high]` | **Streaming service integrations** (`ID-28`) | Real-time lyrics feeds from Spotify / Apple Music / Yandex Music. |
+| `[med / med]` | **Podcasts & audiobooks mode** (`ID-29`) | Speech-synced text highlighting beyond music tracks. |
+| `[low / low]` | **Smart prediction cache & product loop** (`ID-30`) | Precomputed spans/predictions for frequent tracks; opt-in minimal usage/timing feedback loop & architectural decision log. |
