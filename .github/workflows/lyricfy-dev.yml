@@ -58,7 +58,7 @@ jobs:
 
       - name: Stamp dev version and pack .sbm
         run: |
-          base=$(python -c "import json, re; v=json.load(open('modules/lyricfy/module.json', encoding='utf-8'))['version']; print(re.sub(r'-dev\.\d+$', '', v))")
+          base=$(python -c "import json, re; v=json.load(open('modules/lyricfy/module.json', encoding='utf-8'))['version']; print(re.sub(r'-(?:alpha|beta|rc|dev)(?:\.\d+)*$', '', v))")
           ver="${base}-dev.${GITHUB_RUN_NUMBER}"
           echo "VER=${ver}" >> "$GITHUB_ENV"
           python modules/pack_sbm.py lyricfy --version "$ver" --out "dist/LyricFY-dev.sbm"
