@@ -103,7 +103,7 @@ def sheet_width(avail_width, margin_dp=0.0, cap_dp=FLOAT_MAX, dp=None):
 
 def player_geometry(content_top, usable_height, stage_left, stage_width, pane_left, pane_width, *,
                     shows_album=True, tools_above_seek=False, inline_times=False,
-                    has_tool_labels=False, pill=False, bars=(0, 0), dock_h=None, bars_floor=None, text_grown=0, dp=None):
+                    has_tool_labels=False, pill=False, bars=(0, 0), dock_h=None, bars_floor=None, text_grown=0, header_dp=HEADER_H, dp=None):
     """Two-pane landscape layout for all 8 player designs.
 
     Left pane (stage): square cover between header and dock, with room over and under it for the visualizer's bars
@@ -117,7 +117,7 @@ def player_geometry(content_top, usable_height, stage_left, stage_width, pane_le
     text_grown: how much taller than usual the title's line is, dp (large letters in a theme).
     """
     d = _scale(dp)
-    header_h = d(HEADER_H)
+    header_h = d(header_dp)
     header_bottom = int(content_top) + header_h
     panel_h = d(DOCK_H) if dock_h is None else int(dock_h)
     panel_top = int(usable_height) - panel_h

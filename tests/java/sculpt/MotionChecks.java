@@ -1,6 +1,7 @@
 package sculpt;
 
 import android.animation.ValueAnimator;
+import android.graphics.RectF;
 import android.view.Choreographer;
 import android.view.View;
 
@@ -27,7 +28,44 @@ final class MotionChecks {
         check(frames.pending() == 0, "idle");
     }
 
+    private static void transport() {
+        RectF left = new RectF(0, 0, 0, 0), middle = new RectF(0, 0, 0, 0), right = new RectF(0, 0, 0, 0);
+        float[] factors = {0.72f, 0.86f, 1f, 1.14f, 1.28f};
+        for (float d : new float[]{0.75f, 1f, 1.5f, 2.6f, 2.625f, 2.75f, 3.5f}) {
+            for (float w : new float[]{0f, 80f, 143f, 144f, 150f, 159.5f, 160f, 220f, 280f, 342f, 412f}) {
+                float width = w * d, eps = 0.001f * d;
+                for (float pf : factors) {
+                    for (float sf : factors) {
+                        TransportLayout.place(middle, left, right, width, 72f * d, d, pf, sf);
+                        float a = left.right - left.left, b = middle.right - middle.left;
+                        float c = right.right - right.left, gap = middle.left - left.right;
+                        check(Math.abs(a - c) < eps && Math.abs(left.left + right.right - width) < eps, "symmetry");
+                        check(Math.abs(right.right - left.left - Math.min(342f, w) * d) < eps, "stable edges");
+                        check(Math.abs(gap - (right.left - middle.right)) < eps && gap >= -eps, "no overlap");
+                        check(w < 160f || Math.abs(gap - 8f * d) < eps, "full gaps");
+                        check(Math.min(a, Math.min(b, c)) >= Math.min(48f, w / 3f) * d - eps, "touch width");
+                        check(Math.abs(middle.height() - 68f * d) < eps && Math.abs(left.height() - 64f * d) < eps,
+                                "transport heights");
+                    }
+                }
+            }
+        }
+        TransportLayout.place(middle, left, right, 144, 72, 1, 1, 1);
+        check(TransportLayout.hit(middle, left, right, null, 47, 36, 1) == left, "left inner edge");
+        check(TransportLayout.hit(middle, left, right, null, 97, 36, 1) == right, "right inner edge");
+        check(TransportLayout.hit(middle, left, right, null, 49, 36, 1) == middle, "play inner edge");
+        check(TransportLayout.hit(middle, left, right, left, 52, 36, 1) == left, "hold through small drift");
+        check(TransportLayout.hit(middle, left, right, left, 72, 36, 1) == null, "cancel without retargeting");
+        check(TransportLayout.hit(middle, left, right, null, 72, -10, 1) == null, "outside");
+        for (float[] state : new float[][]{{104, 118}, {97, 132}, {111, 104}}) {
+            TransportLayout.place(middle, left, right, 342, 72, 1, state[1] / 118f, state[0] / 104f);
+            check(Math.abs(left.right - state[0]) < 0.001f && Math.abs(middle.right - middle.left - state[1]) < 0.001f,
+                    "prototype press widths");
+        }
+    }
+
     static void run() {
+        transport();
         for (int hz : new int[]{60, 90, 120, 144}) {
             step = 1_000_000_000L / hz;
             View view = new View();

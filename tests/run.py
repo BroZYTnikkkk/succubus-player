@@ -1680,6 +1680,58 @@ def check_theme_editor():
     return bad
 
 
+def check_material_player():
+    """The real player style, including the extra measure and placement passes."""
+    bad = []
+    def measure(view, width, height):
+        view.mw, view.mh = int(width), int(height)
+
+    def put(view, x, y):
+        view.layout(x, y, x + view.mw, y + view.mh)
+
+    for w, h in ((320, 568), (392, 844), (640, 360), (844, 392)):
+        lying = w > h
+        for fold in (True, False):
+            for remote in (True, False):
+                for align in (m3e.ALIGN_LEFT, m3e.ALIGN_CENTER):
+                    p = page(styles.DESIGN_M3E, w, h, fold, remote, lying, m3e_title_align=align)
+                    if not lying:
+                        # A long source label may initially occupy the entire client header.
+                        for line in (p.headerTitle, p.headerSubtitle):
+                            measure(line, w * D, 18 * D)
+                            put(line, 0, 32 * D)
+                        p.style.measure_page(measure)
+                        p.style.measure_extras(measure)
+                        p.style.place_page(put)
+                    spots = shown(p)
+                    label = "%dx%d fold=%s remote=%s align=%s" % (w, h, fold, remote, align)
+                    if ("remote_button" in spots) != remote:
+                        bad.append(label + " incorrect remote visibility")
+                    for name in ("collapseButton", "m3e_top_right_btn", "lyricsButton", "remote_button"):
+                        if name == "remote_button" and not remote:
+                            continue
+                        x, y, r, b = spots[name]
+                        if r - x != 48 * D or b - y != 48 * D:
+                            bad.append(label + " small target " + name)
+                    flip = lying and not fold
+                    if (p.collapseButton.l > p.m3e_top_right_btn.l) != flip:
+                        bad.append(label + " collapse on wrong side")
+                    if lying and (p.headerTitle.vis == 0 or p.headerSubtitle.vis == 0):
+                        bad.append(label + " header still visible")
+                    if not lying:
+                        limit = (p.remote_button if remote else p.m3e_top_right_btn).l
+                        for line in (p.headerTitle, p.headerSubtitle):
+                            if line.l < p.collapseButton.r or line.r > limit or line.r <= line.l:
+                                bad.append(label + " header overlaps actions")
+                    if p.lyricsButton.l - max(p.titleView.r, p.artistView.r) < 4 * D:
+                        bad.append(label + " text reaches lyrics")
+                    if align == m3e.ALIGN_CENTER and p.titleView.l + p.titleView.r != sum(p.style.edges()[:2]):
+                        bad.append(label + " unbalanced title")
+                    if p.controlsView.l != p.seekBar.l or p.controlsView.r != p.seekBar.r:
+                        bad.append(label + " inconsistent page margins")
+    return bad
+
+
 def check_material_contrast():
     """The lyrics progress and settings sliders put primary right next to surface_highest."""
     from sculpt import theme_colors
@@ -3071,7 +3123,7 @@ def main():
     failed = 0
     for check in (check_names, check_dock, check_buttons, check_queue_way, check_corner, check_chosen, check_queue_tab, check_search, check_closed,
                   check_layers, check_song_came, check_hidden, check_let_go, check_look, check_ahead, check_steady,
-                  check_material_contrast, check_queue_header, check_material_controls,
+                  check_material_player, check_material_contrast, check_queue_header, check_material_controls,
                   check_spread, check_reading, check_read_once, check_standing_threads, check_module_owner, check_no_cover_left, check_swipe_on_clear_cover, check_waiting_checks, check_covers_thread, check_own_calls, check_guest, check_line, check_song_menus,
                   check_unheard, check_stop_in_a_mix, check_reports, check_busy_threads, check_search_ahead, check_session_page, check_extension_jobs, check_download_again, check_themes, check_theme_editor, check_material_theme, check_carousel, check_part_settings, check_blocks, check_album_line, check_unread_tags, check_hitch_names, check_lyrics_search, check_saved_source, check_every_detail, check_dragged_parts, check_background_redraw, check_theme_sharing):
         try:
