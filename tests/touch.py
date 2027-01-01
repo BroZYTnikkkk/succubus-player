@@ -31,7 +31,7 @@ W, H, SLOP = 1080, 2340, 16
 DOWN, UP, MOVE, CANCEL, SECOND = 0, 1, 2, 3, 5
 LIBRARY, HOME, PLAYLISTS, SETTINGS = 2, 3, 4, 6
 FRAME = 8  # ms between two moves
-REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover", "Slots", "Spring1D", "M3eMotion", "Slide", "TransportLayout")
+REAL = ("Touch", "CoverTouch", "MiniTouch", "Pace", "Flicker", "NoCover", "Slots", "Spring1D", "M3eMotion", "Slide", "TransportLayout", "WaveMotion")
 
 
 class Rig:

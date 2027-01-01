@@ -100,7 +100,7 @@ public final class SeekLine {
                 playingNow = playingField != null && playingField.getBoolean(bar);
             } catch (Throwable ignored) {
             }
-            line.m3eWaveAmp.snap(playingNow ? 3.5f : 0f);
+            line.waveMotion.amplitude.snap(playingNow ? 3.5f : 0f);
         }
         line.style = style;
         Line.pulseShown = style == PULSE;
@@ -255,7 +255,7 @@ public final class SeekLine {
         float turn;  // the cover thumb's angle, degrees
         final Path path = new Path();
         // M3E_WAVE: smooth sine wave that flattens to a straight line on pause via Default Spatial spring.
-        private final Spring1D m3eWaveAmp = Spring1D.create(3.5f, Spring1D.DEFAULT_SPATIAL_Z, Spring1D.DEFAULT_SPATIAL_K);
+        private final WaveMotion waveMotion = new WaveMotion();
         private float m3ePhase = 0f;
         private float m3eCollapse = 0f;
         float swing;  // ONE_UI: the hills' height now, 0..1, eased in and out with the playback
@@ -337,7 +337,14 @@ public final class SeekLine {
             long now = SystemClock.uptimeMillis();
             float dt = lastFrame == 0 ? 0.016f : Math.min(0.05f, (now - lastFrame) / 1000f);
             lastFrame = now;
-            grab += ((dragging ? 1f : 0f) - grab) * Math.min(1f, dt * 14f);
+            boolean moving;
+            if (style == M3E_WAVE) {
+                moving = waveMotion.drag(dragging, dt);
+                grab = waveMotion.amount();
+            } else {
+                grab += ((dragging ? 1f : 0f) - grab) * Math.min(1f, dt * 14f);
+                moving = grab > 0.01f && grab < 0.99f;
+            }
             progress = glide(progress, dragging, playing, dt);
 
             float cy = height - CENTER_FROM_BOTTOM * dp;
@@ -349,7 +356,6 @@ public final class SeekLine {
             if (fade < 1f) {
                 canvas.saveLayerAlpha(0, 0, width, height, Math.round(fade * 255));
             }
-            boolean moving = grab > 0.01f && grab < 0.99f;
             if (loading) {
                 drawLoading(canvas, x0, x1, cy, track, wave, now);
                 moving = true;
@@ -1075,9 +1081,9 @@ public final class SeekLine {
             float d = dp;
             boolean collapsed = m3eCollapse > 0.05f;
             boolean activeWave = playing && !collapsed;
-            m3eWaveAmp.setTarget(activeWave ? 3.5f : 0f);
-            boolean ampMoving = m3eWaveAmp.step(dt);
-            if (activeWave && !Spring1D.motionCut()) {
+            boolean ampMoving = waveMotion.wave(activeWave, dt);
+            boolean animate = activeWave && !M3eMotion.reduced();
+            if (animate) {
                 float speed = 1f;
                 try {
                     speed = Math.max(0.25f, Math.min(4f, free ? freeSpeed : speedField.getFloat(bar)));
@@ -1092,6 +1098,9 @@ public final class SeekLine {
             float thumbH = (24f + 4f * grab) * d;
             float thumbHalf = thumbW * 0.5f;
             float thumbR = thumbHalf;
+            if (!free) {
+                hx = WaveMotion.center(hx, x0, x1, thumbHalf, d);
+            }
             float gap = 5f * d;
 
             float activeLeft = x0 + halfStroke;
@@ -1123,7 +1132,7 @@ public final class SeekLine {
             }
 
             // Active wavy (or settled flat) track left of thumb.
-            float ampPx = Math.max(0f, m3eWaveAmp.value) * d;
+            float ampPx = Math.max(0f, waveMotion.amplitude.value) * d;
             if (activeRight >= activeLeft) {
                 paint.setColor(wave);
                 if (ampPx < 0.05f || activeRight - activeLeft < 1f) {
@@ -1151,7 +1160,7 @@ public final class SeekLine {
             rect.set(hx - thumbHalf, cy - thumbH * 0.5f, hx + thumbHalf, cy + thumbH * 0.5f);
             canvas.drawRoundRect(rect, thumbR, thumbR, paint);
 
-            return (activeWave && !Spring1D.motionCut()) || ampMoving;
+            return animate || ampMoving;
         }
 
         /** Keeps an angle small, so the sine stays exact after hours of playback. */

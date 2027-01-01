@@ -64,10 +64,33 @@ final class MotionChecks {
         }
     }
 
+    private static void seek(float dt) {
+        WaveMotion m = new WaveMotion();
+        for (float d : new float[]{0.75f, 1f, 2.625f, 3.5f}) {
+            for (float half : new float[]{2f * d, 2.25f * d, 2.5f * d}) {
+                float a = 2f * d, b = 318f * d;
+                check(WaveMotion.center(a, a, b, half, d) >= half, "left edge");
+                check(WaveMotion.center(b, a, b, half, d) + half <= 320f * d, "right edge");
+                check(WaveMotion.center(80f, a, b, half, d) == 80f, "middle");
+            }
+        }
+        check(m.drag(true, dt) && m.amount() > 0f, "seek press");
+        check(m.wave(false, dt) && m.amplitude.value < 3.5f, "pause");
+        for (int i = 0; i < 240; i++) {
+            if (!(m.wave(true, dt) | m.drag(false, dt))) break;
+        }
+        check(m.amplitude.value == 3.5f && m.amount() == 0f, "resume and release");
+        ValueAnimator.enabled = false;
+        check(!m.drag(true, dt) && m.amount() == 1f, "instant drag");
+        check(!m.wave(false, dt) && m.amplitude.value == 0f, "instant pause");
+        ValueAnimator.enabled = true;
+    }
+
     static void run() {
         transport();
         for (int hz : new int[]{60, 90, 120, 144}) {
             step = 1_000_000_000L / hz;
+            seek(1f / hz);
             View view = new View();
             int[] calls = {0};
             Runnable finished = () -> calls[0]++;
