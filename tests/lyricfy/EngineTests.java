@@ -491,6 +491,24 @@ public final class EngineTests {
         checkClose(LyricsMath.computeAdaptiveClock(1000.0, 1045.0, true, true), 1045.0, 1e-6, "real shift >=18ms snaps immediately");
         checkClose(LyricsMath.computeAdaptiveClock(1000.0, 950.0, true, true), 950.0, 1e-6, "backward shift snaps immediately");
         checkClose(LyricsMath.computeAdaptiveClock(-1.0, 500.0, true, true), 500.0, 1e-6, "uninitialized clock snaps to raw");
+
+        // Step-aware clock: stale rawMs never pulls clock backwards across discrete player steps
+        checkClose(LyricsMath.computeAdaptiveClock(10032.0, 10000.0, 10000.0, 32.0, 1.0f, true, true),
+                10032.0, 1e-6, "stale rawMs at 32ms keeps monotonic extrapolation without rollback");
+        checkClose(LyricsMath.computeAdaptiveClock(10280.0, 10000.0, 10000.0, 280.0, 1.0f, true, true),
+                10280.0, 1e-6, "stale rawMs at 280ms keeps monotonic extrapolation without rollback");
+        checkClose(LyricsMath.computeAdaptiveClock(11500.0, 10000.0, 10000.0, 1500.0, 1.0f, true, true),
+                11050.0, 1e-6, "stale rawMs caps overshoot at MAX_STALE_EXTRAPOLATION_MS");
+        checkClose(LyricsMath.computeAdaptiveClock(12000.0, 10000.0, 10000.0, 1200.0, 1.5f, true, true),
+                11575.0, 1e-6, "stale rawMs cap scales with playback speed");
+        checkClose(LyricsMath.computeAdaptiveClock(200.0, 0.0, 0.0, 200.0, 1.0f, true, true),
+                0.0, 1e-6, "stale zero before track starts advancing does not run ahead");
+        checkClose(LyricsMath.computeAdaptiveClock(10280.0, 10300.0, 10000.0, 280.0, 1.0f, true, true),
+                10300.0, 1e-6, "fresh step tick >=18ms snaps immediately");
+        checkClose(LyricsMath.computeAdaptiveClock(10290.0, 10300.0, 10000.0, 290.0, 1.0f, true, true),
+                10293.5, 1e-6, "fresh step tick <18ms blends smoothly");
+        checkClose(LyricsMath.computeAdaptiveClock(10250.0, 10000.0, 10000.0, 250.0, 1.0f, true, false),
+                10000.0, 1e-6, "pause immediately snaps back to rawMs");
     }
 
     private static void testP268ParityMathAndPredict() {

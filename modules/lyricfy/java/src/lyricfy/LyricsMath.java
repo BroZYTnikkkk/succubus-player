@@ -560,6 +560,8 @@ final class LyricsMath {
         return Math.max(0L, Math.round((remainingSec / effSpeed) * 1000.0));
     }
 
+    static final double MAX_STALE_EXTRAPOLATION_MS = 1050.0;
+
     /**
      * Reconciles raw MediaController progress against interpolated clockBase:
      * preserves smooth monotonic progression inside a tiny 18 ms jitter deadband,
@@ -567,7 +569,31 @@ final class LyricsMath {
      */
     static double computeAdaptiveClock(double predictedMs, double rawMs,
                                        boolean playing, boolean nowPlaying) {
+        return computeAdaptiveClock(predictedMs, rawMs, Double.NaN, 0.0, 1.0f, playing, nowPlaying);
+    }
+
+    /**
+     * Step-aware playback clock reconciliation matching legacy Python get_current_progress_sec:
+     * - While rawMs equals lastRawMs (player position updates in discrete steps), never snaps
+     *   backwards to the stale step; keeps monotonic extrapolation capped at MAX_STALE_EXTRAPOLATION_MS
+     *   (except at rawMs == 0 before audio has actually started advancing).
+     * - On a genuine tick (rawMs != lastRawMs), smooths sub-18 ms jitter and snaps >= 18 ms shifts.
+     */
+    static double computeAdaptiveClock(double predictedMs, double rawMs,
+                                       double lastRawMs, double staleWallMs,
+                                       float speed, boolean playing, boolean nowPlaying) {
         if (predictedMs < 0.0 || !playing || !nowPlaying) {
+            return rawMs;
+        }
+        if (Double.isFinite(lastRawMs) && Math.abs(rawMs - lastRawMs) < 0.5) {
+            if (rawMs <= 0.0) {
+                return 0.0;
+            }
+            final double effSpeed = Math.max(0.1, Double.isFinite(speed) ? speed : 1.0);
+            final double maxExtrapolated = rawMs + MAX_STALE_EXTRAPOLATION_MS * effSpeed;
+            if (predictedMs >= rawMs) {
+                return Math.min(predictedMs, maxExtrapolated);
+            }
             return rawMs;
         }
         final double drift = rawMs - predictedMs;
