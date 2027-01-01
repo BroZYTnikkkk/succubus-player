@@ -1332,8 +1332,9 @@ class ExpressiveStyle(_BaseStartStyle):
             return ("queue",) + self.MENU_TOOLS
         return self.MENU_TOOLS
 
-    LYRICS_BTN = 44.0  # dp: lyrics toggle on the right of the metadata row
-    TITLE_CENTER_PAD = 52.0  # dp: symmetric horizontal padding when title is centered (clears 44 dp lyrics button)
+    HEADER_HIT = 48.0
+    LYRICS_BTN = 48.0  # dp: the 44dp plate has a 2dp invisible inset
+    TITLE_CENTER_PAD = LYRICS_BTN + 8.0
     TRAY_H = 48.0  # dp: 4-button Connected Button Group height
     TOOLS_H = (TRAY_H,)
 
@@ -1471,6 +1472,14 @@ class ExpressiveStyle(_BaseStartStyle):
                 try:
                     attach.invoke(None, btn, JInteger(22), JInteger(12), JInteger(14),
                                   JInteger(bg), JInteger(act_bg), JBoolean(bool(lyrics_on)))
+                    plate = btn.getBackground()
+                    if plate is not None:
+                        # Keep the morph drawable's callback on its new parent.
+                        btn.setBackground(None)
+                        pad = _dp(self.LYRICS_BTN) - _dp(44)
+                        start = pad // 2
+                        btn.setBackground(jclass("android.graphics.drawable.InsetDrawable")(
+                            plate, start, start, pad - start, pad - start))
                     p._m3e_lyrics_morph_attached = True
                     self._m3e_lyrics_morph_state = state
                 except Exception as e:
@@ -1626,7 +1635,7 @@ class ExpressiveStyle(_BaseStartStyle):
         visualizer = getattr(p, "visualizer", None)
         g = landscape.player_geometry(
             content_top, height, stage_left, stage_width, pane_left, pane_width,
-            shows_album=False,
+            shows_album=False, text_grown=self.grown(), header_dp=self.HEADER_HIT,
             tools_above_seek=False,
             inline_times=False,
             has_tool_labels=False,
@@ -1697,9 +1706,15 @@ class ExpressiveStyle(_BaseStartStyle):
         left, right, _ = self.edges()
         full = max(0, right - left)
         measure(p.lyricsButton, _dp(self.LYRICS_BTN), _dp(self.LYRICS_BTN))
-        top_btn = getattr(p, "m3e_top_right_btn", None)
-        if top_btn is not None:
-            measure(top_btn, _dp(BUTTON), _dp(BUTTON))
+        hit = _dp(self.HEADER_HIT)
+        for button in (p.collapseButton, p.remote_button):
+            if button is not None:
+                measure(button, hit, hit)
+        if not p.landscape:
+            start, end = self._header_text_bounds()
+            for line in (p.headerTitle, p.headerSubtitle):
+                if line is not None and line.getMeasuredWidth() > end - start:
+                    measure(line, end - start, line.getMeasuredHeight())
         tray_h = self._tray_h()
         tray = getattr(p, "m3e_tray", None)
         if tray is not None:
@@ -1749,6 +1764,14 @@ class ExpressiveStyle(_BaseStartStyle):
         self.m3e_style_quality_pill(colors)
         self._apply_lyrics_button(pal)
 
+    def _header_text_bounds(self):
+        left, width = self.p.content_span()
+        reserved = _dp(self.margin - 4) + _dp(self.HEADER_HIT) + _dp(4)
+        remote = self.p.remote_button
+        extra = _dp(self.HEADER_HIT) + _dp(4) if remote is not None and remote.getVisibility() == 0 else 0
+        start = left + reserved
+        return start, max(start, left + width - reserved - extra)
+
     def _stow_header(self, lying):
         """Lying down there is no room for the header's two lines. Standing up again they come back once: other code
         hides them too (the open lyrics, a tab over the player), and bringing them back on every layout with a
@@ -1781,10 +1804,10 @@ class ExpressiveStyle(_BaseStartStyle):
         transport_top = f.int(lay, "transportTop")
 
         # Top bar: bare collapse + configurable action; landscape hides header label and flips collapse when P-138 OFF.
-        size = _dp(BUTTON)
+        size = _dp(self.HEADER_HIT)
         header_h = p.land["header_h"] if p.landscape and p.land is not None else _dp(HEADER_H)
         top_y = content_top + (header_h - size) // 2
-        pad = _dp(self.margin)
+        pad = _dp(self.margin - 4)  # retain the old icon centers
         bar_left_x = content_left + pad
         bar_right_x = content_right - pad - size
         top_btn = getattr(p, "m3e_top_right_btn", None)
@@ -1805,6 +1828,14 @@ class ExpressiveStyle(_BaseStartStyle):
             rx = (bar_left_x + size + _dp(4)) if flip_top else (bar_right_x - size - _dp(4))
             put(p.remote_button, rx, top_y)
         self._stow_header(p.landscape)
+        if not p.landscape:
+            # Keep the native vertical alignment and move only labels that would hit a button.
+            start, end = self._header_text_bounds()
+            for line in (p.headerTitle, p.headerSubtitle):
+                if line is not None and line.getVisibility() == 0:
+                    x = max(start, min(line.getLeft(), end - line.getMeasuredWidth()))
+                    if x != line.getLeft():
+                        put(line, x, line.getTop())
 
         # Metadata row: title & artist respect m3e_title_align; lyricsButton sits on the right (place_mode_buttons).
         centered = self.centered

@@ -228,7 +228,8 @@ class Parts:
             measure(handle, _dp(self.HANDLE_W + 20), _dp(24))
         corner = getattr(p, "m3e_top_right_btn", None)
         if corner is not None:
-            measure(corner, _dp(BUTTON), _dp(BUTTON))
+            hit = _dp(getattr(self, "HEADER_HIT", BUTTON))
+            measure(corner, hit, hit)
         if self.named:
             width = min(_dp(self.NAME_W), (right - left) // max(1, len(self.names_now())) if self.own_row() else _dp(self.NAME_W))
             for label in (getattr(p, "tool_labels", None) or {}).values():
@@ -540,7 +541,8 @@ class Parts:
             attach = sculpt_method("sculpt.M3eControls", "attachPressMorph")
             if attach is not None:
                 try:
-                    attach.invoke(None, btn, JInteger(20), JInteger(12), JInteger(20),
+                    radius = JInteger(int(getattr(self, "HEADER_HIT", BUTTON) / 2))
+                    attach.invoke(None, btn, radius, JInteger(12), radius,
                                   JInteger(0), JInteger(act_bg), JBoolean(bool(active)))
                     p._m3e_tr_morph_attached = True
                     self._m3e_tr_morph_state = morph_state

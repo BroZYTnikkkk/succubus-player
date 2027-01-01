@@ -53,22 +53,16 @@ public final class M3eControls {
     public static final int BTN_NEXT = 3;
 
     // Transport design constants (dp, matched to preview_template.html).
-    private static final float BASE_PLAY_W = 118f;
-    private static final float BASE_SIDE_W = 104f;
-    private static final float BASE_GAP = 8f;
-    private static final float BASE_TOTAL_W = BASE_SIDE_W + BASE_GAP + BASE_PLAY_W + BASE_GAP + BASE_SIDE_W;
-    private static final float PLAY_H_DP = 68f;
-    private static final float SIDE_H_DP = 64f;
     private static final float PLAY_ICON_DP = 28f;
     private static final float PLAY_R_PLAYING = 20f;
     private static final float PLAY_R_PAUSED = 34f;
     private static final float PLAY_R_PRESSED = 14f;
     private static final float SIDE_R_REST = 32f;
     private static final float SIDE_R_PRESSED = 16f;
-    private static final float PLAY_W_PRESS_FACTOR = 132f / BASE_PLAY_W;
-    private static final float PLAY_W_YIELD_FACTOR = 104f / BASE_PLAY_W;
-    private static final float SIDE_W_PRESS_FACTOR = 111f / BASE_SIDE_W;
-    private static final float SIDE_W_YIELD_FACTOR = 97f / BASE_SIDE_W;
+    private static final float PLAY_W_PRESS_FACTOR = 132f / TransportLayout.PLAY;
+    private static final float PLAY_W_YIELD_FACTOR = 104f / TransportLayout.PLAY;
+    private static final float SIDE_W_PRESS_FACTOR = 111f / TransportLayout.SIDE;
+    private static final float SIDE_W_YIELD_FACTOR = 97f / TransportLayout.SIDE;
 
     // -- Transport state & springs (package-private for Frame.java / PlayLook.java)
 
@@ -303,31 +297,8 @@ public final class M3eControls {
 
     /** Computes reactive Prev / Play / Next button rectangles with zero allocations. */
     static void layoutTransportRect(RectF outPlay, RectF outPrev, RectF outNext, int viewW, int viewH, float dp) {
-        float cx = viewW * 0.5f;
-        float cy = viewH * 0.5f;
-        float availW = Math.max(1f, viewW - 16f * dp);
-        float fit = Math.min(1f, availW / (BASE_TOTAL_W * dp));
-        float pFactor = clamp(playWidthFactor.value, 0.72f, 1.28f);
-        float sFactor = clamp(sideWidthFactor.value, 0.72f, 1.28f);
-
-        float playW = BASE_PLAY_W * dp * fit * pFactor;
-        float sideW = BASE_SIDE_W * dp * fit * sFactor;
-        float gap = BASE_GAP * dp * fit;
-        float playH = Math.min(viewH, PLAY_H_DP * dp);
-        float sideH = Math.min(viewH, SIDE_H_DP * dp);
-
-        if (outPlay != null) {
-            outPlay.set(cx - playW * 0.5f, cy - playH * 0.5f, cx + playW * 0.5f, cy + playH * 0.5f);
-        }
-        float offset = playW * 0.5f + gap + sideW * 0.5f;
-        if (outPrev != null) {
-            float px = cx - offset;
-            outPrev.set(px - sideW * 0.5f, cy - sideH * 0.5f, px + sideW * 0.5f, cy + sideH * 0.5f);
-        }
-        if (outNext != null) {
-            float nx = cx + offset;
-            outNext.set(nx - sideW * 0.5f, cy - sideH * 0.5f, nx + sideW * 0.5f, cy + sideH * 0.5f);
-        }
+        TransportLayout.place(outPlay, outPrev, outNext, viewW, viewH, dp,
+                playWidthFactor.value, sideWidthFactor.value);
     }
 
     /**
@@ -486,7 +457,7 @@ public final class M3eControls {
         if (transportGlow == 0) {
             return;
         }
-        float w = BASE_PLAY_W * dp;
+        float w = TransportLayout.PLAY * dp;
         float h = box.height();
         boolean cookie = transportPlayShape == PLAY_COOKIE;
         float corner = cookie ? h * 0.5f : clamp(playRadius.value * dp, 8f * dp, h * 0.5f);

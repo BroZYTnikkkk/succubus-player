@@ -1569,9 +1569,10 @@ public final class Frame {
         M3eControls.layoutTransportRect(TOUCH_PLAY, TOUCH_PREV, TOUCH_NEXT, view.getWidth(), view.getHeight(), dp);
         float x = ev.getX();
         float y = ev.getY();
-        float slop = (action == MotionEvent.ACTION_DOWN ? 4f : 12f) * dp;
-        int hit = hitTransportRect(x, y, slop);
         if (action == MotionEvent.ACTION_DOWN) {
+            RectF target = TransportLayout.hit(TOUCH_PLAY, TOUCH_PREV, TOUCH_NEXT, null, x, y, dp);
+            int hit = target == TOUCH_PLAY ? M3eControls.BTN_PLAY : target == TOUCH_PREV ? M3eControls.BTN_PREV
+                    : target == TOUCH_NEXT ? M3eControls.BTN_NEXT : M3eControls.BTN_NONE;
             touchMapped = hit;
             if (hit != transportTouchBtn) {
                 transportTouchBtn = hit;
@@ -1581,10 +1582,14 @@ public final class Frame {
                 }
                 view.invalidate();
             }
-        } else if (transportTouchBtn != M3eControls.BTN_NONE && hit != transportTouchBtn) {
-            transportTouchBtn = M3eControls.BTN_NONE;
-            M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
-            view.invalidate();
+        } else if (transportTouchBtn != M3eControls.BTN_NONE) {
+            RectF held = transportTouchBtn == M3eControls.BTN_PLAY ? TOUCH_PLAY
+                    : transportTouchBtn == M3eControls.BTN_PREV ? TOUCH_PREV : TOUCH_NEXT;
+            if (TransportLayout.hit(TOUCH_PLAY, TOUCH_PREV, TOUCH_NEXT, held, x, y, dp) == null) {
+                transportTouchBtn = M3eControls.BTN_NONE;
+                M3eControls.setTransportPress(M3eControls.BTN_NONE, false);
+                view.invalidate();
+            }
         }
         // The client finds the button by its own narrower rects (56 dp skips next to a round play): the outer half of
         // these wide buttons did nothing. It sees the touch in the middle of its button instead, or far away from all.
@@ -1622,23 +1627,6 @@ public final class Frame {
                 ((View) param.thisObject).invalidate();
             }
         }
-    }
-
-    private static int hitTransportRect(float x, float y, float slop) {
-        if (containsSlop(TOUCH_PLAY, x, y, slop)) {
-            return M3eControls.BTN_PLAY;
-        }
-        if (containsSlop(TOUCH_PREV, x, y, slop)) {
-            return M3eControls.BTN_PREV;
-        }
-        if (containsSlop(TOUCH_NEXT, x, y, slop)) {
-            return M3eControls.BTN_NEXT;
-        }
-        return M3eControls.BTN_NONE;
-    }
-
-    private static boolean containsSlop(RectF r, float x, float y, float slop) {
-        return x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop;
     }
 
     private static final float GAP = 14f, SKIP_BOX = 48f;  // dp: hooks.Remote
