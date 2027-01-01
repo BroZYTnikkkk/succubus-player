@@ -88,6 +88,8 @@ class ModulesScreen(ExtScreen):
                 ver_label = str(updates[module_id].get("version") or "")
                 if updates[module_id].get("dev"):
                     ver_label += " (Dev)"
+                elif updates[module_id].get("beta"):
+                    ver_label += " (%s)" % tr("Бета")
                 subtitle = tr("Есть обновление: %s") % ver_label
             switch = self.switch(self.host.enabled(module_id), lambda on, m=module_id: self.host.set_enabled(m, on),
                                  manifest.get("name") or module_id)
@@ -220,6 +222,8 @@ class ModuleScreen(ExtScreen):
             ver_label = str(update.get("version") or "")
             if update.get("dev"):
                 ver_label += " (Dev)"
+            elif update.get("beta"):
+                ver_label += " (%s)" % tr("Бета")
             self.item_row(self.body, tr("Обновить до %s") % ver_label,
                           tr("Сейчас %s") % manifest.get("version"), lambda: self.install(update),
                           icons=("msg_download", "menu_download_round"))

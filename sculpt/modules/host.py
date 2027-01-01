@@ -63,6 +63,18 @@ def _is_dev_version(text):
     return bool(re.search(r"[.+-]dev\.?\d+$", str(text or "").strip()))
 
 
+def _is_beta_version(text):
+    return bool(re.search(r"-(?:alpha|beta|rc)\.?\d*$", str(text or "").strip()))
+
+
+def _release_asset_sha(asset, body):
+    digest = str(asset.get("digest") or "")
+    if digest.startswith("sha256:"):
+        return digest[7:].strip().lower()
+    m_sha = re.search(r"sha256[^:\n]*:\s*([0-9a-fA-F]{64})", body)
+    return m_sha.group(1).lower() if m_sha else ""
+
+
 def in_language(manifest):
     """The manifest (or the catalog's entry) with its name and description in the player's language, when it has them."""
     from ..i18n import SOURCE, language
@@ -429,6 +441,14 @@ class ModuleHost:
         self.after_install(module_id)
         return in_language(manifest)
 
+    def _beta_channel(self):
+        """True when the player's update channel is Beta or Dev (available to everyone, no dev mode needed)."""
+        try:
+            from .. import updater
+            return updater.channel(self.plugin) in (updater.BETA, updater.DEV)
+        except Exception:
+            return False
+
     def _dev_channel(self):
         """True only when Developer mode is on AND the player's update channel is Dev (sculpt/updater.py)."""
         try:
@@ -437,50 +457,109 @@ class ModuleHost:
         except Exception:
             return False
 
-    def _merge_dev_releases(self, modules):
-        """Overlays rolling GitHub pre-releases tagged '<module_id>-dev' onto the catalog in the Dev channel."""
+    def _merge_beta_release(self, modules, by_id, module_id, release):
+        """Overlays a signed GitHub pre-release tagged '<module_id>-beta' onto the catalog."""
+        assets = release.get("assets") or ()
+        sbm_assets = [a for a in assets if str(a.get("name") or "").lower().endswith(".sbm")]
+        json_assets = [a for a in assets if str(a.get("name") or "").lower().endswith(".json")]
+        if not sbm_assets or not json_assets:
+            return
+        sbm_asset = next((a for a in sbm_assets if str(a.get("name") or "").lower().endswith("-beta.sbm")), sbm_assets[0])
+        json_asset = next((a for a in json_assets if str(a.get("name") or "").lower().endswith("-beta.json")), json_assets[0])
+        sbm_url = sbm_asset.get("browser_download_url")
+        json_url = json_asset.get("browser_download_url")
+        if not sbm_url or not json_url:
+            return
+        try:
+            meta = json.loads(_fetch(json_url, 256 * 1024).decode("utf-8"))
+        except Exception as e:
+            self.log("beta release %s: %s" % (module_id, e))
+            return
+        if not isinstance(meta, dict) or meta.get("id") != module_id or not isinstance(meta.get("files"), list):
+            self.log("beta release %s: invalid manifest json" % module_id)
+            return
+        signed_by = module_signer(meta)
+        if signed_by is None:
+            self.log("beta release %s %s is not signed by the authors" % (module_id, meta.get("version")))
+            return
+        in_language(meta)
+        body = str(release.get("body") or "")
+        entry = by_id.get(module_id)
+        if entry is None:
+            entry = {"id": module_id}
+            modules.append(entry)
+            by_id[module_id] = entry
+        for key in ("name", "version", "description", "authors", "translations", "files", "signature"):
+            if key in meta:
+                entry[key] = meta[key]
+        entry["signed_by"] = signed_by
+        entry["beta"] = True
+        entry["beta_sbm_url"] = sbm_url
+        entry["beta_size"] = int(sbm_asset.get("size") or 0)
+        entry["beta_sha256"] = _release_asset_sha(sbm_asset, body)
+        entry.pop("dev", None)
+
+    def _merge_dev_release(self, modules, by_id, module_id, release, ver_newer):
+        """Overlays a rolling GitHub pre-release tagged '<module_id>-dev' onto the catalog in the Dev channel."""
+        assets = [a for a in (release.get("assets") or ()) if str(a.get("name") or "").lower().endswith(".sbm")]
+        if not assets:
+            return
+        asset = next((a for a in assets if str(a.get("name") or "").lower().endswith("-dev.sbm")), assets[0])
+        url = asset.get("browser_download_url")
+        if not url:
+            return
+        body = str(release.get("body") or "")
+        m_ver = re.search(r"^version:\s*(\S+)", body, re.M)
+        tag = str(release.get("tag_name") or "")
+        version = m_ver.group(1) if m_ver else str(release.get("name") or tag)
+        entry = by_id.get(module_id)
+        if entry is not None and entry.get("beta") and ver_newer(entry.get("version"), version):
+            return  # do not mask a newer signed beta with an older dev build
+        if entry is None:
+            entry = {"id": module_id, "name": module_id, "description": "", "authors": []}
+            modules.append(entry)
+            by_id[module_id] = entry
+        entry["version"] = version
+        entry["dev"] = True
+        entry["dev_sbm_url"] = url
+        entry["dev_size"] = int(asset.get("size") or 0)
+        entry["dev_sha256"] = _release_asset_sha(asset, body)
+        entry["signed_by"] = None
+        entry.pop("beta", None)
+
+    def _merge_channel_releases(self, modules, beta_on, dev_on):
+        """Overlays '<module_id>-beta' (signed, Beta/Dev channels) and '<module_id>-dev' (Dev channel)."""
         try:
             releases = json.loads(_fetch(RELEASES_URL, 1024 * 1024, accept="application/vnd.github+json").decode("utf-8"))
         except Exception as e:
-            self.log("dev releases: %s" % e)
+            self.log("channel releases: %s" % e)
             return
+        try:
+            from .. import updater
+            ver_newer = updater.newer
+        except Exception:
+            ver_newer = newer
         by_id = {e["id"]: e for e in modules if isinstance(e, dict) and e.get("id")}
         known = set(by_id) | {m["id"] for m in self.installed()}
+        beta_map, dev_map = {}, {}
         for release in releases or ():
             if not isinstance(release, dict) or release.get("draft"):
                 continue
             tag = str(release.get("tag_name") or "")
-            if not tag.endswith("-dev") or len(tag) <= 4:
-                continue
-            module_id = tag[:-4]
-            if set(module_id) - ID_CHARS or module_id not in known:
-                continue
-            assets = [a for a in (release.get("assets") or ()) if str(a.get("name") or "").lower().endswith(".sbm")]
-            if not assets:
-                continue
-            asset = next((a for a in assets if str(a.get("name") or "").lower().endswith("-dev.sbm")), assets[0])
-            url = asset.get("browser_download_url")
-            if not url:
-                continue
-            body = str(release.get("body") or "")
-            m_ver = re.search(r"^version:\s*(\S+)", body, re.M)
-            version = m_ver.group(1) if m_ver else str(release.get("name") or tag)
-            digest = str(asset.get("digest") or "")
-            sha = digest[7:].strip().lower() if digest.startswith("sha256:") else ""
-            if not sha:
-                m_sha = re.search(r"sha256[^:\n]*:\s*([0-9a-fA-F]{64})", body)
-                sha = m_sha.group(1).lower() if m_sha else ""
-            entry = by_id.get(module_id)
-            if entry is None:
-                entry = {"id": module_id, "name": module_id, "description": "", "authors": []}
-                modules.append(entry)
-                by_id[module_id] = entry
-            entry["version"] = version
-            entry["dev"] = True
-            entry["dev_sbm_url"] = url
-            entry["dev_size"] = int(asset.get("size") or 0)
-            entry["dev_sha256"] = sha
-            entry["signed_by"] = None
+            if tag.endswith("-beta") and len(tag) > 5:
+                module_id = tag[:-5]
+                if not (set(module_id) - ID_CHARS) and module_id in known and module_id not in beta_map:
+                    beta_map[module_id] = release
+            elif tag.endswith("-dev") and len(tag) > 4:
+                module_id = tag[:-4]
+                if not (set(module_id) - ID_CHARS) and module_id in known and module_id not in dev_map:
+                    dev_map[module_id] = release
+        if beta_on:
+            for module_id, release in beta_map.items():
+                self._merge_beta_release(modules, by_id, module_id, release)
+        if dev_on:
+            for module_id, release in dev_map.items():
+                self._merge_dev_release(modules, by_id, module_id, release, ver_newer)
 
     def read_catalog(self):
         catalog = json.loads(_fetch(INDEX_URL, 1024 * 1024).decode("utf-8"))
@@ -490,8 +569,10 @@ class ModuleHost:
             entry["signed_by"] = module_signer(entry)  # for the screens; install_from_catalog checks again by itself
             if entry["signed_by"] is None:
                 self.log("%s %s in the catalog is not signed by the authors" % (entry.get("id"), entry.get("version")))
-        if self._dev_channel():
-            self._merge_dev_releases(modules)
+        beta_on = self._beta_channel()
+        dev_on = self._dev_channel()
+        if beta_on or dev_on:
+            self._merge_channel_releases(modules, beta_on, dev_on)
         self.catalog = catalog
         try:
             from .. import notices
@@ -501,7 +582,7 @@ class ModuleHost:
         return modules
 
     def install_from_catalog(self, entry):
-        """entry: one item of index.json's modules (or a <id>-dev GitHub pre-release in the Dev channel)."""
+        """entry: one item of index.json's modules (or a signed <id>-beta / unsigned <id>-dev GitHub pre-release)."""
         if entry.get("dev"):
             if not self._dev_channel():
                 raise ValueError("dev channel is off")
@@ -513,6 +594,31 @@ class ModuleHost:
                 module_id, manifest, files = _read_sbm_archive(archive)
             if module_id != entry["id"]:
                 raise ValueError("manifest: id differs from the catalog")
+            self._put(module_id, files)
+            self.after_install(module_id)
+            return in_language(manifest)
+        if entry.get("beta"):
+            if not self._beta_channel():
+                raise ValueError("beta channel is off")
+            if module_signer(entry) is None:
+                raise ValueError("signature: %s is not signed by the player's authors" % entry.get("id"))
+            data = _fetch(entry["beta_sbm_url"], 8 * MAX_FILE)
+            expected = str(entry.get("beta_sha256") or "").lower()
+            if expected and hashlib.sha256(data).hexdigest().lower() != expected:
+                raise ValueError("checksum mismatch: %s" % entry.get("id"))
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                module_id, manifest, files = _read_sbm_archive(archive)
+            if module_id != entry["id"]:
+                raise ValueError("manifest: id differs from the catalog")
+            if str(manifest.get("version") or "") != str(entry.get("version") or ""):
+                raise ValueError("manifest: version differs from the catalog")
+            signed_files = {item["name"]: item for item in entry.get("files") or ()}
+            if set(files) != set(signed_files):
+                raise ValueError("checksum mismatch: file list differs from the signature")
+            for name, item in signed_files.items():
+                raw = files[name]
+                if len(raw) != int(item.get("size") or -1) or hashlib.sha256(raw).hexdigest() != item.get("sha256"):
+                    raise ValueError("checksum mismatch: %s" % name)
             self._put(module_id, files)
             self.after_install(module_id)
             return in_language(manifest)
@@ -546,14 +652,15 @@ class ModuleHost:
         self.changed()
 
     def updates(self):
-        """Catalog entries newer than what is installed (signed, or dev pre-releases when on the Dev channel)."""
+        """Catalog entries newer than what is installed (signed, signed beta, or dev pre-releases per channel)."""
         have = {m["id"]: m.get("version") for m in self.installed()}
+        beta_on = self._beta_channel()
         dev_on = self._dev_channel()
         try:
             from .. import updater
-            dev_newer = updater.newer
+            ver_newer = updater.newer
         except Exception:
-            dev_newer = newer
+            ver_newer = newer
         found = []
         for e in (self.catalog or {}).get("modules") or []:
             module_id = e.get("id")
@@ -562,10 +669,13 @@ class ModuleHost:
             cur = have[module_id]
             ver = e.get("version")
             if e.get("dev"):
-                if dev_on and (not _is_dev_version(cur) or dev_newer(ver, cur)):
+                if dev_on and (not _is_dev_version(cur) or ver_newer(ver, cur)):
+                    found.append(e)
+            elif e.get("beta"):
+                if beta_on and e.get("signed_by") and (not _is_beta_version(cur) or ver_newer(ver, cur)):
                     found.append(e)
             elif e.get("signed_by") and newer(ver, cur):
-                if not (dev_on and _is_dev_version(cur)):
+                if not (dev_on and _is_dev_version(cur)) and not (beta_on and _is_beta_version(cur)):
                     found.append(e)
         return found
 
