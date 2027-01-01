@@ -24,25 +24,26 @@ Everything shipped in the `Reborn` rewrite (`0.1.0-dev.1..10` → signed pre-rel
 
 ---
 
-## Phase 0 · Urgent Priority — Full Legacy Python → Clean Java Parity (`P-268`, target `0.1.0-beta.2`)
+## Phase 0 · Completed — Full Legacy Python → Clean Java Parity (`P-268`, shipped in `0.1.0-beta.2`)
 
-**Priority: `P1` (urgent, next iteration before new features).**
+**Status: Completed (2027-01-01, `lyricfy-dev` `c276a6d`, tag `lyricfy-v0.1.0-beta.2`, signed `lyricfy-beta`, 36/36 tests green).**
 Cross-check `modules/lyricfy/` (`0.1.0-beta.1`) against every specification in `docs/lyricfy-inventory/` and rewrite all missing user-visible functions from legacy Python LyricFy & its add-ons **from scratch in Java DEX** (zero legacy `.plugin` code copied, zero per-frame Python on UI thread; thin `lyricfy_py/` glue only for non-UI search/import/parsing).
 
-- [ ] **Gap matrix audit** (`docs/lyricfy-inventory/` → `Reborn 0.1.0-beta.1`): mark each feature of `LyricFy`, `AnimFeatures`, `VisualFeatures`, `OnlySweep`, `Gestures`, `MoreVoices`, `Predict`, `LyricSearch`, and `Importer` as *ported / partial / missing*.
-- [ ] **Visual & Backdrop parity (`VisualFeatures` → `BackdropView.java`, `LyricsRenderer.java`)**: cover crossfade & fade-to-black on track change, cover edge zoom (100–125%), backdrop quality profiles, pause-icon depth blur, hole-punched shadows / `scrub flat` transition.
-- [ ] **Animation & Sweep parity (`AnimFeatures`, `OnlySweep` → `LyricsRenderer.java`, `LyricsLayout.java`, `LyricsMath.java`)**: proactive spacing compensation & smooth chain disconnect, late-activation catch-up on mid-track open/seek, animation-only sync offset (`Off` / `Overlay` / `Replace`), multi-line wrapped sweep nuances, `Kinetic` / `Morph` / `Wheel` edge cases.
-- [ ] **Gestures parity (`Gestures` → `LyricsTouch.java`)**: single/double-tap matrix (active / inactive / empty area), expanded tap targets, edge priority swipe zones, scrub target pill & haptic rules.
-- [ ] **Non-UI parity (`MoreVoices`, `LyricSearch`, `Importer`, `Predict`)**: close any remaining small feature/setting gaps cleanly in `lyricfy_py/` and `Predict.java` (experimental audio `AutoSync` stays out of scope under `P-266`).
-- [ ] **Exit criteria**: parity checklist complete, `build_dex.py --module lyricfy` green, `tests/lyricfy/test_lyricfy.py` green with new parity assertions, publish **`0.1.0-beta.2`** to `lyricfy-beta`.
+- [x] **Gap matrix audit** (`docs/lyricfy-inventory/` → `Reborn 0.1.0-beta.1`): mark each feature of `LyricFy`, `AnimFeatures`, `VisualFeatures`, `OnlySweep`, `Gestures`, `MoreVoices`, `Predict`, `LyricSearch`, and `Importer` as *ported / partial / missing*.
+- [x] **Visual & Backdrop parity (`VisualFeatures` → `BackdropView.java`, `LyricsRenderer.java`)**: cover crossfade & fade-to-black on track change, cover edge zoom (100–125%), backdrop quality profiles, pause-icon depth blur, hole-punched shadows / `scrub flat` transition.
+- [x] **Animation & Sweep parity (`AnimFeatures`, `OnlySweep` → `LyricsRenderer.java`, `LyricsLayout.java`, `LyricsMath.java`)**: proactive spacing compensation & smooth chain disconnect, late-activation catch-up on mid-track open/seek, animation-only sync offset (`Off` / `Overlay` / `Replace`), multi-line wrapped sweep nuances, `Kinetic` / `Morph` / `Wheel` edge cases.
+- [x] **Gestures parity (`Gestures` → `LyricsTouch.java`)**: single/double-tap matrix (active / inactive / empty area), expanded tap targets, edge priority swipe zones, scrub target pill & haptic rules.
+- [x] **Non-UI parity (`MoreVoices`, `LyricSearch`, `Importer`, `Predict`)**: close any remaining small feature/setting gaps cleanly in `lyricfy_py/` and `Predict.java` (experimental audio `AutoSync` stays out of scope under `P-266`).
+- [x] **Exit criteria**: exact-timing wake + 6 freeze fixes + full P-268 Java parity implemented, `lyricfy.dex` built (185 516 B, 27 classes), `tests/lyricfy/test_lyricfy.py` 36/36 green, published signed **`0.1.0-beta.2`** to `lyricfy-beta`.
 
 ---
 
 ## Phase 1 · Field Verification & Current Polishing (`P-14`, `B48`, `P-13`)
 
-Active checks carried over from `agent_state.md` and `ROADMAP.md` for **`0.1.0-beta.1`** on device:
+Active checks carried over from `agent_state.md` and `ROADMAP.md` for **`0.1.0-beta.2`** on device:
 
-- [ ] **On-device verification of `0.1.0-beta.1` (Reborn)** (`P-14`):
+- [ ] **On-device verification of `0.1.0-beta.2` (Reborn)** (`P-14`):
+  - Exact-timing word/backing-vocal hit accuracy (incl. 1.5x/2x speed & rapid line clusters), zero playback freezes (`heldP`/unfocused/stuck touch/`FontMorph`/`BackdropView`), hole-punched shadows (`P_SHADOW`), Classic Sweep (`P_BRIGHTNESS=1`), 3D Wheel untimed scroll (`P_WHEEL`), and edge swipe zones.
   - Smoothness of dynamic font weight transitions (system variable font & `PathMeasure` fallback) and proportional `smoothstep` wave across short/long words and line-synced tracks.
   - Pause glyph timeline (lit/hold/tail) in all brightness modes including `None` (`P_BRIGHTNESS == 2`) — migrated from legacy AF 0.19.12 verification.
   - Immersive mode, free-scroll return delay, swipe-to-switch, bracket backing-vocal splitting, late cache upgrade refresh, and Saved Messages `.lrc` import.
